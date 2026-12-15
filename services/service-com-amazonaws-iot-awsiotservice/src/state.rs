@@ -3631,6 +3631,7 @@ pub use not_found::{
     missing_job_target_thing_message, missing_thing_group_message, missing_thing_message,
     missing_thing_type_message,
     tagged_thing_group_not_found_message, thing_group_write_not_found_message,
+    thing_registration_task_cancel_not_found_message,
     thing_write_not_found_message,
     unauthorized_topic_rule_message,
     unrecognized_index_name_message, unresolved_resource_message,

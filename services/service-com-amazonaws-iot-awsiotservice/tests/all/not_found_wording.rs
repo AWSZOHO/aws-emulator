@@ -17,8 +17,10 @@
 //!   `ThingGroup`, `Thing Type`, `BillingGroup`);
 //! * the JOBS and COMMANDS planes word it `<Family> <id> cannot be found.`;
 //! * the AUTHORIZER family words it `Authorizer <name> not found`;
-//! * the BULK THING REGISTRATION task family words it with a sentence carrying NO part
-//!   of the request at all;
+//! * the BULK THING REGISTRATION task family words a READ of a missing task with a sentence
+//!   carrying NO part of the request at all, while the CANCEL of one states the key that
+//!   task's record would be held under — the account the call was made for and the requested
+//!   task id;
 //! * a `DescribeJobExecution` whose JOB does not exist names that missing job and not
 //!   the thing, while one whose job exists but has no execution on the thing names the
 //!   pair, because the two conditions are distinguishable;
@@ -394,9 +396,10 @@ fn cases() -> Vec<Case> {
         });
     }
 
-    // The bulk-registration task family: one fixed sentence, whatever was asked for.
-    // `TaskId` is length 0..40 with no pattern, so these differ in form as well as
-    // length.
+    // The bulk-registration task family, split: a READ of a task states one fixed sentence
+    // whatever was asked for, while the CANCEL states the key the task record would be held
+    // under — the account and the requested id. `TaskId` is length 0..40 with no pattern, so
+    // these differ in form as well as length.
     for task_id in [
         "t",
         "00000000-0000-0000-0000-000000000000",
@@ -410,6 +413,15 @@ fn cases() -> Vec<Case> {
             status: 404,
             error_type: NOT_FOUND,
             message: "Task doesn't exist".to_string(),
+        });
+        rows.push(Case {
+            case: format!("StopThingRegistrationTask on task {task_id:?}"),
+            method: "PUT",
+            path: format!("/thing-registration-tasks/{task_id}/cancel"),
+            body: None,
+            status: 404,
+            error_type: NOT_FOUND,
+            message: format!("Record for HashKey:[{ACCOUNT_ID}:{task_id}] not found"),
         });
     }
 
@@ -479,25 +491,41 @@ async fn each_resource_family_words_a_miss_its_own_way() {
     }
 }
 
-/// The bulk-registration family's refusal carries NO part of the request: the requested
-/// task id is nowhere in the answer.
+/// The two halves of the bulk-registration family, asserted as the split they are: a READ of
+/// a missing task carries NO part of the request, while the CANCEL of the same missing task
+/// keys its refusal by the account and the requested id.
 #[tokio::test]
-async fn a_missing_registration_task_echoes_nothing_of_the_request() {
+async fn a_missing_registration_task_is_worded_by_the_half_that_answers() {
     let emulator = Emulator::new();
     for task_id in ["abc", "0123456789", "task-nobody-started"] {
-        let reply = emulator
+        let read = emulator
             .call("GET", &format!("/thing-registration-tasks/{task_id}"), None)
             .await;
         assert_eq!(
-            reply.status, 404,
-            "case {task_id:?}: expected 404, got {} {:?}",
-            reply.status, reply.body
+            read.status, 404,
+            "case {task_id:?}: expected 404 from the read, got {} {:?}",
+            read.status, read.body
         );
         assert!(
-            !reply.message().contains(task_id),
-            "case {task_id:?}: this family's refusal must echo no part of the request, \
-             got {:?}",
-            reply.message()
+            !read.message().contains(task_id),
+            "case {task_id:?}: the read half must echo no part of the request, got {:?}",
+            read.message()
+        );
+
+        let cancelled = emulator
+            .call(
+                "PUT",
+                &format!("/thing-registration-tasks/{task_id}/cancel"),
+                None,
+            )
+            .await;
+        let expected = format!("Record for HashKey:[{ACCOUNT_ID}:{task_id}] not found");
+        assert_eq!(
+            (cancelled.status, cancelled.message()),
+            (404, expected.clone()),
+            "case {task_id:?}: expected a 404 {expected:?} from the cancel, got {} {:?}",
+            cancelled.status,
+            cancelled.body
         );
     }
 }

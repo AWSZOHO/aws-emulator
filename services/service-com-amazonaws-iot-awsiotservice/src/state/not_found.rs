@@ -22,14 +22,16 @@
 //!   account qualifier and no terminating period.
 //! * The BULK THING REGISTRATION task family words it with a sentence that carries no
 //!   variable part at all ([`MISSING_THING_REGISTRATION_TASK_MESSAGE`]): the task id is
-//!   not interpolated.
+//!   not interpolated. Its CANCEL states the record lookup it makes instead
+//!   ([`thing_registration_task_cancel_not_found_message`]), which is the fourth split
+//!   family below.
 //!
 //! Every operation that addresses ONE resource of a family refuses a lookup miss with
 //! that family's sentence, so a describe, a delete and an update of the same resource
 //! cannot word the same miss three ways — which is the whole reason these sentences live
 //! here rather than in each handler.
 //!
-//! THREE families are SPLIT, because the service itself words their halves differently, and a
+//! FOUR families are SPLIT, because the service itself words their halves differently, and a
 //! split one is stated here too so both halves stay in this one place:
 //!
 //! * the FLEET METRIC family, whose read states the registry families' account-qualified
@@ -50,7 +52,12 @@
 //!   resource by ARN alone — the tagging plane — state
 //!   [`tagged_thing_group_not_found_message`] and the operations that write a THING's
 //!   membership of a group state
-//!   [`membership_missing_thing_group_message`].
+//!   [`membership_missing_thing_group_message`];
+//! * the BULK THING REGISTRATION TASK family, whose operations that REPORT on a task state
+//!   the family's opaque sentence ([`MISSING_THING_REGISTRATION_TASK_MESSAGE`]) while the
+//!   operation that CANCELS one — `StopThingRegistrationTask` — states the record lookup it
+//!   makes, keyed by the account and the task id
+//!   ([`thing_registration_task_cancel_not_found_message`]).
 //!
 //! The BILLING GROUP family is split the same way the thing-group family is, and for the same
 //! reason: every operation addressing the group states the registry families' sentence
@@ -325,11 +332,33 @@ pub fn missing_job_execution_message(thing_name: &str, job_id: &str) -> String {
     format!("Job execution for thing {thing_name} cannot be found within job {job_id}.")
 }
 
-/// How this service states that a `taskId` names no thing-registration task.
+/// How this service states that a `taskId` names no thing-registration task to an operation
+/// that REPORTS on one (`DescribeThingRegistrationTask`, and the reader of a task's
+/// reports).
 ///
-/// FIXED text with no variable part: this family keeps the requested id out of the
-/// refusal, so nothing of the request is echoed back.
+/// FIXED text with no variable part: the reporting half of this family keeps the requested
+/// id out of the refusal, so nothing of the request is echoed back. The CANCEL states the
+/// family's other half ([`thing_registration_task_cancel_not_found_message`]).
 pub const MISSING_THING_REGISTRATION_TASK_MESSAGE: &str = "Task doesn't exist";
+
+/// How this service states that a `taskId` names no thing-registration task to the operation
+/// that CANCELS one (`StopThingRegistrationTask`).
+///
+/// The cancel does not report on the task: it addresses the task RECORD, and states the miss
+/// as the KEY that record would be held under — the fixed text `Record for HashKey:[`, the
+/// `:` separating the two halves of the key, and `] not found`. The variable parts are the
+/// two things that key names: the account the record would belong to
+/// ([`engine::emulator_account_id`], the account every record this service holds belongs to)
+/// and the task id the `{taskId}` URI label carried.
+///
+/// It is the other half of [`MISSING_THING_REGISTRATION_TASK_MESSAGE`], the way
+/// [`thing_write_not_found_message`] is the other half of the thing family's read sentence.
+pub fn thing_registration_task_cancel_not_found_message(task_id: &str) -> String {
+    format!(
+        "Record for HashKey:[{}:{task_id}] not found",
+        ::engine::emulator_account_id()
+    )
+}
 
 /// How this service states that a `taskId` names no Device Defender audit task this
 /// account holds — for a reader of one and for a cancel of one.

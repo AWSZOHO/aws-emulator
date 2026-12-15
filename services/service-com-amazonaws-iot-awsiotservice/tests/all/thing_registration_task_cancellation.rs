@@ -14,7 +14,10 @@
 //! * a task that is NOT in progress — one the clock has already brought to a terminal status
 //!   and one a caller already stopped — keeps the status it reached and the stop is refused
 //!   HTTP 400 `InvalidRequestException`;
-//! * a `taskId` this account started no task under is HTTP 404 `ResourceNotFoundException`.
+//! * a `taskId` this account started no task under is HTTP 404 `ResourceNotFoundException`,
+//!   stated as the key the task record would be held under — the account this service serves
+//!   and the id the request asked about — where a READ of the same absent task states the
+//!   family's opaque sentence instead.
 //!
 //! The tables span what the rules generalise over rather than one recorded task: how many
 //! lines the input file has, whether the object store serves it at all, and which terminal
@@ -52,9 +55,19 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/bulk-reader";
 /// than taken from the handler, so the assertion is independent of the code under test.
 const NOT_ABLE_TO_CANCEL: &str = "Not Able to cancel";
 
-/// The sentence the bulk thing-provisioning task family states a miss with. It carries no part
-/// of the request.
-const MISSING_TASK: &str = "Task doesn't exist";
+/// The sentence the REPORTING half of the bulk thing-provisioning task family states a miss
+/// with. It carries no part of the request, which is what keeps the two halves apart.
+const MISSING_TASK_TO_A_READER: &str = "Task doesn't exist";
+
+/// The account every record this emulator holds belongs to
+/// (`engine::emulator_account_id`), which the CANCEL half of the family keys its refusal by.
+const ACCOUNT_ID: &str = "000000000000";
+
+/// The sentence the CANCEL half of the family states a miss with: the key the task record
+/// would be held under, built from the account and the id the request asked about.
+fn missing_task_to_a_cancel(task_id: &str) -> String {
+    format!("Record for HashKey:[{ACCOUNT_ID}:{task_id}] not found")
+}
 
 /// The modelled error a refused stop carries (`@httpError 400`), as this service NAMES it in
 /// `x-amzn-errortype`: the shape name, a `:`, and the service's API doc namespace.
@@ -554,21 +567,26 @@ async fn a_stop_of_a_task_that_is_not_in_progress_is_refused() {
     }
 }
 
-/// RULE: a `taskId` within its modelled constraints that names no task of this account is
-/// reported missing — HTTP 404, the not-found shape, this family's own sentence — whatever the
-/// id's form or length.
-#[tokio::test]
-async fn a_stop_of_a_task_nobody_started_is_reported_missing() {
-    // The ids differ in form and in length, the last sitting exactly on the modelled maximum of
-    // `TaskId` (`length 0..40`: `smithy_query(query="shape",shape="TaskId")`), so what the
-    // refusal turns on is the account's state and not the shape of the id.
-    let ids = [
+/// Well-formed `TaskId` values no start ever minted: they differ in form and in length, the
+/// last sitting exactly on the modelled maximum of `TaskId`
+/// (`length 0..40`: `smithy_query(query="shape",shape="TaskId")`), so what a refusal turns on
+/// is the account's state and not the shape of the id.
+fn task_ids_nobody_started() -> Vec<String> {
+    vec![
         "t".to_string(),
         "00000000-0000-4000-8000-000000000000".to_string(),
         "task.nobody_started+ever".to_string(),
         "a".repeat(40),
-    ];
-    for task_id in ids {
+    ]
+}
+
+/// RULE: a `taskId` within its modelled constraints that names no task of this account is
+/// reported missing — HTTP 404, the not-found shape — and the CANCEL states that miss as the
+/// key the task record would be held under, the account this service serves and the id the
+/// request asked about, whatever the id's form or length.
+#[tokio::test]
+async fn a_stop_of_a_task_nobody_started_is_reported_missing() {
+    for task_id in task_ids_nobody_started() {
         let emulator = Emulator::new();
         let reply = emulator.stop_task(&task_id).await;
         assert_eq!(
@@ -578,11 +596,51 @@ async fn a_stop_of_a_task_nobody_started_is_reported_missing() {
             reply.status,
             reply.body
         );
+        let expected = missing_task_to_a_cancel(&task_id);
         assert_eq!(
             reply.text("message").as_deref(),
-            Some(MISSING_TASK),
-            "case {task_id:?}: expected message {MISSING_TASK:?}, got {}",
+            Some(expected.as_str()),
+            "case {task_id:?}: expected message {expected:?}, got {}",
             reply.body
         );
+    }
+}
+
+/// RULE: the two halves of this family state the SAME miss differently — the cancel keys it by
+/// the account and the requested id, while a read of the same absent task states the family's
+/// opaque sentence — so neither half is the other's wording, on any id and in either order.
+#[tokio::test]
+async fn the_cancel_and_the_read_of_one_absent_task_state_their_own_halves() {
+    for task_id in task_ids_nobody_started() {
+        // Both orders on one account that holds no task: a refusal states nothing about what
+        // another call asked for first.
+        for cancel_first in [true, false] {
+            let case = format!("{task_id:?} with the cancel first: {cancel_first}");
+            let emulator = Emulator::new();
+            let (stopped, described) = if cancel_first {
+                let stopped = emulator.stop_task(&task_id).await;
+                (stopped, emulator.describe_task(&task_id).await)
+            } else {
+                let described = emulator.describe_task(&task_id).await;
+                (emulator.stop_task(&task_id).await, described)
+            };
+
+            let expected = missing_task_to_a_cancel(&task_id);
+            assert_eq!(
+                (stopped.status, stopped.text("message")),
+                (404, Some(expected.clone())),
+                "case {case:?}: expected a 404 {expected:?} from the cancel, got {} {}",
+                stopped.status,
+                stopped.body
+            );
+            assert_eq!(
+                (described.status, described.text("message").as_deref()),
+                (404, Some(MISSING_TASK_TO_A_READER)),
+                "case {case:?}: expected a 404 {MISSING_TASK_TO_A_READER:?} from the read, \
+                 got {} {}",
+                described.status,
+                described.body
+            );
+        }
     }
 }

@@ -10,12 +10,14 @@
 //!
 //! * A `taskId` that satisfies its modelled constraints and names no task of this account is
 //!   a statement about the RESOURCE: every operation of the bulk thing-provisioning plane
-//!   that addresses ONE task by its id reports it with that plane's not-found refusal — HTTP
+//!   that REPORTS on ONE task by its id refuses it with that plane's not-found refusal — HTTP
 //!   404, the `ResourceNotFoundException` shape this service reports an absent resource with,
-//!   and this family's own fixed sentence — never with the request-validation refusal, which
-//!   tells a client its request is malformed. The ids below differ in form and in length,
-//!   including one at the modelled maximum, so what the refusal turns on is the account's
-//!   state and not the shape of the id.
+//!   and the fixed sentence this family's reporting half states — never with the
+//!   request-validation refusal, which tells a client its request is malformed. The ids below
+//!   differ in form and in length, including one at the modelled maximum, so what the refusal
+//!   turns on is the account's state and not the shape of the id. (The CANCEL of a missing
+//!   task states this family's OTHER half, keyed by the account and the requested id, which
+//!   the sibling suite `thing_registration_task_cancellation` pins.)
 //! * A `taskId` OUTSIDE its modelled `@length` is a statement about the REQUEST, refused 400
 //!   with this service's own `InvalidRequestException` and the standard constraint envelope,
 //!   whose clause quotes the id that was rejected beside the bound it broke. That holds for
@@ -52,8 +54,8 @@ const QUALIFIED_INVALID_REQUEST: &str =
 /// own.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The sentence the bulk thing-provisioning task family states a miss with. It carries no
-/// variable part at all, which is the other half of what the first rule asserts.
+/// The sentence the bulk thing-provisioning task family's REPORTING half states a miss with.
+/// It carries no variable part at all, which is the other half of what the first rule asserts.
 const MISSING_TASK: &str = "Task doesn't exist";
 
 /// The two values of the modelled `ReportType` enum
@@ -172,9 +174,9 @@ fn task_ids_naming_no_task() -> Vec<String> {
 }
 
 /// RULE: a `taskId` within its modelled constraints that names no thing-registration task is
-/// reported missing — HTTP 404, the not-found shape, this family's sentence — by every
-/// operation of the plane that addresses one task by its id, whatever the id's form or length
-/// and whatever else the request asks for.
+/// reported missing — HTTP 404, the not-found shape, this family's reporting sentence — by
+/// every operation of the plane that REPORTS on one task by its id, whatever the id's form or
+/// length and whatever else the request asks for.
 #[tokio::test]
 async fn a_task_id_that_names_no_task_is_reported_missing_by_the_plane() {
     for task_id in task_ids_naming_no_task() {

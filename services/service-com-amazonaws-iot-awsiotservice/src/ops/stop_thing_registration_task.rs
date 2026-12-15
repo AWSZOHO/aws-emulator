@@ -151,16 +151,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A stop of a task this account never started names no task at all: the modelled
-        // `ResourceNotFoundException` (HTTP 404), in the sentence every reader of a
-        // thing-registration task states a miss with.
+        // `ResourceNotFoundException` (HTTP 404), in the sentence the CANCEL half of the
+        // thing-registration task family states a miss with.
         let Some(task) = store.thing_registration_tasks.get_mut(&input.task_id) else {
             return Err(
                 StopThingRegistrationTaskErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // This family's refusal carries NO variable part: the requested id
-                        // is not echoed back (`crate::state::not_found`).
+                        // The cancel addresses the task RECORD, so its refusal states the key
+                        // that record would be held under — the account and the requested id
+                        // (`crate::state::not_found`) — where a reader of the task states the
+                        // family's opaque sentence instead.
                         message: Some(
-                            crate::state::MISSING_THING_REGISTRATION_TASK_MESSAGE.to_string(),
+                            crate::state::thing_registration_task_cancel_not_found_message(
+                                &input.task_id,
+                            ),
                         ),
                     },
                 )
