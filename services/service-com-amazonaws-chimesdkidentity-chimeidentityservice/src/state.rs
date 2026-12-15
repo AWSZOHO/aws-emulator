@@ -65,6 +65,10 @@ pub mod unresolved_arn;
 /// of the service that owns applications rather than answered from this store.
 pub mod pinpoint_application;
 
+/// The one rule that decides when an `AppInstanceUser` carrying `ExpirationSettings` stops
+/// existing, and the collection that materialises the deletion the clock has made due.
+pub mod user_expiration;
+
 pub use tagging_arn::{
     create_time_tag_pairs, lock_store_and_tag_directory, persisted_tag_pairs,
     tagged_request_fingerprint, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
@@ -74,6 +78,10 @@ pub use tagging_arn::{
 pub use unresolved_arn::{
     unresolved_arn_decision, unresolved_arn_refusal, unresolved_refusal, AddressedResource,
     UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE, NOT_FOUND_CODE,
+};
+
+pub use user_expiration::{
+    collect_expired_app_instance_users, expires_at, is_expired_at, users_expired_at,
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential
@@ -763,13 +771,21 @@ fn idempotency_key(operation: &str, token: &str) -> String {
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
+/// Every operation of this service reaches its state through this one function, which is
+/// why it is also where the deletion of a user whose `ExpirationSettings` have elapsed is
+/// materialised ([`user_expiration`]): AWS deletes such a user from a process that runs
+/// outside any one call, so the collection happens BEFORE the operation reads or writes
+/// anything rather than inside the handler that happened to be called. Only a deletion the
+/// clock had already made due is made, so no call changes what a later caller sees beyond
+/// what the clock had already decided.
+///
 /// Answer `None` with a modelled server error, never with a fresh engine.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsChimesdkidentityChimeidentityserviceState>> {
-    (engine as &dyn ::std::any::Any)
-        .downcast_ref::<::engine::InMemoryEngine>()
-        .map(::engine::InMemoryEngine::state::<ComAmazonawsChimesdkidentityChimeidentityserviceState>)
+    let engine = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
+    user_expiration::collect_expired_app_instance_users(engine, SystemTime::now());
+    Some(engine.state::<ComAmazonawsChimesdkidentityChimeidentityserviceState>())
 }
 
 /// The SHARED app-instance ADMIN directory in the shared engine: call it with a

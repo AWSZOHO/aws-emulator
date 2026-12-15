@@ -200,10 +200,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request and the response, so "absent" is how a caller says "this user
         // never expires" and how the service reports that back.
         //
-        // Nothing is deleted here. AWS expires a user through a background process that
-        // runs within 6 hours of the expiration instant, and a user whose expiration has
-        // passed but which has not been collected yet still reads as active and can have
-        // its settings replaced — which is exactly what this handler serves.
+        // The settings are honoured from the moment they are written, whether they bring
+        // the user's deletion forward or push it out: the deletion itself is materialised
+        // by the crate's ONE collection of users whose period has elapsed
+        // ([`crate::state::user_expiration`]), which runs before any operation of this
+        // service is served, so nothing is deleted inside this handler — not even a user
+        // these very settings have just made due.
         record.expiration_settings = input.expiration_settings;
         // Writing the settings writes the user, so its last-updated instant moves, the
         // way every other operation that changes a user stamps it.

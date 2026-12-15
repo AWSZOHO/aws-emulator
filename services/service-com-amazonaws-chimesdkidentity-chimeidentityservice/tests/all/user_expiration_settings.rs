@@ -2,17 +2,28 @@
 
 //! `PutAppInstanceUserExpirationSettings`, end to end over HTTP.
 //!
-//! The RULE pinned here: a put of a user's expiration settings REPLACES whatever that
-//! user carried with the settings in the request — and clears them when the request
-//! carries none — answers 200 with the user's ARN and the settings now in effect, and
-//! those settings are what every later read of the user reports.
+//! Two RULES are pinned here. The first: a put of a user's expiration settings REPLACES
+//! whatever that user carried with the settings in the request — and clears them when the
+//! request carries none — answers 200 with the user's ARN and the settings now in effect,
+//! and those settings are what every later read of the user reports.
 //!
-//! The tables span what the rule generalises over: the value of `ExpirationDays` (both
+//! The second: those settings are the interval after which the user is AUTOMATICALLY
+//! DELETED, so once `ExpirationDays` days have passed since the instant the criterion names
+//! the user is one the service no longer holds — every call addressed to it is answered as
+//! a call addressed to a user this service does not hold, its parent stops listing it, and
+//! the id and the tags it occupied are free again.
+//!
+//! The tables span what the rules generalise over: the value of `ExpirationDays` (both
 //! published bounds and values between them), every value `ExpirationCriterion` accepts,
-//! whether the user was created with settings or without, and how many puts in a row a
-//! user has had (set, replaced, cleared, set again).
+//! whether the user was created with settings or without, how many puts in a row a user has
+//! had (set, replaced, cleared, set again), and how old the user is relative to the period
+//! it carries.
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::ComAmazonawsChimesdkidentityChimeidentityserviceState;
 
 use crate::app_instance_lifecycle::{uri_encode, Emulator};
 
@@ -444,4 +455,398 @@ async fn a_put_stamps_the_user_and_a_refused_put_does_not() {
         "expected a refused put to move neither instant, got {now_created:?} / \
          {now_stamped:?}"
     );
+}
+
+/// How long a day is, since `ExpirationDays` is a period in DAYS.
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+fn days(count: u64) -> Duration {
+    Duration::from_secs(count * SECONDS_PER_DAY)
+}
+
+/// Move a user's CREATED instant `age` into the past.
+///
+/// The interval the settings name is the one AWS documents, measured in days, so the only
+/// way to put a user on the far side of it inside a test is to age the instant the service
+/// measures from — which is what the passage of time would do, and the one thing a request
+/// cannot. Nothing else about the record is touched.
+fn age_user(emulator: &Emulator, user_arn: &str, age: Duration) {
+    let state = emulator
+        .engine()
+        .state::<ComAmazonawsChimesdkidentityChimeidentityserviceState>();
+    let mut store = state.lock();
+    let record = store
+        .user_mut(user_arn)
+        .unwrap_or_else(|| panic!("the store holds no user {user_arn}"));
+    record.created_timestamp -= age;
+}
+
+/// `GET /app-instance-users?app-instance-arn=…`, as the ARNs of the users it reports.
+async fn listed_users(emulator: &Emulator, app_instance_arn: &str) -> Vec<String> {
+    let (status, body) = emulator
+        .call(
+            "GET",
+            &format!(
+                "/app-instance-users?app-instance-arn={}",
+                uri_encode(app_instance_arn)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "ListAppInstanceUsers answered: {body:?}");
+    body["AppInstanceUsers"]
+        .as_array()
+        .map(|users| {
+            users
+                .iter()
+                .filter_map(|user| user["AppInstanceUserArn"].as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `(status, Code)` a read of `user_arn` answers with.
+async fn read_answer(emulator: &Emulator, user_arn: &str) -> (u16, Option<String>) {
+    let (status, body) = emulator
+        .call(
+            "GET",
+            &format!("/app-instance-users/{}", uri_encode(user_arn)),
+            None,
+        )
+        .await;
+    (
+        status,
+        body["Code"].as_str().map(str::to_string),
+    )
+}
+
+/// RULE: a user whose `ExpirationDays` have elapsed since the instant its
+/// `ExpirationCriterion` names has been deleted by the service — every later call addressed
+/// to it is answered exactly as a call addressed to a user this service does not hold, and
+/// its parent stops listing it — while a user of the same period whose days have NOT
+/// elapsed is untouched.
+#[tokio::test]
+async fn a_user_is_deleted_once_the_period_its_settings_name_has_elapsed() {
+    let emulator = Emulator::new();
+    let instance = emulator
+        .app_instance("expiration-elapsed", "tok-exp-elapsed")
+        .await;
+
+    // The answer a user this service does not hold earns is READ from one deleted through
+    // `DeleteAppInstanceUser`, rather than restated here: an expired user is gone for the
+    // same reason, so it must answer the same way.
+    let deleted = user_with(&emulator, &instance, "deleted", "tok-exp-gone", None).await;
+    let (status, body) = emulator
+        .call(
+            "DELETE",
+            &format!("/app-instance-users/{}", uri_encode(&deleted)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 204, "DeleteAppInstanceUser answered: {body:?}");
+    let absent = read_answer(&emulator, &deleted).await;
+
+    // Rows: every period a user can carry — both published bounds, one step inside each,
+    // and values between them.
+    let periods: [i64; 6] = [
+        MIN_EXPIRATION_DAYS,
+        MIN_EXPIRATION_DAYS + 1,
+        30,
+        365,
+        MAX_EXPIRATION_DAYS - 1,
+        MAX_EXPIRATION_DAYS,
+    ];
+
+    let mut survivors = Vec::new();
+    for (index, period) in periods.into_iter().enumerate() {
+        let elapsed = u64::try_from(period).expect("a positive period");
+        let criterion = CRITERIA[index % CRITERIA.len()];
+
+        // One user a day past its period, and one an hour short of it.
+        let expired = user_with(
+            &emulator,
+            &instance,
+            &format!("elapsed{index}"),
+            &format!("tok-exp-elapsed-{index}"),
+            Some(settings(period, criterion)),
+        )
+        .await;
+        let young = user_with(
+            &emulator,
+            &instance,
+            &format!("young{index}"),
+            &format!("tok-exp-young-{index}"),
+            Some(settings(period, criterion)),
+        )
+        .await;
+        age_user(&emulator, &expired, days(elapsed) + days(1));
+        age_user(
+            &emulator,
+            &young,
+            days(elapsed) - Duration::from_secs(60 * 60),
+        );
+
+        let answered = read_answer(&emulator, &expired).await;
+        assert_eq!(
+            answered, absent,
+            "case {period} days / {criterion}: expected a user past its period to be \
+             answered as one this service does not hold {absent:?}, got {answered:?}"
+        );
+
+        let (status, read_back) = described_settings(&emulator, &young).await;
+        assert_eq!(
+            (status, &read_back),
+            (200, &settings(period, criterion)),
+            "case {period} days / {criterion}: expected a user an hour short of its \
+             period to be served unchanged, got {status} {read_back:?}"
+        );
+
+        // Every other route to the user agrees it is gone: the put of its settings, its
+        // delete, and the listing of its endpoints.
+        let (status, body) = put_expiration(&emulator, &expired, Some(settings(period, criterion))).await;
+        assert_eq!(
+            (status, body["Code"].as_str()),
+            (absent.0, absent.1.as_deref()),
+            "case {period} days / {criterion}: expected a put addressed to the expired \
+             user to be refused as one this service does not hold, got {status} {body:?}"
+        );
+        let (status, body) = emulator
+            .call(
+                "DELETE",
+                &format!("/app-instance-users/{}", uri_encode(&expired)),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, body["Code"].as_str()),
+            (absent.0, absent.1.as_deref()),
+            "case {period} days / {criterion}: expected a delete of the expired user to \
+             be refused as one this service does not hold, got {status} {body:?}"
+        );
+        let (status, body) = emulator
+            .call(
+                "GET",
+                &format!("/app-instance-users/{}/endpoints", uri_encode(&expired)),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, body["Code"].as_str()),
+            (absent.0, absent.1.as_deref()),
+            "case {period} days / {criterion}: expected the endpoint listing of the \
+             expired user to be refused as one this service does not hold, got \
+             {status} {body:?}"
+        );
+
+        survivors.push(young);
+    }
+
+    // The parent lists exactly the users that are still inside their period.
+    let listed = listed_users(&emulator, &instance).await;
+    let mut expected = survivors.clone();
+    expected.sort();
+    let mut actual = listed.clone();
+    actual.sort();
+    assert_eq!(
+        actual, expected,
+        "expected the parent to list exactly the users inside their period {expected:?}, \
+         got {listed:?}"
+    );
+}
+
+/// RULE: the settings IN EFFECT are what decides the deletion, so a put that lengthens a
+/// user's period keeps it, a put that shortens the period past the user's age makes it due,
+/// and a put that clears the settings leaves a user that never expires however old it gets.
+#[tokio::test]
+async fn the_settings_in_effect_are_the_ones_the_deletion_honours() {
+    let emulator = Emulator::new();
+    let instance = emulator
+        .app_instance("expiration-honoured", "tok-exp-honoured")
+        .await;
+
+    /// One row: the settings the user is created with, the put that replaces them, the age
+    /// the user is then given, and whether the service should still hold it.
+    struct Row {
+        label: &'static str,
+        initial: Option<Value>,
+        written: Option<Value>,
+        age: Duration,
+        held: bool,
+    }
+
+    let rows = vec![
+        Row {
+            label: "a period lengthened past the user's age keeps it",
+            initial: Some(settings(MIN_EXPIRATION_DAYS, CRITERIA[0])),
+            written: Some(settings(MAX_EXPIRATION_DAYS, CRITERIA[0])),
+            age: days(100),
+            held: true,
+        },
+        Row {
+            label: "a period shortened inside the user's age deletes it",
+            initial: Some(settings(MAX_EXPIRATION_DAYS, CRITERIA[0])),
+            written: Some(settings(MIN_EXPIRATION_DAYS, CRITERIA[0])),
+            age: days(100),
+            held: false,
+        },
+        Row {
+            label: "settings cleared leave a user that never expires",
+            initial: Some(settings(MIN_EXPIRATION_DAYS, CRITERIA[0])),
+            written: None,
+            age: days(u64::try_from(MAX_EXPIRATION_DAYS).unwrap_or(1) + 1),
+            held: true,
+        },
+        Row {
+            label: "settings written onto a user created without any delete it",
+            initial: None,
+            written: Some(settings(30, CRITERIA[0])),
+            age: days(31),
+            held: false,
+        },
+        Row {
+            label: "a user nobody gave settings to never expires",
+            initial: None,
+            written: None,
+            age: days(u64::try_from(MAX_EXPIRATION_DAYS).unwrap_or(1) + 1),
+            held: true,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let label = row.label;
+        let user = user_with(
+            &emulator,
+            &instance,
+            &format!("honoured{index}"),
+            &format!("tok-exp-honoured-{index}"),
+            row.initial.clone(),
+        )
+        .await;
+        let (status, body) = put_expiration(&emulator, &user, row.written.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected the put to answer 200, got {status} {body:?}"
+        );
+
+        age_user(&emulator, &user, row.age);
+
+        let (status, read_back) = described_settings(&emulator, &user).await;
+        if row.held {
+            let expected = row.written.clone().unwrap_or(Value::Null);
+            assert_eq!(
+                (status, &read_back),
+                (200, &expected),
+                "case {label:?}: expected the user to be held and to report {expected:?}, \
+                 got {status} {read_back:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {label:?}: expected the user to have been deleted, got \
+                 {status} {read_back:?}"
+            );
+        }
+        let listed = listed_users(&emulator, &instance).await;
+        assert_eq!(
+            listed.contains(&user),
+            row.held,
+            "case {label:?}: expected the parent to list it: {}, got {listed:?}",
+            row.held
+        );
+    }
+}
+
+/// RULE: an expired user is deleted with everything it owned — the id it occupied under its
+/// parent is free for another create, and the tags its ARN carried are gone, exactly as for
+/// a user deleted through `DeleteAppInstanceUser`.
+#[tokio::test]
+async fn an_expired_user_frees_its_id_and_leaves_no_tags_behind() {
+    let emulator = Emulator::new();
+    let instance = emulator
+        .app_instance("expiration-recycled", "tok-exp-recycled")
+        .await;
+
+    // Rows: the period each recycled user carries, so the rule is not read off one value.
+    for (index, period) in [MIN_EXPIRATION_DAYS, 7, MAX_EXPIRATION_DAYS]
+        .into_iter()
+        .enumerate()
+    {
+        let user_id = format!("recycled{index}");
+        let user = user_with(
+            &emulator,
+            &instance,
+            &user_id,
+            &format!("tok-exp-recycled-{index}"),
+            Some(settings(period, CRITERIA[0])),
+        )
+        .await;
+        let (status, body) = emulator
+            .call(
+                "POST",
+                "/tags?operation=tag-resource",
+                Some(json!({
+                    "ResourceARN": user,
+                    "Tags": [{ "Key": "owner", "Value": user_id }],
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 204,
+            "case {period} days: TagResource answered: {status} {body:?}"
+        );
+
+        age_user(
+            &emulator,
+            &user,
+            days(u64::try_from(period).expect("a positive period") + 1),
+        );
+
+        // The ARN is gone, and so are the tags that hung off it.
+        let (status, _) = read_answer(&emulator, &user).await;
+        assert_eq!(
+            status, 400,
+            "case {period} days: expected the expired user to be gone, got {status}"
+        );
+        let (status, body) = emulator
+            .call("GET", &format!("/tags?arn={}", uri_encode(&user)), None)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {period} days: expected the tags of the expired user to be gone, got \
+             {status} {body:?}"
+        );
+
+        // The id it occupied is free: the same `AppInstanceUserId` can be created again,
+        // and what comes back is a FRESH user carrying no settings at all.
+        let again = user_with(
+            &emulator,
+            &instance,
+            &user_id,
+            &format!("tok-exp-recreated-{index}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            again, user,
+            "case {period} days: expected the recreated user to carry the same ARN"
+        );
+        let (status, read_back) = described_settings(&emulator, &again).await;
+        assert_eq!(
+            (status, &read_back),
+            (200, &Value::Null),
+            "case {period} days: expected the recreated user to carry no settings, got \
+             {status} {read_back:?}"
+        );
+        let (status, body) = emulator
+            .call("GET", &format!("/tags?arn={}", uri_encode(&again)), None)
+            .await;
+        let tags = body["Tags"].as_array().map(Vec::len).unwrap_or_default();
+        assert_eq!(
+            (status, tags),
+            (200, 0),
+            "case {period} days: expected the recreated user to carry no tags, got \
+             {status} {body:?}"
+        );
+    }
 }
