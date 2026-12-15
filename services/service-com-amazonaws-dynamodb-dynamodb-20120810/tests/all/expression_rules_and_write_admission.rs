@@ -1172,10 +1172,11 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     );
 
     // The single-item write path answers the same table-level throttle, with the same
-    // reason, for the same table — over an item the credit's own window COULD have covered,
-    // since that window is what tells a write merely waiting for capacity from one no wait
-    // would ever admit (`tests/all/spent_credit_is_not_a_debt.rs` holds that rule, and the
-    // batched write above is answered by its own: a residue it hands back is another attempt).
+    // reason, for the same table — the batch above lent the table a whole window's worth
+    // ahead of its own refill, so even a draw larger than one second of the rate is refused
+    // now (`tests/all/spent_credit_is_not_a_debt.rs` and
+    // `tests/all/large_write_on_a_table_seconds_old.rs` hold that rule, and the batched write
+    // above is answered by its own: a residue it hands back is another attempt).
     let coverable = "x".repeat(200 * 1024);
     let (status, single) = call(
         &router,
@@ -1222,10 +1223,11 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
         "case the table ceiling on UpdateItem: a throttled update stores nothing"
     );
 
-    // A DELETE is a write too, and is admitted from the same budget: the item is stored
-    // against capacity that covers it, the table is then held to one write unit — whose
-    // whole burst is less than removing an item of this size costs — and the delete is
-    // refused with the item still there afterwards.
+    // A DELETE is a write too, and is admitted from the same budget: a one-unit item is
+    // stored against capacity that covers it, the table is then held to one write unit and
+    // its credit spent by a write larger than that rate, and the delete — a draw of at most
+    // one second of the rate, which is the request the credit itself decides — is refused with
+    // the item still there afterwards.
     table_with(
         &router,
         "Snug",
@@ -1238,7 +1240,7 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     ok(
         &router,
         "PutItem",
-        json!({"TableName": "Snug", "Item": heavy_item("one", 0, &coverable)}),
+        json!({"TableName": "Snug", "Item": heavy_item("one", 0, "x")}),
     )
     .await;
     ok(
@@ -1250,9 +1252,9 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     .await;
     // The budget is drained at the rate now in force: one write of this size is admitted
     // while the table still has capacity, and takes far more than a one-unit table holds, so
-    // the DELETE that follows arrives on the credit it spent — and removing an item of the
-    // size stored above is a draw that credit's own window could have covered, so it waits
-    // for the refill rather than being served ahead of it.
+    // the DELETE that follows arrives on the deficit it left — and removing the one-unit item
+    // stored above is a draw the credit itself decides, so it waits for the refill rather than
+    // being served against the lending a larger draw takes.
     ok(
         &router,
         "PutItem",

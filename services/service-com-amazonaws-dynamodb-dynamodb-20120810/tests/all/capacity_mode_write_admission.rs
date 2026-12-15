@@ -378,13 +378,16 @@ async fn a_configured_on_demand_maximum_bounds_the_load_and_its_residue_drains()
 
     // A SINGLE write, with the maximum spent, is refused outright — and the refusal names
     // the limit type the model states for a configured on-demand maximum, with the ARN of
-    // the table it bound on.
+    // the table it bound on. The probe is the smallest write there is, so what turns it down
+    // is the credit the load above spent: a write larger than one second of the maximum in
+    // force is served against the lending the table takes ahead of its own refill
+    // (`tests/all/large_write_on_a_table_seconds_old.rs` holds that rule).
     let (status, refused) = call(
         &router,
         "PutItem",
         json!({"TableName": "OnDemandMaximum",
                "Item": {"pk": {"S": "capped"}, "sk": {"S": "probe"},
-                        "payload": {"S": "x".repeat(BULK_PAYLOAD_BYTES)}}}),
+                        "payload": {"S": "x"}}}),
     )
     .await;
     assert_eq!(

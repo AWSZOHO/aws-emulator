@@ -19,7 +19,11 @@
 //! table rather than standing behind its first request in full
 //! ([`super::burst_credit_accrues_with_the_table`]), and that it refills again afterwards
 //! ([`super::provisioned_burst_allowance`]). What is pinned HERE is the one thing neither
-//! shows: that one run DEBITS the reservoir the next run draws on.
+//! shows: that one run DEBITS the reservoir the next run draws on. What the reservoir decides
+//! is a request the rate itself serves, so every request of every wave costs at most one second
+//! of the rate it runs against; a SINGLE request larger than that is served against the lending
+//! the table takes ahead of its own refill
+//! ([`super::large_write_on_a_table_seconds_old`]) and would measure that instead.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the units the table is
 //! provisioned for (so the reservoir is a different figure per row), the units ONE request
@@ -105,8 +109,8 @@ fn rows() -> Vec<Row> {
             operation: "PutItem",
         },
         Row {
-            case: "one write unit, two-unit PutItems",
-            units: 1,
+            case: "four write units, two-unit PutItems",
+            units: 4,
             cost: 2,
             operation: "PutItem",
         },

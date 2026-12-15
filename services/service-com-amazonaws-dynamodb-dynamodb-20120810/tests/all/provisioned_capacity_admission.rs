@@ -34,12 +34,17 @@ const THROUGHPUT_EXCEEDED: &str = "The level of configured provisioned throughpu
 
 /// The payload bytes of the one large item every capacity row writes: a write costs one unit
 /// per 1 KB of the item, so an item of this size costs far more units than a table provisioned
-/// for one write unit has accrued — while still being a draw the credit's own window COULD
-/// have covered (that window holds 300 seconds of the rate, and a TRANSACTIONAL write of an
-/// item is charged twice what a single-item write of it is), which is what makes the shortfall
-/// a deficit the next write meets rather than credit spent to nothing
-/// (`tests/all/spent_credit_is_not_a_debt.rs` holds the other side of that rule).
+/// for one write unit has accrued — a draw larger than one second of the rate, which is served
+/// against the lending the table takes ahead of its own refill and charged the units it
+/// consumed, leaving the deficit the write after it meets
+/// (`tests/all/spent_credit_is_not_a_debt.rs` and
+/// `tests/all/large_write_on_a_table_seconds_old.rs` hold the other sides of that rule).
 const LARGE_PAYLOAD_BYTES: usize = 100 * 1024;
+
+/// The payload bytes of the PROBE that follows it: a write of at most one second of the rate,
+/// which is the request the credit itself decides, so what turns it down is the deficit the
+/// large draw left rather than the lending a larger request is served against.
+const PROBE_PAYLOAD_BYTES: usize = 16;
 
 /// Create a table provisioned for one read and one write unit and wait for it to settle.
 async fn one_unit_table(router: &smithy_server_runtime::MultiServiceRouter, name: &str) {
@@ -61,6 +66,11 @@ async fn one_unit_table(router: &smithy_server_runtime::MultiServiceRouter, name
 /// One large item at `key`.
 fn large_item(key: &str) -> Value {
     json!({"pk": {"S": key}, "payload": {"S": "x".repeat(LARGE_PAYLOAD_BYTES)}})
+}
+
+/// The one-unit item the probe after it writes.
+fn probe_item(key: &str) -> Value {
+    json!({"pk": {"S": key}, "payload": {"S": "x".repeat(PROBE_PAYLOAD_BYTES)}})
 }
 
 #[tokio::test]
@@ -116,8 +126,15 @@ async fn the_first_write_of_a_provisioned_table_is_served_and_the_next_is_thrott
              with {body}"
         );
 
-        let (operation, second) = build(&table, "second");
-        let (status, body) = call(&router, operation, second).await;
+        // The probe that follows it is the smallest write there is, so what turns it down is
+        // the credit that draw left in deficit; the credit is the TABLE's rather than the
+        // surface's, which is why one probe measures what every row spent.
+        let (status, body) = call(
+            &router,
+            "PutItem",
+            json!({"TableName": table, "Item": probe_item("second")}),
+        )
+        .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
             (400, "ProvisionedThroughputExceededException"),
@@ -164,7 +181,8 @@ async fn an_on_demand_table_admits_every_write_the_provisioned_one_turned_down()
     let table = "SwitchedToOnDemand";
     one_unit_table(&router, table).await;
 
-    // Drain the budget: the first write lands, the second is refused.
+    // Drain the budget: the large write lands, charged the units it consumed, and the
+    // one-unit probe arriving on the deficit it left is refused.
     ok(
         &router,
         "PutItem",
@@ -174,7 +192,7 @@ async fn an_on_demand_table_admits_every_write_the_provisioned_one_turned_down()
     let (status, refused) = call(
         &router,
         "PutItem",
-        json!({"TableName": table, "Item": large_item("second")}),
+        json!({"TableName": table, "Item": probe_item("second")}),
     )
     .await;
     assert_eq!(

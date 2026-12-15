@@ -2061,11 +2061,14 @@ impl Table {
     /// for is a sustained rate, so one request is served while credit stands behind it and
     /// charged what it consumed — which can spend that credit whole
     /// ([`CapacityBudget::spend`]) and throttle what comes after it until the refill has put
-    /// a unit back. The SIZE of one draw exempts it from nothing: a write larger than the
-    /// whole window's worth of the rate is served exactly while that credit stands behind it
-    /// and refused once it is spent, so an item of that size is writable while the table's
-    /// provisioning is respected — which is how a read past the credit is held too
-    /// ([`CapacityBudget::take_if_any`]).
+    /// a unit back. The SIZE of one draw exempts it from nothing, but neither is a write
+    /// refused FOR its size: a draw larger than one second of the rate
+    /// ([`draw_past_the_rate`]) is one the credit a table has accrued was never going to
+    /// cover, so it is served while the table has not already lent a window's worth ahead of
+    /// its own refill ([`table_lending_allowance`]) and charged the units it consumed, which
+    /// leaves the credit in deficit until the rate repays it. That is what lets a client write
+    /// a large item to a table it has just created, while a stream of such writes runs the
+    /// lending out and is refused from then on.
     pub fn admit_item_write(
         &mut self,
         partition: &AttributeValueKey,
@@ -2126,10 +2129,10 @@ impl Table {
             self.write_budget
                 .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
         });
-        // Whether this draw is one NO credit of the table's rate could ever cover, which a
-        // SINGLE write is admitted and charged by its own rule ([`Shortfall`]).
-        let past_the_window = ceiling.is_some_and(|(rate, _)| {
-            shortfall == Shortfall::SpendsTheCredit && total > table_lending_allowance(rate)
+        // Whether this draw is one the table's rate does not supply in the second it arrives
+        // in, which a SINGLE write is admitted and charged by its own rule ([`Shortfall`]).
+        let past_the_rate = ceiling.is_some_and(|(rate, _)| {
+            shortfall == Shortfall::SpendsTheCredit && draw_past_the_rate(rate, total)
         });
         if let Some((rate, throttle)) = ceiling {
             // What the credit admits is a request, not a size: a write arriving while the
@@ -2138,14 +2141,14 @@ impl Table {
             // nothing left is refused whatever its own draw comes to — which is how the READ
             // side holds a read past that credit too ([`CapacityBudget::take_if_any`]).
             //
-            // A draw past what that credit could EVER hold is the one case credit cannot
-            // decide, because refusing it outright would mean an item of that size could never
-            // be written to such a table at all: it is served while the table has not already
+            // A draw larger than one second of the rate is the case the accrued credit cannot
+            // decide, because refusing it would mean an item of that size could not be written
+            // to a freshly created table at all: it is served while the table has not already
             // LENT a window's worth ahead of its own refill ([`table_lending_allowance`]) and
-            // charged that lending, which leaves the credit in deficit — so what such a draw
-            // costs the writes after it is the capacity it took, and a stream of them runs the
-            // lending out and is refused from then on.
-            let admitted = if past_the_window {
+            // charged the units it consumed, which leaves the credit in deficit — so what such
+            // a draw costs the writes after it is the capacity it took, and a stream of them
+            // runs the lending out and is refused from then on.
+            let admitted = if past_the_rate {
                 self.write_budget.covers_borrowing(
                     rate,
                     BURST_CAPACITY_WINDOW,
@@ -2179,22 +2182,14 @@ impl Table {
         }
         if let Some((rate, _)) = ceiling {
             match shortfall {
-                Shortfall::SpendsTheCredit if past_the_window => {
-                    // Charged the LENDING it took rather than its whole draw: capacity that was
-                    // never provisioned cannot have gone unused, so what the writes after such a
-                    // draw meet is one window's worth of deficit for it.
-                    self.write_budget.take_borrowing(
-                        rate,
-                        BURST_CAPACITY_WINDOW,
-                        table_lending_allowance(rate),
-                        now,
-                    );
-                }
-                Shortfall::SpendsTheCredit => {
+                Shortfall::SpendsTheCredit if !past_the_rate => {
                     self.write_budget
                         .spend(rate, BURST_CAPACITY_WINDOW, total, now);
                 }
-                Shortfall::LeavesTheDeficit => {
+                // Charged the units it consumed, into a DEFICIT the rate repays: capacity that
+                // was never provisioned cannot have gone unused, so what the writes after such
+                // a draw meet is the capacity it took ahead of the refill that pays for it.
+                Shortfall::SpendsTheCredit | Shortfall::LeavesTheDeficit => {
                     self.write_budget
                         .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
                 }
@@ -2385,18 +2380,23 @@ impl Table {
     /// unless every one of them has capacity ([`Self::charge_write_capacity`] is what takes
     /// it once they all do). What is asked is whether the table has capacity, not whether it
     /// covers the whole draw, exactly as a single item write's admission asks
-    /// ([`Self::admit_item_write`]) — and a draw past what that credit could EVER hold is
-    /// answered there the same way too: served while the table has not already lent a window's
-    /// worth ahead of its own refill ([`table_lending_allowance`]), which is all `units` is
-    /// asked, so a bound the caller can settle before the writes land is enough.
+    /// ([`Self::admit_item_write`]) — and a draw larger than one second of the rate
+    /// ([`draw_past_the_rate`]) is answered there the same way too: served while the table has
+    /// not already lent a window's worth ahead of its own refill
+    /// ([`table_lending_allowance`]), which is all `units` is asked, so a bound the caller can
+    /// settle before the writes land is enough.
     pub fn write_admits(&mut self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
         let Some((rate, throttle)) = self.write_ceiling() else {
             return Ok(());
         };
-        let allowance = table_lending_allowance(rate);
-        let admitted = if units > allowance {
-            self.write_budget
-                .covers_borrowing(rate, BURST_CAPACITY_WINDOW, 0.0, now, allowance)
+        let admitted = if draw_past_the_rate(rate, units) {
+            self.write_budget.covers_borrowing(
+                rate,
+                BURST_CAPACITY_WINDOW,
+                0.0,
+                now,
+                table_lending_allowance(rate),
+            )
         } else {
             self.write_budget
                 .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
@@ -2420,17 +2420,16 @@ impl Table {
     /// transactional ledger is read back out of the stored tables and then scaled — so the
     /// capacity cannot be taken at admission. The draw is charged exactly as a single-item
     /// write of the same size is ([`Self::admit_item_write`]): out of the credit it spends,
-    /// which bottoms out at nothing, or — for a draw past what that credit could ever hold — as
-    /// the window's worth it had to be lent ([`table_lending_allowance`]), which leaves the
-    /// credit in deficit. Either way the sustained rate this table admits is the rate it is
+    /// which bottoms out at nothing, or — for a draw larger than one second of the rate
+    /// ([`draw_past_the_rate`]) — as the units it was lent ahead of its own refill, which leaves
+    /// the credit in deficit. Either way the sustained rate this table admits is the rate it is
     /// provisioned for. Nothing is counted into the consumption series here: the surface that
     /// settles the figure counts it (`crate::state::charge_reported_ledger`).
     pub fn charge_write_capacity(&mut self, units: f64, now: SystemTime) {
         if let Some((rate, _)) = self.write_ceiling() {
-            let allowance = table_lending_allowance(rate);
-            if units > allowance {
+            if draw_past_the_rate(rate, units) {
                 self.write_budget
-                    .take_borrowing(rate, BURST_CAPACITY_WINDOW, allowance, now);
+                    .take_borrowing(rate, BURST_CAPACITY_WINDOW, units, now);
             } else {
                 self.write_budget
                     .spend(rate, BURST_CAPACITY_WINDOW, units, now);

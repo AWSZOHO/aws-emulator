@@ -7,20 +7,19 @@
 //! currently retains up to 300 seconds (5 minutes) of unused read and write capacity"
 //! (DynamoDB Developer Guide, "Using burst capacity effectively") — so a table never holds
 //! more than that window's worth of its rate, and a request arriving while it still has
-//! capacity is SERVED and charged what it consumed, however many units that is. What such a
-//! draw costs the requests after it follows whether any credit of that rate could EVER have
-//! covered it:
+//! capacity is SERVED and charged what it consumed, however many units that is. A draw larger
+//! than one second of the rate is never refused FOR its size, because the capacity a table
+//! provisions is a rate and not a per-request ceiling: it is served while the table has not
+//! already lent a window's worth ahead of its own refill, and charged the units it consumed.
+//! What such a draw costs the requests after it is that DEFICIT:
 //!
-//! * a draw the window's worth could have covered leaves the DEFICIT it was short of, so the
-//!   request arriving on it is refused `ProvisionedThroughputExceededException` (HTTP 400, a
-//!   modelled error of every data-plane write — `smithy_query(query="operation",
-//!   operation="PutItem")`) with the fixed sentence the Developer Guide states for that quota,
-//!   and it stores nothing;
-//! * a draw PAST that window's worth is one no amount of waiting would ever have admitted, so
-//!   refusing it outright would mean an item of that size could never be written to such a table
-//!   at all: it is served while the table has not already lent a window's worth ahead of its own
-//!   refill, and charged that lending — so a RUN of them is served a couple of times over and
-//!   then refused with the same sentence, rather than being admitted without end.
+//! * a request held to the credit — one costing at most a second of the rate — arriving on the
+//!   deficit is refused `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of
+//!   every data-plane write — `smithy_query(query="operation", operation="PutItem")`) with the
+//!   fixed sentence the Developer Guide states for that quota, and it stores nothing;
+//! * a RUN of draws larger than a second of the rate runs the lending out and is then refused
+//!   with the same sentence, rather than being admitted without end — so an item of that size
+//!   is writable while the table's provisioning is still what bounds the sustained rate.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the surface the write arrives
 //! on (the item API's put and its update, a PartiQL statement, a transaction, a PartiQL
@@ -59,6 +58,13 @@ const OVERSIZED_BYTES: usize = (BURST_SECONDS + 72) * WRITE_UNIT_BYTES;
 /// figure is held well inside the window to keep every row's draw one the credit could have
 /// covered.
 const COVERABLE_BYTES: usize = 100 * WRITE_UNIT_BYTES;
+
+/// The bytes of the item the PROBE after such a draw writes: a write of at most one second of
+/// the rate, which is the request the credit itself decides — a larger one is served against the
+/// lending the table takes ahead of its refill
+/// ([`super::large_write_on_a_table_seconds_old`]), so it would measure that lending rather
+/// than the deficit this suite is about.
+const PROBE_BYTES: usize = 16;
 
 /// The ample READ capacity beside the one write unit under test: what a row measures is the
 /// WRITE credit, so the reads it checks the stored items with must not meet a ceiling of their
@@ -236,9 +242,11 @@ async fn a_draw_the_window_could_have_covered_leaves_the_deficit_it_was_short_of
         );
 
         // The one arriving on that deficit is refused, with the quota's own sentence, and
-        // stores nothing.
-        let (operation, request) = write(&table, "second", COVERABLE_BYTES);
-        let (status, refused) = call(&router, operation, request).await;
+        // stores nothing. It is the smallest write there is, so what turns it down is the
+        // credit the draw above left in deficit; the credit is the TABLE's, so a probe made
+        // with the item API measures what every surface spent.
+        let (status, refused) = call(&router, "PutItem", put(&table, "second", PROBE_BYTES).1)
+            .await;
         assert_eq!(
             (status, error_code(&refused).as_str(), message(&refused)),
             (

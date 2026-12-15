@@ -8,16 +8,22 @@
 //! (DynamoDB Developer Guide, "Using burst capacity effectively") — and a second before the
 //! table existed provisioned nothing for it to leave unused, so what a table holds is its
 //! provisioned rate over the time it has existed, capped at that window. The window is a
-//! CEILING on the credit, not a balance a table opens with: a run that asks for fewer units
-//! than the window could ever hold is therefore still refused in part on a table that has only
-//! just been created, with `ProvisionedThroughputExceededException` (HTTP 400, a modelled error
-//! of every data-plane operation — `smithy_query(query="operation", operation="PutItem")`)
-//! carrying the fixed sentence the Developer Guide states for that quota and the
-//! `ThrottlingReason` of the ceiling that bound. Each request a ceiling turned down counts one
-//! into that table's `AWS/DynamoDB` `ThrottledRequests` series under the `{TableName,
-//! Operation}` pair, which is what a back-pressure alarm reads. Part of each run IS served:
-//! the credit accrued before it arrived is real ([`super::provisioned_burst_allowance`] holds
-//! the other half of the rule).
+//! CEILING on the credit, not a balance a table opens with: a run of requests each costing at
+//! most one second of the rate, asking in total for fewer units than the window could ever
+//! hold, is therefore still refused in part on a table that has only just been created, with
+//! `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of every data-plane
+//! operation — `smithy_query(query="operation", operation="PutItem")`) carrying the fixed
+//! sentence the Developer Guide states for that quota and the `ThrottlingReason` of the ceiling
+//! that bound. Each request a ceiling turned down counts one into that table's `AWS/DynamoDB`
+//! `ThrottledRequests` series under the `{TableName, Operation}` pair, which is what a
+//! back-pressure alarm reads. Part of each run IS served: the credit accrued before it arrived
+//! is real ([`super::provisioned_burst_allowance`] holds the other half of the rule).
+//!
+//! What the accrued credit decides is a request the rate itself serves. A SINGLE request
+//! costing more than one second of the rate is one that credit was never going to cover, and no
+//! write is refused for its size: such a request is served against the lending the table takes
+//! ahead of its own refill ([`super::large_write_on_a_table_seconds_old`]), which is why every
+//! row here costs at most a second of the rate it runs against.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the operation each request is
 //! made with, which half of the throughput it spends, the units the table is provisioned for,
@@ -115,6 +121,8 @@ impl Row {
 
 /// The rows: the recorded burst's own shape (240 one-unit writes on a one-unit table) and the
 /// same rule over the other write verbs, a larger item, a higher rate and the read direction.
+/// Each row's request costs at most one second of the rate it runs against, which is the
+/// request the accrued credit decides.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -125,9 +133,9 @@ fn rows() -> Vec<Row> {
             requests: 240,
         },
         Row {
-            case: "one write unit, 120 two-unit PutItems",
+            case: "two write units, 120 two-unit PutItems",
             operation: "PutItem",
-            units: 1,
+            units: 2,
             cost: 2,
             requests: 120,
         },

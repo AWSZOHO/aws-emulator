@@ -278,20 +278,35 @@ pub fn burst_ceiling(units_per_second: i64, window: Duration) -> f64 {
     units_as_f64(units_per_second) * window.as_secs_f64()
 }
 
-/// How far AHEAD of its own refill a table lends for a single write no credit of its rate
-/// could ever cover: one burst window's worth of that rate.
+/// How far AHEAD of its own refill a table lends for a single write larger than one second of
+/// its rate ([`draw_past_the_rate`]): one burst window's worth of that rate.
 ///
-/// Such a draw is the one case the credit cannot decide. A budget never holds more than the
-/// window's worth of its rate ([`burst_ceiling`]), so no amount of waiting would cover the
-/// draw, and refusing it outright would mean an item of that size could never be written to
-/// such a table at all. It is therefore served while the table has not already lent that much
-/// ahead, and charged the lending it took — the capacity that could have accrued, since
-/// capacity that was never provisioned cannot have gone unused — which leaves the budget in
-/// deficit by it ([`CapacityBudget::take_borrowing`]). So a stream of such writes is served a
-/// couple of times over and then refused until the rate has paid the lending back, which holds
-/// the sustained rate to the rate the table is provisioned for.
+/// Such a draw is the one case the accrued credit cannot decide. What a budget holds is the
+/// capacity that WENT UNUSED, accumulated over the time the table has existed
+/// ([`CapacityBudget::accrued_since`]), so a table seconds old holds seconds of its rate — and
+/// refusing a write larger than that would mean an item of that size could not be written to a
+/// freshly created table at all, which is exactly where a client writes its first large item.
+/// It is therefore served while the table has not already lent this much ahead of its refill,
+/// and charged the units it consumed, which leaves the budget in deficit by them
+/// ([`CapacityBudget::take_borrowing`]). So a stream of such writes is served while that lending
+/// lasts and refused from then on until the rate has paid it back, which holds the sustained
+/// rate to the rate the table is provisioned for.
 pub fn table_lending_allowance(units_per_second: i64) -> f64 {
     burst_ceiling(units_per_second, BURST_CAPACITY_WINDOW)
+}
+
+/// Whether ONE draw of `units` asks for more capacity than a rate of `units_per_second`
+/// supplies in the second it arrives in.
+///
+/// That is what separates the two rules a write is admitted by. A request of at most one second
+/// of the rate is one the rate itself serves, so it is held to the credit standing behind the
+/// resource and refused once that credit is spent — which is what holds a stream of such
+/// requests to the rate. A LARGER one is not refused for its size: no request is, since the
+/// capacity a resource is provisioned for is a rate and not a per-request ceiling, so it is
+/// served against the lending the resource may take ahead of its own refill
+/// ([`table_lending_allowance`]) and charged the units it consumed.
+pub fn draw_past_the_rate(units_per_second: i64, units: f64) -> bool {
+    units > units_as_f64(units_per_second)
 }
 
 /// What is left of the per-partition-key write capacity of one table: one budget per
