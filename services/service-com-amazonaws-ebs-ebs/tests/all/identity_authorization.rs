@@ -25,9 +25,10 @@
 //! control plane's whole namespace, another action of this service, exactly this action in
 //! either case, this whole service, an explicit deny beside an allow), the resource an allow
 //! is scoped to (the snapshot addressed, another snapshot, the same id in another Region,
-//! every snapshot of the Region), the number of snapshots the request addresses, and the
-//! kind of principal (an assumed-role session, an IAM user's long-term key, the account's
-//! own published credential).
+//! every snapshot of the Region), the number of snapshots the request addresses — a create
+//! that names an existing snapshot as its parent included — and the kind of principal (an
+//! assumed-role session, an IAM user's long-term key, the account's own published
+//! credential).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1213,5 +1214,234 @@ async fn a_denial_says_nothing_about_whether_the_snapshot_exists() {
              name, got {held_body} and {absent_body}",
             op.name()
         );
+    }
+}
+
+/// A policy allowing `action` on `allowed` while explicitly denying it on `denied`.
+fn allow_on_denying(action: &str, allowed: &str, denied: &str) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            { "Effect": "Allow", "Action": action, "Resource": allowed },
+            { "Effect": "Deny", "Action": action, "Resource": denied },
+        ],
+    })
+}
+
+/// A snapshot holding one block and completed, so it can be named as a `ParentSnapshotId`:
+/// started, filled and sealed as the account's own credential, which this gate does not
+/// bound, so only the call under test is decided by a policy. Answers its id and the bytes
+/// its one block holds.
+async fn given_completed_parent(harness: &Harness) -> (String, Vec<u8>) {
+    let parent = given_snapshot(harness).await;
+    let data = block_bytes(23);
+    let written = put_block_as(harness, AMBIENT_KEY_ID, &parent, &data).await;
+    assert_eq!(
+        written.status, 201,
+        "case \"the parent is filled\": expected 201, got {} with body {:?}",
+        written.status,
+        String::from_utf8_lossy(&written.body)
+    );
+    seal(harness, &parent, 1).await;
+    (parent, data)
+}
+
+/// `StartSnapshot` of a one-GiB snapshot, from `parent` when one is named, signed with
+/// `access_key_id`.
+async fn start_snapshot_as(harness: &Harness, access_key_id: &str, parent: Option<&str>) -> Reply {
+    let mut body = json!({ "VolumeSize": 1 });
+    if let Some(parent) = parent {
+        body["ParentSnapshotId"] = json!(parent);
+    }
+    harness
+        .send_as(
+            access_key_id,
+            "POST",
+            "/snapshots",
+            &[("content-type", "application/json".to_string())],
+            serde_json::to_vec(&body).expect("a serializable body"),
+        )
+        .await
+}
+
+/// The statements a row of the parent table puts in force, which is what the rule
+/// generalises over: which snapshot ARNs a grant of the create covers, and which one an
+/// explicit deny of it names.
+#[derive(Debug, Clone, Copy)]
+enum ParentPolicy {
+    /// Every snapshot of the Region allowed, which covers the snapshot the call creates and
+    /// the parent it reads alike.
+    EverySnapshotAllowed,
+    /// The parent snapshot alone allowed, so nothing covers the snapshot being created.
+    ParentAlone,
+    /// Every snapshot allowed, with the create explicitly denied on the parent.
+    DeniedOnParent,
+    /// Every snapshot allowed, with the create explicitly denied on an unrelated snapshot.
+    DeniedOnAnotherSnapshot,
+}
+
+impl ParentPolicy {
+    /// The document in force, built around `parent`'s own ARN.
+    fn document(self, action: &str, parent: &str) -> Value {
+        let every = snapshot_arn("*");
+        match self {
+            Self::EverySnapshotAllowed => allow_on(action, &every),
+            Self::ParentAlone => allow_on(action, &snapshot_arn(parent)),
+            Self::DeniedOnParent => allow_on_denying(action, &every, &snapshot_arn(parent)),
+            Self::DeniedOnAnotherSnapshot => {
+                allow_on_denying(action, &every, &snapshot_arn(ABSENT_SNAPSHOT_ID))
+            }
+        }
+    }
+}
+
+/// Which of the snapshots a create addresses a refusal names.
+#[derive(Debug, Clone, Copy)]
+enum Addressed {
+    /// Every snapshot of the Region, which stands for the snapshot being created.
+    Collection,
+    /// The existing snapshot the request named as its parent.
+    Parent,
+}
+
+/// One row of the parent table.
+struct ParentRow {
+    /// What to call the case in a failure.
+    case: &'static str,
+    /// Whether the request carries the parent as its `ParentSnapshotId`.
+    names_parent: bool,
+    /// The statements in force on the caller.
+    policy: ParentPolicy,
+    /// Which snapshot the call is refused ON and which of IAM's refusals it carries, `None`
+    /// for a create the policy permits.
+    refused: Option<(Addressed, Refusal)>,
+}
+
+/// RULE: a `StartSnapshot` carrying a `ParentSnapshotId` addresses that existing snapshot
+/// as well as the snapshot it creates — it reads the parent's blocks and encryption into
+/// the new snapshot — so the action has to be allowed on BOTH, and the call is refused on
+/// the first of them no statement allows, exactly as for every other operation of this
+/// service judged on the snapshots it names.
+///
+/// The rows differ along which snapshot ARNs the grant covers, which one an explicit deny
+/// names, and whether the request names a parent at all.
+#[tokio::test]
+async fn a_create_from_a_parent_is_judged_on_that_parent_too() {
+    let action = Op::StartSnapshot.action();
+
+    let rows = [
+        ParentRow {
+            case: "every snapshot of the Region allowed, a parent named",
+            names_parent: true,
+            policy: ParentPolicy::EverySnapshotAllowed,
+            refused: None,
+        },
+        ParentRow {
+            case: "the create denied on the parent, a parent named",
+            names_parent: true,
+            policy: ParentPolicy::DeniedOnParent,
+            refused: Some((Addressed::Parent, Refusal::ExplicitDeny)),
+        },
+        ParentRow {
+            // A deny covering some other snapshot says nothing about the one this request
+            // reads.
+            case: "the create denied on another snapshot, a parent named",
+            names_parent: true,
+            policy: ParentPolicy::DeniedOnAnotherSnapshot,
+            refused: None,
+        },
+        ParentRow {
+            // The snapshot being created has no id until the call succeeds, so a grant
+            // naming one existing snapshot covers no create at all.
+            case: "only the parent allowed, a parent named",
+            names_parent: true,
+            policy: ParentPolicy::ParentAlone,
+            refused: Some((Addressed::Collection, Refusal::DefaultDeny)),
+        },
+        ParentRow {
+            // A create that names no existing snapshot addresses none, so a deny scoped to
+            // one of them does not reach it.
+            case: "the create denied on the parent, no parent named",
+            names_parent: false,
+            policy: ParentPolicy::DeniedOnParent,
+            refused: None,
+        },
+        ParentRow {
+            case: "every snapshot of the Region allowed, no parent named",
+            names_parent: false,
+            policy: ParentPolicy::EverySnapshotAllowed,
+            refused: None,
+        },
+        ParentRow {
+            case: "only the parent allowed, no parent named",
+            names_parent: false,
+            policy: ParentPolicy::ParentAlone,
+            refused: Some((Addressed::Collection, Refusal::DefaultDeny)),
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        given_session(harness.engine());
+        let (parent, parent_bytes) = given_completed_parent(&harness).await;
+        given_inline_policy(
+            harness.engine(),
+            Target::Role,
+            Some(&row.policy.document(&action, &parent)),
+        );
+
+        let named = row.names_parent.then_some(parent.as_str());
+        let reply = start_snapshot_as(&harness, SESSION_KEY_ID, named).await;
+        let Some((addressed, refusal)) = row.refused else {
+            assert_eq!(
+                reply.status, 201,
+                "case {case:?}: the create must be served, got {} with body {:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+            if !row.names_parent {
+                continue;
+            }
+            // The served create really read the parent: the child carries the parent's one
+            // block, byte for byte, read back through this service's own reads. The child
+            // wrote no block of its own, so its completion declares none.
+            let child = member(&reply, "SnapshotId");
+            seal(&harness, &child, 0).await;
+            let listed = Op::ListSnapshotBlocks
+                .call(&harness, AMBIENT_KEY_ID, &child)
+                .await;
+            let blocks = listed_blocks(&listed);
+            assert_eq!(
+                blocks.len(),
+                1,
+                "case {case:?}: expected the one inherited block, got {blocks:?}"
+            );
+            let (index, token) = blocks.into_iter().next().expect("the one inherited block");
+            let read = harness
+                .send_as(
+                    AMBIENT_KEY_ID,
+                    "GET",
+                    &format!("/snapshots/{child}/blocks/{index}?blockToken={token}"),
+                    &[],
+                    Vec::new(),
+                )
+                .await;
+            assert!(
+                read.body == parent_bytes,
+                "case {case:?}: expected the parent's {} bytes through the child, got {} \
+                 bytes with status {}",
+                parent_bytes.len(),
+                read.body.len(),
+                read.status
+            );
+            continue;
+        };
+        let resource = match addressed {
+            Addressed::Collection => snapshot_arn("*"),
+            Addressed::Parent => snapshot_arn(&parent),
+        };
+        assert_refused(case, &reply, &session_arn(), &action, &resource, refusal);
     }
 }

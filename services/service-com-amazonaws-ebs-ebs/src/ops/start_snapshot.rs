@@ -238,19 +238,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
         // judging the request, so a caller whose identity-based policies do not allow the
-        // create is refused without a snapshot being minted. The snapshot this call creates
-        // has no id until it succeeds, so what IAM evaluates is every snapshot of the
-        // Region ([`crate::service::authorization::snapshot_collection_arn`]).
+        // create is refused without a snapshot being minted, and without being told
+        // anything about the snapshot it named. The snapshot this call CREATES has no id
+        // until it succeeds, so what IAM evaluates for it is every snapshot of the Region
+        // ([`crate::service::authorization::snapshot_collection_arn`]) — and a request
+        // carrying `ParentSnapshotId` addresses that STORED snapshot as well, since this
+        // call reads its blocks and its encryption into the snapshot it mints. Both are
+        // judged, in the order the request addresses them, since a grant has to cover the
+        // resource it is read for ([`crate::service::authorization`]).
         let region = request_region(ctx);
-        crate::service::authorization::authorize(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &[crate::service::authorization::snapshot_collection_arn(
-                &region,
-            )],
+        let addressed: Vec<String> = ::std::iter::once(
+            crate::service::authorization::snapshot_collection_arn(&region),
         )
-        .map_err(StartSnapshotErrorModeled::AccessDeniedException)?;
+        .chain(input.parent_snapshot_id.as_deref().map(|parent_id| {
+            crate::service::authorization::snapshot_arn(&region, parent_id)
+        }))
+        .collect();
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &addressed)
+            .map_err(StartSnapshotErrorModeled::AccessDeniedException)?;
 
         // Judged before anything is read or created, and in this order: the request's own
         // parameters first, then the resource it references in ANOTHER service.

@@ -52,10 +52,12 @@
 //! so the decision is the same whether or not a snapshot of that id exists here and a
 //! refusal tells an unauthorized caller nothing about what the emulator holds. A request
 //! that names SEVERAL snapshots is decided once per snapshot and refused on the first one
-//! no statement allows, since a grant has to cover the resource it is read for;
-//! `StartSnapshot` addresses no existing snapshot at all — the snapshot it creates has no
-//! id until it succeeds — so it is judged against every snapshot of the Region
-//! ([`snapshot_collection_arn`]), which is what a statement must cover to permit a create.
+//! no statement allows, since a grant has to cover the resource it is read for. A request
+//! that CREATES a snapshot names no id for it — the snapshot it creates has no id until it
+//! succeeds — so the create itself is judged against every snapshot of the Region
+//! ([`snapshot_collection_arn`]), which is what a statement must cover to permit it; every
+//! existing snapshot such a request names BESIDE the one it creates (the parent a new
+//! snapshot starts from) is a resource the call reads, and is judged by the same one rule.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -120,13 +122,14 @@ pub fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
     format!("arn:aws:ec2:{region}::snapshot/{snapshot_id}")
 }
 
-/// The ARN a request that addresses no EXISTING snapshot is judged against: every snapshot
-/// of the Region the caller signed for.
+/// The ARN the CREATE of a snapshot is judged against: every snapshot of the Region the
+/// caller signed for.
 ///
 /// `StartSnapshot` creates the snapshot it is authorized for, so there is no id to name
-/// until the call succeeds; what IAM evaluates is the collection the action reaches, built
-/// in the same form as [`snapshot_arn`] so a statement scoped to this Region's snapshots
-/// covers it.
+/// until the call succeeds; what IAM evaluates for it is the collection the action reaches,
+/// built in the same form as [`snapshot_arn`] so a statement scoped to this Region's
+/// snapshots covers it. It stands for the snapshot being created and for nothing else: an
+/// existing snapshot the same request names is addressed by its own [`snapshot_arn`].
 #[must_use]
 pub fn snapshot_collection_arn(region: &str) -> String {
     snapshot_arn(region, "*")
@@ -134,8 +137,8 @@ pub fn snapshot_collection_arn(region: &str) -> String {
 
 /// Authorize this request, where `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]) and `resources` the ARNs of the snapshots
-/// the request ADDRESSES ([`snapshot_arn`], or [`snapshot_collection_arn`] for a request
-/// that addresses none).
+/// the request ADDRESSES ([`snapshot_arn`] for each existing snapshot it names, plus
+/// [`snapshot_collection_arn`] for the snapshot a create mints).
 ///
 /// `Ok(())` for a request IAM permits, and for every caller this gate does not bound (see
 /// the module docs); the modelled `AccessDeniedException` (HTTP 403) otherwise, which each
