@@ -8,7 +8,7 @@
 //! what the job logs through that role is the RESULT OF EACH LINE of the uploaded file: the
 //! job's own counters say how many users were imported, skipped and failed
 //! (`UserImportJobType.ImportedUsers`, `SkippedUsers`, `FailedUsers`), and its
-//! `CompletionMessage` is one word of `^[\w]+$`, so the only place a client can learn WHICH
+//! `CompletionMessage` is the one sentence that ENDED the run, so the only place a client can learn WHICH
 //! row earned which outcome, and why, is that log. A run that leaves the group empty
 //! therefore reports a row-level outcome nowhere at all.
 //!

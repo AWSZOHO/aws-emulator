@@ -20,7 +20,7 @@
 //!
 //! What the run did to each INDIVIDUAL row is reported where the job's own role says it
 //! belongs — the pool's import log group ([`super::user_import_logs`]) — because the job
-//! itself carries only the three counters and a one-word `CompletionMessage`.
+//! itself carries only the three counters and the one sentence that ended it.
 //!
 //! The run is BOUNDED and INTERRUPTIBLE, because both the file and the pool are
 //! the caller's to grow: the records one run reads are capped at
@@ -115,18 +115,38 @@ impl ImportOutcome {
     }
 
     /// "The message returned when the user import job is completed"
-    /// (`UserImportJobType.CompletionMessage`).
-    ///
-    /// `CompletionMessageType` is modelled with length 1..128 and the pattern
-    /// `^[\w]+$`, so the message is ONE word of word characters rather than a
-    /// sentence: it names the result of the run, and the per-row detail of an
-    /// import belongs to the CloudWatch Logs role the job names
-    /// (`UserImportJobType.CloudWatchLogsRoleArn`).
+    /// (`UserImportJobType.CompletionMessage`): the SENTENCE the end of this run
+    /// earned, which is a member of its own beside the `Status` that carries the
+    /// terminal enum value — so it states what the completion was rather than
+    /// repeating the status token. The per-row detail of the run belongs to the
+    /// CloudWatch Logs group the job vends its results under
+    /// ([`super::user_import_log_group`]).
     #[must_use]
     pub fn completion_message(&self) -> &'static str {
-        self.terminal_status()
+        if self.header_unreadable {
+            IMPORT_FAILED_MESSAGE
+        } else {
+            IMPORT_COMPLETED_MESSAGE
+        }
     }
 }
+
+/// The message a job whose run read the file and completed reports: the sentence
+/// Amazon Cognito ends a completed import with. Fixed text, with no variable part
+/// and no value of the request or of the run in it.
+pub const IMPORT_COMPLETED_MESSAGE: &str = "Import Job Completed Successfully.";
+
+/// The message a job whose run could not read the file at all reports — the
+/// terminal status "`Failed` - The job has stopped due to an error"
+/// (`UserImportJobType.Status`) — stated in the same form as
+/// [`IMPORT_COMPLETED_MESSAGE`]. Fixed text, with no variable part.
+pub const IMPORT_FAILED_MESSAGE: &str = "Import Job Failed.";
+
+/// The message a job a caller stopped reports: the sentence Amazon Cognito ends a
+/// stopped import with, which states WHO stopped it — the developer that called
+/// `StopUserImportJob`, as against a run that reached an end of its own. Fixed
+/// text, with no variable part.
+pub const IMPORT_STOPPED_MESSAGE: &str = "The Import Job was stopped by the developer.";
 
 /// Why a start of a user import job cannot run, which the operation states in its
 /// own words.
@@ -176,6 +196,11 @@ pub fn begin_user_import(
         .ok_or(ImportRefusal::PoolNotFound)?;
     // The pool's own template, taken before the job is borrowed.
     let template = pool.csv_header();
+    // Where this pool's import results are vended, taken from the same pool for
+    // the same reason: the group the started job REPORTS and the group its
+    // per-row reports are delivered into are the one group
+    // ([`super::user_import_log_group`]).
+    let log_group = user_import_log_group(&pool.id, &pool.name);
     let job = pool
         .user_import_jobs
         .get_mut(job_id)
@@ -200,7 +225,7 @@ pub fn begin_user_import(
         UploadedCsv::Absent => return Err(ImportRefusal::NoCsvUploaded),
         UploadedCsv::TooLarge => return Err(ImportRefusal::CsvTooLarge),
     };
-    job.start(now);
+    job.start(now, log_group);
     Ok(AcceptedImport { template, csv })
 }
 
@@ -295,13 +320,17 @@ pub async fn run_user_import(
     let pool = guard.pool_mut(user_pool_id)?;
     // Where this pool's import results are vended, read off the stored pool, so the group
     // a job delivers into and the group a client reads the pool's imports from are one.
-    let log_group = user_import_log_group(&pool.id, &pool.name);
+    let derived_log_group = user_import_log_group(&pool.id, &pool.name);
     let log_region = pool.region.clone();
     let job = pool.user_import_jobs.get_mut(job_id)?;
     job.record_import(outcome);
+    // The group the START recorded on the job, which is the one every read of the job
+    // REPORTS ([`UserImportJob::log_group`]), so the group this run delivers into and the
+    // group the job names cannot disagree.
+    let log_group = job.log_group.clone().unwrap_or(derived_log_group);
     let log_stream = user_import_log_stream(&job.job_id, &job.job_name);
     Some(ImportRun {
-        job: job.to_user_import_job_type(now),
+        job: job.to_moved_user_import_job_type(now),
         log_group,
         log_stream,
         log_region,

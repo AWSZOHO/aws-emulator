@@ -2,7 +2,11 @@
 
 //! @op DescribeUserImportJob
 //! Renders the STORED user import job the request names, with the `Status` the
-//! clock puts it in at that instant. A pure read: it changes nothing a later
+//! clock puts it in at that instant: the group its import results are vended
+//! under once it has been started, the upload target only while that upload is
+//! still the file the job will read, and the result of its run — the three
+//! counters, the `CompletionMessage` and the `CompletionDate` — once that run has
+//! ended. A pure read: it changes nothing a later
 //! caller sees. A `UserPoolId` or `JobId` that names no stored resource is
 //! refused with `ResourceNotFoundException`.
 //!

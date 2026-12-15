@@ -1583,6 +1583,10 @@ pub struct UserImportJob {
     /// The instant the clock owes this job's `Stopping` -> `Stopped` move,
     /// absent until `StopUserImportJob` accepted it.
     pub stopped_at: Option<SystemTime>,
+    /// The instant `StopUserImportJob` accepted the stop of this job, absent
+    /// until it does: the instant the job stopped importing users, which is what
+    /// a stopped job reports as its `CompletionDate`.
+    pub stop_date: Option<SystemTime>,
     /// The instant the clock owes this job its TERMINAL status, absent until the
     /// job is started. Stored, never slept on: a read computes the status from it.
     pub completed_at: Option<SystemTime>,
@@ -1590,6 +1594,12 @@ pub struct UserImportJob {
     /// started: the counters the job reports and the terminal status it earned
     /// ([`ImportOutcome`]).
     pub outcome: Option<ImportOutcome>,
+    /// The CloudWatch Logs group this job's import results are vended under,
+    /// recorded when the job is STARTED and absent until then: a job that has not
+    /// begun importing has logged nothing, and the group is the pool's own
+    /// ([`user_import_log_group`]), so the group the job reports and the group its
+    /// per-row reports are delivered into are one.
+    pub log_group: Option<String>,
 }
 
 impl UserImportJob {
@@ -1615,8 +1625,10 @@ impl UserImportJob {
             start_date: None,
             in_progress_at: None,
             stopped_at: None,
+            stop_date: None,
             completed_at: None,
             outcome: None,
+            log_group: None,
         }
     }
 
@@ -1667,14 +1679,18 @@ impl UserImportJob {
     /// the `InProgress` move due one [`JOB_START_SPAN`] later and the terminal
     /// status due one [`JOB_IMPORT_SPAN`] after the start.
     ///
+    /// `log_group` is the group this job's import results are vended under, which
+    /// a started job reports and logs into.
+    ///
     /// The run's own result arrives with [`UserImportJob::record_import`] once the
     /// import has placed its rows; until then the job reports the outcome of a run
     /// that has placed none.
-    pub fn start(&mut self, now: SystemTime) {
+    pub fn start(&mut self, now: SystemTime, log_group: String) {
         self.start_date = Some(now);
         self.in_progress_at = Some(now + JOB_START_SPAN);
         self.completed_at = Some(now + JOB_IMPORT_SPAN);
         self.outcome = Some(ImportOutcome::default());
+        self.log_group = Some(log_group);
     }
 
     /// Record what the import run this job's start made did, which is what every
@@ -1684,12 +1700,19 @@ impl UserImportJob {
     }
 
     /// Record that the stop was asked for at `now`, which makes the job
-    /// `Stopping` and the `Stopped` move due one [`JOB_STOP_SPAN`] later.
+    /// `Stopping`, the `Stopped` move due one [`JOB_STOP_SPAN`] later and `now`
+    /// the instant the job stopped importing users — the `CompletionDate` every
+    /// later read of the stopped job reports, beside the message stating that the
+    /// developer stopped it.
     pub fn stop(&mut self, now: SystemTime) {
         self.stopped_at = Some(now + JOB_STOP_SPAN);
+        self.stop_date = Some(now);
     }
 
-    /// The modelled view of this job as of `now`, rendered from what is stored.
+    /// The modelled view of this job as of `now`, as a READ of it renders it:
+    /// `DescribeUserImportJob` and `ListUserImportJobs` report the stored record
+    /// without the upload target of a job whose import has been started (see
+    /// `pre_signed_url` below).
     pub fn to_user_import_job_type(&self, now: SystemTime) -> UserImportJobType {
         let status = self.status(now);
         // The run this job's start made, once the clock has made its completion
@@ -1703,49 +1726,68 @@ impl UserImportJob {
             job_name: Some(self.job_name.clone()),
             job_id: Some(self.job_id.clone()),
             user_pool_id: Some(self.user_pool_id.clone()),
-            // The locator the job was minted with, reported exactly as it is
-            // stored, so a later read of the job names the same target.
-            pre_signed_url: self.pre_signed_url.clone(),
+            // "The pre-signed URL target for uploading the CSV file"
+            // (`UserImportJobType.PreSignedUrl`): the locator the job was minted
+            // with, reported exactly as it is stored while the upload it admits
+            // is still the file the job will read. A READ of a job whose import
+            // has been STARTED reports none: that upload window is closed, and a
+            // write arriving at the address now would be read by nothing. The
+            // calls that MOVE the job answer with the address they moved it from
+            // ([`UserImportJob::to_moved_user_import_job_type`]).
+            pre_signed_url: self
+                .pre_signed_url
+                .clone()
+                .filter(|_| self.start_date.is_none()),
             creation_date: Some(to_date_time(self.creation_date)),
             start_date: self.start_date.map(to_date_time),
             // "The date when the user import job was completed"
             // (`UserImportJobType.CompletionDate`): the instant the job stopped
-            // importing users, reported once the clock has made that move due —
-            // the stop for a job a caller stopped, the completion of the run for
-            // one that ran to its terminal status.
+            // importing users — the stop for a job a caller stopped, recorded
+            // when the stop was accepted, and the completion of the run for one
+            // that ran to its terminal status, reported once the clock has made
+            // that completion due.
             completion_date: self
-                .stopped_at
-                .filter(|_| status == JOB_STATUS_STOPPED)
+                .stop_date
                 .or_else(|| self.completed_at.filter(|_| completed.is_some()))
                 .map(to_date_time),
             status: Some(status.to_string()),
             cloud_watch_logs_role_arn: Some(self.cloud_watch_logs_role_arn.clone()),
-            // The three counters of the run this job's start made, which are the
-            // zero the model defaults them to until a run has placed a row. They
-            // are reported from the instant the run exists rather than only once
-            // the job has completed: "the number of users that were successfully
-            // imported" is a count of what the run did, which a client watches
-            // while the job "has started, and users are being imported"
-            // (`UserImportJobType.Status`). `CompletionMessage` and
-            // `CompletionDate` are the completion's own, so they wait for it.
-            imported_users: self
-                .outcome
-                .as_ref()
-                .map_or(0, |outcome| outcome.imported_users),
-            skipped_users: self
-                .outcome
-                .as_ref()
-                .map_or(0, |outcome| outcome.skipped_users),
-            failed_users: self
-                .outcome
-                .as_ref()
-                .map_or(0, |outcome| outcome.failed_users),
+            // The three counters and the message report the RESULT of the job's
+            // run, so a job reports them once that run is over and the zero the
+            // model defaults them to until then: a job that "has not begun
+            // importing users yet" and one stopped before its import completed
+            // have no result to report (`UserImportJobType.Status`, whose
+            // `Pending` and `Stopped` say so).
+            imported_users: completed.map_or(0, |outcome| outcome.imported_users),
+            skipped_users: completed.map_or(0, |outcome| outcome.skipped_users),
+            failed_users: completed.map_or(0, |outcome| outcome.failed_users),
             // "The message returned when the user import job is completed"
-            // (`UserImportJobType.CompletionMessage`), so a job that has not
-            // completed reports none.
-            completion_message: completed
-                .map(|outcome| outcome.completion_message().to_string()),
+            // (`UserImportJobType.CompletionMessage`): the sentence the run's own
+            // end earned ([`ImportOutcome::completion_message`]), or the one a
+            // stop earned ([`IMPORT_STOPPED_MESSAGE`]) for a job a caller stopped.
+            completion_message: match self.stop_date {
+                Some(_) => Some(IMPORT_STOPPED_MESSAGE.to_string()),
+                None => completed.map(|outcome| outcome.completion_message().to_string()),
+            },
             password_hashing_algorithm: self.password_hashing_algorithm.clone(),
+            // Where this job's per-row import results are vended, recorded when
+            // the job was started: a job that has not been started has logged
+            // nothing and reports no group.
+            log_group_name: self.log_group.clone(),
+        }
+    }
+
+    /// The modelled view of this job as of `now`, as the call that MOVED it —
+    /// `StartUserImportJob`, `StopUserImportJob` — answers it: the record a read
+    /// renders, plus the upload target the moved job was minted with.
+    ///
+    /// A read of a started job reports no target
+    /// ([`UserImportJob::to_user_import_job_type`]); the call that starts or stops
+    /// the job answers with the one it holds.
+    pub fn to_moved_user_import_job_type(&self, now: SystemTime) -> UserImportJobType {
+        UserImportJobType {
+            pre_signed_url: self.pre_signed_url.clone(),
+            ..self.to_user_import_job_type(now)
         }
     }
 }

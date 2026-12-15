@@ -6,7 +6,7 @@ and is kept EXACTLY as shipped: it is a third-party artefact consumed at build
 time by `#[smithy_macros::smithy]`, so an edit there would be invisible to a
 reader of the crate's source and lost on the next refresh of the snapshot.
 
-Two things this service carries on the wire differ from that snapshot: a member
+Two things this service carries on the wire differ from that snapshot: members
 a recorded response carries that a shape's member list lacks, and values a
 modelled operation accepts that an enumerated type's value list lacks. Each shape concerned is declared in this crate's own source instead, from a
 small overlay model beside the snapshot
@@ -43,6 +43,34 @@ an enumerated type's value set, by
   same authority `DescribeUserPoolDomain` reports as
   `DomainDescription.CloudFrontDistribution`. A level holding no style sheet
   publishes no locator.
+
+## `UserImportJobType.LogGroupName`
+
+- **What AWS does**: every read of a user import job whose import has been
+  started reports the CloudWatch Logs group that job's results are vended under,
+  named for the pool whose users it imports —
+  `/aws/cognito/userpools/<user pool id>/<pool name>`. The job itself carries
+  only the three counters and a completion message, so that group is where a
+  client learns which row of its CSV file earned which outcome, which is the
+  documented way to debug an import.
+- **What the snapshot declares**: `UserImportJobType` with `JobName`, `JobId`,
+  `UserPoolId`, `PreSignedUrl`, `CreationDate`, `StartDate`, `CompletionDate`,
+  `Status`, `CloudWatchLogsRoleArn`, `ImportedUsers`, `SkippedUsers`,
+  `FailedUsers`, `CompletionMessage` and `PasswordHashingAlgorithm`, and no
+  member for the group those results are vended under.
+- **Where it is declared**: `src/ops/types/user_import_job_wire.rs`, generated
+  from `local-additions.json`, which restates the shape with that member beside
+  the fourteen the snapshot declares, each against the snapshot's own target.
+  `src/ops/types/shared_types.rs` — rendered from the snapshot — therefore
+  declares every other multi-operation shape but not this one, and `types/mod.rs`
+  re-exports the local declaration like any other, so `UserImportJobType`
+  resolves unchanged wherever it is named.
+- **What the member carries**: the group the job's import results are delivered
+  into (`crate::state::user_import_log_group`), recorded on the job when its
+  import is STARTED, so the group a job reports and the group its per-row reports
+  are readable in are one group. A job that has not been started has logged
+  nothing and reports none. The member targets the snapshot's own open
+  `StringType`, because nothing publishes a value set for it.
 
 ## `ExplicitAuthFlowsType.ALLOW_CLIENT_TOKEN_AUTH`
 
@@ -113,6 +141,7 @@ Rust type, generated from the snapshot in `src/ops/types/shared_types.rs`.
 
 `tests/all/hosted_ui_css_locator.rs`, `tests/all/hosted_ui_asset_domain.rs` and
 `tests/all/hosted_ui_asset_endpoint.rs` pin the CSS locator on the wire;
+`tests/all/user_import_job_report.rs` pins the import job's log group on the wire;
 `tests/all/explicit_auth_flows.rs` pins the admitted flow set and the exclusivity
 rule, `tests/all/oauth_grant_value_set.rs` pins the admitted OAuth grant set and
 the set an app-client refusal states, and `tests/all/stated_enum_value_set_order.rs` pins the set a refusal

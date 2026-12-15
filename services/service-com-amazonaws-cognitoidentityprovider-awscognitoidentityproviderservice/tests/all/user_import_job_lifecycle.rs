@@ -534,9 +534,17 @@ async fn a_job_reaches_the_status_the_clock_owes_it() {
             json!("Stopping"),
             "case {case:?}: a stopped job is Stopping before the stop is due, got {stopped}"
         );
+        // The stop is what ENDED the import, so the job reports when it stopped
+        // importing and the sentence stating that the developer stopped it,
+        // from the call that accepted the stop onwards.
         assert!(
-            stopped["UserImportJob"].get("CompletionDate").is_none(),
-            "case {case:?}: a job that has not stopped yet reports no CompletionDate, got {stopped}"
+            stopped["UserImportJob"].get("CompletionDate").is_some(),
+            "case {case:?}: a stopped job reports the instant it stopped importing, got {stopped}"
+        );
+        assert_eq!(
+            stopped["UserImportJob"]["CompletionMessage"],
+            json!(state::IMPORT_STOPPED_MESSAGE),
+            "case {case:?}: a stopped job reports the stop's own message, got {stopped}"
         );
 
         let final_read =
@@ -554,13 +562,14 @@ async fn a_job_reaches_the_status_the_clock_owes_it() {
             final_read.get("StartDate").is_some(),
             "case {case:?}: a stopped job keeps the StartDate it was given, got {final_read}"
         );
-        // The start consumed the CSV uploaded to this job's target, which carries
-        // one user, so the counters report that run.
-        for (counter, expected) in [("ImportedUsers", 1), ("SkippedUsers", 0), ("FailedUsers", 0)] {
+        // The run never reached an end of its own, so the job reports the result
+        // of no completed run: "you have stopped the job, and the job has stopped
+        // importing users" (`UserImportJobType.Status`).
+        for (counter, expected) in [("ImportedUsers", 0), ("SkippedUsers", 0), ("FailedUsers", 0)] {
             assert_eq!(
                 final_read[counter],
                 json!(expected),
-                "case {case:?}: expected {counter} {expected} from the import of {CSV_FILE:?}, got {final_read}"
+                "case {case:?}: a job stopped before it completed reports {counter} {expected}, got {final_read}"
             );
         }
     }
@@ -983,7 +992,10 @@ async fn an_unstarted_job_expires_only_once_its_window_is_past() {
             now - row.created_ago,
         );
         if row.started {
-            job.start(now - row.created_ago);
+            job.start(
+                now - row.created_ago,
+                state::user_import_log_group("us-east-1_expiry", "expiry-pool"),
+            );
         }
         let actual = job.status(now);
         assert_eq!(

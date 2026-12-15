@@ -14,6 +14,39 @@
         "CreationDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" }
       }
     },
+    "com.amazonaws.cognitoidentityprovider#UserImportJobType": {
+      "type": "structure",
+      "members": {
+        "JobName": { "target": "com.amazonaws.cognitoidentityprovider#UserImportJobNameType" },
+        "JobId": { "target": "com.amazonaws.cognitoidentityprovider#UserImportJobIdType" },
+        "UserPoolId": { "target": "com.amazonaws.cognitoidentityprovider#UserPoolIdType" },
+        "PreSignedUrl": { "target": "com.amazonaws.cognitoidentityprovider#PreSignedUrlType" },
+        "CreationDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" },
+        "StartDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" },
+        "CompletionDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" },
+        "Status": { "target": "com.amazonaws.cognitoidentityprovider#UserImportJobStatusType" },
+        "CloudWatchLogsRoleArn": { "target": "com.amazonaws.cognitoidentityprovider#ArnType" },
+        "ImportedUsers": {
+          "target": "com.amazonaws.cognitoidentityprovider#LongType",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "SkippedUsers": {
+          "target": "com.amazonaws.cognitoidentityprovider#LongType",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "FailedUsers": {
+          "target": "com.amazonaws.cognitoidentityprovider#LongType",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "CompletionMessage": {
+          "target": "com.amazonaws.cognitoidentityprovider#CompletionMessageType"
+        },
+        "PasswordHashingAlgorithm": {
+          "target": "com.amazonaws.cognitoidentityprovider#PasswordHashingAlgorithmType"
+        },
+        "LogGroupName": { "target": "com.amazonaws.cognitoidentityprovider#StringType" }
+      }
+    },
     "com.amazonaws.cognitoidentityprovider#CreateUserPoolClientRequest": {
       "type": "structure",
       "traits": { "smithy.api#input": {} },
@@ -384,6 +417,108 @@
     },
     "com.amazonaws.cognitoidentityprovider#DateType": {
       "type": "timestamp"
+    },
+    "com.amazonaws.cognitoidentityprovider#UserImportJobNameType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[\\w\\s+=,.@-]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#UserImportJobIdType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 55 },
+        "smithy.api#pattern": "^import-[0-9a-zA-Z-]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#PreSignedUrlType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 2048 }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ArnType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:[\\w+=/,.@-]+:[\\w+=/,.@-]+:([\\w+=/,.@-]*)?:[0-9]+:[\\w+=/,.@-]+(:[\\w+=/,.@-]+)?(:[\\w+=/,.@-]+)?$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#LongType": {
+      "type": "long",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.cognitoidentityprovider#CompletionMessageType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[\\w]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#StringType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 131072 }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#UserImportJobStatusType": {
+      "type": "enum",
+      "members": {
+        "Created": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Created" }
+        },
+        "Pending": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Pending" }
+        },
+        "InProgress": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "InProgress" }
+        },
+        "Stopping": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Stopping" }
+        },
+        "Expired": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Expired" }
+        },
+        "Stopped": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Stopped" }
+        },
+        "Failed": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Failed" }
+        },
+        "Succeeded": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Succeeded" }
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#PasswordHashingAlgorithmType": {
+      "type": "enum",
+      "members": {
+        "BCRYPT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BCRYPT" }
+        },
+        "SCRYPT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SCRYPT" }
+        },
+        "ARGON2ID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ARGON2ID" }
+        },
+        "PBKDF2_SHA256": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PBKDF2_SHA256" }
+        }
+      }
     },
     "com.amazonaws.cognitoidentityprovider#TokenValidityUnitsType": {
       "type": "structure"

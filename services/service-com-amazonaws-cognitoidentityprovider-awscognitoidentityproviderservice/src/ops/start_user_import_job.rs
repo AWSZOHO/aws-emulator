@@ -10,7 +10,8 @@
 //! `InProgress` move due a moment later and its terminal status (`Succeeded`, or
 //! `Failed` for a file this pool's import cannot read) due a moment after that,
 //! with `ImportedUsers`, `SkippedUsers`, `FailedUsers` and `CompletionMessage`
-//! reporting that run. What the run did to each LINE of the file is logged through
+//! reporting that run once it has ended, and `LogGroupName` naming the group this
+//! pool's import results are vended under from the start onwards. What the run did to each LINE of the file is logged through
 //! the role the job carries, into the log group this pool's import results are
 //! vended under ([`crate::state::deliver_user_import_log`]). Only a job that was
 //! created and not yet started can be

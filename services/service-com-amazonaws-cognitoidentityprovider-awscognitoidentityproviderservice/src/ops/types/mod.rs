@@ -183,6 +183,10 @@ pub mod client_auth_flow_wire;
 /// the wire is wider than the snapshot declares, for the same reason and from the
 /// same overlay model. Not `@generated` either.
 pub mod oauth_grant_wire;
+/// `UserImportJobType`, which AWS answers with a member the model snapshot does
+/// not declare either, so it is declared from the same overlay model rather than
+/// beside the other shapes several operations reach. Not `@generated`.
+pub mod user_import_job_wire;
 /// One name for the whole set of declarations the modules above generate from
 /// that overlay model.
 pub mod local_additions;
@@ -472,6 +476,8 @@ pub use limit_wire::*;
 pub use oauth_grant_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use ui_customization_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use user_import_job_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

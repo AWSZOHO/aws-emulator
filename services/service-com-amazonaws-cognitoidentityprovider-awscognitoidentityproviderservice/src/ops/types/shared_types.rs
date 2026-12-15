@@ -520,24 +520,11 @@ pub struct TermsExistsException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UserImportJobType")]
-#[derive(Debug, Clone, Default)]
-pub struct UserImportJobType {
-    pub job_name: Option<String>,
-    pub job_id: Option<String>,
-    pub user_pool_id: Option<String>,
-    pub pre_signed_url: Option<String>,
-    pub creation_date: Option<::aws_smithy_types::DateTime>,
-    pub start_date: Option<::aws_smithy_types::DateTime>,
-    pub completion_date: Option<::aws_smithy_types::DateTime>,
-    pub status: Option<String>,
-    pub cloud_watch_logs_role_arn: Option<String>,
-    pub imported_users: i64,
-    pub skipped_users: i64,
-    pub failed_users: i64,
-    pub completion_message: Option<String>,
-    pub password_hashing_algorithm: Option<String>,
-}
+// `UserImportJobType` is declared in `super::user_import_job_wire` instead: AWS
+// answers every read of a user import job with one member this snapshot does not
+// declare, so the shape is generated from this crate's overlay model (see
+// `smithy-model/LOCAL-ADDITIONS.md`). `types/mod.rs` re-exports that declaration
+// like any other, so the name resolves unchanged wherever it is used.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UserPoolPolicyType")]
 #[derive(Debug, Clone, Default)]

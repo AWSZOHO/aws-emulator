@@ -2,8 +2,12 @@
 
 //! @op StopUserImportJob
 //! Stops the STORED user import job the request names and returns the stored
-//! job, so a later `DescribeUserImportJob` renders the same resource: a stopped
-//! job is `Stopping` and the clock makes its `Stopped` move due a moment later.
+//! job: a stopped job is `Stopping` and the clock makes its `Stopped` move due a
+//! moment later. The stop is itself the END of the job, so the call that accepts
+//! it stamps the instant the job stopped importing (`CompletionDate`) and the
+//! message stating that the developer stopped it (`CompletionMessage`), which
+//! every later read of the job reports; a job stopped before its import completed
+//! reports the result of no completed run.
 //! `JobId` is "The ID of a running user import job", so a job that is not
 //! running — one never started, or already stopped — is refused with
 //! `PreconditionNotMetException`. A `UserPoolId` or `JobId` that names no stored
@@ -186,10 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Written first, then rendered from the stored record, so the response is
-        // exactly what a later read sees.
+        // exactly what a later read sees — beside the upload target the call that
+        // MOVED the job answers with
+        // ([`crate::state::UserImportJob::to_moved_user_import_job_type`]).
         job.stop(now);
         Ok(StopUserImportJobOutput {
-            user_import_job: Some(job.to_user_import_job_type(now)),
+            user_import_job: Some(job.to_moved_user_import_job_type(now)),
         })
     }
 }
