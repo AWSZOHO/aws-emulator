@@ -49,7 +49,13 @@ use super::*;
 /// web ACL, 10, in `Unit` `None`, NOT adjustable) and under `L-9E6FF091` (the RATE-BASED
 /// STATEMENTS of one regional RULE GROUP, 4, counted on the RULE GROUP rather than on a web
 /// ACL), beside the sentence it states
-/// for each of those.
+/// for each of those. It states three further bindings: the RULE GROUPS one account may
+/// create for regional are the quota published under `L-C5BCD850` (100, metered by the
+/// `AWS/Usage` `ResourceCount` of that plane's own series over the window those counts are
+/// published over), the IP ADDRESSES one IP SET may hold the quota published under
+/// `L-B24834C1` (10000, counted on the IP SET — so the row names that resource type — and
+/// NOT adjustable) and the WEB ACL CAPACITY UNITS of one regional RULE GROUP the quota
+/// published under `L-91DEFBB6` (counted on the RULE GROUP).
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
@@ -62,7 +68,7 @@ use super::*;
 /// number of web ACL capacity units allowed in a web ACL for regional.` — so a row of that
 /// class carries that sentence with its own plane in it rather than one worded here.
 ///
-/// The rule-group capacity, the
+/// The
 /// `GetSampledRequests` rate, the retained
 /// managed-rule-group versions, the statement nesting depth of one rule, the rule groups
 /// of one web ACL, the rule groups and regex pattern sets of a Region, the regular
@@ -79,10 +85,13 @@ use super::*;
 /// which this catalog used to key on `L-BF0029B0`, are carried by `L-08788A4E` as the
 /// module header says a code whose own quota no source names does.
 /// That is not a claim that AWS publishes that plane under that code, and it is replaced
-/// the moment the quota that code publishes can be sourced. The rules of one rule group and
-/// the tags of one resource, which this catalog used to key on `L-D9F31E8A` and
-/// `L-C5E4D334`, are left with no code of their own and are therefore published under no
-/// row.
+/// the moment the quota that code publishes can be sourced. The rules of one rule group,
+/// the tags of one resource, the scope-down statements of one managed rule group reference,
+/// the characters of one regular expression and the inspectable request-body size of a
+/// regional resource, which this catalog used to key on `L-D9F31E8A`, `L-C5E4D334`,
+/// `L-C5BCD850`, `L-B24834C1` and `L-91DEFBB6`, are left with no code of their own — the
+/// bindings above take those codes to the quotas AWS publishes under them, and vacate none
+/// — and are therefore published under no row.
 pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
     vec![
         // The CHARACTERS one regex pattern of the account may hold, which the recorded
@@ -261,16 +270,26 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                 "The maximum size, in bytes, of the request body AWS WAF inspects for a \
                  CloudFront distribution.",
             ),
-        quota("Body inspection size for regional resources", 8192.0)
-            .code("L-91DEFBB6")
-            .unit("Bytes")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe(
-                "The maximum size, in bytes, of the request body AWS WAF inspects for a \
-                 regional resource.",
-            ),
+        // The WEB ACL CAPACITY UNITS of ONE regional RULE GROUP, which the recorded listing
+        // publishes under this code: a bare COUNT of capacity units, counted on the RULE
+        // GROUP rather than on a web ACL — so the row names that resource type — under the
+        // name and the sentence of the capacity-unit class as this service words it for its
+        // web ACL plane (`L-D9F31E8A`). Its published figure is the one AWS's published WAF
+        // quotas give a rule group's capacity ([`PUBLISHED_RULE_GROUP_CAPACITY_UNITS`]). The
+        // inspectable request-body size of a regional resource this code had carried is left
+        // with no code of its own and is therefore published under no row (see the header).
+        quota(
+            "Maximum number of web ACL capacity units in a rule group in WAF for regional",
+            PUBLISHED_RULE_GROUP_CAPACITY_UNITS,
+        )
+        .code("L-91DEFBB6")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::RuleGroup")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of web ACL capacity units allowed in a rule group for \
+             regional.",
+        ),
         // The RATE-BASED STATEMENTS of one regional RULE GROUP, which the recorded listing
         // publishes under this code at 4 and counted on the RULE GROUP rather than on a web
         // ACL — so the row names that resource type — with the sentence of the regional
@@ -331,12 +350,20 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .describe(
             "The maximum number of rate-based statements allowed in a web ACL for regional.",
         ),
-        quota("Characters per regular expression", 512.0)
-            .code("L-B24834C1")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of characters in one regular expression."),
+        // The IP ADDRESSES one IP SET may hold, which the recorded listing publishes under
+        // this code at 10000, counted on the IP SET rather than on a web ACL — so the row
+        // names that resource type — with the sentence of the regional class. The characters
+        // of one regular expression this code had carried are left with no code of their own
+        // and are therefore published under no row (see the header).
+        quota(
+            "Maximum number of IP addresses in an IP set in WAF for regional",
+            10_000.0,
+        )
+        .code("L-B24834C1")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::IPSet")
+        .counted_per_resource()
+        .describe("The maximum number of IP addresses in an IP set for regional."),
         // The API Gateway REST API associations of ONE regional web ACL, which AWS
         // publishes as adjustable for an individual web ACL as well as for the account,
         // counted on the web ACL.
@@ -369,12 +396,28 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                 "The maximum number of regex pattern sets you can create in your account \
                  for regional.",
             ),
-        quota("Scope-down statements per managed rule group", 1.0)
-            .code("L-C5BCD850")
-            .describe(
-                "The maximum number of scope-down statements on one managed rule group \
-                 reference.",
-            ),
+        // The RULE GROUPS one account may create for regional, which the recorded listing
+        // publishes under this code at 100: a per-account plane of the regional class,
+        // metered by the `AWS/Usage` `ResourceCount` of that plane's own series — naming the
+        // metric also carries the window those counts are published over. The scope-down
+        // statements of one managed rule group reference this code had carried are left with
+        // no code of their own and are therefore published under no row (see the header).
+        quota(
+            "Maximum rule groups per account in WAF for regional",
+            100.0,
+        )
+        .code("L-C5BCD850")
+        .metric(usage_metric(
+            WAF_USAGE_METRIC_SERVICE,
+            &[
+                ("Class", "None"),
+                ("Resource", "RuleGroupsPerAccountRegional"),
+                ("Type", "Resource"),
+            ],
+        ))
+        .describe(
+            "The maximum number of rule groups you can create in your account for regional.",
+        ),
         // The ALB associations of ONE regional web ACL, which the
         // recorded listing publishes under this code as adjustable and as a quota of the
         // web ACL, like the other association planes of the class, under the name it states
@@ -460,3 +503,12 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
 /// `Service` dimension. It is the dimension value a `GetMetricData` query has to name for
 /// one of these counts, so it is held once here rather than spelled at each row.
 const WAF_USAGE_METRIC_SERVICE: &str = "AWS WAF";
+
+/// The default WEB ACL CAPACITY UNITS AWS publishes for one regional RULE GROUP.
+///
+/// SOURCE: AWS's published AWS WAF quotas (the "AWS WAF quotas" page of the AWS WAF
+/// Developer Guide), which publishes the capacity units of one rule group at this figure.
+/// The recorded listing states which code the plane is published under but not the figure
+/// under it, so the published figure is carried here and named rather than spelled at the
+/// row.
+const PUBLISHED_RULE_GROUP_CAPACITY_UNITS: f64 = 1500.0;

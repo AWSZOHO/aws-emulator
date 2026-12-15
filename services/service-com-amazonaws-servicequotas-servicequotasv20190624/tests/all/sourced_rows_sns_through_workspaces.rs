@@ -494,7 +494,9 @@ const DISPLACED_NAMES: &[(&str, &str)] = &[
     ("storagegateway", "Total stored volume storage per gateway"),
     ("storagegateway", "Minimum size of a virtual tape"),
     ("timestream", "Tables per database"),
-    ("vpc", "Outstanding VPC peering connection requests"),
+    // The traffic mirror targets of a Region, which `L-DC9F7029` carried until the recorded
+    // listing bound that code to the OUTSTANDING peering-connection requests of the account.
+    ("vpc", "Traffic mirror targets per Region"),
     ("wafv2", "Statement nesting depth per rule"),
     ("wafv2", "Rule groups per web ACL"),
     (

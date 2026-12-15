@@ -207,7 +207,7 @@ const ROWS: &[Row] = &[
     .period(1, "SECOND")
     .metered(call_count(SNS_USAGE, "ListEndpointsByPlatformApplication"))
     .describe(sns_rate_sentence!("ListEndpointsByPlatformApplication")),
-    row("sns", "L-4126E74A", "Filter Policies per Account", 200_000.0)
+    row("sns", "L-4126E74A", "Filter Policies per Account", 10_000.0)
         .counted(resource_count(
             SNS_USAGE,
             "ApproximateNumberOfFilterPolicies",
@@ -407,7 +407,6 @@ const DISPLACED: &[(&str, &str, &str)] = &[
         "GetDataProtectionPolicy Transactions per Second",
     ),
     ("timestream", "L-71D80F70", "DescribeEndpoints request rate"),
-    ("timestream", "L-8FD9593E", "Measure name length"),
     ("vpc-lattice", "L-D64E952E", "Targets per target group"),
     (
         "vpc-lattice",
@@ -421,6 +420,10 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// quota under an identity AWS never assigned it.
 const UNCITED: &[(&str, &str)] = &[
     ("sns", "ListSubscriptions Transactions per Second"),
+    // The measure-name length, which `L-3F031494` carried until the recorded listing bound
+    // that code to the DIMENSIONS of one table: the binding vacated no code, so the plane is
+    // left with none of its own.
+    ("timestream", "Measure name length"),
     ("timestream", "Unique measure names per table"),
     ("vpc-lattice", "Weighted target groups per rule"),
     ("wafv2", "Challenge immunity time"),
@@ -714,7 +717,7 @@ fn the_pinned_table_spans_the_class() {
 
     let limits: BTreeSet<u64> = ROWS.iter().map(|row| row.value as u64).collect();
     assert!(
-        limits.len() >= 10 && limits.contains(&0) && limits.contains(&200_000),
+        limits.len() >= 10 && limits.contains(&0) && limits.contains(&10_000),
         "expected the table to span the limits these catalogs publish, got {limits:?}"
     );
 }

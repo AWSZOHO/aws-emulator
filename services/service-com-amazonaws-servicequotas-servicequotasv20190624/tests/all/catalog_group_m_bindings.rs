@@ -520,9 +520,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "ListSMSSandboxPhoneNumbers Transactions per Second"),
     ("sns", "L-B96EDA7D", "GetTopicAttributes Transactions per Second"),
     ("sns", "L-A30AD1BE", "FIFO Topics per Account"),
-    ("timestream", "L-6B1915C6", "Dimensions per series"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
-    ("timestream", "L-3F031494", "Measure name length"),
     ("timestream", "L-FA296006", "DescribeEndpoints request rate"),
     ("workspaces", "L-34D55C89", "Rate of RebuildWorkspaces requests"),
 ];
@@ -536,6 +534,12 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("storagegateway", "Audit logs per file share"),
     ("storagegateway", "Upload buffer storage per gateway"),
     ("timestream", "CancelQuery request rate"),
+    // The dimensions of one time series and the measure-name length, which `L-6B1915C6` and
+    // `L-3F031494` carried until the recorded listing bound those codes to the
+    // `UpdateDatabase` rate and to the DIMENSIONS of one table: those bindings vacated no
+    // code, so both planes are left with none of their own.
+    ("timestream", "Dimensions per series"),
+    ("timestream", "Measure name length"),
     ("vpc", "Versions per customer-managed prefix list"),
     ("vpc", "Traffic mirror sessions per Region"),
     ("vpc-lattice", "Target groups per rule"),

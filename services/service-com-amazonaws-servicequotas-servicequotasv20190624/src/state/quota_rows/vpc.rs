@@ -39,7 +39,13 @@ use super::*;
 /// `L-CD17FD4B` (the PEERED Network Address Usage, 128000, with the sentence that words the
 /// measure over a VPC and its peers) and under `L-93826ACB` (the NON-PROPAGATED routes of
 /// one route table, 500, with the sentence that names both the ceiling an increase may take
-/// the quota to and that it is enforced separately for IPv4 and IPv6). It
+/// the quota to and that it is enforced separately for IPv4 and IPv6). It states three
+/// further bindings: the PARTICIPANT ACCOUNTS one VPC's subnets may be shared with are the
+/// quota published under `L-2C462E13` (100, with the sentence that states the plane is
+/// counted per VPC across every subnet shared in it), the OUTSTANDING peering-connection
+/// requests of the account the quota published under `L-DC9F7029` (25) and the CHARACTERS
+/// one VPC endpoint policy may hold the quota published under `L-3248932A` (20480, with the
+/// sentence that states white space counts toward it). It
 /// also
 /// states the sentence the service publishes for the gateway-endpoint plane of a Region,
 /// the Network Address Usage of one VPC, the security groups of a Region, the network
@@ -69,15 +75,12 @@ use super::*;
 /// the dimension VALUE a `GetMetricData` query has to match character for character, so it
 /// is spelled as CloudWatch publishes it (`InterfaceVPCEndpointsPerVPC`).
 ///
-/// THE CODES NO SOURCE BINDS. `L-2C462E13` is a code this catalog
-/// publishes whose own quota no source available here names, so it carries a plane one of
-/// the bindings above displaced — the Gateway Load Balancer endpoints of one VPC — as the
-/// module header says such a row
-/// does. That is not a claim that AWS publishes that plane under that code. The
-/// account's outstanding peering-connection requests, the versions of one customer-managed
-/// prefix list and the traffic mirror sessions of a Region are left with no code of their
-/// own and
-/// are therefore published under no row.
+/// THE PLANES LEFT WITH NO CODE. The Gateway Load Balancer endpoints of one VPC, the
+/// traffic mirror targets of a Region, the versions of one customer-managed prefix list and
+/// the traffic mirror sessions of a Region are left with no code of their own — the
+/// bindings above take the codes that carried them to the quotas AWS publishes under those
+/// codes, and vacate none — and are therefore published under no row, as the module header
+/// says such a plane is: minting a code would assert an identity AWS never assigned.
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code rather than
@@ -124,11 +127,18 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
                 "The maximum number of regional NAT gateways per VPC. This includes \
                  regional NAT gateways in the pending, active, or deleting state.",
             ),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-A272D574` binding displaced (see the header).
-        quota("Gateway Load Balancer endpoints per VPC", 50.0)
+        // The PARTICIPANT ACCOUNTS one VPC's subnets may be shared with, which the recorded
+        // listing publishes under this code at 100, with the sentence that states the plane
+        // is counted per VPC and applies across every subnet shared in it. The Gateway Load
+        // Balancer endpoints of one VPC this code had carried are left with no code of their
+        // own and are therefore published under no row (see the header).
+        quota("Participant accounts per VPC", 100.0)
             .code("L-2C462E13")
-            .describe("The maximum number of Gateway Load Balancer endpoints per VPC."),
+            .describe(
+                "The maximum number of distinct participant accounts that subnets in a VPC \
+                 can be shared with. This is a per VPC quota and applies across all the \
+                 subnets shared in a VPC.",
+            ),
         quota("Gateway VPC endpoints per Region", 20.0)
             .code("L-1B52E74A")
             .describe(
@@ -171,10 +181,18 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
                  is 16. This quota, multiplied by the quota for rules per security group, \
                  cannot exceed 1000.",
             ),
-        quota("Participant accounts per VPC", 100.0)
+        // The CHARACTERS one VPC endpoint policy may hold, which the recorded listing
+        // publishes under this code at 20480, with the sentence that states white space
+        // counts toward the quota. The participant accounts of one VPC this code had carried
+        // are the plane that listing publishes under `L-2C462E13` above, so this catalog
+        // publishes no second row for them.
+        quota("Characters per VPC endpoint policy", 20_480.0)
             .code("L-3248932A")
             .fixed()
-            .describe("The maximum number of accounts one VPC's subnets are shared with."),
+            .describe(
+                "The maximum number of characters in a VPC endpoint policy, including white \
+                 space.",
+            ),
         // The SERVICE NETWORK endpoints of one VPC, which the recorded listing publishes
         // under this code at 500, with the sentence of the endpoint class this service
         // raises only by support request (`L-CA6CC422`). The versions of one
@@ -310,11 +328,16 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         quota("Peered Network Address Usage", 128_000.0)
             .code("L-CD17FD4B")
             .describe("The maximum Network Address Usage for a VPC and its peers."),
-        quota("Traffic mirror targets per Region", 10_000.0)
+        // The OUTSTANDING peering-connection requests of the account, which the recorded
+        // listing publishes under this code at 25, with the sentence that words the plane as
+        // the requests YOU'VE REQUESTED rather than the connections in force. The traffic
+        // mirror targets of a Region this code had carried are left with no code of their own
+        // and are therefore published under no row (see the header).
+        quota("Outstanding VPC peering connection requests", 25.0)
             .code("L-DC9F7029")
             .describe(
-                "The maximum number of traffic mirror targets in this account in the \
-                 current Region.",
+                "The maximum number of outstanding VPC peering connection requests that \
+                 you've requested.",
             ),
         quota("Network interfaces per Region", 5000.0)
             .code("L-DF5E4CA3")

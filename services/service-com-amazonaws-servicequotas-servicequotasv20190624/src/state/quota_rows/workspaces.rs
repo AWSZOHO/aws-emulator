@@ -33,16 +33,19 @@ use super::*;
 /// `L-F61D0B79` (the IP access control groups of ONE DIRECTORY, 25, with the sentence that
 /// words that plane as a per-directory count of this account in the current Region), under
 /// `L-2F7BEDD3` (the General Purpose PERFORMANCE streaming instances of its WorkSpaces
-/// Pools, 50) and under `L-337DA39D` (`Graphics.gr6.8xlarge WorkSpaces`), every one of them
+/// Pools, 50) and under `L-337DA39D` (`Graphics.gr6.8xlarge WorkSpaces`), under
+/// `L-925915DC` (`Graphics.g6.2xlarge WorkSpaces`, 0) and under `L-465DA8AF` (the
+/// GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces), every one of them
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
 /// is therefore metered by no account-level series and published over no window. The
 /// connection-alias
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
-/// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces` and
-/// `StopWorkspaces`
-/// rates, the image copy requests in progress and the per-Region IP access control groups
+/// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces`,
+/// `StopWorkspaces` and `CreateWorkspaces`
+/// rates, the image copy requests in progress, the account's REGISTERED DIRECTORIES
+/// and the per-Region IP access control groups
 /// this catalog used to key on those
 /// codes are NOT published here: no source available here states AWS's code for them, so
 /// they are left to the default-quota-set gap rather than served under another quota's
@@ -193,12 +196,23 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
                  Region.",
             ),
         graphics_bundle("L-40A36AF9", "Graphics.g6.4xlarge", "GraphicsG64xlargeWorkSpace"),
-        quota("Registered directories", 50.0)
-            .code("L-465DA8AF")
-            .describe(
-                "The maximum number of directories registered with WorkSpaces in this \
-                 account in the current Region.",
-            ),
+        // The GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces, which
+        // the recorded listing publishes under this code: a counted plane of the account, so
+        // it is metered by that plane's own `AWS/Usage` RESOURCE count over the window those
+        // counts are published over, under the series the listing names for it. Its
+        // published figure is not among the data available here, so the row carries the
+        // figure of this catalog's single-hardware-family capacity class
+        // ([`HARDWARE_FAMILY_LIMIT`]), marked here rather than cited. The account's registered
+        // directories this code had carried are left with no code of their own and are
+        // therefore published under no row (see the header).
+        resource_count_plane(
+            "L-465DA8AF",
+            "GeneralPurpose 4xlarge streaming instances for WorkSpaces",
+            HARDWARE_FAMILY_LIMIT,
+            WORKSPACES_USAGE_SERVICE,
+            "GeneralPurpose4xlargeStreamingInstancesForWorkSpace",
+            "GeneralPurpose 4xlarge streaming instances that can be used for WorkSpaces",
+        ),
         quota("Tags per resource", 50.0)
             .code("L-5782CB4D")
             .fixed()
@@ -229,7 +243,17 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "General Purpose Value streaming instances that can be used for WorkSpaces \
              Pools",
         ),
-        rate("L-925915DC", "CreateWorkspaces", 5.0),
+        // The `Graphics.g6.2xlarge` bundle plane, which the recorded listing publishes under
+        // this code like the other bundle rows — a counted plane of the account, metered by
+        // that plane's own resource count over the window those counts are published over,
+        // never as a per-second call count of an API. The `CreateWorkspaces` rate this code
+        // had carried is left with no code of its own and is therefore published under no row
+        // (see the header).
+        graphics_bundle(
+            "L-925915DC",
+            "Graphics.g6.2xlarge",
+            "GraphicsG62xlargeWorkSpace",
+        ),
         // The STANDBY WorkSpaces of the account, which the recorded listing publishes
         // under this code, metered by that plane's own resource count.
         resource_count_plane(
@@ -302,8 +326,20 @@ const WORKSPACES_USAGE_SERVICE: &str = "WorkSpaces";
 /// SOURCE: the recorded default-quota listing of `workspaces`, which reports that code's
 /// limit as 0 while naming no quota for it. It is the one member of that row a source
 /// states, so it is kept whatever plane the row carries for the members no source states
-/// (see [`workspaces_quotas`]).
+/// (see [`workspaces_quotas`]). It is a fact of that one CODE, not the class figure
+/// [`HARDWARE_FAMILY_LIMIT`] states, which is why the two are stated separately.
 const SOURCED_L158CE743_LIMIT: f64 = 0.0;
+
+/// The limit AWS publishes for the capacity plane of ONE hardware family.
+///
+/// SOURCE: the recorded default-quota listing of `workspaces`, whose capacity rows of a
+/// single hardware family — every `<Bundle> WorkSpaces` row ([`graphics_bundle`]) — are
+/// published at this figure: an account has no allowance for such a family until it asks for
+/// one. It is the figure of the CLASS rather than one chosen for a row, so one constant
+/// states it for every row of the class, including the row whose own figure no source
+/// available here states. It is NOT [`SOURCED_L158CE743_LIMIT`], which is the limit recorded
+/// for one code whose quota no source names and which coincides with it.
+const HARDWARE_FAMILY_LIMIT: f64 = 0.0;
 
 /// One Amazon WorkSpaces GRAPHICS BUNDLE quota: how many WorkSpaces of that hardware
 /// bundle the account may run in the Region.
@@ -318,7 +354,7 @@ fn graphics_bundle(code: &str, bundle: &str, usage_resource: &str) -> QuotaRow {
     resource_count_plane(
         code,
         &counted,
-        0.0,
+        HARDWARE_FAMILY_LIMIT,
         WORKSPACES_USAGE_SERVICE,
         usage_resource,
         &counted,

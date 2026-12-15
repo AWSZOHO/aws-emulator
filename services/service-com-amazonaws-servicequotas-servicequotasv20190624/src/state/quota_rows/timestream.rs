@@ -64,7 +64,13 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// the quota published under `L-8FD9593E` (a row of the rate class, over the one-second
 /// window) and the SCHEDULED QUERIES of the account the quota published under `L-F1AC16A2`
 /// (metered by the `AWS/Usage` RESOURCE count of the service's `ScheduledQuery` series over
-/// the window those counts are published over).
+/// the window those counts are published over). It states three further bindings: the
+/// DIMENSIONS of one TABLE are the quota published under `L-3F031494` (128, a counted plane
+/// in `Unit` `None`, so it carries no rate window), the `UpdateDatabase` rate the quota
+/// published under `L-6B1915C6` (ONE request per second, a row of the rate class) and the
+/// `PrepareQuery` rate the quota published under `L-16B72159` (a row of the rate class,
+/// whose published figure no source available here states, so the row carries the figure of
+/// this service's READ-plane rate rows).
 ///
 /// A ROW'S MEASUREMENT BLOCK FOLLOWS ITS CLASS, which those bindings are the source for: a
 /// RATE row carries the one-second window and the `CallCount` of the API it throttles,
@@ -89,17 +95,19 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// no source available here states AWS's code for them, so they are left to the
 /// default-quota-set gap rather than served under another quota's code.
 ///
-/// THE CODES NO SOURCE BINDS. `L-16B72159`, `L-89E3B36D`, `L-279D7B08`, `L-6B1915C6`,
-/// `L-3F031494` and `L-FA296006`
+/// THE CODES NO SOURCE BINDS. `L-89E3B36D`, `L-279D7B08`
+/// and `L-FA296006`
 /// are codes this catalog publishes whose own quota no source available here names, so each
 /// carries a plane one of the bindings above displaced — the
-/// account's concurrent queries, the `Query` rate, the `DeleteDatabase` rate, the
-/// dimensions of one time series, the measure-name length and the `DescribeEndpoints` rate
+/// `Query` rate, the `DeleteDatabase` rate and the `DescribeEndpoints` rate
 /// — as the
 /// module header says such a row does. That is not a claim that AWS publishes those quotas
 /// under those codes. The `DescribeTable` rate, the query-string length, the per-database
-/// table plane and the per-table unique measure NAMES are left with no
-/// code of their own and are therefore published under no row.
+/// table plane, the per-table unique measure NAMES, the account's CONCURRENT QUERIES, the
+/// DIMENSIONS of one time series and the MEASURE-NAME length are left with no
+/// code of their own — the bindings above take the codes that carried them to the quotas
+/// AWS publishes under those codes, and vacate none — and are therefore published under no
+/// row.
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code rather than
@@ -136,33 +144,35 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
                 ],
             ))
             .describe("The maximum number of tables you can create per AWS account."),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-00158752` binding displaced (see the header).
-        quota("Active queries per account", 1000.0)
-            .code("L-16B72159")
-            .fixed()
-            .describe(
-                "The maximum number of queries running at once in this account in the \
-                 current Region.",
-            ),
+        // The `PrepareQuery` rate, which the recorded listing publishes under this code: a
+        // row of the rate class, so it carries the one-second window and that API's
+        // `AWS/Usage` call count. Its published figure is not among the data available here,
+        // so the row carries the figure of this service's READ-plane rate rows — the 5 per
+        // second its recorded `ListTables`, `DescribeDatabase` and `DescribeScheduledQuery`
+        // rows are published at — rather than one chosen here. The account's concurrent
+        // queries this code had carried are left with no code of their own and are therefore
+        // published under no row (see the header).
+        rate("L-16B72159", "PrepareQuery", 5.0),
         // A code whose own published quota no source available here states, carrying the
         // plane the `L-6044E01C` binding displaced (see the header).
         rate("L-279D7B08", "DeleteDatabase", 1.0),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-8FD9593E` binding displaced — the measure-name length — published
-        // under the code that binding vacated (see the header).
-        quota("Measure name length", 256.0)
+        // The DIMENSIONS of one TABLE, which the recorded listing publishes under this code
+        // at 128: a counted plane rather than a measured length, so it is published in
+        // `Unit` `None` and carries no rate window, with the sentence this service words a
+        // counted plane of one table with. The measure-name length this code had carried is
+        // left with no code of its own and is therefore published under no row (see the
+        // header).
+        quota("Dimensions per table", 128.0)
             .code("L-3F031494")
-            .unit("Bytes")
             .fixed()
-            .describe("The maximum length, in bytes, of one measure name."),
+            .describe("The maximum number of dimensions per table."),
         rate("L-6044E01C", "DescribeBatchLoadTask", 5.0),
-        // The DIMENSIONS of one time series, the plane the `L-7C9FE50E` binding displaced,
-        // published under the code that binding vacated (see the header).
-        quota("Dimensions per series", 128.0)
-            .code("L-6B1915C6")
-            .fixed()
-            .describe("The maximum number of dimensions of one time series."),
+        // The `UpdateDatabase` rate, which the recorded listing publishes under this code at
+        // ONE request per second: a row of the rate class, so it carries the one-second
+        // window and that API's `AWS/Usage` call count. The dimensions of one time series
+        // this code had carried are left with no code of their own and are therefore
+        // published under no row (see the header).
+        rate("L-6B1915C6", "UpdateDatabase", 1.0),
         rate("L-6C25862A", "DescribeScheduledQuery", 5.0),
         // The UNIQUE MEASURES ACROSS MULTI-MEASURE RECORDS of one table, which the recorded
         // listing publishes under this code at 1024: a counted plane rather than a rate, so
@@ -173,8 +183,11 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
             .code("L-71D80F70")
             .fixed()
             .describe(
-                "The maximum number of unique measures across multi-measure records per \
-                 table.",
+                "The unique measures in all the multi-measure records defined in a single \
+                 table. A single multi-measure record can have \
+                 'MaximumMeasureAttributesPerRecord' unique measures, and a table can have \
+                 'MaximumMeasureAttributesPerTable' unique measures defined across \
+                 multi-measure records.",
             ),
         rate("L-7565C2A8", "CreateTable", 1.0),
         // The scheduled-query and batch-load rates the recorded listing names, each under
