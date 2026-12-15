@@ -141,7 +141,8 @@ use crate::ops::types::{
     ResourceNotFoundException, ServiceQuotaExceededException, SourceConfiguration,
     SourceProperties, SourceServerConnectorAction, SourceServerVolumeConfiguration,
     StorageConfiguration, TargetNetwork, TargetS3Configuration, UninitializedAccountException,
-    UpdateSourceServerOutput, ValidationException, ValidationExceptionField, WaveAggregatedStatus,
+    UpdateSourceServerOutput, UpdateSourceServerReplicationTypeOutput, ValidationException,
+    ValidationExceptionField, WaveAggregatedStatus,
 };
 
 /// The region an ARN carries when the request names none: the emulator's default.
@@ -721,6 +722,24 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     pub fn source_server_store_is_full(&self, account_id: &str) -> bool {
         self.source_servers.len() >= SOURCE_SERVER_QUOTA
             || self.source_servers_of(account_id).len() >= SOURCE_SERVER_QUOTA
+    }
+
+    /// Record `replication_type` as the replication type of the source server
+    /// `source_server_id` names within `account_id`, answering the record the store now
+    /// holds — or `None` when the account holds no such server.
+    ///
+    /// The lookup and the write happen in one place under one lock, so a caller reports a
+    /// success only for a record this store holds, and every later reader of the same
+    /// store reports the value written here.
+    pub fn set_source_server_replication_type(
+        &mut self,
+        account_id: &str,
+        source_server_id: &str,
+        replication_type: &str,
+    ) -> Option<UpdateSourceServerReplicationTypeOutput> {
+        let server = self.source_server_of_mut(account_id, source_server_id)?;
+        server.replication_type = Some(replication_type.to_string());
+        Some(server.to_replication_type_shape())
     }
 
     /// Store a source server, remembering its place in registration order.
@@ -1325,6 +1344,48 @@ impl SourceServer {
             user_provided_id: self.user_provided_id.clone(),
             fqdn_for_action_framework: self.fqdn_for_action_framework.clone(),
             connector_action: self.connector_action.clone(),
+        }
+    }
+
+    /// This server as `UpdateSourceServerReplicationType`'s answer.
+    ///
+    /// The SAME modelled `SourceServer` record [`SourceServer::to_shape`] reports
+    /// (`smithy_query(query="operation",operation="UpdateSourceServerReplicationType")`:
+    /// `output_shape` `SourceServer`), rendered into the structure that operation's output
+    /// is generated as — so a write answers the whole record the store holds, exactly as a
+    /// later read of it does.
+    pub fn to_replication_type_shape(&self) -> UpdateSourceServerReplicationTypeOutput {
+        let UpdateSourceServerOutput {
+            source_server_id,
+            arn,
+            is_archived,
+            tags,
+            launched_instance,
+            data_replication_info,
+            life_cycle,
+            source_properties,
+            replication_type,
+            vcenter_client_id,
+            application_id,
+            user_provided_id,
+            fqdn_for_action_framework,
+            connector_action,
+        } = self.to_shape();
+        UpdateSourceServerReplicationTypeOutput {
+            source_server_id,
+            arn,
+            is_archived,
+            tags,
+            launched_instance,
+            data_replication_info,
+            life_cycle,
+            source_properties,
+            replication_type,
+            vcenter_client_id,
+            application_id,
+            user_provided_id,
+            fqdn_for_action_framework,
+            connector_action,
         }
     }
 }

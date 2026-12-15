@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSourceServerReplicationType
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSourceServerReplicationType`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSourceServerReplicationType::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the replication type the request names on the source server it names, within
+//! the account it acts on, and answers that server's record as the store now holds it.
 //!
 //! ## Shape of an operation
 //!
@@ -106,13 +100,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `UpdateSourceServerReplicationTypeError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#UpdateSourceServerReplicationType")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#UpdateSourceServerReplicationType",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateSourceServerReplicationTypeErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -166,18 +167,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSourceServerReplicationType` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSourceServerReplicationTypeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSourceServerReplicationType"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateSourceServerReplicationTypeErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The replication type is recorded on a source server of the account the request
+        // named, or of the account it was signed for when it named none.
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let source_server_id = input.source_server_id.as_str();
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of the per-resource lookup, exactly as it
+        // is everywhere else in this service: the modelled field constraints (the
+        // `ReplicationType` value set among them) were already refused at the boundary,
+        // so a well-formed request on an uninitialized account is refused here and
+        // nowhere else.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                source_server_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(
+                UpdateSourceServerReplicationTypeErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        // The lookup and the write happen in the store's own method under this one lock,
+        // so a success is answered only for a record the store now holds — and a server
+        // this account holds no record of (including one ANOTHER account holds) is the
+        // modelled not-found refusal, having written nothing.
+        let Some(updated) = store.set_source_server_replication_type(
+            &account,
+            source_server_id,
+            &input.replication_type,
+        ) else {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                source_server_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(
+                UpdateSourceServerReplicationTypeErrorModeled::ResourceNotFoundException(
+                    crate::state::source_server_not_found(source_server_id),
+                )
+                .into(),
+            );
+        };
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            source_server_id,
+            "recorded replication type",
+        );
+        Ok(updated)
     }
 }
