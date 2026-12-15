@@ -325,8 +325,8 @@ impl ABTestRecord {
             execution_status: self.execution_status.clone(),
             description: self.description.clone(),
             gateway_arn: Some(self.gateway_arn.clone()),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 

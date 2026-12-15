@@ -241,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             batch_evaluation_arn: job.batch_evaluation_arn.clone(),
             batch_evaluation_name: job.name.clone(),
             status: job.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(job.created_at),
+            created_at: crate::state::reported_instant(job.created_at),
             evaluators: job.evaluators.clone(),
             insights: job.insights.clone(),
             data_source_config: Some(job.data_source_config.clone()),
@@ -257,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             execution_summary_result: None,
             error_details: None,
             description: job.description.clone(),
-            updated_at: Some(::aws_smithy_types::DateTime::from(job.updated_at_as_of(now))),
+            updated_at: Some(crate::state::reported_instant(job.updated_at_as_of(now))),
             kms_key_arn: job.kms_key_arn.clone(),
             // The dataset run the start RESOLVED, which is what this job ran: the version
             // of the dataset its scenarios came from and the agent runtime version they

@@ -457,16 +457,14 @@ impl BatchEvaluationRecord {
             batch_evaluation_arn: self.batch_evaluation_arn.clone(),
             batch_evaluation_name: self.name.clone(),
             status: self.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            created_at: crate::state::reported_instant(self.created_at),
             description: self.description.clone(),
             evaluators: self.evaluators.clone(),
             insights: self.insights.clone(),
             evaluation_results: Some(self.evaluation_results_as_of(now)),
             error_details: None,
             kms_key_arn: self.kms_key_arn.clone(),
-            updated_at: Some(::aws_smithy_types::DateTime::from(
-                self.updated_at_as_of(now),
-            )),
+            updated_at: Some(crate::state::reported_instant(self.updated_at_as_of(now))),
         }
     }
 

@@ -20,7 +20,7 @@
 //!   stores no second set.
 //! * a LISTING reports the container's stored records — narrowed by the namespace scope,
 //!   the strategy association and the metadata expressions the request carries, every
-//!   filter narrowing together — most recently created first, in pages of `maxResults`,
+//!   filter narrowing together — in CREATION order, in pages of `maxResults`,
 //!   and reports no record of another container and none it has deleted.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator
@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
+use super::harness::{assert_provenance_metadata, caller_metadata};
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
 /// A memory id matching `MemoryId`'s pattern
@@ -357,11 +358,12 @@ async fn created_memory_records_round_trip_through_get_memory_record() {
                 record["timestamp"]
             );
             assert_eq!(
-                record["metadata"],
+                caller_metadata(&record["metadata"]),
                 sent.get("metadata").cloned().unwrap_or(Value::Null),
                 "case {case:?}: expected the stored metadata back unchanged, got {:?}",
                 record["metadata"]
             );
+            assert_provenance_metadata(case, &record["metadata"]);
             let expected_strategy = sent
                 .get("memoryStrategyId")
                 .and_then(Value::as_str)
@@ -721,7 +723,7 @@ fn metadata_filter(key: &str, operator: &str, value: Option<Value>) -> Value {
 }
 
 /// The records every selection case is run against, created one batch at a time so their
-/// creation order — the order a listing reverses — is known.
+/// creation order — the order a listing reports them in — is known.
 ///
 /// Rows differ along the namespace depth, the strategy association (named or left to the
 /// one this emulator reports for a record created with none) and the metadata they carry:
@@ -843,7 +845,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "no narrowing beyond the hierarchy scope",
             json!({}),
-            vec!["root-summary", "preference", "tagged-fact", "travel-fact"],
+            vec!["travel-fact", "tagged-fact", "preference", "root-summary"],
         ),
         (
             "the exact namespace of one record",
@@ -876,17 +878,17 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "the namespace path of the whole hierarchy",
             json!({"namespacePath": "support"}),
-            vec!["root-summary", "preference", "tagged-fact", "travel-fact"],
+            vec!["travel-fact", "tagged-fact", "preference", "root-summary"],
         ),
         (
             "the namespace path of one level of it",
             json!({"namespacePath": "support/facts"}),
-            vec!["tagged-fact", "travel-fact"],
+            vec!["travel-fact", "tagged-fact"],
         ),
         (
             "the same namespace path written with a trailing separator",
             json!({"namespacePath": "support/facts/"}),
-            vec!["tagged-fact", "travel-fact"],
+            vec!["travel-fact", "tagged-fact"],
         ),
         (
             "the namespace path of a leaf level",
@@ -901,7 +903,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "the strategy two records are grouped under",
             json!({"memoryStrategyId": "userPreference-abc123"}),
-            vec!["preference", "tagged-fact"],
+            vec!["tagged-fact", "preference"],
         ),
         (
             "the strategy reported for a record created with none",
@@ -911,17 +913,17 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "a namespace path and a strategy narrow together",
             json!({"namespacePath": "support", "memoryStrategyId": "userPreference-abc123"}),
-            vec!["preference", "tagged-fact"],
+            vec!["tagged-fact", "preference"],
         ),
         (
             "metadata EXISTS",
             json!({"metadataFilters": [metadata_filter("topic", "EXISTS", None)]}),
-            vec!["preference", "travel-fact"],
+            vec!["travel-fact", "preference"],
         ),
         (
             "metadata NOT_EXISTS",
             json!({"metadataFilters": [metadata_filter("topic", "NOT_EXISTS", None)]}),
-            vec!["root-summary", "tagged-fact"],
+            vec!["tagged-fact", "root-summary"],
         ),
         (
             "metadata EQUALS_TO a string",
@@ -949,7 +951,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
             json!({"metadataFilters": [
                 metadata_filter("topic", "CONTAINS", Some(json!({"stringValue": "travel"})))
             ]}),
-            vec!["preference", "travel-fact"],
+            vec!["travel-fact", "preference"],
         ),
         (
             "metadata CONTAINS one element of a string-list value",
@@ -992,7 +994,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
                     Some(json!({"numberValue": 0.9})),
                 )
             ]}),
-            vec!["tagged-fact", "travel-fact"],
+            vec!["travel-fact", "tagged-fact"],
         ),
         (
             "metadata BEFORE an instant",
@@ -1141,9 +1143,11 @@ async fn a_listed_summary_reports_what_was_stored() {
         }
         assert_eq!(
             summary["metadata"], record["metadata"],
-            "case {case:?}: expected the stored metadata back unchanged, got {:?}",
-            summary["metadata"]
+            "case {case:?}: expected the summary's metadata to be the stored record's {:?}, \
+             got {:?}",
+            record["metadata"], summary["metadata"]
         );
+        assert_provenance_metadata(&case, &summary["metadata"]);
         assert_eq!(
             summary["score"],
             Value::Null,
@@ -1154,14 +1158,13 @@ async fn a_listed_summary_reports_what_was_stored() {
 }
 
 /// A listing pages deterministically: whatever the page size, the pages walk the same
-/// most-recently-created-first sequence exactly once and the last page carries no token.
+/// creation-ordered sequence exactly once and the last page carries no token.
 #[tokio::test]
 async fn a_listing_pages_over_every_page_size() {
     let router = emulator();
     let fixture = listed_fixture(&router).await;
-    let newest_first: Vec<String> = fixture
+    let creation_order: Vec<String> = fixture
         .iter()
-        .rev()
         .map(|(name, _)| (*name).to_string())
         .collect();
 
@@ -1200,8 +1203,9 @@ async fn a_listing_pages_over_every_page_size() {
             }
         }
         assert_eq!(
-            collected, newest_first,
-            "page size {page_size}: expected every record once, newest first, got {collected:?}"
+            collected, creation_order,
+            "page size {page_size}: expected every record once, in creation order, got \
+             {collected:?}"
         );
     }
 }
@@ -1248,9 +1252,9 @@ async fn a_listing_is_scoped_to_its_memory_container() {
     assert_eq!(
         seen,
         vec![
-            "root-summary".to_string(),
+            "travel-fact".to_string(),
             "preference".to_string(),
-            "travel-fact".to_string()
+            "root-summary".to_string()
         ],
         "case \"list after the delete\": expected the deleted record gone and the rest kept, got \
          {seen:?}"

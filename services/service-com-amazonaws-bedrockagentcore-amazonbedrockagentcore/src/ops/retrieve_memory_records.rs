@@ -26,6 +26,12 @@
 //! container at all is refused at the container level, exactly as `GetMemoryRecord` refuses
 //! it.
 //!
+//! Beside the ranked summaries the answer carries the retrieval MODE the search resolved for
+//! the request's criteria ([`crate::state::resolved_search_type`]), which this model declares
+//! no member for: the shape this operation serializes is therefore
+//! [`super::types::RetrieveMemoryRecordsAnswer`], the modelled output with that one member
+//! appended, declared there with the reason it is written rather than derived.
+//!
 //! What one search is allowed to cost is bounded before the store is taken: the query's
 //! size is refused past this plane's stated ceilings
 //! ([`crate::state::checked_search_query`]) and the records it then reads are the
@@ -197,12 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for RetrieveMemoryRecords<Eng>
 {
     type Input = RetrieveMemoryRecordsInput;
-    type Output = RetrieveMemoryRecordsOutput;
+    type Output = RetrieveMemoryRecordsAnswer;
     type Error = RetrieveMemoryRecordsError;
 
     const NAME: &'static str = "RetrieveMemoryRecords";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::RETRIEVE_MEMORY_RECORDS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::RETRIEVE_MEMORY_RECORDS_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::RETRIEVE_MEMORY_RECORDS_ANSWER_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -373,9 +380,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             |scored| scored.to_summary(),
         );
 
-        Ok(RetrieveMemoryRecordsOutput {
-            memory_record_summaries,
-            next_token,
+        Ok(RetrieveMemoryRecordsAnswer {
+            retrieved: RetrieveMemoryRecordsOutput {
+                memory_record_summaries,
+                next_token,
+            },
+            // The mode this search RESOLVED for the criteria the request carried, reported
+            // beside the records it ranked: a caller reads the relevance scores by it.
+            search_type: crate::state::resolved_search_type().to_string(),
         })
     }
 }

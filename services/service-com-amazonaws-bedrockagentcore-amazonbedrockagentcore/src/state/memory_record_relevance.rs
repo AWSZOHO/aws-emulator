@@ -173,6 +173,29 @@ pub struct MemoryRecordSearch<'a> {
     pub top_k: usize,
 }
 
+/// The retrieval mode a search over a free-text query resolves to: the records are ranked by
+/// how much of the query's MEANING their content answers, which is a semantic retrieval
+/// rather than a lookup by key.
+///
+/// `SearchCriteria` states the retrieval with a `searchQuery` ranked into "the maximum number
+/// of top-scoring memory records ... used for semantic search ranking" (source: smithy_query
+/// query="shape" shape="SearchCriteria"), so the mode this plane resolves for a criteria that
+/// names one is that semantic ranking.
+pub const SEARCH_TYPE_SEMANTIC: &str = "SEMANTIC";
+
+/// The retrieval mode this plane resolves for a search, which it reports back so a caller can
+/// tell how to read the relevance scores beside the records.
+///
+/// It takes no criteria: a search states its retrieval by the query it asks to be ranked
+/// against, `searchCriteria.searchQuery` is `@required`, and `SearchCriteria` names no other
+/// retrieval at all, so every served search resolves to the one ranking that query asks for
+/// ([`SEARCH_TYPE_SEMANTIC`]). A criteria member that selects another mode is what this would
+/// read.
+#[must_use]
+pub fn resolved_search_type() -> &'static str {
+    SEARCH_TYPE_SEMANTIC
+}
+
 impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// The long-term memory records of the container `memory_id` names that `search`
     /// reports, most relevant first.

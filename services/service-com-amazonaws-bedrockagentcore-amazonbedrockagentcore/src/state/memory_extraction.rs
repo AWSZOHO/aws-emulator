@@ -103,6 +103,10 @@ pub struct ExtractionStrategy {
     /// The `strategyId` the CONTROL plane minted, which is the `memoryStrategyId` every
     /// record derived under this strategy carries.
     pub strategy_id: String,
+    /// The KIND of strategy this is, as the CONTROL plane that owns it reports it — the
+    /// kind every record derived under it reports as its own provenance
+    /// ([`super::memory_record_provenance`]).
+    pub strategy_type: String,
     /// The strategy's namespace templates, each resolved per message
     /// ([`resolved_namespace`]).
     pub namespace_templates: Vec<String>,
@@ -151,6 +155,7 @@ pub fn memory_extraction_strategies<Eng: Send + Sync + 'static>(
         })
         .map(|strategy| ExtractionStrategy {
             strategy_id: strategy.strategy_id,
+            strategy_type: strategy.r#type,
             // `namespaceTemplates` is the member a strategy states its namespaces in, with
             // the legacy `namespaces` ("Use namespaceTemplates instead") reported beside
             // it; the control plane stores one list under both names, so either one is the
@@ -457,7 +462,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             &due.session_id,
             due.through_seq,
         )?;
-        let created_at = ::aws_smithy_types::DateTime::from(now);
+        let created_at = crate::state::reported_instant(now);
         // The conversation the unit's messages carry, in the order the container accepted
         // them, and the namespace values the requests that accepted them supplied — the
         // later value of a variable is the one extraction substitutes, as the latest
@@ -512,6 +517,12 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                     memory_strategy_id: strategy.strategy_id.clone(),
                     timestamp: latest_timestamp,
                     created_at,
+                    // Extraction has just written this record, so the instant it was last
+                    // written IS the instant it was created.
+                    updated_at: created_at,
+                    // This record was DERIVED by the strategy being extracted under, so the
+                    // kind it reports is that strategy's own kind.
+                    strategy_type: Some(strategy.strategy_type.clone()),
                     expires_at: strategy
                         .record_expiry_duration_days
                         .map(|days| record_expires_at(created_at, days)),

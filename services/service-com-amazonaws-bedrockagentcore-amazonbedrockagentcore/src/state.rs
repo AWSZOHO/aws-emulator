@@ -317,6 +317,12 @@ pub use memory_record_relevance::*;
 mod memory_record_creates;
 pub use memory_record_creates::*;
 
+/// The PROVENANCE side of that same plane: the metadata AgentCore itself reports on every
+/// record ([`StoredMemoryRecord::reported_metadata`]) — the kind of record, the kind of
+/// strategy that produced it, and the instants its state carries.
+mod memory_record_provenance;
+pub use memory_record_provenance::*;
+
 /// The UPDATE side of that same plane: [`RecordExpiryUpdate`], the record expiry one batch
 /// update applies, and how one stored record takes the attributes an update entry carries.
 mod memory_record_updates;
@@ -1706,6 +1712,17 @@ pub struct StoredMemoryRecord {
     pub timestamp: ::aws_smithy_types::DateTime,
     /// The instant this record was created, which is when the batch that wrote it ran.
     pub created_at: ::aws_smithy_types::DateTime,
+    /// The instant this record was last WRITTEN: the instant it was created, until a batch
+    /// update applies an entry to it ([`memory_record_updates`]). Held beside
+    /// [`Self::created_at`] because the two are different instants of the record's state and
+    /// both are reported ([`memory_record_provenance`]).
+    pub updated_at: ::aws_smithy_types::DateTime,
+    /// The KIND of the strategy that DERIVED this record, for a record long-term extraction
+    /// derived ([`memory_extraction`]); `None` for a record a caller wrote itself, which no
+    /// strategy derived. Not the kind of the strategy a record is GROUPED under: a caller
+    /// may group content of its own under any strategy the container holds, and that
+    /// grouping is [`Self::memory_strategy_id`].
+    pub strategy_type: Option<String>,
     /// When a record expiry applies, the instant this record expires; `None` for a
     /// record created with no expiry, which does not expire.
     pub expires_at: Option<::aws_smithy_types::DateTime>,
@@ -1730,7 +1747,7 @@ impl StoredMemoryRecord {
             namespaces: self.namespaces.clone(),
             created_at: self.created_at,
             timestamp: Some(self.timestamp),
-            metadata: self.metadata.clone(),
+            metadata: Some(self.reported_metadata()),
             expires_at: self.expires_at,
         }
     }
@@ -2178,8 +2195,8 @@ impl CodeInterpreterSessionRecord {
             session_id: self.session_id.clone(),
             name: self.name.clone(),
             status: self.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: crate::state::reported_instant(self.created_at),
+            last_updated_at: Some(crate::state::reported_instant(self.last_updated_at)),
         }
     }
 
@@ -2628,15 +2645,28 @@ pub fn normalize_memory_id(memory_id: &str) -> String {
 
 /// Mint an `eventId`.
 ///
-/// `EventId`'s pattern is `^[0-9]+#[a-fA-F0-9]+$`: the decimal creation instant in
-/// epoch milliseconds, then a hex discriminator taken from the engine-wide event
-/// sequence so two events minted in one millisecond differ.
+/// `EventId`'s pattern is `^[0-9]+#[a-fA-F0-9]+$` — a decimal component, `#`, then a
+/// hexadecimal one — and AgentCore mints it as the creation instant in epoch milliseconds
+/// followed by an [`EVENT_ID_SEQUENCE_DIGITS`]-digit hexadecimal discriminator, so two events
+/// minted in one millisecond differ and an id orders by the instant it carries.
+///
+/// The discriminator is a DIGEST of the write it identifies — that instant and the
+/// engine-wide sequence, which no two writes share — taken through this tree's one derived-id
+/// digest ([`::service_common::stable_hex_id`]) and cut to the component's width, so it is
+/// opaque hexadecimal rather than a counter read straight off the store.
 pub fn mint_event_id(seq: u64) -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
-    format!("{millis}#{seq:016x}")
+    let mut discriminator =
+        ::service_common::stable_hex_id(&[&millis.to_string(), &seq.to_string()]);
+    discriminator.truncate(EVENT_ID_SEQUENCE_DIGITS);
+    format!("{millis}#{discriminator}")
 }
+
+/// How many hex digits the discriminator component of an `eventId` carries
+/// ([`mint_event_id`]): the full width of this tree's derived-id digest.
+pub const EVENT_ID_SEQUENCE_DIGITS: usize = 16;
 
 /// Mint a `sessionId` for a `CreateEvent` that supplied none.
 ///
@@ -2969,6 +2999,33 @@ pub fn mint_workload_access_token(
 /// nothing to issue. No token is handed out and no issuance is recorded.
 pub const TOKEN_COULD_NOT_BE_SIGNED: &str =
     "the issuing authority of this region holds no signing key, so no token was issued";
+
+/// `at` as the instant this service REPORTS, at the resolution its wire carries.
+///
+/// Every timestamp of this service's responses is rendered from an
+/// `::aws_smithy_types::DateTime`, and the finest resolution AWS reports one at is a
+/// MILLISECOND — the epoch-seconds number a `smithy.api#Timestamp` member renders as on this
+/// restJson1 wire carries at most three fraction digits, and the `date-time` string a
+/// `DateTimestamp` member renders as carries at most three as well. The process clock is
+/// finer than that, so an instant taken straight from it would be reported at a precision
+/// AWS never emits — a value a client that round-trips or compares a timestamp cannot
+/// match. Truncating (rather than rounding) keeps the reported instant one that has already
+/// happened.
+///
+/// The ONE place this service turns a clock reading into a reported instant, so no two
+/// surfaces of it can report one at two different resolutions.
+#[must_use]
+pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    let millis = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or_else(
+            |before_epoch| {
+                -i64::try_from(before_epoch.duration().as_millis()).unwrap_or(i64::MAX)
+            },
+            |since_epoch| i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+        );
+    ::aws_smithy_types::DateTime::from_millis(millis)
+}
 
 /// `time` as whole seconds since the epoch, which is how a token claim carries an instant
 /// (RFC 7519 §2's NumericDate).

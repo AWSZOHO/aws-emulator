@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 browser_identifier: session.browser_identifier.clone(),
                 session_id: session.session_id.clone(),
                 streams: session.streams(),
-                updated_at: ::aws_smithy_types::DateTime::from(already),
+                updated_at: crate::state::reported_instant(already),
             });
         }
 
@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Read off the session this call just wrote, so the response and the store
             // cannot disagree.
             streams: session.streams(),
-            updated_at: ::aws_smithy_types::DateTime::from(session.last_updated_at),
+            updated_at: crate::state::reported_instant(session.last_updated_at),
         })
     }
 }

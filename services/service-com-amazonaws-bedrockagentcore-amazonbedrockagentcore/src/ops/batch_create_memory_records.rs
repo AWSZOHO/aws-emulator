@@ -294,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let created_at = ::aws_smithy_types::DateTime::from(now);
+        let created_at = crate::state::reported_instant(now);
         // "Set `recordExpiryDurationDays` to configure or update the expiry, or set
         // `action` to `REMOVE` to remove a previously configured expiry", and "The
         // REMOVE action does not apply when creating records" — so a duration gives every
@@ -351,6 +351,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
                 timestamp: record.timestamp,
                 created_at,
+                // Nothing has written over this record yet, so the instant it was last
+                // written IS the instant it was created.
+                updated_at: created_at,
+                // A caller wrote this record's content itself, so no strategy derived it.
+                strategy_type: None,
                 expires_at,
                 expiry_duration_days,
                 metadata: record.metadata.clone(),

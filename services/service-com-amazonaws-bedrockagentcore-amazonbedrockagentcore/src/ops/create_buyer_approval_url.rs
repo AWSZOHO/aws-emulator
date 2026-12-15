@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         payment_intent_id: held.payment_intent_id.clone(),
                         payment_intent_version: issued.version,
                         buyer_approval_url: issued.url.clone(),
-                        expires_at: ::aws_smithy_types::DateTime::from(issued.expires_at),
+                        expires_at: crate::state::reported_instant(issued.expires_at),
                     })
                 }
                 _ => None,
@@ -289,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             payment_intent_id: input.payment_intent_id.clone(),
             payment_intent_version: issued.version,
             buyer_approval_url: issued.url.clone(),
-            expires_at: ::aws_smithy_types::DateTime::from(issued.expires_at),
+            expires_at: crate::state::reported_instant(issued.expires_at),
         };
 
         let record = store

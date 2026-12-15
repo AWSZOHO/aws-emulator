@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             code_interpreter_identifier: session.code_interpreter_identifier.clone(),
             session_id: session.session_id.clone(),
             name: session.name.clone(),
-            created_at: ::aws_smithy_types::DateTime::from(session.created_at),
+            created_at: crate::state::reported_instant(session.created_at),
             session_timeout_seconds: Some(session.session_timeout_seconds),
             status: Some(session.status_as_of(now).to_string()),
             certificates: session.certificates.clone(),

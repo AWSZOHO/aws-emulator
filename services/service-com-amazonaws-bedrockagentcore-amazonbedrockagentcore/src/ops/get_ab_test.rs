@@ -241,8 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No member of any A/B-test request sets a maximum duration, so no test has
             // an instant it expires at.
             max_duration_expires_at: None,
-            created_at: ::aws_smithy_types::DateTime::from(test.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(test.updated_at),
+            created_at: crate::state::reported_instant(test.created_at),
+            updated_at: crate::state::reported_instant(test.updated_at),
             results: None,
         })
     }

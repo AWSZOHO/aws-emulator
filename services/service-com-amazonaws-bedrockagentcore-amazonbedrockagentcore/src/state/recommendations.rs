@@ -191,8 +191,8 @@ impl RecommendationRecord {
             description: self.description.clone(),
             r#type: self.r#type.clone(),
             status: self.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at_as_of(now)),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at_as_of(now)),
         }
     }
 

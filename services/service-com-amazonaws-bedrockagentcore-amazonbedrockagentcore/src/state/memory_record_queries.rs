@@ -88,16 +88,16 @@ impl StoredMemoryRecord {
             created_at: self.created_at,
             score: None,
             timestamp: Some(self.timestamp),
-            metadata: self.metadata.clone(),
+            metadata: Some(self.reported_metadata()),
         }
     }
 
     /// The key a listing orders this record by: the instant it was created, with the
     /// write sequence breaking a tie between two records created at the same instant.
     ///
-    /// A listing reports the records in the REVERSE of this order (the most recently
-    /// created record first), and the key is a TOTAL order over a container's records, so
-    /// two pages of one listing cannot disagree about where a record sits.
+    /// A listing reports the records in exactly this order — CREATION order, the record
+    /// written first at the front — and the key is a TOTAL order over a container's
+    /// records, so two pages of one listing cannot disagree about where a record sits.
     #[must_use]
     pub fn order_key(&self) -> (i64, u64) {
         (self.created_at.secs(), self.seq)
@@ -202,10 +202,26 @@ impl MemoryRecordSelection<'_> {
             && self
                 .memory_strategy_id
                 .is_none_or(|strategy| record.memory_strategy_id == strategy)
-            && self
-                .metadata_filters
-                .iter()
-                .all(|expression| metadata_satisfies(record, expression))
+            && self.metadata_satisfied_by(record)
+    }
+
+    /// Whether `record` satisfies every metadata expression this selection carries.
+    ///
+    /// The record's metadata is read ONCE, in the one form a read of the record reports it
+    /// in ([`StoredMemoryRecord::reported_metadata`]), and every expression is evaluated
+    /// against that map: a filter narrows by the metadata a reader of the record sees, not
+    /// by a second notion of it. A selection carrying no expression at all reads no
+    /// metadata, so the map is materialised only where a filter needs it — and then at most
+    /// once per record of a container, whose record count and whose per-record metadata are
+    /// both bounded by the store (see the module docs).
+    fn metadata_satisfied_by(&self, record: &StoredMemoryRecord) -> bool {
+        if self.metadata_filters.is_empty() {
+            return true;
+        }
+        let metadata = record.reported_metadata();
+        self.metadata_filters
+            .iter()
+            .all(|expression| metadata_satisfies(&metadata, expression))
     }
 
     /// This selection as the parts a page token of it is bound to
@@ -253,14 +269,14 @@ fn metadata_value_text(value: &MemoryRecordMetadataValue) -> String {
     }
 }
 
-/// Whether `record`'s metadata satisfies one expression.
+/// Whether one record's `metadata` satisfies one expression.
 ///
 /// The entry the expression reads is the one its `left.metadataKey` names; a record
 /// carrying no such entry satisfies `NOT_EXISTS` and nothing else. An expression whose two
 /// sides are values of different kinds — a number compared against a timestamp, say —
 /// selects nothing, because there is no relationship of the stated kind between them.
 fn metadata_satisfies(
-    record: &StoredMemoryRecord,
+    metadata: &::std::collections::HashMap<String, MemoryRecordMetadataValue>,
     expression: &MemoryMetadataFilterExpression,
 ) -> bool {
     let MemoryMetadataFilterExpression {
@@ -268,10 +284,7 @@ fn metadata_satisfies(
         operator,
         right,
     } = expression;
-    let stored = record
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(key));
+    let stored = metadata.get(key);
     match operator.as_str() {
         OPERATOR_EXISTS => return stored.is_some(),
         OPERATOR_NOT_EXISTS => return stored.is_none(),
@@ -371,7 +384,7 @@ fn compare(
 
 impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// The long-term memory records of the container `memory_id` names that `selection`
-    /// reports, most recently created first.
+    /// reports, in CREATION order — the record written first at the front.
     ///
     /// A container this plane holds no record for reports none, which is not a statement
     /// about whether the CONTAINER exists — that is resolved against the component that
@@ -392,7 +405,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             .values()
             .filter(|record| selection.holds(record))
             .collect();
-        selected.sort_by_key(|record| std::cmp::Reverse(record.order_key()));
+        selected.sort_by_key(|record| record.order_key());
         selected
     }
 }

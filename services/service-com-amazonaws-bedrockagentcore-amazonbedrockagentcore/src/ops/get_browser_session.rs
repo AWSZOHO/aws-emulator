@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             browser_identifier: session.browser_identifier.clone(),
             session_id: session.session_id.clone(),
             name: session.name.clone(),
-            created_at: ::aws_smithy_types::DateTime::from(session.created_at),
+            created_at: crate::state::reported_instant(session.created_at),
             // The viewport the session runs with, which a session started without one
             // runs with by the service's own default: a session always has a viewport, so
             // this read always reports one.
@@ -281,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session_replay_artifact: None,
             // The instant this session was last changed, which until a call changes it
             // is the instant it was created.
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(session.last_updated_at)),
+            last_updated_at: Some(crate::state::reported_instant(session.last_updated_at)),
         })
     }
 }

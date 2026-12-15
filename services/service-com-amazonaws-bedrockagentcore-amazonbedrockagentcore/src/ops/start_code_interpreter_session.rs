@@ -301,7 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Ok(StartCodeInterpreterSessionOutput {
                     code_interpreter_identifier: started.code_interpreter_identifier.clone(),
                     session_id: started.session_id.clone(),
-                    created_at: ::aws_smithy_types::DateTime::from(started.created_at),
+                    created_at: crate::state::reported_instant(started.created_at),
                 });
             }
         }
@@ -329,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = StartCodeInterpreterSessionOutput {
             code_interpreter_identifier: session.code_interpreter_identifier.clone(),
             session_id: session.session_id.clone(),
-            created_at: ::aws_smithy_types::DateTime::from(session.created_at),
+            created_at: crate::state::reported_instant(session.created_at),
         };
         // Indexes the session under the code interpreter this call resolved above, and
         // holds every bound the store declares, so no caller can grow it without limit.

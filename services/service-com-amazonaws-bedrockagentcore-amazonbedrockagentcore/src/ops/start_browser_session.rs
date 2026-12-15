@@ -326,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Ok(StartBrowserSessionOutput {
                     browser_identifier: started.browser_identifier.clone(),
                     session_id: started.session_id.clone(),
-                    created_at: ::aws_smithy_types::DateTime::from(started.created_at),
+                    created_at: crate::state::reported_instant(started.created_at),
                     // Read off the session that token started, not materialised again.
                     streams: Some(started.streams()),
                 });
@@ -342,7 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = StartBrowserSessionOutput {
             browser_identifier: session.browser_identifier.clone(),
             session_id: session.session_id.clone(),
-            created_at: ::aws_smithy_types::DateTime::from(session.created_at),
+            created_at: crate::state::reported_instant(session.created_at),
             streams: Some(session.streams()),
         };
         // Registers the browser and holds every bound the store declares, so no caller

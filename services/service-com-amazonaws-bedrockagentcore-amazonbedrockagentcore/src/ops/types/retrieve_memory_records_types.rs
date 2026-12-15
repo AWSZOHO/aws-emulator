@@ -38,3 +38,81 @@ pub struct RetrieveMemoryRecordsOutput {
     pub next_token: Option<String>,
 }
 
+/// `searchType` — the retrieval mode the service RESOLVED for the request — as a member of
+/// `RetrieveMemoryRecords`'s success.
+///
+/// This on-disk model declares no such member on `RetrieveMemoryRecordsOutput`
+/// (`smithy_query(query="shape", shape="RetrieveMemoryRecordsOutput")` lists
+/// `memoryRecordSummaries` and `nextToken` alone), yet the API answers one beside the
+/// summaries, so the member schema is written here rather than derived. Its shape id sits in
+/// a namespace of its OWN, so it can neither claim to be modelled nor collide with a member
+/// the model may declare later, and its index is the next one after the model's members,
+/// which keep the indices and the order the model gives them.
+const M_SEARCH_TYPE: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.bedrockagentcore.recorded#RetrieveMemoryRecordsOutput$searchType",
+        "com.amazonaws.bedrockagentcore.recorded",
+        "searchType",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "searchType",
+    2,
+);
+
+/// The whole success `RetrieveMemoryRecords` answers with: every member the model declares
+/// on `RetrieveMemoryRecordsOutput`, plus the `searchType` the API reports beside them.
+///
+/// Written as a pair rather than as one flat structure because
+/// `#[smithy_macros::smithy(shape = ...)]` admits exactly the model's member list — a Rust
+/// field with no member behind it is a compile error — so the modelled projection keeps its
+/// derive (and with it the model's own member schemas, byte for byte) and the unmodelled
+/// member is appended by the serializer below.
+#[derive(Debug, Clone, Default)]
+pub struct RetrieveMemoryRecordsAnswer {
+    /// The modelled projection of the search's answer.
+    pub retrieved: RetrieveMemoryRecordsOutput,
+    /// The retrieval mode this search resolved for the request
+    /// (`crate::state::resolved_search_type`).
+    pub search_type: String,
+}
+
+impl RetrieveMemoryRecordsAnswer {
+    /// This answer's output schema: the model's own members, with their own schemas, in the
+    /// model's order, and the recorded member last.
+    ///
+    /// The shape id is `RetrieveMemoryRecordsOutput`'s, because this IS that operation's
+    /// output shape as the API answers it.
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#RetrieveMemoryRecordsOutput",
+            "com.amazonaws.bedrockagentcore",
+            "RetrieveMemoryRecordsOutput",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &RetrieveMemoryRecordsOutput::M_MEMORY_RECORD_SUMMARIES,
+            &RetrieveMemoryRecordsOutput::M_NEXT_TOKEN,
+            &M_SEARCH_TYPE,
+        ],
+    );
+}
+
+/// [`RetrieveMemoryRecordsAnswer::SCHEMA`] as the operation's output schema.
+pub static RETRIEVE_MEMORY_RECORDS_ANSWER_SCHEMA: &::aws_smithy_schema::Schema =
+    &RetrieveMemoryRecordsAnswer::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for RetrieveMemoryRecordsAnswer {
+    /// The modelled members exactly as the derive writes them, then the recorded one.
+    ///
+    /// Each member's wire name is taken from the member schema handed to the serializer,
+    /// which is why delegating writes the model's own names and this writes `searchType`.
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        self.retrieved.serialize_members(serializer)?;
+        serializer.write_string(&M_SEARCH_TYPE, &self.search_type)?;
+        Ok(())
+    }
+}
+

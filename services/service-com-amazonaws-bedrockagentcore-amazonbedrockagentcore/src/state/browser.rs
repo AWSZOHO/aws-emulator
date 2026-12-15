@@ -335,8 +335,8 @@ impl BrowserSessionRecord {
             session_id: self.session_id.clone(),
             name: self.name.clone(),
             status: self.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: crate::state::reported_instant(self.created_at),
+            last_updated_at: Some(crate::state::reported_instant(self.last_updated_at)),
         }
     }
 

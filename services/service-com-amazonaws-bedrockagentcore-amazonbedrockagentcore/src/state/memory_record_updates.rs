@@ -131,7 +131,10 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         // instant the remembered content occurred.
         record.timestamp = update.timestamp;
 
-        let applied_at = ::aws_smithy_types::DateTime::from(applied_at);
+        let applied_at = crate::state::reported_instant(applied_at);
+        // This entry has just written over the record, so the instant it was last written
+        // is the instant this update was applied; the instant it was CREATED does not move.
+        record.updated_at = applied_at;
         match expiry {
             RecordExpiryUpdate::Configure(days) => {
                 record.expiry_duration_days = Some(days);

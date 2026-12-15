@@ -241,9 +241,9 @@ impl PaymentInstrumentRecord {
             user_id: self.user_id.clone(),
             payment_instrument_type: self.payment_instrument_type.clone(),
             payment_instrument_details: self.payment_instrument_details.clone(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            created_at: crate::state::reported_instant(self.created_at),
             status: self.status_as_of(now).to_string(),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 
@@ -257,8 +257,8 @@ impl PaymentInstrumentRecord {
             user_id: self.user_id.clone(),
             payment_instrument_type: self.payment_instrument_type.clone(),
             status: self.status_as_of(now).to_string(),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 

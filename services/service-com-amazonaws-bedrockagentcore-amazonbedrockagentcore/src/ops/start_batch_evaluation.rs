@@ -275,7 +275,7 @@ fn started_output(
         evaluators: record.evaluators.clone(),
         insights: record.insights.clone(),
         status: record.status_as_of(now).to_string(),
-        created_at: ::aws_smithy_types::DateTime::from(record.created_at),
+        created_at: crate::state::reported_instant(record.created_at),
         output_config: Some(record.output_config.clone()),
         tags: record.tags.clone(),
         kms_key_arn: record.kms_key_arn.clone(),

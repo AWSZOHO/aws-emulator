@@ -228,8 +228,8 @@ impl CaptureRecord {
             capture_amount: self.amount.clone(),
             status: self.status.clone(),
             partner_capture_reference: Some(self.partner_capture_reference.clone()),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 }
@@ -582,8 +582,8 @@ impl PaymentIntentRecord {
             // first capture", so an intent nothing has captured reports the empty list
             // rather than omitting the member.
             captures: Some(self.captures.iter().map(CaptureRecord::capture).collect()),
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 

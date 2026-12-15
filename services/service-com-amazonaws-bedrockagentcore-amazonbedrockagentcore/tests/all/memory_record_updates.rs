@@ -32,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
-use super::harness::{create_memory_with_strategies, label};
+use super::harness::{assert_provenance_metadata, caller_metadata, create_memory_with_strategies, label};
 
 /// A memory id matching `MemoryId`'s pattern
 /// `^(arn:...:memory/)?[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`.
@@ -232,6 +232,28 @@ fn pull_record_expiry_closer(
     ));
 }
 
+/// Move one stored record's creation and last-written instants `by` further into the past,
+/// so an update applied afterwards is strictly later than the record's creation however fast
+/// the host runs. This is the test reaching into the store the handlers share, not an
+/// emulator behaviour.
+fn age_record(engine: &engine::InMemoryEngine, memory: &str, record: &str, by: Duration) {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let mut store = state.lock();
+    let held = store
+        .memories
+        .get_mut(memory)
+        .expect("the container the fixture record was created in")
+        .records
+        .get_mut(record)
+        .expect("the fixture record");
+    let millis = i64::try_from(by.as_millis()).unwrap_or(i64::MAX);
+    let moved_back = |instant: ::aws_smithy_types::DateTime| {
+        ::aws_smithy_types::DateTime::from_millis(instant.to_millis().unwrap_or(0) - millis)
+    };
+    held.created_at = moved_back(held.created_at);
+    held.updated_at = moved_back(held.updated_at);
+}
+
 /// Now, in epoch seconds, which is what the wire reports an instant as.
 fn now_seconds() -> i64 {
     i64::try_from(
@@ -255,7 +277,7 @@ fn now_seconds() -> i64 {
 /// which is therefore stored nowhere.
 #[tokio::test]
 async fn an_update_writes_the_members_it_states_and_leaves_the_rest() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
 
     let cases: Vec<(&str, Value)> = vec![
         (
@@ -306,6 +328,10 @@ async fn an_update_writes_the_members_it_states_and_leaves_the_rest() {
 
     for (case, stated) in cases {
         let id = create_record(&router, MEMORY, "req-update", Value::Null).await;
+        // The record is aged before it is read, so the instant an update writes is strictly
+        // later than the instant the record was created — which is what tells a moved
+        // last-written instant from one nothing wrote.
+        age_record(&engine, MEMORY, &id, Duration::from_secs(600));
         let before = stored_record(&router, MEMORY, &id).await;
 
         let mut entry = stated.clone();
@@ -334,13 +360,7 @@ async fn an_update_writes_the_members_it_states_and_leaves_the_rest() {
         );
 
         let after = stored_record(&router, MEMORY, &id).await;
-        for member in [
-            "content",
-            "namespaces",
-            "memoryStrategyId",
-            "timestamp",
-            "metadata",
-        ] {
+        for member in ["content", "namespaces", "memoryStrategyId", "timestamp"] {
             let expected = stated
                 .get(member)
                 .cloned()
@@ -374,6 +394,42 @@ async fn an_update_writes_the_members_it_states_and_leaves_the_rest() {
                 after[member]
             );
         }
+        // The CALLER's own metadata entries follow the same rule as every other member the
+        // entry may state: the stated map, or the one the record already carried. The
+        // service's own provenance entries are reported beside them, and the instant the
+        // record was last WRITTEN is the one this update wrote at, while the instant it was
+        // created does not move.
+        let expected_metadata = stated
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| caller_metadata(&before["metadata"]));
+        assert_eq!(
+            caller_metadata(&after["metadata"]),
+            expected_metadata,
+            "case {case:?}: expected the caller's metadata to be {expected_metadata:?} after \
+             the update, got {:?}",
+            after["metadata"]
+        );
+        assert_provenance_metadata(case, &after["metadata"]);
+        assert_eq!(
+            after["metadata"]["x-amz-agentcore-memory-createdAt"],
+            before["metadata"]["x-amz-agentcore-memory-createdAt"],
+            "case {case:?}: an update keeps the instant the record was created, got {:?}",
+            after["metadata"]["x-amz-agentcore-memory-createdAt"]
+        );
+        let updated_at = after["metadata"]["x-amz-agentcore-memory-updatedAt"]
+            ["dateTimeValue"]
+            .as_f64()
+            .unwrap_or_default();
+        let created_at = after["metadata"]["x-amz-agentcore-memory-createdAt"]
+            ["dateTimeValue"]
+            .as_f64()
+            .unwrap_or_default();
+        assert!(
+            updated_at > created_at,
+            "case {case:?}: expected the update's instant strictly after the record's creation \
+             ({created_at}), got {updated_at}"
+        );
         assert_eq!(
             after["memoryRecordId"], before["memoryRecordId"],
             "case {case:?}: an update keeps the record's id, got {:?}",

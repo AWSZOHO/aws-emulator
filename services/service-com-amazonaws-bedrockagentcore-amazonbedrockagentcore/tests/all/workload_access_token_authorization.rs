@@ -702,7 +702,7 @@ struct Scope {
     case: &'static str,
     /// The body `ListMemoryRecords` is called with.
     body: Value,
-    /// The `content.text` of the records this scope selects, most recent first.
+    /// The `content.text` of the records this scope selects, in creation order.
     selects: &'static [&'static str],
 }
 
@@ -734,7 +734,7 @@ async fn a_memory_record_listing_is_decided_by_the_namespace_condition_key() {
             // no value for the key.
             case: "the parent hierarchy, which names no single namespace",
             body: json!({ "namespacePath": ACTOR_PREFIX }),
-            selects: &["beta-fact", "alpha-fact"],
+            selects: &["alpha-fact", "beta-fact"],
         },
     ];
 

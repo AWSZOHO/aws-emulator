@@ -179,8 +179,8 @@ fn started_output(
         r#type: record.r#type.clone(),
         recommendation_config: record.recommendation_config.clone(),
         status: record.status_as_of(now).to_string(),
-        created_at: ::aws_smithy_types::DateTime::from(record.created_at),
-        updated_at: ::aws_smithy_types::DateTime::from(record.updated_at_as_of(now)),
+        created_at: crate::state::reported_instant(record.created_at),
+        updated_at: crate::state::reported_instant(record.updated_at_as_of(now)),
     }
 }
 

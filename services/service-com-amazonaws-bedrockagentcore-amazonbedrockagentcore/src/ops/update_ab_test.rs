@@ -210,7 +210,7 @@ fn answer(
         ab_test_arn: test.ab_test_arn.clone(),
         status: test.status_as_of(now).to_string(),
         execution_status: test.execution_status.clone(),
-        updated_at: ::aws_smithy_types::DateTime::from(updated_at),
+        updated_at: crate::state::reported_instant(updated_at),
     }
 }
 

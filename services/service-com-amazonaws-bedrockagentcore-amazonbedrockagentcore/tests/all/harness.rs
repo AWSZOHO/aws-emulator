@@ -8,7 +8,71 @@
 use std::time::Duration;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde_json::{json, Value};
 use service_common::agentcore_resources::AgentCoreResourceInventory;
+
+/// The reserved metadata keys AgentCore reports on every memory record, beside whatever the
+/// request that wrote the record stored on it: what kind of record it is, what kind of
+/// strategy produced it, and the two instants the record's state carries.
+///
+/// The same four keys for every suite that reads a record back, so no two of them can
+/// disagree about what a record's metadata carries.
+pub(crate) const PROVENANCE_METADATA_KEYS: [&str; 4] = [
+    "x-amz-agentcore-memory-recordType",
+    "x-amz-agentcore-memory-strategyType",
+    "x-amz-agentcore-memory-createdAt",
+    "x-amz-agentcore-memory-updatedAt",
+];
+
+/// The prefix every reserved metadata key carries, which is what tells the service's own
+/// entries from the caller's.
+pub(crate) const PROVENANCE_METADATA_PREFIX: &str = "x-amz-agentcore-memory-";
+
+/// The entries of a reported `metadata` map the CALLER stored: the reported map without the
+/// service's own reserved keys. `Value::Null` when nothing of the caller's is left, which is
+/// how a record the request stored no metadata of its own on reads.
+pub(crate) fn caller_metadata(reported: &Value) -> Value {
+    let Some(entries) = reported.as_object() else {
+        return Value::Null;
+    };
+    let kept: serde_json::Map<String, Value> = entries
+        .iter()
+        .filter(|(key, _)| !key.starts_with(PROVENANCE_METADATA_PREFIX))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if kept.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(kept)
+    }
+}
+
+/// Every reserved entry is reported, each with the kind of value its key carries: the two
+/// kind entries as strings and the two instants as timestamps, with the record kind this
+/// plane stores.
+pub(crate) fn assert_provenance_metadata(case: &str, reported: &Value) {
+    for key in PROVENANCE_METADATA_KEYS {
+        let entry = &reported[key];
+        assert!(
+            !entry.is_null(),
+            "case {case:?}: expected the reserved metadata entry {key:?}, got {reported:?}"
+        );
+        let kind = if key.ends_with("At") {
+            "dateTimeValue"
+        } else {
+            "stringValue"
+        };
+        assert!(
+            !entry[kind].is_null(),
+            "case {case:?}: expected {key:?} to carry a {kind}, got {entry:?}"
+        );
+    }
+    assert_eq!(
+        reported["x-amz-agentcore-memory-recordType"]["stringValue"],
+        json!("BASE"),
+        "case {case:?}: expected the record kind this plane stores, got {reported:?}"
+    );
+}
 
 /// Everything outside RFC 3986's unreserved set (`ALPHA / DIGIT / "-" / "." / "_" /
 /// "~"`), which is exactly what an AWS SDK escapes in a URI path segment or query value.

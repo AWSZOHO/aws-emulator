@@ -180,7 +180,7 @@ fn created_output(
         name: Some(record.name.clone()),
         status: record.status_as_of(now).to_string(),
         execution_status: record.execution_status.clone(),
-        created_at: ::aws_smithy_types::DateTime::from(record.created_at),
+        created_at: crate::state::reported_instant(record.created_at),
     }
 }
 

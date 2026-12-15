@@ -173,7 +173,7 @@ impl PaymentSessionRecord {
                 value: limits.max_spend_amount.value.clone(),
                 currency: limits.max_spend_amount.currency.clone(),
             }),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(crate::state::reported_instant(self.updated_at)),
         })
     }
 
@@ -186,9 +186,9 @@ impl PaymentSessionRecord {
             limits: self.limits.clone(),
             user_id: self.user_id.clone(),
             expiry_time_in_minutes: self.expiry_time_in_minutes,
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            created_at: crate::state::reported_instant(self.created_at),
             available_limits: self.available_limits(),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 
@@ -201,8 +201,8 @@ impl PaymentSessionRecord {
             payment_manager_arn: self.payment_manager_arn.clone(),
             user_id: self.user_id.clone(),
             expiry_time_in_minutes: self.expiry_time_in_minutes,
-            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
-            updated_at: ::aws_smithy_types::DateTime::from(self.updated_at),
+            created_at: crate::state::reported_instant(self.created_at),
+            updated_at: crate::state::reported_instant(self.updated_at),
         }
     }
 
