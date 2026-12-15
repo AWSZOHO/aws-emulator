@@ -237,6 +237,16 @@ pub struct AwaitedDelivery {
     /// instant forward, and one that happens after it has passed leaves the invocation
     /// finished as soon as the run is in.
     pub due_at: SystemTime,
+    /// The instant the node's agent RAN this script, for a delivery whose run the clock had
+    /// ALREADY made due when the invocation was recorded — the application a State Manager
+    /// association's run performed, which happened when that run was dispatched
+    /// ([`super::association_command_runs`]) however long afterwards this process gets round
+    /// to performing the script.
+    ///
+    /// `None` for the delivery a SEND leaves owed: the agent of a guest that is not up has
+    /// taken nothing, so such a script is run when that guest comes up and the invocation is
+    /// finished `took` after THAT.
+    pub ran_at: Option<SystemTime>,
 }
 
 /// What the agent on one node ran for one invocation, and what the guest answered.

@@ -453,6 +453,10 @@ pub mod node_identity;
 /// patch-baseline document reports for a node one run has applied it on.
 pub mod association_patch_runs;
 
+/// The Run Command command a State Manager association's run of a COMMAND document is sent
+/// as, and the per-node invocation each node the run reached holds of it.
+pub mod association_command_runs;
+
 /// The OpsMetadata objects Application Manager holds for this account: what a create
 /// persists, the ARN it is reached by, and the two ways an ARN can name none.
 pub mod ops_metadata;
@@ -3331,6 +3335,11 @@ impl ComAmazonawsSsmAmazonssmState {
         // just started settles its own targets in the same pass.
         self.dispatch_due_associations(now);
         self.settle_due_association_targets();
+        // And so was the Run Command command State Manager sent the nodes a run of an
+        // association applying a COMMAND document reached
+        // ([`Self::dispatch_due_association_commands`]), taken after the targets so a node
+        // folded into the run in the same pass is sent the command too.
+        self.dispatch_due_association_commands(now);
         // And so was the run a maintenance window's schedule opened at an occurrence the clock
         // has reached, and how far each run it has already opened has got
         // ([`Self::advance_maintenance_windows`]).

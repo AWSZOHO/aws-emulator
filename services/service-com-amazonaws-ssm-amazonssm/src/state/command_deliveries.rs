@@ -69,6 +69,10 @@ struct OwedDelivery {
     commands: Vec<String>,
     /// The instant the send fixed for the invocation's move off `Pending`.
     due_at: SystemTime,
+    /// The instant the agent RAN this script, where that was already owed when the invocation
+    /// was recorded ([`super::commands::AwaitedDelivery::ran_at`]); `None` for a delivery whose
+    /// agent takes the script when its guest comes up, which is now.
+    ran_at: Option<SystemTime>,
     /// When the COMMAND itself expires: "`ExpiresAfter` is calculated based on the total
     /// timeout for the overall command" (`Command$ExpiresAfter`,
     /// [`super::commands::CommandRecord::expires_after`]).
@@ -104,7 +108,13 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
         return;
     };
     let owed = {
-        let store = state.lock();
+        let mut store = state.lock();
+        // The command State Manager sent the nodes an association's run reached was sent at
+        // the instant that run was dispatched, whether or not anybody called
+        // ([`super::association_command_runs`]), so it is materialised BEFORE the deliveries
+        // are read off the store: the script of a command that was already owed is delivered
+        // by the same read rather than by the next one.
+        store.dispatch_due_association_commands(SystemTime::now());
         owed_deliveries(&store, region)
     };
     if owed.is_empty() {
@@ -220,7 +230,7 @@ fn claim_running_delivery<Eng: Send + Sync + 'static>(
         }
         invocation.delivered(super::commands::InvocationOutcome::running(
             owed.plugin_name.clone(),
-            SystemTime::now(),
+            owed.ran_at.unwrap_or_else(SystemTime::now),
             // Where the end of the run never arrives, the invocation stops waiting for it at
             // the command's own delivery timeout, exactly as one no agent took does — never at
             // the instant the move off `Pending` fell due, which this run has already outlasted.
@@ -302,7 +312,12 @@ async fn record_run<Eng: Send + Sync + 'static>(
         }
         // When this run ENDS: the instant the SEND fixed, or the end of the run this delivery
         // performed where that stands later.
-        let taken_at = SystemTime::now();
+        //
+        // WHEN the agent took the script: now, for a delivery it had still to pick up, and the
+        // instant the run it is of was performed at for one the clock had already made due
+        // ([`super::commands::AwaitedDelivery::ran_at`]) — so an application that happened
+        // before any of this was read is not reported as having only just started.
+        let taken_at = owed.ran_at.unwrap_or_else(SystemTime::now);
         let ends_at = owed
             .due_at
             .max(super::commands::run_finishes_at(taken_at, run.took));
@@ -495,6 +510,9 @@ pub fn record_finishing_deliveries<Eng: Send + Sync + 'static>(
                 // ... and so is the instant an invocation would stop waiting for this run:
                 // what it came to is being recorded right here.
                 undelivered_at: due_at,
+                // The agent took this script as the send went through and the run has only now
+                // ended, so what it ends at is measured from this instant.
+                ran_at: None,
                 log_group,
             };
             record_run(&engine, &callback, &region, &owed, run, false).await;
@@ -576,6 +594,9 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 commands,
                 due_at,
                 undelivered_at,
+                // A send's agent takes the script when its guest comes up, which is the
+                // instant this task was armed for.
+                ran_at: None,
                 log_group,
             };
             settle_one(&engine, &callback, &region, &owed, delivery, None).await;
@@ -643,6 +664,7 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                         output_path: awaited.output_path.clone(),
                         commands: awaited.commands.clone(),
                         due_at: awaited.due_at,
+                        ran_at: awaited.ran_at,
                         undelivered_at: command.expires_after(),
                         log_group: super::command_cloudwatch_output::log_group(
                             command.cloud_watch_output_config.as_ref(),

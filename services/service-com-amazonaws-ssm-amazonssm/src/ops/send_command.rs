@@ -897,6 +897,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         output_path: step.output_path.clone(),
                         commands: step.commands.clone(),
                         due_at,
+                        // The agent has not taken this script yet; it takes it when its guest
+                        // comes up, and the run ends from there.
+                        ran_at: None,
                     });
                 }
                 armed.push(crate::state::command_deliveries::ArmedDelivery {
@@ -992,6 +995,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         output_path: step.output_path.clone(),
                         commands: step.commands.clone(),
                         due_at,
+                        // The same: nothing has been taken, so the run ends from the instant
+                        // the agent does take it.
+                        ran_at: None,
                     });
                 }
                 // What such a delivery PRODUCES is read somewhere else entirely — the output

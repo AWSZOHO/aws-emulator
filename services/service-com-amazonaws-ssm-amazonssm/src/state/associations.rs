@@ -793,6 +793,15 @@ pub struct AssociationRunRecord {
     /// registered node, which is a run with no node to apply the document on — and which
     /// still finishes, having applied it on all none of them.
     pub nodes: Vec<String>,
+    /// The Run Command command this run was SENT as, for a run that applies a COMMAND
+    /// document to the nodes it reached ([`super::association_command_runs`]), and `None` for
+    /// one nothing has been sent for — a run that reached no node, and one of a document
+    /// whose steps this service performs in its own store rather than in a node's guest.
+    ///
+    /// Held with the run so the command is sent once: the invocations of that command are the
+    /// ones its nodes hold, and a node folded into the run since is given one of the SAME
+    /// command rather than a command of its own.
+    pub command_id: Option<String>,
 }
 
 impl AssociationRunRecord {
@@ -922,6 +931,10 @@ impl AssociationRecord {
             association_version: self.latest_version(),
             started_at: now,
             nodes,
+            // Nothing has been sent for a run that is only now being dispatched: the command
+            // it is sent as is what the clock then owes its nodes
+            // ([`super::association_command_runs`]).
+            command_id: None,
         });
         // The oldest executions go once the association holds the most this store keeps of
         // one ([`MAX_ASSOCIATION_EXECUTIONS`]), so a scheduled association cannot grow the
