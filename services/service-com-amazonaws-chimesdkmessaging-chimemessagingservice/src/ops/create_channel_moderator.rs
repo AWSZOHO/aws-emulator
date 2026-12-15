@@ -222,7 +222,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !channel.is_moderator(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
-
         // A moderator that names no registered app instance identity is refused before the
         // moderator write — the SAME decision the writers of the membership set make
         // ([`crate::state::unregistered_member_refusal`]): there is no identity to make a

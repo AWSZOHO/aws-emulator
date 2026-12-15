@@ -232,11 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the Chime tag directory is unavailable".to_string()),
             })
         })?;
-        // Whether a seeded `MemberArns` entry names an app instance identity that EXISTS is
-        // read from the family's shared identity directory, the record the identity service
-        // writes on every create and delete; resolved before the store is locked, so the
-        // lock order (this service's store first, the shared directory second) cannot
-        // invert.
+        // Whether a seeded `MemberArns` / `ModeratorArns` entry names an app instance
+        // identity that EXISTS is read from the family's shared identity directory, the
+        // record the identity service writes on every create and delete; resolved before the
+        // store is locked, so the lock order (this service's store first, the shared
+        // directory second) cannot invert.
         let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
             CreateChannelErrorModeled::ServiceFailureException(ServiceFailureException {
                 code: Some("ServiceFailure".to_string()),
