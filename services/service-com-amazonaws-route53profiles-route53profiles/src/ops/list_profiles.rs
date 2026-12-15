@@ -164,43 +164,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // No token starts at the beginning; a token resumes strictly after the last
-        // Profile the page that issued it returned.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                crate::state::decode_next_token(TOKEN_MARKER, token).ok_or_else(|| {
-                    ListProfilesErrorModeled::InvalidNextTokenException(
-                        crate::state::invalid_next_token(token),
-                    )
-                })?,
-            ),
-        };
-
-        // `MaxResults` is modelled `range 1..100`, so the boundary validator has
-        // already refused anything outside it; an absent one pages at that maximum.
-        let page_size = crate::state::page_size(input.max_results);
+        // The shared paging rule: this operation names its token marker, its request's
+        // token and page size, and lifts the one refusal into its own error enum.
+        let cursor = crate::state::PageCursor::resume(
+            TOKEN_MARKER,
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(ListProfilesErrorModeled::InvalidNextTokenException)?;
 
         let store = state.lock();
-        // A range query, not a scan: resuming costs O(log n) + O(page) rather than
-        // walking every stored Profile on each page.
-        let start = match resume_after.as_deref() {
-            Some(after) => ::std::ops::Bound::Excluded(after),
-            None => ::std::ops::Bound::Unbounded,
-        };
-        let mut remaining = store
+        let remaining = store
             .profiles
-            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
+            .range::<str, _>(cursor.range())
             .map(|(_, profile)| profile);
 
-        let page: Vec<&crate::state::Profile> = remaining.by_ref().take(page_size).collect();
-        // A token is emitted only when something is actually left to return.
-        let next_token = match page.last() {
-            Some(last) if remaining.next().is_some() => {
-                Some(crate::state::encode_next_token(TOKEN_MARKER, &last.id))
-            }
-            _ => None,
-        };
+        let (page, next_token) = cursor.cut(remaining, |profile| profile.id.as_str());
 
         Ok(ListProfilesOutput {
             profile_summaries: Some(

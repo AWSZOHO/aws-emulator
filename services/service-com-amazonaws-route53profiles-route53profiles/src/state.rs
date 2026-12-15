@@ -8,6 +8,11 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// The one paging rule every paginated list operation of this service reads its page
+/// through, beside the stored records it pages over.
+mod paging;
+pub use paging::*;
+
 /// The service's own ARN namespace / sigv4 signing name, as the Smithy model's
 /// `aws.api#service` trait declares it (`arnNamespace`/`endpointPrefix`
 /// `route53profiles`).
@@ -1546,47 +1551,6 @@ pub fn firewall_priority_of(resource_properties: Option<&str>) -> Option<i64> {
 /// mounted on an engine that holds no store for it.
 pub const NO_STORE: &str =
     "the com-amazonaws-route53profiles-route53profiles store is not mounted on this engine";
-
-/// The largest page a list operation of this service returns: `MaxResults`'
-/// modelled maximum (`range 1..100`) on both `ListProfiles` and
-/// `ListProfileAssociations`.
-pub const MAX_PAGE_SIZE: usize = 100;
-
-/// The page size a list call that named no `MaxResults` uses, clamped into the
-/// modelled range.
-pub fn page_size(max_results: Option<i32>) -> usize {
-    max_results
-        .and_then(|requested| usize::try_from(requested).ok())
-        .unwrap_or(MAX_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE)
-}
-
-/// An opaque continuation token resuming strictly after `last_returned_id`.
-///
-/// `marker` names the issuing operation and token version, so a token one list
-/// operation issued is not read as a resume point by another — without it any
-/// hex-decodable string would be accepted as a continuation. Hex keeps the token
-/// printable whatever an id contains while staying decodable by the next call.
-pub fn encode_next_token(marker: &str, last_returned_id: &str) -> String {
-    ::hex::encode(format!("{marker}{last_returned_id}"))
-}
-
-/// The id a token issued by [`encode_next_token`] under `marker` resumes after,
-/// or `None` for any value that operation never issued.
-pub fn decode_next_token(marker: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let resume_after = decoded.strip_prefix(marker)?;
-    (!resume_after.is_empty()).then(|| resume_after.to_string())
-}
-
-/// `InvalidNextTokenException` for a `NextToken` this service never issued.
-pub fn invalid_next_token(token: &str) -> crate::ops::types::InvalidNextTokenException {
-    crate::ops::types::InvalidNextTokenException {
-        message: Some(format!(
-            "The NextToken value {token} is not a pagination token this operation issued."
-        )),
-    }
-}
 
 fn nanos_since_epoch() -> u128 {
     SystemTime::now()

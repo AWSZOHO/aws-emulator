@@ -174,22 +174,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // No token starts at the beginning; a token resumes strictly after the last
-        // association the page that issued it returned.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                crate::state::decode_next_token(TOKEN_MARKER, token).ok_or_else(|| {
-                    ListProfileResourceAssociationsErrorModeled::InvalidNextTokenException(
-                        crate::state::invalid_next_token(token),
-                    )
-                })?,
-            ),
-        };
-
-        // `MaxResults` is modelled `range 1..100`, so the boundary validator has
-        // already refused anything outside it; an absent one pages at that maximum.
-        let page_size = crate::state::page_size(input.max_results);
+        // The shared paging rule: this operation names its token marker, its request's
+        // token and page size, and lifts the one refusal into its own error enum.
+        let cursor = crate::state::PageCursor::resume(
+            TOKEN_MARKER,
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(ListProfileResourceAssociationsErrorModeled::InvalidNextTokenException)?;
         // One instant for the whole page, so every association on it is reported as
         // of the same clock reading.
         let now = ::std::time::Instant::now();
@@ -210,19 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A range query, not a scan: resuming costs O(log n) + O(page) rather than
-        // walking every stored association on each page.
-        let start = match resume_after.as_deref() {
-            Some(after) => ::std::ops::Bound::Excluded(after),
-            None => ::std::ops::Bound::Unbounded,
-        };
         // The Profile and the optional `ResourceType` and `ResourceArn` narrow the set
         // BEFORE the page is cut, so a page is `MaxResults` matching associations rather
         // than whatever matched within an unfiltered page. A named `ResourceArn` selects
         // the association with THAT resource alone, so it is compared exactly.
-        let mut remaining = store
+        let remaining = store
             .profile_resource_associations
-            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
+            .range::<str, _>(cursor.range())
             .map(|(_, association)| association)
             .filter(|association| {
                 association.profile_id == input.profile_id
@@ -236,15 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .is_none_or(|wanted| association.resource_arn == wanted)
             });
 
-        let page: Vec<&crate::state::ProfileResourceAssociation> =
-            remaining.by_ref().take(page_size).collect();
-        // A token is emitted only when something is actually left to return.
-        let next_token = match page.last() {
-            Some(last) if remaining.next().is_some() => {
-                Some(crate::state::encode_next_token(TOKEN_MARKER, &last.id))
-            }
-            _ => None,
-        };
+        let (page, next_token) = cursor.cut(remaining, |association| association.id.as_str());
 
         Ok(ListProfileResourceAssociationsOutput {
             profile_resource_associations: Some(

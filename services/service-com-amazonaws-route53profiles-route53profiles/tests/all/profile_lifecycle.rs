@@ -56,13 +56,19 @@
 //! * every tag operation refuses an ARN this service holds no resource under with
 //!   `ResourceNotFoundException`, and one that names no taggable resource of this
 //!   service with `ValidationException`, persisting nothing either way — one rule, so
-//!   all three answer any one ARN with the same status, error code and sentence.
+//!   all three answer any one ARN with the same status, error code and sentence;
+//! * all three paginated listings of this service page by ONE rule — resume strictly
+//!   after the record the page that issued the token ended on, hold at most
+//!   `MaxResults` records, report a token only while something is left, and refuse a
+//!   token another listing issued — so one table drives every one of them.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::harness::{assert_timestamp_form, association_not_found_message, Emulator, ACCOUNT_ID};
+use super::harness::{
+    assert_timestamp_form, association_not_found_message, Emulator, Reply, ACCOUNT_ID,
+};
 
 /// The names in this table are the classes the modelled `Name` shape accepts —
 /// `@length(0..64)` with pattern `^(?!^[0-9]+$)([a-zA-Z0-9\-_' ']+)$`: a single
@@ -2665,4 +2671,265 @@ async fn a_delete_refused_by_a_vpc_association_leaves_every_record_as_it_stands(
         again_held.len(),
         "case re-associated: the store must hold only the new Profile's associations"
     );
+}
+
+/// The three paginated list operations of this service, as
+/// `(operation, the output member carrying the page)` — every operation that reads a
+/// page through the one shared paging rule.
+const PAGINATED_LISTINGS: [(&str, &str); 3] = [
+    ("ListProfiles", "ProfileSummaries"),
+    ("ListProfileAssociations", "ProfileAssociations"),
+    (
+        "ListProfileResourceAssociations",
+        "ProfileResourceAssociations",
+    ),
+];
+
+/// How many Profile associations and resource associations the holding Profile below
+/// takes: enough that every page size in the table cuts the listing somewhere.
+const PAGED_RECORDS: usize = 5;
+
+/// One page of `operation`, with `query` appended to its URI exactly as given.
+/// `profile_id` is the `ListProfileResourceAssociations` path label, ignored by the
+/// two listings that take none.
+async fn list_page(em: &Emulator, operation: &str, profile_id: &str, query: &str) -> Reply {
+    match operation {
+        "ListProfiles" => em.list_profiles(query).await,
+        "ListProfileAssociations" => em.list_associations(query).await,
+        "ListProfileResourceAssociations" => {
+            em.list_resource_associations(profile_id, query).await
+        }
+        other => panic!("case {other}: not a paginated list operation of this service"),
+    }
+}
+
+/// The `Id` of every record `member` of `reply` reports, in the order reported.
+fn page_ids(reply: &Reply, member: &str) -> Vec<String> {
+    reply
+        .list(member)
+        .iter()
+        .map(|record| {
+            record["Id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a record of {member} without an Id: {record}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Walk `operation` to its end at page size `max_results`, answering every `Id` it
+/// reported in order — with each page asserted to be no larger than asked for and a
+/// `NextToken` asserted to be issued exactly while records are still left, `total`
+/// being how many the listing holds.
+async fn walk_pages(
+    em: &Emulator,
+    operation: &str,
+    member: &str,
+    profile_id: &str,
+    max_results: Option<i32>,
+    total: usize,
+) -> Vec<String> {
+    let case = format!("{operation} maxResults={max_results:?}");
+    let mut ids: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    // One page per record is the worst case; the bound reports a listing that never
+    // stops instead of looping forever.
+    for page in 0..=total {
+        let mut query = match max_results {
+            Some(size) => format!("?maxResults={size}"),
+            None => String::new(),
+        };
+        if let Some(token) = token.as_deref() {
+            query.push(if query.is_empty() { '?' } else { '&' });
+            query.push_str(&format!("nextToken={token}"));
+        }
+        let reply = list_page(em, operation, profile_id, &query).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case} page {page}: expected 200, got {} / {:?}",
+            reply.status, reply.body
+        );
+        let reported = page_ids(&reply, member);
+        let wanted = max_results.map_or(100, |size| size as usize);
+        assert!(
+            reported.len() <= wanted,
+            "case {case} page {page}: a page must hold at most maxResults records, got \
+             {reported:?}"
+        );
+        ids.extend(reported);
+        token = reply.body["NextToken"].as_str().map(str::to_string);
+        let left = total.saturating_sub(ids.len());
+        assert_eq!(
+            token.is_some(),
+            left > 0,
+            "case {case} page {page}: a token must be issued exactly while records are left, \
+             with {} of {total} reported and {left} still to come, got {:?}",
+            ids.len(),
+            reply.body["NextToken"]
+        );
+        if token.is_none() {
+            return ids;
+        }
+    }
+    panic!("case {case}: the listing never stopped paging, got {ids:?}");
+}
+
+#[tokio::test]
+async fn every_paginated_listing_pages_by_the_one_shared_rule() {
+    let em = Emulator::new();
+
+    // One Profile holding every association below, plus one holding none, so a
+    // listing that is cut short and one with nothing in it are both covered.
+    let mut profiles: Vec<String> = Vec::new();
+    for index in 0..=PAGED_RECORDS {
+        let created = em.create_named(&format!("shared-paging-{index}")).await;
+        assert_eq!(
+            created.status, 200,
+            "setup: CreateProfile shared-paging-{index} expected 200, got {:?}",
+            created.body
+        );
+        profiles.push(created.nested_string("Profile", "Id"));
+    }
+    let holder = profiles.first().expect("the table creates Profiles").clone();
+    let empty = profiles.last().expect("the table creates Profiles").clone();
+
+    for index in 0..PAGED_RECORDS {
+        // A VPC admits one Profile association, so each association names its own VPC.
+        let associated = em
+            .associate(
+                &holder,
+                &format!("vpc-1111111{index}"),
+                &format!("shared-paging-assoc-{index}"),
+            )
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "setup: AssociateProfile {index} expected 200, got {:?}",
+            associated.body
+        );
+        // A private hosted zone is the kind `AssociateResourceToProfile`'s own
+        // documentation names first, and carries no `ResourceProperties`.
+        let held = em
+            .associate_resource(
+                &holder,
+                &format!("arn:aws:route53:::hostedzone/Z1111111111111AAAA{index}"),
+                &format!("shared-paging-resource-{index}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            held.status, 200,
+            "setup: AssociateResourceToProfile {index} expected 200, got {:?}",
+            held.body
+        );
+    }
+
+    // `ListProfiles` reports the holder and the empty Profile too; the other two report
+    // the holder's records alone.
+    let totals = [PAGED_RECORDS + 1, PAGED_RECORDS, PAGED_RECORDS];
+
+    for ((operation, member), total) in PAGINATED_LISTINGS.into_iter().zip(totals) {
+        // The order the listing reports in when nothing cuts it: the page sizes below
+        // must walk exactly this, once each.
+        let whole = walk_pages(&em, operation, member, &holder, Some(100), total).await;
+        assert_eq!(
+            whole.len(),
+            total,
+            "case {operation}: expected {total} records in one page, got {whole:?}"
+        );
+
+        // Every page size from one record to more than the whole listing, plus the
+        // absent `MaxResults`.
+        for max_results in [None, Some(1), Some(2), Some(3), Some(5), Some(100)] {
+            let walked = walk_pages(&em, operation, member, &holder, max_results, total).await;
+            assert_eq!(
+                walked, whole,
+                "case {operation} maxResults={max_results:?}: paging must report every record \
+                 exactly once, in the order the uncut listing reports, got {walked:?}"
+            );
+        }
+    }
+
+    // A listing with nothing in it issues no token either: the rule is "a token only
+    // while something is left", not "a token on every page".
+    for (operation, member, query) in [
+        ("ListProfileResourceAssociations", "ProfileResourceAssociations", String::new()),
+        (
+            "ListProfileAssociations",
+            "ProfileAssociations",
+            format!("?profileId={empty}"),
+        ),
+    ] {
+        let reply = list_page(&em, operation, &empty, &query).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {operation} empty: expected 200, got {} / {:?}",
+            reply.status, reply.body
+        );
+        assert!(
+            page_ids(&reply, member).is_empty(),
+            "case {operation} empty: a Profile holding nothing must report nothing, got {:?}",
+            reply.body
+        );
+        assert!(
+            reply.body["NextToken"].is_null(),
+            "case {operation} empty: an empty listing must issue no token, got {:?}",
+            reply.body
+        );
+    }
+
+    // A token carries the marker of the listing that issued it, so each one resumes its
+    // own token and refuses a token either of the others issued.
+    let mut issued: Vec<(&str, String)> = Vec::new();
+    for (operation, _) in PAGINATED_LISTINGS {
+        let reply = list_page(&em, operation, &holder, "?maxResults=1").await;
+        let token = reply.body["NextToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {operation}: a token must be issued while records remain, got {:?}",
+                    reply.body
+                )
+            })
+            .to_string();
+        issued.push((operation, token));
+    }
+    for (issuer, token) in &issued {
+        for (operation, member) in PAGINATED_LISTINGS {
+            let case = format!("{operation} resuming the {issuer} token");
+            let reply = list_page(
+                &em,
+                operation,
+                &holder,
+                &format!("?maxResults=1&nextToken={token}"),
+            )
+            .await;
+            if operation == *issuer {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case}: a listing must resume its own token, got {} / {:?}",
+                    reply.status, reply.body
+                );
+                let resumed = page_ids(&reply, member);
+                assert_eq!(
+                    resumed.len(),
+                    1,
+                    "case {case}: the next page must hold the one record asked for, got \
+                     {resumed:?}"
+                );
+            } else {
+                assert_eq!(
+                    reply.status, 400,
+                    "case {case}: a token another listing issued must be refused, got {} / {:?}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    reply.error.as_deref(),
+                    Some("InvalidNextTokenException"),
+                    "case {case}: expected InvalidNextTokenException, got {:?}",
+                    reply.body
+                );
+            }
+        }
+    }
 }
