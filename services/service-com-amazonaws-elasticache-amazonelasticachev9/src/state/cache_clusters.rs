@@ -364,31 +364,41 @@ impl CacheClusterRecord {
 
     /// The endpoint address of one node of this cluster.
     ///
-    /// A node of a cluster that is a MEMBER of a replication group placed in the
-    /// account's VPC is published under the DNS NAME that VPC's resolver answers
-    /// for it ([`Self::in_vpc_node_zone`]): `Endpoint$Address` is "the DNS
-    /// hostname of the cache node", and the pair such a node's endpoint carries
-    /// is the port the group configured for its engine at an address of this
-    /// endpoint's own — which no socket of this machine accepts a connection at,
-    /// so the one thing a client holding the endpoint can do with it is resolve
-    /// it inside the VPC, where the name leads to this very node
-    /// ([`super::vpc_cache_node_names`], whose names are recorded as addresses
-    /// this emulator answers at too).
+    /// `Endpoint` is "the information required for client programs to connect to
+    /// a cache node", so a node's `Address` is a host a connection to THAT node
+    /// is accepted at, dialled exactly as it was published. Wherever this
+    /// emulator has opened a socket for the cluster, that host is the one the
+    /// node's own plane answers at ([`CacheClusterRecord::served_endpoint`], the
+    /// pair [`crate::state::open_cache_data_plane`] resolved and recorded as one
+    /// this emulator serves) — for a standalone cluster the address its socket is
+    /// dialable at, and for a member of a replication group this node's own
+    /// address in the loopback block, which is what tells the group's nodes apart
+    /// where they all carry the port the group configured for its engine.
     ///
-    /// Otherwise the ADDRESS of a cluster this emulator serves a data plane for
-    /// is the one it publishes that cluster at
-    /// ([`CacheClusterRecord::served_endpoint`]) — the pair its own socket
-    /// answers at, which an ordinary socket of this machine opens a connection
-    /// to. A cluster it serves none for — a Memcached cluster, whose clients
-    /// speak a protocol this emulator has nothing to answer with — publishes
-    /// each node under a NAME of that node's own the way ElastiCache gives each
-    /// node an endpoint of its own: the name the account's VPC resolves to the
-    /// address that node's interface holds there
-    /// ([`super::vpc_cache_node_names::node_host_in`]) for a cluster placed in a
-    /// cache subnet group, and an address of this emulator's own derived from
-    /// that name for a cluster in no VPC of the account, where no resolver
-    /// answers it; see [`Self::configuration_endpoint_address`].
+    /// A node this emulator serves NO socket for — a Memcached cluster, whose
+    /// clients speak a protocol this emulator has nothing to answer with — has no
+    /// such host, so it keeps the NAME ElastiCache gives each node: the name the
+    /// account's VPC resolves to the address that node's interface holds there
+    /// ([`super::vpc_cache_node_names`]) for a cluster placed in a cache subnet
+    /// group, which is the one thing a client inside that VPC can still do with
+    /// the endpoint, and an address of this emulator's own derived from that name
+    /// for a cluster in no VPC of the account, where no resolver answers it; see
+    /// [`Self::configuration_endpoint_address`].
+    ///
+    /// A name of this service's own composing is never published for a node this
+    /// emulator DOES serve: nothing on the machine a client runs on resolves such
+    /// a name, so a client dialling it reaches nothing, while the address its
+    /// plane answers at reaches this very node. The node is named in the account's
+    /// VPC all the same — those names are recorded as addresses this emulator
+    /// answers at too ([`crate::state::cache_data_plane`]), so a client inside
+    /// that VPC that resolved one reaches the same node.
     pub(super) fn node_endpoint_address(&self, cache_node_id: &str) -> String {
+        if let Some(served) = &self.served_endpoint {
+            return served.host.clone();
+        }
+        if self.publishes_in_vpc_names() {
+            return super::vpc_cache_node_names::cluster_node_host(self, cache_node_id);
+        }
         if let Some(zone) = self.in_vpc_node_zone() {
             return super::vpc_cache_node_names::node_host_in(
                 &zone,
@@ -396,34 +406,28 @@ impl CacheClusterRecord {
                 cache_node_id,
             );
         }
-        match &self.served_endpoint {
-            Some(served) => served.host.clone(),
-            None if self.publishes_in_vpc_names() => {
-                super::vpc_cache_node_names::cluster_node_host(self, cache_node_id)
-            }
-            None => announced_endpoint_address(
-                &self.announced_base,
-                &format!("{}-{cache_node_id}.{}", self.cache_cluster_id, self.region),
-            ),
-        }
+        announced_endpoint_address(
+            &self.announced_base,
+            &format!("{}-{cache_node_id}.{}", self.cache_cluster_id, self.region),
+        )
     }
 
-    /// The zone the names of this cluster's nodes sit under when they are
-    /// PUBLISHED as names rather than as addresses of this emulator's own: the
-    /// zone the replication group this cluster belongs to shares with its
-    /// members ([`super::vpc_cache_node_names::group_zone_of`]).
+    /// The zone the names of this cluster's nodes sit under inside the account's
+    /// VPC: the zone the replication group this cluster belongs to shares with
+    /// its members ([`super::vpc_cache_node_names::group_zone_of`]).
     ///
     /// `Some` for a cluster that is a member of a replication group and runs in
-    /// the account's VPC (it was placed in a cache subnet group), which is
-    /// exactly the cluster whose node endpoint carries the port the group
-    /// configured for its engine at an address of the node's own: no socket of
-    /// this machine accepts a connection at that pair, so what the endpoint is
-    /// for is being RESOLVED inside the VPC, and the name is the one value of it
-    /// a client there can use.
+    /// the account's VPC (it was placed in a cache subnet group), whose nodes
+    /// that VPC's resolver answers for.
     ///
-    /// `None` for a standalone cluster, whose own socket's pair is published,
-    /// and for a cluster in no VPC of the account, whose names no resolver of
-    /// this emulator answers.
+    /// Read by [`Self::node_endpoint_address`] for the member this emulator
+    /// could open no socket for at all, which has no address of its own to
+    /// publish and whose name there is the one thing left of its endpoint; a
+    /// member it serves publishes the address that plane answers at, and the
+    /// names stay what the VPC's own resolver answers.
+    ///
+    /// `None` for a standalone cluster and for a cluster in no VPC of the
+    /// account, whose names no resolver of this emulator answers.
     pub(super) fn in_vpc_node_zone(&self) -> Option<String> {
         let replication_group_id = self.replication_group_id.as_deref()?;
         self.cache_subnet_group_name.as_deref()?;
@@ -449,14 +453,9 @@ impl CacheClusterRecord {
     ///
     /// The pair is one a connection to this cluster is ACCEPTED at
     /// ([`crate::state::open_cache_data_plane`] resolves it), so a client dialling
-    /// exactly what it was handed reaches this cache's own engine.
-    ///
-    /// A NODE of a cluster that is a member of a replication group placed in the
-    /// account's VPC keeps the DNS name that VPC's resolver answers for it
-    /// instead ([`Self::node_endpoint_address`]), because the pair published
-    /// there is no socket's own: the port the group configured for its engine at
-    /// an address of this endpoint's own, which a client reaches by resolving
-    /// the name inside the VPC.
+    /// exactly what it was handed reaches this cache's own engine — which is what
+    /// every endpoint of a cluster this emulator serves carries, a node of a
+    /// member of a replication group included ([`Self::node_endpoint_address`]).
     ///
     /// Called once the socket is open ([`crate::state::serve_cache_cluster`]).
     /// A node added later takes the same pair, because
@@ -465,19 +464,8 @@ impl CacheClusterRecord {
         self.served_endpoint = Some(served.clone());
         self.endpoint_address = served.host.clone();
         self.endpoint_port = served.port;
-        // Resolved before the nodes are walked, because naming one reads this
-        // record while the walk holds it.
-        let named_in_vpc = self.in_vpc_node_zone();
-        let cache_cluster_id = self.cache_cluster_id.clone();
         for node in &mut self.nodes {
-            node.endpoint_address = match &named_in_vpc {
-                Some(zone) => super::vpc_cache_node_names::node_host_in(
-                    zone,
-                    &cache_cluster_id,
-                    &node.cache_node_id,
-                ),
-                None => served.host.clone(),
-            };
+            node.endpoint_address = served.host.clone();
             node.endpoint_port = served.port;
         }
     }

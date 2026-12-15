@@ -432,16 +432,15 @@ impl NodeGroupMemberRecord {
     /// exactly as `DescribeCacheClusters` reports the node itself.
     ///
     /// The one reading, wherever the group was placed
-    /// ([`CacheClusterRecord::node_endpoint_address`]): a member of a group
-    /// placed in a VPC of the account is published under the DNS NAME that VPC's
-    /// resolver answers for that node ([`vpc_cache_node_names`], which reads the
-    /// private address its interface holds), because `Endpoint$Address` is "the
-    /// DNS hostname of the cache node" and the pair such an endpoint carries —
-    /// the port the group configured for its engine, at an address of the node's
-    /// own — is no socket's own, so resolving the name inside the VPC is the one
-    /// use a client has for it. A member of a group in no VPC of the account is
-    /// published at the address its own socket is reached at, where nothing of
-    /// this emulator answers that name.
+    /// ([`CacheClusterRecord::node_endpoint_address`]): a member this emulator
+    /// serves is published at the address that member's own plane answers at —
+    /// the port the group configured for its engine at an address of the node's
+    /// own — because `Endpoint` is "the information required for client programs
+    /// to connect to a cache node" and a client dials exactly what it was handed.
+    /// The node is NAMED in the account's VPC all the same
+    /// ([`vpc_cache_node_names`], which reads the private address its interface
+    /// holds), and those names are recorded as addresses this emulator answers at
+    /// too, so a client inside that VPC that resolved one reaches the same node.
     pub(super) fn read_endpoint(
         &self,
         clusters: &BTreeMap<String, CacheClusterRecord>,
@@ -638,11 +637,10 @@ impl NodeGroupRecord {
     /// The endpoint a WRITER of this shard connects to.
     ///
     /// A group placed in a VPC of the account is reached at an endpoint of the ROLE's own,
-    /// published under the DNS name that VPC's resolver answers for the role
-    /// ([`in_vpc_role_endpoint`]) and answered by whichever member holds the role when a
-    /// connection is opened ([`crate::state::role_routing`]) — so the published value does not
-    /// move when a failover moves the role, exactly as the DNS name AWS publishes for that role
-    /// does not. A group in no VPC of the account is reached at the address of the member
+    /// published at the address this emulator answers for that role ([`in_vpc_role_endpoint`])
+    /// and served by whichever member holds the role when a connection is opened
+    /// ([`crate::state::role_routing`]) — so the published value does not move when a failover
+    /// moves the role, exactly as the DNS name AWS publishes for that role does not. A group in no VPC of the account is reached at the address of the member
     /// currently holding the primary role, where this emulator serves that member's data plane
     /// ([`CacheClusterRecord::served_endpoint`]), and a group this emulator serves no data
     /// plane for at all keeps the role's own address.
@@ -697,21 +695,21 @@ impl NodeGroupRecord {
     }
 }
 
-/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the DNS
-/// name that VPC's resolver answers for the role ([`vpc_cache_node_names::role_host`]), at the
-/// port the member currently holding that role is reached on.
+/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the address
+/// of the ROLE's own this emulator answers for it
+/// ([`ReplicationGroupRecord::role_endpoint_address_of`]), at the port the member currently
+/// holding that role is reached on.
 ///
 /// A role endpoint belongs to the GROUP and to no member of it: which member answers there is
 /// whichever holds the role at the instant a connection is opened
-/// ([`crate::state::role_routing`], where that name is recorded as an address this emulator
-/// serves), so a failover moves what answers without moving the published value — the property
-/// the DNS name AWS gives the role has. What is published is that NAME because
-/// `Endpoint$Address` is "the DNS hostname of the cache node" and the pair a role endpoint
-/// carries is no socket's own: the port the group configured for its engine at an address of
-/// the role's own, which no socket of this machine accepts a connection at. Inside the VPC the
-/// name resolves to the address of the member holding the role ([`vpc_cache_node_names`],
-/// which reads the private address its interface holds), which is the one use a client has for
-/// it.
+/// ([`crate::state::role_routing`], where that address is recorded as one this emulator serves),
+/// so a failover moves what answers without moving the published value — the property the DNS
+/// name AWS gives the role has. What is published is that ADDRESS rather than the name this
+/// service composes for the role, because `Endpoint` is "the information required for client
+/// programs to connect to a cache node" and a client dials exactly what it was handed: nothing on
+/// the machine it runs on resolves a name of this service's own composing, while this emulator
+/// answers at the address. The role's name inside the VPC answers the same router for the client
+/// that resolved it there ([`vpc_cache_node_names`]).
 ///
 /// `None` for a group in no VPC of the account — its role endpoints carry the address of the
 /// member holding the role — for a cluster mode ENABLED group, which is reached through its own
@@ -729,7 +727,7 @@ fn in_vpc_role_endpoint(
     }
     let served = in_vpc_served_member(group, member, clusters)?;
     Some(Endpoint {
-        address: Some(vpc_cache_node_names::role_host(group, label)),
+        address: Some(group.role_endpoint_address_of(label)),
         port: Some(served.port),
     })
 }

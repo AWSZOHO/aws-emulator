@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a cache placed in a VPC of the account publishes for a node whose endpoint no socket of
-//! this machine accepts a connection at: the DNS HOSTNAME that VPC's resolver answers for it.
+//! WHAT a cache placed in a VPC of the account publishes for each of its nodes, and what that
+//! VPC's resolver answers for the node's own NAME.
 //!
-//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node", and what a client can DO with
-//! the endpoint decides which form this emulator publishes. A MEMBER of a replication group placed
-//! in a cache subnet group carries the port the group configured for its engine at an address of
-//! the node's own — a pair no ordinary socket of this machine answers at — so what is published is
-//! the name the resolver of that VPC answers for the node, with exactly ONE `A` record: the
-//! address that node's own interface holds there, inside the CIDR of the subnet of the member's
-//! `PreferredAvailabilityZone`, distinct from every other node's. An endpoint whose published pair
-//! IS a socket's own — a standalone cache cluster's, which an ordinary client of this machine
-//! dials — keeps that pair, and a cache in NO VPC of the account keeps an address too, because no
-//! resolver of this emulator answers a name for it.
+//! RULE: `Endpoint` is "the information required for client programs to connect to a cache node",
+//! so what a node of a cache this emulator serves publishes is the ADDRESS that node's own plane
+//! answers at — a member of a replication group at its own address in the loopback block, a
+//! standalone cluster at the pair its socket answers at — and never a name of this service's own
+//! composing, which nothing on the machine a client runs on resolves. The node is NAMED in the
+//! account's VPC all the same: that name answers with exactly ONE `A` record, the address that
+//! node's own interface holds there, inside the CIDR of the subnet of the member's
+//! `PreferredAvailabilityZone` and distinct from every other node's — which is what a client
+//! INSIDE the VPC that resolved the name reaches. A cache in NO VPC of the account is named by no
+//! resolver of this emulator at all.
 //!
-//! And the name is ONE name per node, whichever operation reports it: the endpoint
+//! And the endpoint is ONE endpoint per node, whichever operation reports it: the endpoint
 //! `DescribeCacheClusters` publishes for a member's node and the `ReadEndpoint`
 //! `DescribeReplicationGroups` publishes for that same member are the same host, so a client that
 //! reads either reaches the same node.
@@ -322,7 +322,7 @@ fn members_of(row: &Row, described: &Reply) -> Vec<Member> {
 }
 
 #[tokio::test]
-async fn a_placed_members_node_is_published_under_the_name_its_vpc_resolves() {
+async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_vpc() {
     let emulator = Emulator::new();
     let (vpc, subnets) = placement(&emulator).await;
     let cidrs = subnet_cidrs(&emulator, &subnets).await;
@@ -368,77 +368,66 @@ async fn a_placed_members_node_is_published_under_the_name_its_vpc_resolves() {
                 row.case
             );
 
-            match (row.placed, row.group) {
-                // A member of a group placed in the account's VPC: the DNS hostname that VPC's
-                // resolver answers for the node, with exactly one address — the one this node's
-                // own interface holds, inside the subnet of the zone the node sits in.
-                (true, true) => {
-                    let zone = zone.as_deref().expect("a group row carries a zone");
-                    let name =
-                        node_host_in(zone, &member.cache_cluster_id, &member.cache_node_id);
-                    assert_eq!(
-                        address, name,
-                        "case {:?}: {what} must be the DNS hostname that VPC's resolver answers \
-                         for the node, got {address:?}",
-                        row.case
-                    );
-                    let answers = resolved(&emulator, row.case, &vpc, &address);
-                    assert_eq!(
-                        answers.len(),
-                        1,
-                        "case {:?}: {address} must answer with exactly one address, got \
-                         {answers:?}",
-                        row.case
-                    );
-                    let held = placed
-                        .get(&interface_description(
-                            &member.cache_cluster_id,
-                            &member.cache_node_id,
-                        ))
-                        .copied();
-                    assert_eq!(
-                        held,
-                        Some(answers[0]),
-                        "case {:?}: {address} must answer with the address this node's own \
-                         interface holds in {vpc}, got {:?}",
-                        row.case,
-                        answers[0]
-                    );
-                    let cidr = cidrs.get(&member.zone).copied().unwrap_or_else(|| {
-                        panic!(
-                            "case {:?}: the account must have a subnet in {}",
-                            row.case, member.zone
-                        )
-                    });
-                    assert!(
-                        inside(answers[0], cidr),
-                        "case {:?}: {address} must answer inside the CIDR {}/{} of the subnet of \
-                         {}, got {}",
-                        row.case,
-                        cidr.0,
-                        cidr.1,
-                        member.zone,
-                        answers[0]
-                    );
-                }
-                // The boundaries of the rule: a cache in no VPC of the account is named by no
-                // resolver of this emulator, and a standalone cluster's endpoint IS its
-                // socket's own pair — both are published as addresses.
-                _ => {
-                    let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
-                        panic!(
-                            "case {:?}: {what} must be the address its own socket answers at, \
-                             got {address:?}",
-                            row.case
-                        )
-                    });
-                    assert!(
-                        parsed.is_loopback(),
-                        "case {:?}: {what} must be on the interface this emulator's listeners \
-                         are bound on, got {address:?}",
-                        row.case
-                    );
-                }
+            // What is PUBLISHED is always an address this emulator answers at, wherever the cache
+            // was placed: a client dials exactly what it was handed.
+            let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: {what} must be an address this emulator answers at, got the name \
+                     {address:?}",
+                    row.case
+                )
+            });
+            assert!(
+                parsed.is_loopback(),
+                "case {:?}: {what} must be on the interface this emulator's listeners are bound \
+                 on, got {address:?}",
+                row.case
+            );
+
+            // A member of a group placed in the account's VPC is NAMED there: the name that VPC's
+            // resolver answers for the node, with exactly one address — the one this node's own
+            // interface holds, inside the subnet of the zone the node sits in. A cache in no VPC
+            // of the account is named by no resolver of this emulator at all.
+            if row.placed && row.group {
+                let zone = zone.as_deref().expect("a group row carries a zone");
+                let name = node_host_in(zone, &member.cache_cluster_id, &member.cache_node_id);
+                let answers = resolved(&emulator, row.case, &vpc, &name);
+                assert_eq!(
+                    answers.len(),
+                    1,
+                    "case {:?}: {name} must answer with exactly one address, got {answers:?}",
+                    row.case
+                );
+                let held = placed
+                    .get(&interface_description(
+                        &member.cache_cluster_id,
+                        &member.cache_node_id,
+                    ))
+                    .copied();
+                assert_eq!(
+                    held,
+                    Some(answers[0]),
+                    "case {:?}: {name} must answer with the address this node's own interface \
+                     holds in {vpc}, got {:?}",
+                    row.case,
+                    answers[0]
+                );
+                let cidr = cidrs.get(&member.zone).copied().unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: the account must have a subnet in {}",
+                        row.case, member.zone
+                    )
+                });
+                assert!(
+                    inside(answers[0], cidr),
+                    "case {:?}: {name} must answer inside the CIDR {}/{} of the subnet of {}, got \
+                     {}",
+                    row.case,
+                    cidr.0,
+                    cidr.1,
+                    member.zone,
+                    answers[0]
+                );
             }
 
             // And the published pair is one a client inside the VPC really reaches that node's
