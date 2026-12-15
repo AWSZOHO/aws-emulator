@@ -40,7 +40,10 @@
 //!
 //! * the entry-count ceiling of the tag map is stated in this service's own tagging
 //!   sentence ([`crate::state::tag_ceiling_message`]): the limit is its only variable
-//!   part, and it echoes nothing the request carried;
+//!   part, and it echoes nothing the request carried; its FLOOR \u2014 a map carrying no
+//!   entry at all, which asks for nothing to be assigned \u2014 is stated in the front
+//!   end's own sentence for that shape ([`crate::state::EMPTY_TAG_MAP_MESSAGE`]),
+//!   which names the member and the rule and echoes nothing either;
 //! * a per-entry bound of the tag map being ADDED — a key against `TagKey`, a value
 //!   against `TagValue` — is stated in the tagging front end's map-constraint
 //!   wording ([`added_tags_refusal`]), which the recorded service answers: the
@@ -208,6 +211,34 @@ fn tag_count_ceiling(violations: &[Violation]) -> Option<usize> {
     violations.iter().find_map(|violation| match violation.kind {
         ViolationKind::MaxLength(max) if violation.path == TAGS_MEMBER => usize::try_from(max).ok(),
         _ => None,
+    })
+}
+
+/// The modelled MINIMUM the tag MAP's entry count broke, when that is what the walk
+/// refused — which, the bound being 1, is a map with no entry at all.
+///
+/// Read off the violation rather than written down, for the reason
+/// [`tag_count_ceiling`] records. A bound broken anywhere else keeps its own wording.
+fn tag_count_floor(violations: &[Violation]) -> Option<i64> {
+    violations.iter().find_map(|violation| match violation.kind {
+        ViolationKind::MinLength(min) if violation.path == TAGS_MEMBER => Some(min),
+        _ => None,
+    })
+}
+
+/// How this service refuses a tag map the walk found below that minimum, or `None`
+/// when that is not what it refused.
+///
+/// The sentence is the tagging front end's own for a request that asks for no tag to
+/// be assigned at all ([`crate::state::EMPTY_TAG_MAP_MESSAGE`]): a fault in the
+/// request's SHAPE, which the front end states by naming the member and the rule
+/// rather than as one more constrained leaf. The violations travel with it unchanged,
+/// so the status and the envelope stay the walk's own.
+fn empty_tag_map_refusal(violations: &[Violation]) -> Option<TagRefusal> {
+    tag_count_floor(violations)?;
+    Some(TagRefusal {
+        violations: violations.to_vec(),
+        message: crate::state::EMPTY_TAG_MAP_MESSAGE.to_string(),
     })
 }
 
@@ -449,6 +480,13 @@ pub fn refusal_for(
             let walked = validate(&input, TAG_RESOURCE_INPUT_SCHEMA);
             if tag_count_ceiling(&walked).is_some() {
                 return declared_refusal(walked);
+            }
+            // The FLOOR of that same entry count is the other half of the walk's own
+            // reading of the map: a `tags` carrying no entry asks for nothing to be
+            // assigned, which is this front end's own sentence rather than a
+            // per-entry complaint — there is no entry to complain about.
+            if let Some(refusal) = empty_tag_map_refusal(&walked) {
+                return Some(refusal);
             }
             // A per-entry bound of the map being added is worded by the tagging
             // front end's map-constraint renderer, not by the walk's scalar-member

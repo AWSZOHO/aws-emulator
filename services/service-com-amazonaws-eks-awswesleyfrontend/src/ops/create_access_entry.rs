@@ -279,13 +279,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN. "You can't use the STS session principal type with access entries
         // because this is a temporary principal for each session", and for the node
         // types "the only valid ARN is IAM roles"
-        // (`CreateAccessEntryRequest$principalArn`).
+        // (`CreateAccessEntryRequest$principalArn`). The FORM of the value is decided by
+        // the request alone, so it is REFUSED before the cluster is resolved
+        // (`crate::service::precedence`); this is the same reading, in the same
+        // sentence and the same payload ([`state::principal_arn_format_refusal`]), for
+        // a request that reaches the handler because its cluster does exist.
         let Some(principal) = state::parse_iam_principal_arn(&input.principal_arn) else {
-            return Err(invalid_parameter(format!(
-                "principalArn {} is not the ARN of an IAM user or role \
-                 (arn:<partition>:iam::<account>:role/<name>).",
-                input.principal_arn
-            )));
+            return Err(CreateAccessEntryErrorModeled::InvalidParameterException(
+                state::principal_arn_format_refusal(&input.principal_arn).unwrap_or_default(),
+            )
+            .into());
         };
         let node_entry_type = state::is_node_access_entry_type(&entry_type);
         if node_entry_type && principal.kind != "role" {

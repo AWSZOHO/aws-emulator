@@ -637,9 +637,14 @@ fn requested_change(
             next.endpoint_private_access = private_access;
         }
         if let Some(cidrs) = requested.public_access_cidrs.as_deref() {
-            // The same rule, and the same sentence, a create enforces: a value that is
-            // not a CIDR block allows and denies nothing
+            // The same rules, in the same order, a create enforces: the quota on how
+            // many CIDR ranges one cluster's public endpoint is reachable from
+            // ([`state::MAX_PUBLIC_ACCESS_CIDRS`]) bounds the list whatever its entries
+            // say, and then a value that is not a CIDR block allows and denies nothing
             // ([`state::is_cidr_block`]).
+            if let Some(why) = state::public_access_cidrs_quota_refusal(cidrs) {
+                return Err(why);
+            }
             let invalid = state::invalid_public_access_cidrs(cidrs);
             if !invalid.is_empty() {
                 return Err(state::invalid_public_access_cidrs_message(&invalid));

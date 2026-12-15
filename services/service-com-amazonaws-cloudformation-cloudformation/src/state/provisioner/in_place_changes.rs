@@ -1516,6 +1516,14 @@ impl Provisioner {
             // the stack published ([`eks_cluster_in_place::update_eks_cluster`]). Its tags
             // travel separately ([`Self::retag`]).
             Self::EksCluster => update_eks_cluster(ctx, region, resource, declared).await,
+            // Amazon EKS publishes no call that rewrites an identity provider ASSOCIATION
+            // that exists, so the one property of that type a change to reaches the
+            // configuration is its `Tags`, which travel separately ([`Self::retag`]); a
+            // change to any other asks for a different association
+            // ([`eks_identity_provider_config::update_eks_identity_provider_config`]).
+            Self::EksIdentityProviderConfig => {
+                Ok(update_eks_identity_provider_config(resource, declared))
+            }
             // A Kinesis resource policy is stored by `PutResourcePolicy` whether or not the
             // resource already carries one — an attach "replaces whatever policy the resource
             // carried" — so that one call is this type's update as well as its create, and a
@@ -1681,6 +1689,18 @@ impl Provisioner {
             // ([`eks_cluster_in_place::retag_eks_cluster`]).
             Self::EksCluster => {
                 Box::pin(retag_eks_cluster(ctx, region, resource, declared, propagated)).await
+            }
+            // An identity provider configuration's tags are the same two calls over the ARN
+            // Amazon EKS minted for it: `AssociateIdentityProviderConfig`'s `tags` map applies
+            // to the configuration that call associates and to no configuration that already
+            // exists, and that service publishes no other call about one that carries a tag
+            // — so this is where the set it is to end up carrying is reconciled
+            // ([`eks_identity_provider_config::retag_eks_identity_provider_config`]).
+            Self::EksIdentityProviderConfig => {
+                Box::pin(retag_eks_identity_provider_config(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
             }
             // A role's tags are IAM's own `TagRole`/`UntagRole`, which is also why
             // [`update_role`] does not carry them: this is the one place the tag set a role

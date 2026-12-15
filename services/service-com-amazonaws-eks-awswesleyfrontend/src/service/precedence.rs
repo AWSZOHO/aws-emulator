@@ -2,8 +2,8 @@
 
 //! What this service answers BEFORE a refusal of the request body: the resolution of
 //! the request's own addressing, the authorization of a role it hands Amazon EKS, the
-//! page size it asks for, the capability type a `CreateCapability` asks for, and the
-//! resolution of the cluster the request is addressed to.
+//! page size it asks for, the values a request names that this API does not define,
+//! and the resolution of the cluster the request is addressed to.
 //!
 //! RULE: Amazon EKS judges a request in three stages — first the request's own
 //! ADDRESSING and AUTHORIZATION (the `@httpLabel` path parameters, the role it asks
@@ -35,10 +35,12 @@
 //!   page size, or all of these;
 //! * one of the earlier stages actually answers something: the label names no cluster
 //!   any Region could hold, the value names no role this caller can pass, the page
-//!   size is outside its published bounds, the request asks for a capability type this
-//!   API does not define, or — for a request whose body the framework's walk would
-//!   refuse — the store holds no such cluster, or the refused parameter is one this
-//!   service states its own sentence for (see [`super::parameter_contract`]).
+//!   size is outside its published bounds, the request asks for a capability type or a
+//!   delete propagation policy this API does not define, it names a principal outside
+//!   the form an IAM principal ARN has, or — for a request whose body the framework's
+//!   walk would refuse — the store holds no such cluster, or the refused parameter is
+//!   one this service states its own sentence for (see
+//!   [`super::parameter_contract`]).
 //!
 //! The cluster is answered ahead of the body only for a request the walk WOULD refuse:
 //! the walk is run HERE, through the same `aws_smithy_schema_server::constraints::validate`
@@ -55,16 +57,19 @@
 //! answers those same shapes and statuses from its own handler, so a refusal worded
 //! here and one worded there are indistinguishable on the wire.
 //!
-//! WHY the capability type is answered here rather than by the handler, and why it
-//! comes before the cluster: see [`crate::service::off_enum_member_contract`], which
-//! states the rule and builds the refusal. `CreateCapability`'s `type` targets an
-//! enum, so the walk refuses an undeclared value before `handle` runs and the handler
-//! never sees it — and the value names no capability type at all, so no cluster could
-//! make the request answerable. An add-on's `resolveConflicts` is judged by the same
-//! membership test and answered LAST, after the cluster: it says what to do with a
-//! copy of the add-on already running on the cluster, which is a question about the
-//! add-on rather than about the request's addressing (see
-//! [`super::resolve_conflicts_contract`]).
+//! WHY a value this API does not define is answered here rather than by the handler,
+//! and why it comes before the cluster: see
+//! [`crate::service::off_enum_member_contract`], which states the rule and builds the
+//! refusal for the two `CreateCapability` members that target an enum, so the walk
+//! refuses an undeclared value before `handle` runs and the handler never sees it —
+//! and the value names nothing at all, so no cluster could make the request
+//! answerable. A `CreateAccessEntry` whose `principalArn` is not an IAM principal ARN
+//! is the same case for the same reason, the FORM of that member being decided by the
+//! request alone ([`crate::state::principal_arn_format_refusal`]). An add-on's
+//! `resolveConflicts` is judged by the same membership test and answered LAST, after
+//! the cluster: it says what to do with a copy of the add-on already running on the
+//! cluster, which is a question about the add-on rather than about the request's
+//! addressing (see [`super::resolve_conflicts_contract`]).
 
 
 use std::sync::Arc;
@@ -85,7 +90,7 @@ use crate::ops::types::{
     CreateNodegroupInput, CreatePodIdentityAssociationInput, DeleteAddonInput, DescribeAddonInput,
     InvalidParameterException, ListAddonsInput, ListCapabilitiesInput, ListFargateProfilesInput,
     ListNodegroupsInput, ListUpdatesInput, RegisterClusterInput, ResourceNotFoundException,
-    UpdateAddonInput, UpdateClusterConfigInput,
+    UpdateAddonInput, UpdateCapabilityInput, UpdateClusterConfigInput,
     ASSOCIATE_IDENTITY_PROVIDER_CONFIG_INPUT_SCHEMA, CREATE_ACCESS_ENTRY_INPUT_SCHEMA,
     CREATE_ADDON_INPUT_SCHEMA, CREATE_CAPABILITY_INPUT_SCHEMA, CREATE_CLUSTER_INPUT_SCHEMA,
     CREATE_FARGATE_PROFILE_INPUT_SCHEMA, CREATE_NODEGROUP_INPUT_SCHEMA,
@@ -95,10 +100,12 @@ use crate::ops::types::{
     REGISTER_CLUSTER_INPUT_SCHEMA,
     SCHEMA_ACCESS_DENIED_EXCEPTION,
     SCHEMA_INVALID_PARAMETER_EXCEPTION, SCHEMA_RESOURCE_NOT_FOUND_EXCEPTION,
-    UPDATE_ADDON_INPUT_SCHEMA, UPDATE_CLUSTER_CONFIG_INPUT_SCHEMA,
+    UPDATE_ADDON_INPUT_SCHEMA, UPDATE_CAPABILITY_INPUT_SCHEMA, UPDATE_CLUSTER_CONFIG_INPUT_SCHEMA,
 };
 
-use super::off_enum_member_contract::undefined_capability_type;
+use super::off_enum_member_contract::{
+    undefined_capability_type, undefined_delete_propagation_policy,
+};
 
 /// The error code a request that may not pass the role it names is refused with.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
@@ -129,8 +136,9 @@ pub struct Addressed {
     /// resolved (see [`super::parameter_contract::page_size_refusal`]).
     page_size: Option<InvalidParameterException>,
     /// The refusal a member whose value this API does not define earns, when the
-    /// request carries one: a question about the request alone, so it is answered
-    /// before the cluster is resolved (see
+    /// request carries one: a value outside the set the model declares for it, or
+    /// outside the FORM that member requires. Either way it is a question about the
+    /// request alone, so it is answered before the cluster is resolved (see
     /// [`crate::service::off_enum_member_contract`]).
     undefined_value: Option<InvalidParameterException>,
     cluster: Option<String>,
@@ -549,10 +557,12 @@ fn addressed_by_input(
                 )
             },
         ),
-        // `type` says WHICH capability to create, and a value outside the modelled
-        // `CapabilityType` names none at all, so it is answered after the pass-role
-        // authorization and before the cluster — the one question of this body that
-        // needs neither the cluster nor another service to decide.
+        // `type` says WHICH capability to create and `deletePropagationPolicy` what is
+        // to become of the Kubernetes resources it manages when it is deleted; a value
+        // outside the modelled enum behind either names nothing this API defines, so
+        // both are answered after the pass-role authorization and before the cluster —
+        // the questions of this body that need neither the cluster nor another service
+        // to decide.
         "CreateCapability" => addressed_with(
             protocol,
             CREATE_CAPABILITY_INPUT_SCHEMA,
@@ -563,7 +573,28 @@ fn addressed_by_input(
                     CLUSTER_NAME_MEMBER,
                     &input.cluster_name,
                 )
-                .with_undefined_value(undefined_capability_type(&input.r#type))
+                .with_undefined_value(undefined_capability_type(&input.r#type).or_else(|| {
+                    undefined_delete_propagation_policy(&input.delete_propagation_policy)
+                }))
+            },
+        ),
+        // The UPDATE of a capability takes that same enum member, optionally: a request
+        // restating it with a value outside the enum names no propagation policy this API
+        // defines either, so it earns the same sentence before anything the request names
+        // is resolved. Only that member is judged here — the cluster and the capability
+        // this operation addresses are resolved by its own handler, which this layer does
+        // not re-order.
+        "UpdateCapability" => addressed_with(
+            protocol,
+            UPDATE_CAPABILITY_INPUT_SCHEMA,
+            req,
+            |input: &UpdateCapabilityInput, _| {
+                Addressed::default().with_undefined_value(
+                    input
+                        .delete_propagation_policy
+                        .as_deref()
+                        .and_then(undefined_delete_propagation_policy),
+                )
             },
         ),
         "CreateFargateProfile" => addressed_with(
@@ -647,12 +678,19 @@ fn addressed_by_input(
                 addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
             },
         ),
+        // `principalArn` is the IAM principal the access entry is FOR, and whether a
+        // value has the form of an IAM principal ARN is decided by the request alone
+        // ([`crate::state::principal_arn_format_refusal`]): such a value names no
+        // principal in any account, so no cluster could make the request answerable and
+        // it is answered before the cluster the path names is resolved.
         "CreateAccessEntry" => addressed_with(
             protocol,
             CREATE_ACCESS_ENTRY_INPUT_SCHEMA,
             req,
             |input: &CreateAccessEntryInput, _| {
-                addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
+                addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name).with_undefined_value(
+                    crate::state::principal_arn_format_refusal(&input.principal_arn),
+                )
             },
         ),
         // `roleArn` is the role the EKS Pod Identity agent has Amazon EKS assume for

@@ -18,6 +18,20 @@ use super::*;
 /// `ACK | ARGOCD | KRO`).
 pub const CAPABILITY_TYPE_KRO: &str = "KRO";
 
+/// The sentence `CreateCapability` refuses a `deletePropagationPolicy` outside the
+/// modelled `CapabilityDeletePropagationPolicy` value set with
+/// (`crate::ops::types::CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES`).
+///
+/// FIXED TEXT in its entirety, for the same reason
+/// [`INVALID_CAPABILITY_TYPE_MESSAGE`] is: the request named no propagation policy
+/// this API defines, so there is nothing of this service to name and nothing of the
+/// value to echo. HOW the Kubernetes resources a capability manages are handled when
+/// it is deleted is a question about the request alone, so it is answered before the
+/// cluster the path names is resolved (see
+/// [`crate::service::off_enum_member_contract`]).
+pub const INVALID_CAPABILITY_DELETE_PROPAGATION_POLICY_MESSAGE: &str =
+    "Invalid delete propagation policy";
+
 /// The `ClusterStatus` members a managed capability is created and changed in.
 ///
 /// "When you create a capability, Amazon EKS provisions and manages the

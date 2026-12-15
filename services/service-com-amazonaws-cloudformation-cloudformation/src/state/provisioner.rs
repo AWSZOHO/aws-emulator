@@ -1508,6 +1508,13 @@ pub(super) enum Provisioner {
     /// assumes, which `CreatePodIdentityAssociation` makes and
     /// `DeletePodIdentityAssociation` removes.
     EksPodIdentityAssociation,
+    /// `AWS::EKS::IdentityProviderConfig`: the OIDC identity provider a cluster trusts,
+    /// which `AssociateIdentityProviderConfig` associates and
+    /// `DisassociateIdentityProviderConfig` removes. Both are asynchronous, so the
+    /// resource's creation is held open until Amazon EKS reports the configuration `ACTIVE`
+    /// and its deletion until that service no longer holds it
+    /// ([`eks_identity_provider_config`]).
+    EksIdentityProviderConfig,
     /// `AWS::ApiGateway::DomainName`: a custom domain name of the REST control plane, which
     /// `CreateDomainName` creates under the name the template states and
     /// `DeleteDomainName` removes.
@@ -2870,6 +2877,13 @@ mod eks_cluster_in_place;
 /// child resource addressed by the cluster that holds it and its own name, which is a
 /// concern of its own.
 mod eks_cluster_workloads;
+/// The Amazon EKS arm of the OIDC identity provider a stack associates WITH a cluster,
+/// beside the cluster's own arms in [`network_and_delivery`]: the configuration is addressed
+/// by the cluster it is on and the `{type, name}` pair that identifies it, through actions
+/// of its own rather than a path, which is a concern of its own. Visible to the rest of this
+/// service's state because the type's own NAME lives here, beside the arm that provisions
+/// it.
+pub(in crate::state) mod eks_identity_provider_config;
 /// The Amazon S3 Tables arms: the table bucket a stack creates in that service, which is
 /// keyed by its own ARN rather than by a name, the namespace it holds and the TABLE inside
 /// that namespace. Visible to the rest of this service's state because the table type's own
@@ -3113,6 +3127,7 @@ use ec2_in_place::{
 };
 use eks_cluster_in_place::*;
 use eks_cluster_workloads::*;
+use eks_identity_provider_config::*;
 use s3_table_buckets::*;
 use platform_services::*;
 use ses_email_identities::*;

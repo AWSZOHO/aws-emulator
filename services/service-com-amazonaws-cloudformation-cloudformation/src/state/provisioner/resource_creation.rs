@@ -1005,6 +1005,13 @@ impl Provisioner {
             Self::EksPodIdentityAssociation => {
                 create_pod_identity_association(ctx, region, resource, propagated).await
             }
+            // An identity provider configuration is taggable too: `tags` is a member of the
+            // associate, so the tags CloudFormation gives the resource reach Amazon EKS on
+            // the call that associates it
+            // ([`eks_identity_provider_config::create_eks_identity_provider_config`]).
+            Self::EksIdentityProviderConfig => {
+                create_eks_identity_provider_config(ctx, region, resource, propagated).await
+            }
             Self::ApiGatewayDomainName => {
                 create_apigateway_domain_name(ctx, region, resource, propagated).await
             }

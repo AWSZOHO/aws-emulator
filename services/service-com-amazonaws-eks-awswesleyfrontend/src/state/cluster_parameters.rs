@@ -251,6 +251,38 @@ pub fn is_subnet_id(candidate: &str) -> bool {
     is_ec2_resource_id(candidate, "subnet-")
 }
 
+/// How many CIDR blocks one cluster's public-endpoint allow-list may carry.
+///
+/// CITED, not chosen: Amazon EKS publishes a quota of 40 "Public endpoint access
+/// CIDR ranges per cluster", which is not adjustable, so a request that lists more
+/// asks for an allow-list no cluster can hold.
+pub const MAX_PUBLIC_ACCESS_CIDRS: usize = 40;
+
+/// The sentence a `publicAccessCidrs` longer than the quota is refused with.
+///
+/// Fixed text whose one variable part is the LIMIT, which is why it is interpolated
+/// from [`MAX_PUBLIC_ACCESS_CIDRS`] rather than written into the sentence: the
+/// ceiling is a property of the API, not of the request that happened to reach it, so
+/// the refusal names neither how many entries the request carried nor the cluster it
+/// asked for.
+#[must_use]
+pub fn public_access_cidrs_ceiling_message(limit: usize) -> String {
+    format!("The publicAccessCidrs list should not be larger than {limit}.")
+}
+
+/// The refusal a requested `publicAccessCidrs` earns when it is longer than
+/// [`MAX_PUBLIC_ACCESS_CIDRS`], or `None` for a list inside the quota.
+///
+/// The SIZE of the list is judged before its entries ([`invalid_public_access_cidrs`]):
+/// a list that cannot be held at all is refused for its length whatever its entries
+/// say, so the caller is told the one thing it has to act on. The ONE place that rule
+/// lives, so the create and the update of a cluster's allow-list cannot bound it
+/// differently.
+pub fn public_access_cidrs_quota_refusal(requested: &[String]) -> Option<String> {
+    (requested.len() > MAX_PUBLIC_ACCESS_CIDRS)
+        .then(|| public_access_cidrs_ceiling_message(MAX_PUBLIC_ACCESS_CIDRS))
+}
+
 /// The sentence a `publicAccessCidrs` carrying values that are not CIDR blocks is
 /// refused with: fixed text plus the offending values from the request, in the order
 /// the request listed them, rendered as a list.

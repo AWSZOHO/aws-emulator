@@ -690,6 +690,10 @@ pub fn tag_ceiling_message(limit: usize) -> String {
     format!("The resultant tag set must not have more than {limit} user tags.")
 }
 
+/// The sentence a tag request earns when the map of tags it would add carries no
+/// entry at all — see [`tag_request_shape`].
+pub use tag_request_shape::EMPTY_TAG_MAP_MESSAGE;
+
 /// How much of a caller-supplied value a refusal this service words may echo.
 ///
 /// A refusal interpolates the value that was refused, so the caller can see what it
@@ -4800,6 +4804,8 @@ macro_rules! callback_client {
 #[cfg(test)]
 mod tests;
 mod access_entry_modes;
+// The FORM `principalArn` must arrive in, which is decided by the request alone.
+mod access_entry_principal_form;
 mod access_entry_usernames;
 mod addon_catalog;
 mod addon_marketplace_listing;
@@ -4900,6 +4906,9 @@ mod probe;
 pub mod pod_identity_plane;
 mod reported_timestamps;
 mod store;
+// The faults in a TAG request's own shape, which are answered before the
+// `resourceArn` it names is resolved.
+mod tag_request_shape;
 mod taggable_resources;
 // The component-configuration catalog and the scaling-tier catalog are reached
 // by NAME rather than re-exported: everything in them is read inside this module
@@ -4910,6 +4919,7 @@ use control_plane_component_config::*;
 use control_plane_scaling_tiers::control_plane_scaling_tiers;
 pub use addon_catalog::*;
 pub use access_entry_modes::*;
+pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;
 pub use addon_marketplace_listing::*;
 pub use capability_software::*;

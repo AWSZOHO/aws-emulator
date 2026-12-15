@@ -814,6 +814,12 @@ impl Provisioner {
             Self::EksPodIdentityAssociation => {
                 delete_pod_identity_association(ctx, region, resource).await
             }
+            // The disassociation addresses the configuration by the cluster it is on and the
+            // `{type, name}` pair that identifies it, both of which are on the resource's own
+            // declaration.
+            Self::EksIdentityProviderConfig => {
+                delete_eks_identity_provider_config(ctx, region, resource).await
+            }
             Self::ApiGatewayDomainName => {
                 delete_apigateway_domain_name(ctx, region, physical_resource_id).await
             }

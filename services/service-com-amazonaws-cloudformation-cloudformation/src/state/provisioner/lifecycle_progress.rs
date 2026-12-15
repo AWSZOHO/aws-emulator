@@ -283,6 +283,18 @@ impl Provisioner {
                 let identity = eks_child_identity(EKS_NODEGROUP, declared, physical_resource_id)?;
                 eks_nodegroup_readiness(ctx, region, &identity).await
             }
+            // An identity provider configuration is `CREATING` while Amazon EKS carries out
+            // the update that associates it, in which the cluster does not trust the issuer
+            // yet, so the resource is held open until that service reports it `ACTIVE`, read
+            // by the cluster the declaration names and the configuration's own name.
+            Self::EksIdentityProviderConfig => {
+                let identity = eks_child_identity(
+                    eks_identity_provider_config::EKS_IDENTITY_PROVIDER_CONFIG,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_identity_provider_config_readiness(ctx, region, &identity).await
+            }
             // `CreateKnowledgeBase` answers 202 with the knowledge base `CREATING` — "the
             // knowledge base is being created", in which it cannot be queried — so the
             // resource's creation is finished once Amazon Bedrock Agent reports it `ACTIVE`.

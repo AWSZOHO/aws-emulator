@@ -20,9 +20,10 @@
 //! (`smithy_server_runtime::Service::override_operation`), by the layer that owns the
 //! order the called operation answers its questions in:
 //!
-//! * `CreateCapability`'s `type` by [`super::precedence`], which already answers that
-//!   operation's pass-role authorization and the resolution of the cluster its
-//!   `@httpLabel` names, and now answers the type between them;
+//! * `CreateCapability`'s `type` and the `deletePropagationPolicy` of a capability's
+//!   create and update by [`super::precedence`], which already answers that operation's
+//!   pass-role authorization and the resolution of the cluster its `@httpLabel` names,
+//!   and now answers those members between them;
 //! * `CreateAddon`/`UpdateAddon`'s `resolveConflicts` by
 //!   [`super::resolve_conflicts_contract`], whose sentence names the operation it was
 //!   sent to.
@@ -32,7 +33,9 @@
 //! constant for that member's own shape (`crate::ops::types`) — never a list written
 //! out — and this service cannot disagree with the walk about what the model declares.
 
-use crate::ops::types::{InvalidParameterException, CAPABILITY_TYPE_VALUES};
+use crate::ops::types::{
+    InvalidParameterException, CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES, CAPABILITY_TYPE_VALUES,
+};
 
 /// The value the request carries when it is one `declared` does not hold, or `None`
 /// when it carries none or carries a declared one.
@@ -58,6 +61,27 @@ pub fn undefined_capability_type(value: &str) -> Option<InvalidParameterExceptio
     })
 }
 
+/// The refusal `CreateCapability` answers a `deletePropagationPolicy` outside
+/// `CapabilityDeletePropagationPolicy` with, or `None` for a policy this API does
+/// define.
+///
+/// The same rule the type above is judged by, on the other enum member of that
+/// request: HOW the Kubernetes resources a capability manages are handled when it is
+/// deleted is a question about the request alone, so it is answered before the cluster
+/// the path names is resolved. The sentence is fixed text in its entirety
+/// ([`crate::state::INVALID_CAPABILITY_DELETE_PROPAGATION_POLICY_MESSAGE`]) and the
+/// payload names no resource.
+pub fn undefined_delete_propagation_policy(value: &str) -> Option<InvalidParameterException> {
+    off_enum(CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES, Some(value)).map(|_| {
+        InvalidParameterException {
+            message: Some(
+                crate::state::INVALID_CAPABILITY_DELETE_PROPAGATION_POLICY_MESSAGE.to_string(),
+            ),
+            ..Default::default()
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,7 +96,11 @@ mod tests {
     /// `CAPABILITY_TYPE_VALUES` and `RESOLVE_CONFLICTS_VALUES`.
     #[test]
     fn the_modelled_enum_decides_which_values_are_undefined() {
-        for declared in [CAPABILITY_TYPE_VALUES, RESOLVE_CONFLICTS_VALUES] {
+        for declared in [
+            CAPABILITY_TYPE_VALUES,
+            CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES,
+            RESOLVE_CONFLICTS_VALUES,
+        ] {
             for value in declared {
                 assert!(
                     off_enum(declared, Some(value)).is_none(),
@@ -89,6 +117,10 @@ mod tests {
         // the wrong case, a declared value with padding, and the empty string.
         for (declared, values) in [
             (CAPABILITY_TYPE_VALUES, ["EKS", "ack", " KRO", ""]),
+            (
+                CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES,
+                ["DELETE_EVERYTHING", "retain", " RETAIN", ""],
+            ),
             (RESOLVE_CONFLICTS_VALUES, ["BANANA", "overwrite", " NONE", ""]),
         ] {
             for value in values {
@@ -147,6 +179,46 @@ mod tests {
                 refusal.subscription_id, None,
                 "case {value:?}: the refusal must name no subscription, got {:?}",
                 refusal.subscription_id
+            );
+        }
+    }
+
+    /// The same, for the OTHER enum member of that request: a delete propagation
+    /// policy outside the modelled set earns its own fixed sentence and a payload
+    /// naming no resource, and the one value the model declares is not refused here.
+    ///
+    /// Rows differ along how the value misses the enum, including a value the caller
+    /// chose the length of.
+    #[test]
+    fn an_undefined_delete_propagation_policy_is_refused_with_the_fixed_sentence() {
+        for value in CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES {
+            assert!(
+                undefined_delete_propagation_policy(value).is_none(),
+                "case {value:?}: a declared propagation policy is not refused here"
+            );
+        }
+
+        let long = "x".repeat(5_000);
+        for value in [
+            "DELETE_EVERYTHING",
+            "retain",
+            " RETAIN",
+            "",
+            long.as_str(),
+        ] {
+            let refusal = undefined_delete_propagation_policy(value).unwrap_or_else(|| {
+                panic!("case {value:?}: an undefined propagation policy must be refused")
+            });
+            assert_eq!(
+                refusal.message.as_deref(),
+                Some(crate::state::INVALID_CAPABILITY_DELETE_PROPAGATION_POLICY_MESSAGE),
+                "case {value:?}: expected the fixed sentence, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.cluster_name, None,
+                "case {value:?}: the refusal must name no cluster, got {:?}",
+                refusal.cluster_name
             );
         }
     }

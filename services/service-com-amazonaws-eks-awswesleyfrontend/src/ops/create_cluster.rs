@@ -456,15 +456,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // And the CIDR blocks the public endpoint may be reached from: a value that is
-        // not a CIDR block ([`state::is_cidr_block`]) allows and denies nothing, so the
-        // refusal names every entry that is not one.
-        let invalid_cidrs = input
+        // And the CIDR blocks the public endpoint may be reached from. The SIZE of the
+        // allow-list is judged first: Amazon EKS bounds how many CIDR ranges one
+        // cluster's public endpoint is reachable from ([`state::MAX_PUBLIC_ACCESS_CIDRS`]),
+        // so a longer list asks for an allow-list no cluster can hold whatever its
+        // entries say — and nothing is written, so the cluster the request named is
+        // still absent afterwards.
+        let requested_cidrs = input
             .resources_vpc_config
             .public_access_cidrs
             .as_deref()
-            .map(state::invalid_public_access_cidrs)
             .unwrap_or_default();
+        if let Some(why) = state::public_access_cidrs_quota_refusal(requested_cidrs) {
+            return Err(invalid_parameter(&input.name, why));
+        }
+        // Then each ENTRY: a value that is not a CIDR block ([`state::is_cidr_block`])
+        // allows and denies nothing, so the refusal names every entry that is not one.
+        let invalid_cidrs = state::invalid_public_access_cidrs(requested_cidrs);
         if !invalid_cidrs.is_empty() {
             return Err(invalid_parameter(
                 &input.name,

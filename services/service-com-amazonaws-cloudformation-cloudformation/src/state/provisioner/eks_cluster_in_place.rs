@@ -32,8 +32,10 @@ const EKS_CLUSTER_UPDATES_PATH: &str = "updates";
 
 /// The URI Amazon EKS binds its tagging calls to: `POST /tags/{resourceArn}` writes tags on
 /// the resource that ARN names and `DELETE /tags/{resourceArn}?tagKeys=…` removes them
-/// (`smithy_query(query="operation",operation="TagResource,UntagResource")`).
-const EKS_TAGS_URI: &str = "/tags";
+/// (`smithy_query(query="operation",operation="TagResource,UntagResource")`). One constant
+/// for every arm of this service that reconciles a resource's tags, so two of them cannot
+/// address that plane differently.
+pub(crate) const EKS_TAGS_URI: &str = "/tags";
 
 /// The one member of the type's `AccessConfig` that `UpdateAccessConfigRequest` takes:
 /// "the desired authentication mode for the cluster" is the only part of a cluster's access
