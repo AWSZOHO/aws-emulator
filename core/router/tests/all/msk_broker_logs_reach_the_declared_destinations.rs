@@ -496,7 +496,11 @@ async fn object(router: &MultiServiceRouter, case: &str, bucket: &str, key: &str
 
 /// Whether `line` is one of the broker's own log lines: Apache Kafka's log4j layout, with a
 /// level token and the `kafka.…` logger that wrote it.
-fn is_broker_log_line(line: &str) -> bool {
+///
+/// `pub(crate)` so the suite that reads the same delivery over the STARTED binary
+/// (`msk_broker_logs_on_a_started_emulator`) asks this one question rather than keeping a second,
+/// looser spelling of it.
+pub(crate) fn is_broker_log_line(line: &str) -> bool {
     let levels = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"];
     line.starts_with('[')
         && levels.iter().any(|level| line.contains(level))

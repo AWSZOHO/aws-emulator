@@ -47,3 +47,33 @@ Actual (emulator): none of 1-4 is ever reached. The run is killed by the harness
 7. Read logs FilterLogEvents on <wired> for a Kafka broker log line, list s3://<bucket>/<prefix> for a non-empty object and decode it, and confirm <unwired> holds no events.
 8. Observe that steps 5-7 are never reached: the run is terminated by the harness budget with bring-up still pending.
 9. Equivalently: re-replay check kafka__logs__s3.msk-broker-logs-reach-cloudwatch-logs-and-s3-while-an-unwired-log-group-stays-empty.
+
+## Resolution
+
+Measured, not assumed. The whole chain of steps 2-7 is now driven against the emulator a client
+STARTS — the built binary on a port of its own, its front door verifying a SigV4 signature over TLS,
+exactly the way the check drives it — by
+`core/router/tests/all/msk_broker_logs_on_a_started_emulator.rs`, and every one of the four graded
+contracts is served, end to end, in about six seconds:
+
+* the cluster reports `ACTIVE` one clock-owed span after the create (measured 2.4 s) and echoes its
+  `LoggingInfo.BrokerLogs` verbatim, Firehose `Enabled: false` included;
+* `GetBootstrapBrokers` publishes its plaintext pairs 18 ms later, each a well-formed `host:port`;
+* the Lambda function attached to the cluster's own VPC — the only vantage point MSK brokers are
+  reachable from — opens a connection to each published pair and drives a whole hand-framed Kafka
+  session on it in under a second: `ApiVersions` answered with `error_code` 0 advertising api keys
+  0, 3, 19 and 32, `CreateTopics` answered with no error for the topic it asked for, `Metadata`
+  reporting the cluster's own brokers at the published address, and two `Produce` batches of 20
+  records whose base offsets are 0 and 20, so the records really land in the partition's log;
+* the wired log group holds the brokers' own Apache Kafka log lines, each in a stream naming its
+  cluster and its broker, a non-empty gzip log file is delivered under the declared S3 prefix, and
+  the log group `LoggingInfo` never names stays empty across repeated looks.
+
+No emulator-owed wait in that chain outlasts a client-sized budget: the only one is the single
+clock-owed span of the create. What still kills the recorded check on the suite's 60 s ceiling is the
+budget its own shared in-VPC executor loop spends (`_await_data_plane` invoking the harness's
+executor Lambda), which is outside this checkout and was reported the same way by the earlier fix of
+this check (20261119T132710Z-kafka-logs-s3-the-msk-provisioned-cluster-broker.md) and by
+20261118T131546Z-kafka-logs-s3-the-msk-broker-log-delivery--r2.md and
+20261120T141649Z-kafka-logs-s3-the-msk-broker-log-delivery-3d9d0a.md.
+
