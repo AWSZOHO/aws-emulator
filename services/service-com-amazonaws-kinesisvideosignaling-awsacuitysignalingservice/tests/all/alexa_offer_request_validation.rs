@@ -11,12 +11,12 @@
 //! > it, and so is a relayed `MessagePayload` past its modelled MAXIMUM. Every other
 //! > modelled requirement IS applied, by the layer AHEAD of the service: a body member
 //! > outside its `@length` bounds, or outside an enumerated type's value set, is refused
-//! > HTTP 400 under the error code `BadRequestException` — a shape this service's model does
-//! > not declare — with the whole body being the fixed sentence
-//! > `{"message": "Invalid request body"}`, which names neither the member, nor the limit,
-//! > nor the value sent. What the service's own code cannot USE it refuses itself, in its own
-//! > modelled wording: a `ChannelARN` it cannot parse is 400 `InvalidArgumentException`
-//! > `"Invalid Channel ARN !"`.
+//! > HTTP 400 under the error shape this service's model declares for a value outside a
+//! > modelled constraint, `InvalidArgumentException`, with the whole body being the fixed
+//! > sentence `{"message": "Invalid request body"}`, which names neither the member, nor the
+//! > limit, nor the value sent. What the service's own code cannot USE it refuses itself, in
+//! > the same modelled shape with its own wording: a `ChannelARN` it cannot parse is 400
+//! > `InvalidArgumentException` `"Invalid Channel ARN !"`.
 //!
 //! and, for the route that relays a payload:
 //!
@@ -48,10 +48,12 @@ const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
 /// `CreateSignalingChannel` registers one.
 const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/validated/1700000000";
 
-/// The error code the layer ahead of the service names for a body it refused, and the one
-/// sentence it states — the workspace's single copy of both
-/// (`service_common::front_door`), which is also where the rule that answers them lives.
-const BODY_REJECTION_CODE: &str = service_common::front_door::BAD_REQUEST_EXCEPTION;
+/// The error shape the layer ahead of the service names for a body it refused — the one THIS
+/// model declares for a value outside a modelled constraint
+/// (`smithy_query(query="shape",shape="InvalidArgumentException"`: httpError 400, "The value
+/// for this input parameter is invalid") — and the one sentence it states, the workspace's
+/// single copy of the wording (`service_common::front_door`).
+const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
 /// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
@@ -351,7 +353,7 @@ struct LengthCase {
 }
 
 /// RULE: a body member outside its modelled `@length`, or outside an enumerated type's value
-/// set, is refused by the layer ahead of the service — 400 `BadRequestException`
+/// set, is refused by the layer ahead of the service — 400 `InvalidArgumentException`
 /// `{"message": "Invalid request body"}` — while the same member AT its bound is served. The
 /// one exception is the MAXIMUM of the payload this plane RELAYS, which it does not apply.
 ///

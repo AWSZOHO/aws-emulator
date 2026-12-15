@@ -17,8 +17,7 @@
 //! cannot parse, a channel nobody created, a member the request omits, a path no operation
 //! names), the LAYER that renders it (the front door ahead of the operations, a handler's own
 //! modelled error, the framework's constraint walk worded by this service, the definition's
-//! routing failure), the ROUTE answering it and the shape each of them names — which this
-//! suite asserts nothing about beyond its form where the layer, not the model, chooses it.
+//! routing failure), the ROUTE answering it and the shape each of them names.
 //!
 //! Requests go through the same `MultiServiceRouter` `core/router` builds, so routing, the
 //! validator ahead of the service, `restJson1` (de)serialization, the handler and
@@ -57,6 +56,11 @@ const ABSENT_ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ab
 /// Upper bound of the modelled `@length` on `ClientId` and on `Username`
 /// (`smithy_query(query="shape", shape="ClientId,Username")`: len 1..256).
 const CLIENT_ID_MAX: usize = 256;
+
+/// The shape a refusal of this endpoint names for a value outside a modelled constraint: the
+/// one THIS model declares for that class (`smithy_query(query="shape",
+/// shape="InvalidArgumentException")`: httpError 400), whichever layer refused the value.
+const BODY_REJECTION_SHAPE: &str = "InvalidArgumentException";
 
 /// The emulator a row drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
@@ -196,7 +200,7 @@ async fn every_failure_names_its_shape_with_this_endpoints_locator() {
             })
             .to_string(),
             status: 400,
-            shape: "BadRequestException",
+            shape: BODY_REJECTION_SHAPE,
         },
         Row {
             // The modelled `Service` enumeration admits `TURN` alone
@@ -210,28 +214,28 @@ async fn every_failure_names_its_shape_with_this_endpoints_locator() {
             })
             .to_string(),
             status: 400,
-            shape: "BadRequestException",
+            shape: BODY_REJECTION_SHAPE,
         },
         Row {
             case: "an empty ClientId",
             route: GET_ICE_SERVER_CONFIG,
             body: serde_json::json!({ "ChannelARN": ARN, "ClientId": "" }).to_string(),
             status: 400,
-            shape: "BadRequestException",
+            shape: BODY_REJECTION_SHAPE,
         },
         Row {
             case: "a SenderClientId past its modelled maximum",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, &"s".repeat(CLIENT_ID_MAX + 1), "eA=="),
             status: 400,
-            shape: "BadRequestException",
+            shape: BODY_REJECTION_SHAPE,
         },
         Row {
             case: "an empty MessagePayload",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, "alexa-1", ""),
             status: 400,
-            shape: "BadRequestException",
+            shape: BODY_REJECTION_SHAPE,
         },
         // ---- The service's OWN modelled errors: a value it cannot use, and a channel the
         // registry does not hold, on both routes.

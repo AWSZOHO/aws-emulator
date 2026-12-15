@@ -9,20 +9,26 @@
 //! nothing else ([`super::rest_json_error_body`], which owns that rule and the layers it is
 //! applied at).
 //!
-//! WHICH shape is named depends on WHICH LAYER answered, and the two are not the same:
+//! WHICH shape is named is decided by the FAILURE CLASS and never by the layer that
+//! happened to answer: every shape this endpoint names is one THIS model declares
+//! (`smithy_query(query="digest")` lists them: `ClientLimitExceededException`,
+//! `InvalidArgumentException`, `NotAuthorizedException`, `ResourceNotFoundException`,
+//! `InvalidClientException`, `SessionExpiredException`), because a `restJson1` client
+//! resolves the shape out of this header against the model it was generated from and has no
+//! branch for a name that model does not carry.
 //!
-//! * a refusal the layer AHEAD of the service states for a body it would not accept is the
-//!   front end's own, rendered before the service's code was reached at all, so the shape it
-//!   names is that door's ([`BODY_REJECTION_SHAPE`]) and not one of this model's — which is
-//!   also why its sentence travels under the lowercase member rather than under the `Message`
-//!   this model's error shapes declare ([`super::body_rejection`]);
-//! * a refusal this service's OWN code states names the shape its model declares for that
-//!   failure ([`super::channel_refusal::INVALID_ARGUMENT`], and the handlers' own modelled
-//!   errors).
+//! So a value outside a modelled constraint is named by the shape this model declares for
+//! that class — `InvalidArgumentException`, "The value for this input parameter is invalid"
+//! ([`super::channel_refusal::INVALID_ARGUMENT`]) — whether the layer AHEAD of the service
+//! refused the body ([`BODY_REJECTION_SHAPE`], [`super::body_rejection`]), the framework's
+//! constraint walk refused it ([`super::EmulatedService::override_refusal`]), or the
+//! service's own code did. What still tells a client WHICH layer answered is the envelope,
+//! not the identity: the door's sentence travels under the lowercase member rather than
+//! under the `Message` this model's error shapes declare
+//! ([`super::rest_json_error_body`]).
 //!
-//! Neither shape is written out here: the door's is the one shared constant every front door
-//! of this tree names, re-exported so this endpoint's name for it is that one constant, and
-//! the service's own are its model's.
+//! No shape name is written out here: each is its model's, named through
+//! [`super::channel_refusal`] or through the handlers' own modelled errors.
 //!
 //! # The FORM the header names it in
 //!
@@ -32,7 +38,7 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: BadRequestException:http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/
+//! x-amzn-errortype: InvalidArgumentException:http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/
 //!
 //! {"message":"Invalid request body"}
 //! ```
@@ -67,13 +73,17 @@
 //!
 //! Qualifying is idempotent, so a response passing through both layers carries one locator.
 
-/// The error shape the layer ahead of the service names for a body it would not accept.
+/// The error shape the layer ahead of the service names for a body it would not accept: the
+/// one THIS model declares for a value outside a modelled constraint, which is the class such
+/// a body broke.
 ///
-/// Not a shape in this service's model, and deliberately so: the refusal happens ahead of the
-/// code that owns the modelled errors, which is what the header then tells a client. The FORM
-/// the header writes it in is the wire's, above, and is the same for every shape any layer of
+/// It is the service's own [`super::channel_refusal::INVALID_ARGUMENT`] and not the shared
+/// front-door constant some endpoints of this tree name there, because a shape absent from
+/// this model is a name no client generated from it can resolve. Only the ENVELOPE marks the
+/// door's refusal apart from the service's ([`super::body_rejection`]); the FORM the header
+/// writes the shape in is the wire's, above, and is the same for every shape any layer of
 /// this endpoint names.
-pub use service_common::front_door::BAD_REQUEST_EXCEPTION as BODY_REJECTION_SHAPE;
+pub use super::channel_refusal::INVALID_ARGUMENT as BODY_REJECTION_SHAPE;
 
 /// This service's generated definition under the shared wrapper that qualifies the error
 /// shape of every framework-level response it renders.

@@ -7,7 +7,8 @@
 //!
 //! > This endpoint speaks `restJson1`, so a failure names its error SHAPE in the
 //! > `x-amzn-errortype` response header — the header a client of that protocol resolves the
-//! > shape from — and its BODY carries that shape's own
+//! > shape from, so the shape named there is always one THIS model declares — and its BODY
+//! > carries that shape's own
 //! > modelled members and nothing else: no `__type` discriminator beside them, which belongs
 //! > to the AWS JSON protocol family and which no client generated from this model can read.
 //! > A refusal the layer AHEAD of the service states for a body it would not accept is
@@ -66,8 +67,10 @@ const FRONT_DOOR_MESSAGE_MEMBER: &str = "message";
 
 /// The error shape the layer ahead of the service names for a body it would not accept, and
 /// the whole sentence it states. Spelled out here rather than read off the implementation, so
-/// this suite pins the wire identity itself.
-const BODY_REJECTION_SHAPE: &str = "BadRequestException";
+/// this suite pins the wire identity itself: the shape is the one THIS model declares for a
+/// value outside a modelled constraint (`smithy_query(query="shape",
+/// shape="InvalidArgumentException")`: httpError 400), which is the class such a body broke.
+const BODY_REJECTION_SHAPE: &str = "InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
 /// The shape this service's own code names for a value it cannot use, and the one the
@@ -213,8 +216,9 @@ struct Row {
     member: &'static str,
 }
 
-/// RULE: a body the layer ahead of the service refuses is answered under that layer's own
-/// shape in `x-amzn-errortype`, with the one fixed sentence under `message` and NOTHING else
+/// RULE: a body the layer ahead of the service refuses is answered under the shape THIS model
+/// declares for a value outside a modelled constraint, named in `x-amzn-errortype`, with the
+/// one fixed sentence under `message` and NOTHING else
 /// in the document — no discriminator, no member name, no limit and no value of the request.
 ///
 /// The rows span both routes, every member carrying a modelled `@length` bound (below its
@@ -519,5 +523,124 @@ async fn a_refusal_the_service_states_carries_its_modelled_message_alone() {
             "case {:?}: the modelled sentence must say something, got {sentence:?}",
             row.case
         );
+    }
+}
+
+/// Every error shape THIS service's model declares: the four bound to every operation, and the
+/// two the viewer route adds (`smithy_query(query="digest")` reports common_errors
+/// `ClientLimitExceededException,InvalidArgumentException,NotAuthorizedException,
+/// ResourceNotFoundException`, and `GetIceServerConfig` errors `InvalidClientException,
+/// SessionExpiredException`). Written out from the model rather than read off the
+/// implementation, so a refusal announced under a name no client of this model can resolve
+/// fails this suite.
+const MODELLED_ERROR_SHAPES: &[&str] = &[
+    "ClientLimitExceededException",
+    "InvalidArgumentException",
+    "NotAuthorizedException",
+    "ResourceNotFoundException",
+    "InvalidClientException",
+    "SessionExpiredException",
+];
+
+/// RULE: whichever layer of this endpoint refuses a request a modelled operation was addressed
+/// with, the shape it names in `x-amzn-errortype` is one THIS model DECLARES — a `restJson1`
+/// client resolves the shape out of that header against the model it was generated from, so a
+/// name that model does not carry sends it down its unmodelled-error branch — and for a value
+/// outside a modelled constraint that shape is the one the model declares for that class.
+///
+/// The rows span the layers that refuse one (the door ahead of the operations, the framework's
+/// constraint walk worded by this service, the handler's own modelled errors), both routes,
+/// and the classes those layers refuse: a value outside a `@length` bound, a value outside an
+/// enumerated type's value set, a member the request omits, a value the service cannot parse,
+/// and a channel the registry does not hold.
+#[tokio::test]
+async fn every_refusal_of_a_modelled_route_names_a_shape_this_model_declares() {
+    let (engine, router) = emulator();
+    seed(&engine, ARN);
+
+    // `Some(shape)` where the model fixes which shape the class is announced under; `None`
+    // where the row only asserts that the name is one of the declared shapes.
+    let rows: Vec<(&str, &str, String, Option<&str>)> = vec![
+        (
+            "a ClientId past its modelled maximum",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({
+                "ChannelARN": ARN,
+                "ClientId": "c".repeat(CLIENT_ID_MAX + 1),
+            })
+            .to_string(),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "a Service outside the modelled value set",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({
+                "ChannelARN": ARN,
+                "ClientId": "viewer-1",
+                "Service": "STUN",
+            })
+            .to_string(),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "an empty SenderClientId on the offer route",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            offer_body(ARN, "", "eA=="),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "a SenderClientId past its modelled maximum",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            offer_body(ARN, &"s".repeat(CLIENT_ID_MAX + 1), "eA=="),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "a required member the request omits",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            serde_json::json!({ "ChannelARN": ARN, "SenderClientId": "alexa-1" }).to_string(),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "a ChannelARN the service cannot parse",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({ "ChannelARN": "not-an-arn", "ClientId": "viewer-1" }).to_string(),
+            Some(INVALID_ARGUMENT_SHAPE),
+        ),
+        (
+            "a channel the registry does not hold, on the viewer route",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({ "ChannelARN": ABSENT_ARN, "ClientId": "viewer-1" }).to_string(),
+            None,
+        ),
+        (
+            "a channel the registry does not hold, on the offer route",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            offer_body(ABSENT_ARN, "alexa-1", "eA=="),
+            None,
+        ),
+    ];
+
+    for (case, route, body, expected) in &rows {
+        let answered = call(&router, route, body).await;
+        assert!(
+            answered.status >= 400,
+            "case {case:?}: expected a refusal, got {answered:?}"
+        );
+        let named = answered
+            .shape()
+            .unwrap_or_else(|| panic!("case {case:?}: a failure must name a shape, got {answered:?}"));
+        assert!(
+            MODELLED_ERROR_SHAPES.contains(&named.as_str()),
+            "case {case:?}: expected one of the shapes this model declares \
+             ({MODELLED_ERROR_SHAPES:?}), got {named:?}"
+        );
+        if let Some(expected) = expected {
+            assert_eq!(
+                named.as_str(),
+                *expected,
+                "case {case:?}: expected the shape this model declares for the class, got \
+                 {named:?}"
+            );
+        }
     }
 }

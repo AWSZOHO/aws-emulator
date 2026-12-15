@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: BadRequestException:http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/
+//! x-amzn-errortype: InvalidArgumentException:http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/
 //!
 //! {"message":"Invalid request body"}
 //! ```

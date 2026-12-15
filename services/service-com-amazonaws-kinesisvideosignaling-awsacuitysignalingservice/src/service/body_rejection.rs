@@ -7,19 +7,28 @@
 //! (`smithy_query(query="operation",operation="GetIceServerConfig,SendAlexaOfferToMaster")`
 //! binds no member to a label, a query parameter or a header), and recorded behaviour shows a
 //! body member outside its modelled `@length`, or outside the value set of an enumerated
-//! type, refused by that layer rather than by the service: HTTP 400 under the error shape that
-//! layer names ([`super::error_type_locator::BODY_REJECTION_SHAPE`], which this service's
-//! model does not declare) with the whole body being the fixed sentence
-//! `service_common::front_door::INVALID_REQUEST_BODY`, which names neither the member, nor
-//! the limit or the value set, nor the value the caller sent.
+//! type, refused by that layer rather than by the service: HTTP 400 with the whole body being
+//! the fixed sentence `service_common::front_door::INVALID_REQUEST_BODY`, which names neither
+//! the member, nor the limit or the value set, nor the value the caller sent.
 //!
-//! That rule is NOT restated here: it is `service_common::front_door`'s, the door each
+//! That wording is NOT restated here: it is `service_common::front_door`'s, the door each
 //! operation is served behind ([`super::EmulatedService::new`]), and the two classes it
 //! answers for are that module's own `length_or_enum_body` wording. What this module owns is
-//! the ONE thing that is this endpoint's: WHICH violations the door is asked about, because
-//! this endpoint does not apply every requirement the model states
-//! ([`super::unenforced_member_patterns`]) and a door asked about a requirement the service
-//! does not apply would refuse a request AWS serves.
+//! the two things that are this endpoint's:
+//!
+//! * WHICH violations the door is asked about, because this endpoint does not apply every
+//!   requirement the model states ([`super::unenforced_member_patterns`]) and a door asked
+//!   about a requirement the service does not apply would refuse a request AWS serves;
+//! * WHICH error shape the refusal is announced under
+//!   ([`super::error_type_locator::BODY_REJECTION_SHAPE`]) — the shape THIS model declares
+//!   for a value outside a modelled constraint, which is the class such a body broke, rather
+//!   than the shared constant the door words it with by default, which this model does not
+//!   declare and no client generated from it can resolve
+//!   ([`super::error_type_locator`] owns that rule).
+//!
+//! What still tells a client that the DOOR refused the body, rather than the service, is the
+//! envelope and not the identity: the one fixed sentence, under the lowercase member rather
+//! than under the `Message` this model's error shapes declare.
 //!
 //! What the service's OWN code cannot use it refuses itself, in its own modelled wording: a
 //! `ChannelARN` it cannot parse is [`super::channel_refusal::INVALID_CHANNEL_ARN`] under the
@@ -30,8 +39,11 @@ use ::service_common::front_door::{length_or_enum_body, RefusedWithEchoes};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{Refused, Violation};
 
+use super::error_type_locator::BODY_REJECTION_SHAPE;
+
 /// How this endpoint's front door words a body it refused: the shared
-/// `length_or_enum_body` wording, asked about the violations this endpoint APPLIES alone.
+/// `length_or_enum_body` wording, asked about the violations this endpoint APPLIES alone,
+/// announced under the shape this model declares for that class.
 ///
 /// A request whose only violations are requirements this endpoint does not apply is not a
 /// body rejection at all — the door answers `None` for it and the layers behind it serve the
@@ -43,7 +55,10 @@ pub fn applied_body_wording(refused: &[(Violation, SubmittedEcho)]) -> Option<Re
         .filter(|(violation, _)| !super::unenforced_member_patterns::is_unapplied(violation))
         .cloned()
         .collect();
-    length_or_enum_body(&applied)
+    length_or_enum_body(&applied).map(|worded| Refused {
+        code: BODY_REJECTION_SHAPE.to_string(),
+        message: worded.message,
+    })
 }
 
 #[cfg(test)]
@@ -52,7 +67,32 @@ mod tests {
     use ::service_common::front_door::INVALID_REQUEST_BODY;
     use ::smithy_server_runtime::ViolationKind;
 
-    use super::super::error_type_locator::BODY_REJECTION_SHAPE;
+    /// Every error shape THIS service's model declares: the four errors bound to every
+    /// operation and the two the viewer route adds
+    /// (`smithy_query(query="digest")` reports common_errors
+    /// `ClientLimitExceededException,InvalidArgumentException,NotAuthorizedException,
+    /// ResourceNotFoundException` and `GetIceServerConfig` errors `InvalidClientException,
+    /// SessionExpiredException`). Written out here, from the model, so this test fails if a
+    /// refusal is ever announced under a name no client of this model can resolve.
+    const MODELLED_ERROR_SHAPES: &[&str] = &[
+        "ClientLimitExceededException",
+        "InvalidArgumentException",
+        "NotAuthorizedException",
+        "ResourceNotFoundException",
+        "InvalidClientException",
+        "SessionExpiredException",
+    ];
+
+    /// RULE: the shape a refused body is announced under is one this model DECLARES — the
+    /// shape for a value outside a modelled constraint, which is what such a body broke.
+    #[test]
+    fn the_shape_a_refused_body_names_is_one_this_model_declares() {
+        assert!(
+            MODELLED_ERROR_SHAPES.contains(&BODY_REJECTION_SHAPE),
+            "case {BODY_REJECTION_SHAPE:?}: the shape a refused body is announced under must \
+             be one of {MODELLED_ERROR_SHAPES:?}, got {BODY_REJECTION_SHAPE:?}"
+        );
+    }
 
     /// One violation at `path` of class `kind`, with the value the caller submitted, as the
     /// walk hands a pair to a wording.
@@ -172,7 +212,7 @@ mod tests {
                 assert_eq!(
                     (answered.code.as_str(), answered.message.as_str()),
                     (BODY_REJECTION_SHAPE, INVALID_REQUEST_BODY),
-                    "case {case:?}: expected the door's own shape and its one fixed sentence"
+                    "case {case:?}: expected a shape of this model and the one fixed sentence"
                 );
             }
         }
