@@ -434,7 +434,7 @@ pub fn cluster_role_already_associated_message(role_arn: &str, identifier: &str)
 /// the instruction to check them.
 ///
 /// The same family as the disassociation's not-found sentence
-/// ([`role_not_associated_message`]), which names the same three values of the request in the
+/// ([`cluster_role_not_found_message`]), which names the same three values of the request in the
 /// same order.
 #[must_use]
 pub fn instance_role_already_associated_message(
@@ -471,25 +471,35 @@ pub fn instance_role_not_matched_message(
 }
 
 /// How a DB CLUSTER's disassociation words the same fault: the role the request named is not
-/// associated with that cluster, for the feature it named or for any.
+/// associated with that cluster for the feature it named, so there is nothing to remove.
 ///
-/// A cluster's `FeatureName` is optional on that member, so the sentence reports the feature
-/// only where the request carried one.
+/// The cluster side words this fault in the same family as its already-exists fault
+/// ([`cluster_role_already_associated_message`]) — it opens on "Role ARN", names the cluster
+/// after "for DB Cluster: " and closes on the instruction to check the role ARN — and names
+/// the `FeatureName` between the two, the second half of the pair that identifies an
+/// association ([`holds_association`]).
+///
+/// `identifier` is the value the REQUEST named rather than the key the store folded it to, so
+/// a caller matching the sentence against what it sent finds it there.
+///
+/// The cluster's `FeatureName` member is OPTIONAL, and a request that carried none named no
+/// feature to report: the sentence then names the role and the cluster only, rather than an
+/// empty value the caller never sent.
 #[must_use]
-pub fn role_not_associated_message(
-    resource: &str,
+pub fn cluster_role_not_found_message(
     identifier: &str,
     role_arn: &str,
     feature_name: Option<&str>,
 ) -> String {
     match feature_name {
         Some(feature) => format!(
-            "The IAM role {role_arn} is not associated with the {resource} {identifier} for the \
-             feature {feature}."
+            "Role ARN {role_arn} with Feature Name {feature} cannot be found for DB Cluster: \
+             {identifier}. Verify your role ARN and try again."
         ),
-        None => {
-            format!("The IAM role {role_arn} is not associated with the {resource} {identifier}.")
-        }
+        None => format!(
+            "Role ARN {role_arn} cannot be found for DB Cluster: {identifier}. Verify your role \
+             ARN and try again."
+        ),
     }
 }
 

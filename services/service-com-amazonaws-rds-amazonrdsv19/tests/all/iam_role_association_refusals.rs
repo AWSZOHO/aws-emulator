@@ -39,6 +39,12 @@
 //!    sentence that names the STATUS the cluster is in and nothing of the request; the
 //!    refusal leaves the associations as they were, and the same call is taken once the
 //!    cluster is available.
+//! 8. A DISASSOCIATION whose (role, feature) pair the cluster does not carry is the modelled
+//!    `DBClusterRoleNotFound` — a 404 whose sentence names the role ARN, the feature name and
+//!    the cluster identifier the REQUEST carried, and which names no feature where the
+//!    request named none — and records nothing. The pair is the identity of an association, so
+//!    a role the cluster carries for another feature, or for none, is not the one the request
+//!    named.
 //!
 //! Every call goes over the wire against this service mounted beside the emulated IAM the
 //! trust decision resolves against, exactly as the assembled router mounts them, and every
@@ -1035,4 +1041,160 @@ async fn an_association_is_refused_while_the_cluster_is_not_available() {
     );
     poll_cluster_until(&router, stopped, stopped, "stopped").await;
     expect_state_refusal(&router, stopped, stopped, &role_arn, "stopped", &[]).await;
+}
+
+/// The sentence a disassociation that names a (role, feature) pair the cluster does not carry
+/// is refused with, for a request that NAMED a feature.
+fn role_not_found(role_arn: &str, feature: &str, identifier: &str) -> String {
+    format!(
+        "Role ARN {role_arn} with Feature Name {feature} cannot be found for DB Cluster: \
+         {identifier}. Verify your role ARN and try again."
+    )
+}
+
+/// The same sentence for a request that named NO feature, the member being optional: there is
+/// no feature name to report, so the clause that would carry one is not in the sentence.
+fn role_not_found_without_feature(role_arn: &str, identifier: &str) -> String {
+    format!(
+        "Role ARN {role_arn} cannot be found for DB Cluster: {identifier}. Verify your role ARN \
+         and try again."
+    )
+}
+
+/// Rule 8: a disassociation whose (role, feature) pair the cluster does not carry is the
+/// modelled `DBClusterRoleNotFound` — a 404 whose sentence names the role ARN, the feature name
+/// and the cluster identifier the REQUEST carried — and records nothing. The pair is the
+/// identity of an association, so a role carried for ANOTHER feature, or for none, is not the
+/// one the request named.
+#[tokio::test]
+async fn a_disassociation_of_a_pair_the_cluster_does_not_carry_is_a_role_lookup_miss() {
+    let (router, _engine) = emulator();
+    let identifier = "emu-role-not-found-cluster";
+    polled_available_cluster(&router, identifier).await;
+    // Three roles IAM holds: one associated for a feature, one associated for no feature at
+    // all, and one this cluster never carried.
+    let carried = role(&router, "emu-not-found-carried", st::RDS_SERVICE_PRINCIPAL, None).await;
+    let cluster_wide = role(&router, "emu-not-found-wide", st::RDS_SERVICE_PRINCIPAL, None).await;
+    let never = role(&router, "emu-not-found-never", st::RDS_SERVICE_PRINCIPAL, None).await;
+    expect_ok(
+        "the association for a feature",
+        cluster_role_call(
+            &router,
+            "AddRoleToDBCluster",
+            identifier,
+            &carried,
+            Some("s3Import"),
+        )
+        .await,
+    );
+    expect_ok(
+        "the association for no feature",
+        cluster_role_call(&router, "AddRoleToDBCluster", identifier, &cluster_wide, None).await,
+    );
+    let held = cluster_roles(&router, "the associations in place", identifier).await;
+
+    let upper_cased = identifier.to_ascii_uppercase();
+    let cluster_arn = format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{identifier}");
+    // (case, the DBClusterIdentifier the request names, the identifier the sentence reports,
+    //  the RoleArn it names, the FeatureName it names)
+    let rows: Vec<(&str, &str, &str, &String, Option<&str>)> = vec![
+        (
+            "a role the cluster never carried, named for a feature",
+            identifier,
+            identifier,
+            &never,
+            Some("Lambda"),
+        ),
+        (
+            "a role the cluster never carried, naming no feature",
+            identifier,
+            identifier,
+            &never,
+            None,
+        ),
+        (
+            "a role the cluster carries for ANOTHER feature",
+            identifier,
+            identifier,
+            &carried,
+            Some("s3Export"),
+        ),
+        (
+            "a role the cluster carries for a feature, named for none",
+            identifier,
+            identifier,
+            &carried,
+            None,
+        ),
+        (
+            "a role the cluster carries for no feature, named for one",
+            identifier,
+            identifier,
+            &cluster_wide,
+            Some("s3Import"),
+        ),
+        (
+            "the cluster named in another case",
+            upper_cased.as_str(),
+            upper_cased.as_str(),
+            &never,
+            Some("Lambda"),
+        ),
+        (
+            "the cluster named by its ARN, which names its identifier",
+            cluster_arn.as_str(),
+            identifier,
+            &never,
+            Some("Lambda"),
+        ),
+    ];
+    for (case, named, reported, role_arn, feature) in rows {
+        let body = expect_error(
+            case,
+            cluster_role_call(&router, "RemoveRoleFromDBCluster", named, role_arn, feature).await,
+            404,
+            "DBClusterRoleNotFound",
+        );
+        let expected = match feature {
+            Some(feature) => role_not_found(role_arn, feature, reported),
+            None => role_not_found_without_feature(role_arn, reported),
+        };
+        expect_message(case, &body, &expected);
+        let after = cluster_roles(&router, case, identifier).await;
+        assert_eq!(
+            after, held,
+            "case {case:?}: expected the refused disassociation to record nothing, got {after:?}"
+        );
+    }
+
+    // And the pairs the cluster DOES carry are removed, each leaving the other in place, so
+    // the refusals above are about the pair and not about the call.
+    for (case, role_arn, feature) in [
+        ("the pair carried for a feature", &carried, Some("s3Import")),
+        ("the pair carried for no feature", &cluster_wide, None),
+    ] {
+        expect_ok(
+            case,
+            cluster_role_call(&router, "RemoveRoleFromDBCluster", identifier, role_arn, feature)
+                .await,
+        );
+        let after = cluster_roles(&router, case, identifier).await;
+        assert!(
+            !after.iter().any(|(arn, _, _)| arn == role_arn),
+            "case {case:?}: expected the association to be gone, got {after:?}"
+        );
+        // The very same call again: the pair is gone, so it is now the role lookup miss.
+        let body = expect_error(
+            case,
+            cluster_role_call(&router, "RemoveRoleFromDBCluster", identifier, role_arn, feature)
+                .await,
+            404,
+            "DBClusterRoleNotFound",
+        );
+        let expected = match feature {
+            Some(feature) => role_not_found(role_arn, feature, identifier),
+            None => role_not_found_without_feature(role_arn, identifier),
+        };
+        expect_message(case, &body, &expected);
+    }
 }

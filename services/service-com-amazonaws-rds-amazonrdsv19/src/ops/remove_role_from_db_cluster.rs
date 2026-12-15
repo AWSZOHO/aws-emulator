@@ -218,9 +218,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 RemoveRoleFromDBClusterErrorModeled::DBClusterRoleNotFoundFault(
                     DBClusterRoleNotFoundFault {
-                        message: Some(crate::state::role_not_associated_message(
-                            "DB cluster",
-                            &identifier,
+                        message: Some(crate::state::cluster_role_not_found_message(
+                            named,
                             &input.role_arn,
                             input.feature_name.as_deref(),
                         )),
