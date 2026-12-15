@@ -145,21 +145,24 @@ pub fn policy_already_exists(resource_arn: &str) -> String {
 }
 
 /// What it says when an edit names a revision that is not the policy's current one: the
-/// revision the request asked to edit, the revision the policy is actually at and the ARN
-/// the request named, all three read back so the caller can re-read the policy and retry.
+/// `expectedRevisionId` the request carried and the ARN it named, and nothing else — the
+/// revision the store actually holds is NOT part of the sentence, so the only way to learn
+/// it is the read the sentence points the caller at.
 ///
 /// `expectedRevisionId` is documented as "the identifier of the revision to edit. If this
 /// ID doesn't match the current revision number, Amazon Lex returns an exception", and the
 /// exception the operations that take it model for it is `PreconditionFailedException`
-/// (HTTP 412). The sentence states that condition in this service's own idiom — the clause
-/// that failed, then what to do about it, ending in the family's "and try your request
-/// again." — with every value in it taken from the request and from the stored policy.
+/// (HTTP 412). The sentence names the member whose value failed the precondition and the
+/// resource whose policy it was checked against, then states the two ways out of it:
+/// dropping the member, or re-reading the revision with `DescribeResourcePolicy`. It is
+/// the one wording for every operation of this slice that takes `expectedRevisionId`.
 #[must_use]
-pub fn policy_revision_mismatch(expected: &str, current: &str, resource_arn: &str) -> String {
+pub fn policy_revision_mismatch(expected: &str, resource_arn: &str) -> String {
     format!(
-        "The revision ID {expected} doesn't match the current revision ID {current} of the \
-         policy for resourceArn {resource_arn}. Describe the resource policy to get the \
-         current revision ID and try your request again."
+        "The request failed because the expectedRevisionId {expected} in the request for a \
+         policy of resource {resource_arn} doesn't match the current revisionId. Remove the \
+         expectedRevisionId field, or use the DescribeResourcePolicy operation to retrieve \
+         the latest revisionId and try again."
     )
 }
 
@@ -230,11 +233,7 @@ impl ResourcePolicy {
     #[must_use]
     pub fn revision_refusal(&self, expected: Option<&str>, resource_arn: &str) -> Option<String> {
         let expected = expected.filter(|expected| !self.edited_at_revision(Some(expected)))?;
-        Some(policy_revision_mismatch(
-            expected,
-            &self.revision_id(),
-            resource_arn,
-        ))
+        Some(policy_revision_mismatch(expected, resource_arn))
     }
 }
 
@@ -347,20 +346,19 @@ pub const WRITTEN_POLICY_VERSION: &str = ::service_common::iam_policy::POLICY_VE
 pub const STATEMENT_ID_ELEMENT: &str = "Sid";
 
 /// What this control plane says when a statement call names a statement the policy does not
-/// hold: the statement the request asked for and the ARN it named, both read back so the
-/// caller can re-read the policy and retry.
+/// hold: the `statementId` the request asked for and the resource it named, both from the
+/// request, and a tail that says to check the name being deleted.
 ///
 /// `statementId` is documented as "the name of the statement" and "must be unique within the
 /// policy", so a name the policy carries no statement under addresses nothing for a delete
 /// to remove — which is the modelled `ResourceNotFoundException` ("You asked to describe a
-/// resource that doesn't exist") — and the sentence states that in this slice's own idiom,
-/// ending in the family's "and try your request again." like the rest of it.
+/// resource that doesn't exist"), stated as the member that did not resolve, the resource
+/// whose policy was searched, and what to correct.
 #[must_use]
 pub fn no_policy_statement(statement_id: &str, resource_arn: &str) -> String {
     format!(
-        "There is no policy statement with the id {statement_id} for resourceArn \
-         {resource_arn}. Describe the resource policy to get the statements it holds and try \
-         your request again."
+        "The statementId {statement_id} doesn't exist in the policy for resource \
+         {resource_arn}. Check the statementId to delete and try your request again."
     )
 }
 

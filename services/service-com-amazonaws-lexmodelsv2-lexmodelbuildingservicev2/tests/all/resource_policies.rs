@@ -17,7 +17,9 @@
 //!   answers the next revision;
 //! * the revision is the token an edit names: an edit naming the revision the policy is at
 //!   (or naming none) is served, and one naming a revision the policy has moved past is
-//!   refused and changes nothing;
+//!   refused with the slice's precondition sentence — which names the `expectedRevisionId`
+//!   and the `resourceArn` of the REQUEST and nothing of the stored policy — and changes
+//!   nothing;
 //! * a policy exists per RESOURCE: a bot, another bot and an alias of a bot each carry
 //!   their own, and deleting one leaves the others where they were;
 //! * an operation that requires an attached policy answers the resource that carries none —
@@ -30,6 +32,7 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{call, create_bot, create_body, emulator, error_code, member, text};
+use crate::resource_policy_statements::precondition_sentence;
 
 /// The Region the suite's credential scope names, and so the Region the ARNs it builds
 /// carry (`crate::bot_lifecycle::AUTHORIZATION`).
@@ -381,6 +384,14 @@ async fn an_edit_naming_a_superseded_revision_is_refused() {
                     error_code(&body),
                     "PreconditionFailedException",
                     "case {case:?}: expected the modelled precondition error, got {body:?}"
+                );
+                // The refusal is the slice's one precondition sentence, carrying the
+                // `expectedRevisionId` and the `resourceArn` the request named and not the
+                // revision the store holds.
+                assert_eq!(
+                    text(&body, "message"),
+                    precondition_sentence(superseded, &resource_arn),
+                    "case {case:?}: expected the service's precondition sentence, got {body:?}"
                 );
             }
 

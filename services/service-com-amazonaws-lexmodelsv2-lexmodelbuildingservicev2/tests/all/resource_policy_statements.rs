@@ -15,7 +15,10 @@
 //! the token `expectedRevisionId` names. A statement is identified within the policy by its
 //! `statementId`, which is the `Sid` of the statement the document holds: a name the policy
 //! already holds is refused, a delete removes exactly the statement its name addresses, and a
-//! delete of the LAST statement leaves the resource carrying no policy at all.
+//! delete of the LAST statement leaves the resource carrying no policy at all. A statement
+//! call refused for a stale `expectedRevisionId`, or for a `statementId` the policy does not
+//! hold, states the service's sentence for that refusal, interpolating only values the
+//! REQUEST carried.
 //!
 //! The tables span what the rule generalises over: the KIND of resource the policy is attached
 //! to (a bot and the alias Amazon Lex keeps for testing it), the kind of principal a statement
@@ -315,6 +318,144 @@ async fn statements_build_the_policy_up_and_dissolve_it_again() {
     }
 }
 
+/// The sentence a resource-policy edit is refused with when its `expectedRevisionId` is not
+/// the revision the policy is at: fixed text around the `expectedRevisionId` and the
+/// `resourceArn` the REQUEST carried, and no other value.
+pub fn precondition_sentence(expected_revision_id: &str, resource_arn: &str) -> String {
+    format!(
+        "The request failed because the expectedRevisionId {expected_revision_id} in the \
+         request for a policy of resource {resource_arn} doesn't match the current \
+         revisionId. Remove the expectedRevisionId field, or use the DescribeResourcePolicy \
+         operation to retrieve the latest revisionId and try again."
+    )
+}
+
+/// The sentence a statement delete is refused with when the policy holds no statement under
+/// the name it addressed: fixed text around that `statementId` and the `resourceArn`.
+fn unknown_statement_sentence(statement_id: &str, resource_arn: &str) -> String {
+    format!(
+        "The statementId {statement_id} doesn't exist in the policy for resource \
+         {resource_arn}. Check the statementId to delete and try your request again."
+    )
+}
+
+/// RULE: an edit of a resource policy refused because its `expectedRevisionId` is not the
+/// revision the policy is at answers the service's precondition sentence, interpolating ONLY
+/// the `expectedRevisionId` and the `resourceArn` the request carried — the revision the
+/// store holds is not disclosed on the refusal; and a statement delete naming a
+/// `statementId` the policy does not hold answers the service's unknown-statement sentence,
+/// interpolating only that name and the `resourceArn`.
+#[tokio::test]
+async fn a_refused_statement_call_states_the_service_s_sentence() {
+    let router = emulator();
+    let bot_id = create_bot(
+        &router,
+        &create_body("PolicyStatementWordingBot", 300, json!({})),
+    )
+    .await;
+    let role = format!(
+        "arn:aws:iam::{}:role/lex-caller",
+        ::emulator_server::emulator_account_id()
+    );
+
+    // Both kinds of resource a Lex V2 resource policy can be attached to.
+    for (resource_case, resource_arn) in [
+        ("a bot", bot_arn(&bot_id)),
+        (
+            "the alias Amazon Lex keeps for testing it",
+            bot_alias_arn(&bot_id, state::TEST_BOT_ALIAS_ID),
+        ),
+    ] {
+        // Two accepted appends, so the resource carries a policy and that policy is at
+        // revision 2: every revision named below is one it is not at.
+        for name in ["first", "second"] {
+            let (status, body) = create_statement(
+                &router,
+                &resource_arn,
+                &statement(
+                    name,
+                    "Allow",
+                    json!([{ "arn": role }]),
+                    json!(["lex:DescribeBot"]),
+                ),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {resource_case:?}: the setup append must be served, got {status} {body:?}"
+            );
+        }
+
+        // The rows differ in the revision the edit names: one the policy has moved past, one
+        // it has not reached yet, the largest the modelled `RevisionId` can carry
+        // (@length 1..5, @pattern ^[0-9]+$) and the smallest.
+        for stale in ["1", "3", "99999", "0"] {
+            let answers = [
+                (
+                    "CreateResourcePolicyStatement",
+                    create_statement(
+                        &router,
+                        &resource_arn,
+                        &statement(
+                            "appended",
+                            "Allow",
+                            json!([{ "service": "lambda.amazonaws.com" }]),
+                            json!(["lex:*"]),
+                        ),
+                        Some(stale),
+                    )
+                    .await,
+                ),
+                (
+                    "DeleteResourcePolicyStatement",
+                    delete_statement(&router, &resource_arn, "first", Some(stale)).await,
+                ),
+            ];
+            for (operation, (status, body)) in answers {
+                let case = format!("{operation} at revision {stale} on {resource_case}");
+                assert_eq!(
+                    (status, error_code(&body), text(&body, "message")),
+                    (
+                        412,
+                        "PreconditionFailedException",
+                        precondition_sentence(stale, &resource_arn)
+                    ),
+                    "case {case:?}: expected the service's precondition sentence, got {status} \
+                     {body:?}"
+                );
+            }
+        }
+
+        // None of the refused edits changed anything.
+        let (status, read) = describe_policy(&router, &resource_arn).await;
+        assert_eq!(
+            (status, text(&read, "revisionId")),
+            (200, "2".to_string()),
+            "case {resource_case:?}: the refused edits must have changed nothing, got {status} \
+             {read:?}"
+        );
+
+        // The rows differ in the shape of the name the delete addresses, across the modelled
+        // `Name` (@length 1..100, @pattern ^([0-9a-zA-Z][_-]?){1,100}$): the shortest it can
+        // be, names carrying each separator the pattern allows, and the longest.
+        let longest = "s".repeat(100);
+        for statement_id in ["a", "missing_statement", "Statement-9", longest.as_str()] {
+            let (status, body) = delete_statement(&router, &resource_arn, statement_id, None).await;
+            assert_eq!(
+                (status, error_code(&body), text(&body, "message")),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    unknown_statement_sentence(statement_id, &resource_arn)
+                ),
+                "case {resource_case:?}/{statement_id:?}: expected the service's \
+                 unknown-statement sentence, got {status} {body:?}"
+            );
+        }
+    }
+}
+
 /// The `Action` element a statement carries for the actions a call listed: one action is
 /// written as that action, several as the list of them.
 fn actions(action: &Value) -> Value {
@@ -403,11 +544,7 @@ async fn a_statement_call_naming_no_resource_or_no_statement_is_refused() {
         (
             404,
             "ResourceNotFoundException",
-            format!(
-                "There is no policy statement with the id neverAdded for resourceArn {bot}. \
-                 Describe the resource policy to get the statements it holds and try your \
-                 request again."
-            )
+            unknown_statement_sentence("neverAdded", &bot)
         ),
         "a statement name the policy does not hold must be refused, got {status} {body:?}"
     );
