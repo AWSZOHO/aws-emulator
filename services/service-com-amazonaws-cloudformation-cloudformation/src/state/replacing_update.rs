@@ -115,10 +115,11 @@ const MAX_LAUNCH_REFERENCE_NESTING: usize = 16;
 /// policy asks to be replaced is replaced even though every property of it could be changed in
 /// place. The other is every ORDINARY replacement of a resource whose name CloudFormation
 /// GENERATED: the record no longer carries the identity in force, because the declaration
-/// states a create-only property differently, so the deployment creates a new physical resource
-/// for it — and the resource being replaced still holds the name it was created under, which is
-/// a name its owning service will not give to a second resource. Both are the same question
-/// ([`template::replacement_name`] answers it), which is why they are decided here together.
+/// states a create-only property differently or re-points the resource at another PARENT, so
+/// the deployment creates a new physical resource for it — and the resource being replaced
+/// still holds the name it was created under, which is a name belonging to that one physical
+/// resource. Both are the same question ([`template::replacement_name`] answers it), which is
+/// why they are decided here together.
 ///
 /// `declared` is the template being deployed — where the `UpdatePolicy` resource attribute
 /// lives, a stored record carrying the evaluated `Properties` alone — `resources` the records
@@ -190,6 +191,13 @@ pub(super) fn rename_replacements(
                 // owning service to change a value that service fixes when it creates the
                 // resource.
                 //
+                // ...and so is a resource the declaration moves to ANOTHER PARENT
+                // ([`moved_to_another_parent`]): its name identifies it only inside the parent
+                // that holds it, so a declaration naming another one asks for a resource the
+                // one that exists cannot become, and the deployment creates a new physical
+                // resource for it — which is the very reading the walk makes of the two
+                // records.
+                //
                 // Only where the GENERATED NAME itself did not move: a declaration whose
                 // change gives the resource another generated name (a queue whose variant
                 // changes the suffix its name carries) already names the replacement something
@@ -198,6 +206,7 @@ pub(super) fn rename_replacements(
                     takes_a_name(&resource.resource_type)
                         && name_in_force(existing) == name_in_force(resource)
                         && (existing.physical_resource_id != resource.physical_resource_id
+                            || moved_to_another_parent(existing, resource)
                             || !super::stack::declares_the_same_replacing_properties(
                                 existing, resource,
                             ))
@@ -328,6 +337,26 @@ pub(super) fn changes_the_launch_configuration(
 /// so there is no name a replacement could collide under, and nothing to rename.
 fn takes_a_name(resource_type: &str) -> bool {
     !template::name_property_candidates(resource_type).is_empty()
+}
+
+/// Whether the declaration moves the resource to ANOTHER PARENT: the scope its physical name
+/// identifies it in ([`super::physical_name::scope_of`]) is not the scope the resource in
+/// force is in.
+///
+/// A resource of such a type is identified by its name only together with the parent that
+/// holds it — a log stream inside its log group, a user-pool group inside its pool — so a
+/// declaration naming another parent asks for a resource the one that exists cannot become,
+/// which is the reading the walk itself makes of the two records
+/// ([`super::provisioning::is_same_resource`], read here off the same scope so the two cannot
+/// disagree about what a replacement is).
+///
+/// Such a replacement is created under a name of its own even though the name it holds is free
+/// under the new parent: a name CloudFormation GENERATED belongs to the one physical resource
+/// it was generated for, and the resource being replaced still holds it — under an
+/// `UpdateReplacePolicy` of `Retain` for good — so a replacement carrying it would leave two
+/// resources a client cannot tell apart under one identifier.
+fn moved_to_another_parent(existing: &StoredResource, resource: &StoredResource) -> bool {
+    super::physical_name::scope_of(existing) != super::physical_name::scope_of(resource)
 }
 
 /// The name the resource a replacement supersedes was created under: the `Name` its record

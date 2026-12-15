@@ -40,6 +40,41 @@
 
 use super::*;
 
+/// Whether the replacement of `existing` IS the very physical resource that record names, so
+/// this deployment has nothing to take down for it: `recorded` holds the same logical resource
+/// under the same PHYSICAL RESOURCE ID.
+///
+/// "Ref returns the physical ID of the resource", and the physical resource id is the ONE
+/// handle CloudFormation addresses a resource it manages by: the clean-up delete of a
+/// create-before-delete replacement is made against that id, so where the replacement carries
+/// the identifier the resource it replaces was created under, the delete would act on the
+/// resource the stack has just put in force. There is therefore no clean-up to perform, and
+/// the physical resource the record named is left where it is — orphaned, outside the stack,
+/// exactly as it stands.
+///
+/// A replacement reaches that position when the identifier is the one the TEMPLATE states
+/// while something else about the resource's identity moved — the declaration re-points a
+/// child resource at another parent, whose own name space the identifier is unique in
+/// ([`crate::state::template::name_scope_properties`]) — so both parents end up holding a
+/// resource under it. A replacement CloudFormation names itself never does: the rename pass
+/// gives it a generated name of its own ([`crate::state::replacing_update`]), and one whose
+/// identity its owning service mints is answered a fresh identifier by the create.
+///
+/// An EMPTY identifier names no physical resource, so it answers nothing about one.
+pub(super) fn replacement_keeps_the_physical_resource(
+    existing: &StoredResource,
+    recorded: &[StoredResource],
+) -> bool {
+    if existing.physical_resource_id.is_empty() {
+        return false;
+    }
+    recorded.iter().any(|recorded| {
+        recorded.logical_id == existing.logical_id
+            && recorded.resource_type == existing.resource_type
+            && recorded.physical_resource_id == existing.physical_resource_id
+    })
+}
+
 /// What one stack's replacement cleanup owes: the superseded physical resources to take down,
 /// claimed off the stack by the pass that is about to perform it.
 struct Owed {

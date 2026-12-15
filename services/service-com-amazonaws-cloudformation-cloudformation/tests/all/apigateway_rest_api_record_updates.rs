@@ -13,7 +13,9 @@
 //! the stack reaches `UPDATE_COMPLETE`. A property that is FIXED when API Gateway creates the
 //! record is the other half of the same rule: such a declaration asks for a different record,
 //! so CloudFormation creates a new physical resource for the logical one and takes the old one
-//! down under its `UpdateReplacePolicy`.**
+//! down under its `UpdateReplacePolicy` — unless the replacement's physical resource id IS the
+//! old one's, which is the id CloudFormation's clean-up delete would be made against, and then
+//! the record the replacement superseded is left exactly as it stands.**
 //!
 //! Which properties those are is read off the calls that service publishes: `restApiId` is an
 //! `@httpLabel` of every call on a resource, a method, a deployment and a stage — the create
@@ -643,9 +645,11 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
             continue;
         }
         // The stage was created inside the OTHER api, under the name it always had, and the
-        // stage it replaced is kept: `UpdateReplacePolicy: Retain` "keeps the resource
-        // without deleting" it, so that api still serves it and the one thing the stack
-        // records about it is that its deletion was SKIPPED.
+        // stage it replaced is still there: the name the declaration states IS a stage's
+        // physical resource id, so the replacement carries the id the stage it replaces was
+        // created under — CloudFormation's clean-up delete is made against that id, so there
+        // is no delete to make for the old half at all and the api it was created in goes on
+        // serving it.
         let served_before = id_of(&before, API_A);
         let retained = held(
             &router,
@@ -659,15 +663,11 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
             "case {case:?}: expected the retained stage to go on serving the snapshot it was \
              created with, got {retained}"
         );
+        // Nothing of either is taken down, and the DEPLOYMENT — whose replacement carries an
+        // identifier of API Gateway's own — is the one the stack reports a skipped deletion
+        // for, under its `UpdateReplacePolicy: Retain`.
         for logical_id in [DEPLOYMENT, STAGE] {
             let statuses = resource_event_statuses(&router, case, stack, logical_id).await;
-            assert!(
-                statuses
-                    .iter()
-                    .any(|reported| reported == resource_status::DELETE_SKIPPED),
-                "case {case:?}: expected the retained {logical_id} to report its deletion as \
-                 skipped, got {statuses:?}"
-            );
             assert!(
                 !statuses.iter().any(|reported| reported
                     == resource_status::DELETE_COMPLETE
@@ -675,28 +675,26 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
                 "case {case:?}: expected nothing to be deleted for the retained {logical_id}, \
                  got {statuses:?}"
             );
-        }
-        // ...and each of those events names the INSTANCE it is about: the deployment the
-        // replacement superseded carries an identifier of its own, which is what its event
-        // reports, while the stage's identifier is the one the replacement kept — it now
-        // names the stage the stack records, so the old half's event names no instance
-        // rather than that one.
-        let skipped = |logical_id: &'static str| {
-            let expected = if logical_id == STAGE {
-                String::new()
-            } else {
-                id_of(&before, logical_id)
-            };
-            (logical_id, expected)
-        };
-        for (logical_id, expected) in [skipped(DEPLOYMENT), skipped(STAGE)] {
-            let named = skipped_instances(&router, case, stack, logical_id).await;
+            let reported_skipped = statuses
+                .iter()
+                .filter(|reported| *reported == resource_status::DELETE_SKIPPED)
+                .count();
+            let expected = usize::from(logical_id == DEPLOYMENT);
             assert_eq!(
-                named,
-                vec![expected.clone()],
-                "case {case:?}: expected the skipped deletion of {logical_id} to name \
-                 {expected:?}, got {named:?}"
+                reported_skipped, expected,
+                "case {case:?}: expected {expected} skipped deletion(s) for {logical_id}, got \
+                 {statuses:?}"
             );
         }
+        // ...and that event names the INSTANCE it is about: the deployment the replacement
+        // superseded carries an identifier of its own, which is what its event reports.
+        let named = skipped_instances(&router, case, stack, DEPLOYMENT).await;
+        let expected = id_of(&before, DEPLOYMENT);
+        assert_eq!(
+            named,
+            vec![expected.clone()],
+            "case {case:?}: expected the skipped deletion of {DEPLOYMENT} to name \
+             {expected:?}, got {named:?}"
+        );
     }
 }

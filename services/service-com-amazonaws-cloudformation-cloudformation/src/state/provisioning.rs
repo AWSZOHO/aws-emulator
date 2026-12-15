@@ -4025,10 +4025,17 @@ pub async fn reconcile(
             // ([`teardown_walk::delete_pass`], which judges it by the same rule).
             //
             // One this walk already took down to make room for its replacement is gone
-            // ([`taken_down`]), so there is nothing left to ask its owning service for.
+            // ([`taken_down`]), so there is nothing left to ask its owning service for — and
+            // neither is there anything to take down where the replacement IS the physical
+            // resource this record names
+            // ([`replacement_cleanup::replacement_keeps_the_physical_resource`]).
             records_a_resource(existing)
                 && !taken_down.contains(&existing.physical_resource_id)
                 && !withheld.contains(existing.logical_id.as_str())
+                && !replacement_cleanup::replacement_keeps_the_physical_resource(
+                    existing,
+                    &outcome.resources,
+                )
                 && !outcome
                     .resources
                     .iter()

@@ -10,8 +10,11 @@
 //!
 //! * an `AWS::Logs::SubscriptionFilter` is really put on the group it names, with the
 //!   pattern, the destination and the role the declaration states;
-//! * a declaration that names another group REPLACES the child (it is made in the group now
-//!   declared and taken out of the one it was in), rather than failing the update;
+//! * a declaration that names another group REPLACES the child — it is made in the group now
+//!   declared rather than failing the update, and the one it supersedes is taken out of the
+//!   group it was in exactly when the replacement is a different physical resource: a child
+//!   CloudFormation named carries a fresh generated name, while one the template names keeps
+//!   the physical resource id it had, so there is no clean-up delete to make for it;
 //! * two children of the same name under DIFFERENT groups are two resources, so one stack
 //!   can declare both — including the stack that declares a data-protected group beside a
 //!   policy-free one, whose protected group then masks what it ingests.
@@ -860,8 +863,13 @@ async fn pointing_a_subscription_filter_at_another_group_replaces_it() {
 /// RULE (the same move, with the filter NAMED): a filter's name identifies it inside the log
 /// group that holds it — every call of that service on one takes `logGroupName` beside
 /// `filterName` — so the replacement the move requires is created under a name NOTHING holds
-/// in the group now declared: the update completes, the named filter is on that group, and the
-/// one it replaced is taken off the group it was on.
+/// in the group now declared: the update completes and the named filter is on that group.
+///
+/// The one the replacement supersedes is LEFT WHERE IT WAS: the name the template states is
+/// the filter's physical resource id, so the replacement's id is the one the original was
+/// created under, and the clean-up delete of a create-before-delete replacement is made
+/// against that id — there is nothing of the replaced resource left for it to act on, and the
+/// filter on the group the stack no longer declares is orphaned outside the stack.
 #[tokio::test]
 async fn a_moved_custom_named_filter_is_created_on_the_group_now_declared() {
     let router = router();
@@ -935,10 +943,13 @@ async fn a_moved_custom_named_filter_is_created_on_the_group_now_declared() {
         "case {case:?}: expected the filter to name the group now declared, got {:?}",
         held[0]
     );
+    // ...and the filter the replacement superseded, which carries the very same physical
+    // resource id, is still on the group it was created on.
     let left_behind = subscription_filters(&router, "moved-filter-first", filter_name).await;
-    assert!(
-        left_behind.is_empty(),
-        "case {case:?}: expected the filter to have been taken off the group it was on, got \
+    assert_eq!(
+        left_behind.len(),
+        1,
+        "case {case:?}: expected the superseded filter to be left on the group it was on, got \
          {left_behind:?}"
     );
 }
