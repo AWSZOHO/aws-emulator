@@ -671,6 +671,21 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The policy AWS documents for the IAM role behind an AWS PCS compute node group's
+    // instance profile — the grant the instances of a node group register themselves with —
+    // published in the `aws` namespace at the ROOT path, with no `/service-role/` segment.
+    // SOURCE: the AWS Managed Policy Reference's AWS Parallel Computing Service page. Its
+    // document is a grant this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSPCSComputeNodePolicy",
+        policy_id: "ANPAPCS3KQZJMWT5VNHLR",
+        default_version_id: "v1",
+        published: "2024-08-27T18:12:34Z",
+        revised: "2024-08-27T18:12:34Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSStepFunctionsFullAccess",
@@ -2549,6 +2564,21 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2022-11-08T17:46:19Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:DescribeInstances","ec2:DescribeSubnets","ec2:DescribeVpcs","organizations:DescribeAccount","organizations:ListAccounts"],"Resource":"*"}]}"#),
+    },
+    // The permissions policy AWS publishes for the service-linked role AWS Parallel Computing
+    // Service keeps in an account, filed under the path AWS reserves for service-linked roles,
+    // so it is reported as attachable and refused on any other identity
+    // ([`AwsManagedPolicy::is_reserved_for_service_linked_role`]). SOURCE: the AWS Managed
+    // Policy Reference's AWS Parallel Computing Service page.
+    AwsManagedPolicy {
+        path: "/aws-service-role/",
+        policy_name: "AWSPCSServiceRolePolicy",
+        policy_id: "ANPAPCS7MWT3KQZJVNHLR",
+        default_version_id: "v1",
+        published: "2024-08-27T18:09:52Z",
+        revised: "2024-08-27T18:09:52Z",
+        is_attachable: true,
+        document: None,
     },
     AwsManagedPolicy {
         path: "/aws-service-role/",
