@@ -954,10 +954,12 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lua-time-limit",
         "5000",
-        "How long, in milliseconds, a Lua script may run before the node starts answering \
-         other clients with BUSY.",
+        "Max execution time of a Lua script in milliseconds. 0 for unlimited execution without \
+         warnings.",
         "integer",
-        "",
+        // The service holds this threshold at one value, which is the one value
+        // the published set names.
+        "5000",
         false,
         "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
@@ -966,9 +968,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "maxclients",
         "65000",
-        "The maximum number of client connections a node accepts.",
+        "The maximum number of Redis clients.",
         "integer",
-        "",
+        "1-65000",
         false,
         "2.6.13",
         CHANGE_TYPE_REQUIRES_REBOOT,
@@ -1001,7 +1003,7 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "maxmemory-policy",
         "volatile-lru",
-        "Max memory policy",
+        "Max memory policy.",
         "string",
         "volatile-lru,allkeys-lru,volatile-lfu,allkeys-lfu,volatile-random,allkeys-random,\
          volatile-ttl,noeviction",
@@ -1339,12 +1341,19 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
 /// The parameters ElastiCache publishes for its Memcached engine.
 ///
 /// Source: the parameter tables of the ElastiCache User Guide's "Memcached
-/// specific parameters" section, read the same way as [`REDIS_PARAMETERS`].
+/// specific parameters" section, read the same way as [`REDIS_PARAMETERS`] —
+/// the settings the engine's first published release carries, together with the
+/// ones each later release ADDED, which is what each row's minimum engine
+/// version column names (1.4.5, and then 1.4.14, 1.4.24 and 1.4.33 for the
+/// settings those releases introduced). The whole published set of a release is
+/// transcribed, not a selection of it: a client reads this catalog to learn
+/// which settings its engine has, so a setting the release's table carries and
+/// this one does not is a setting that client never learns exists.
 pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "backlog_queue_limit",
         "1024",
-        "How many connections may wait in the backlog queue.",
+        "The backlog queue limit.",
         "integer",
         "",
         false,
@@ -1355,7 +1364,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "binding_protocol",
         "auto",
-        "The protocol a client connection is read as.",
+        "Binding protocol.",
         "string",
         "auto,ascii,binary",
         true,
@@ -1366,7 +1375,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "cas_disabled",
         "0",
-        "Whether check-and-set (CAS) operations are disabled.",
+        "If 1 (true), check and set (CAS) operations are disabled, and items stored consume 8 \
+         fewer bytes than with CAS enabled.",
         "boolean",
         "0,1",
         true,
@@ -1377,7 +1387,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "chunk_size",
         "48",
-        "The smallest chunk size, in bytes, a key-value pair is stored in.",
+        "The minimum amount, in bytes, of space to allocate for the smallest item's key, value, \
+         and flags.",
         "integer",
         "1-",
         true,
@@ -1388,7 +1399,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "chunk_size_growth_factor",
         "1.25",
-        "The growth factor between the chunk sizes of consecutive slab classes.",
+        "The growth factor that controls the size of each successive Memcached chunk; each chunk \
+         will be chunk_size_growth_factor times larger than the previous chunk.",
         "float",
         "1.0-",
         true,
@@ -1399,7 +1411,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "disable_flush_all",
         "0",
-        "Whether the flush_all command is refused.",
+        "Adds the -F command line flag to disable flush_all. Useful if you never want to be able \
+         to run a full flush on production instances.",
         "boolean",
         "0,1",
         true,
@@ -1410,7 +1423,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "error_on_memory_exhausted",
         "1",
-        "Whether a store with no memory left is answered with an error instead of evicting.",
+        "If 1 (true), when there is no more memory to store items, Memcached returns an error \
+         rather than evicting items.",
         "boolean",
         "0,1",
         true,
@@ -1421,7 +1435,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "expirezero_does_not_evict",
         "0",
-        "Whether an item stored with an expiry of zero is kept out of the eviction scan.",
+        "When used with lru_maintainer, makes items with an expiration time of 0 unevictable.",
         "boolean",
         "0,1",
         true,
@@ -1432,7 +1446,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "hash_algorithm",
         "jenkins",
-        "The algorithm the hash table hashes a key with.",
+        "The hash algorithm to be used. Permitted values are: jenkins and murmur3.",
         "string",
         "jenkins,murmur3",
         true,
@@ -1443,7 +1457,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "hashpower_init",
         "0",
-        "The initial size of the hash table, as a power of two.",
+        "Adds the -o hashpower= command line option to set the initial size of the hash table.",
         "integer",
         "0-",
         true,
@@ -1452,9 +1466,21 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "idle_timeout",
+        "0",
+        "The minimum number of seconds a client is allowed to be idle before it is asked to \
+         close the connection.",
+        "integer",
+        "0,10-",
+        true,
+        "1.4.33",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
         "large_memory_pages",
         "0",
-        "Whether large memory pages are used.",
+        "If 1 (true), try to use large memory pages.",
         "boolean",
         "0,1",
         false,
@@ -1465,7 +1491,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lock_down_paged_memory",
         "0",
-        "Whether paged memory is locked down.",
+        "If 1 (true), lock down all paged memory.",
         "boolean",
         "0,1",
         false,
@@ -1476,7 +1502,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lru_crawler",
         "0",
-        "Whether the background crawler that reclaims expired items runs.",
+        "Enables or disables the LRU crawler background thread.",
         "boolean",
         "0,1",
         true,
@@ -1487,7 +1513,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lru_crawler_sleep",
         "100",
-        "How long, in microseconds, the crawler sleeps between the items it reclaims.",
+        "The number of microseconds the LRU crawler sleeps between each item it checks.",
         "integer",
         "0-1000000",
         true,
@@ -1498,7 +1524,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lru_crawler_tocrawl",
         "0",
-        "How many items of a slab class one crawl visits, or 0 for all of them.",
+        "The maximum number of items the LRU crawler checks in each slab class on each run.",
         "integer",
         "0-",
         true,
@@ -1509,7 +1535,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lru_maintainer",
         "0",
-        "Whether the background thread that rebalances the LRU segments runs.",
+        "Enables or disables the LRU maintainer background thread, which shuffles items between \
+         the hot, warm, and cold LRU types.",
         "boolean",
         "0,1",
         true,
@@ -1520,7 +1547,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "max_item_size",
         "1048576",
-        "The largest item, in bytes, that may be stored.",
+        "The size, in bytes, of the largest item that can be stored in the cache.",
         "integer",
         "1024-",
         true,
@@ -1529,9 +1556,24 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "max_simultaneous_connections",
+        "65000",
+        "The maximum number of simultaneous connections.",
+        "integer",
+        "10-",
+        false,
+        "1.4.5",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
         "maxconns_fast",
         "0",
-        "Whether a connection over the limit is closed immediately rather than queued.",
+        "Changes the way in which new connection requests are handled when the maximum \
+         connection limit is reached. If this parameter is set to 0 (zero), new connections are \
+         added to the backlog queue and wait until other connections are closed. If this \
+         parameter is set to 1 (one), Memcached sends an error to the client and immediately \
+         closes the connection.",
         "boolean",
         "0,1",
         true,
@@ -1540,9 +1582,21 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "maximize_core_file_limit",
+        "0",
+        "If 1 (true), maximize the core file limit.",
+        "boolean",
+        "0,1",
+        false,
+        "1.4.5",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
         "memcached_connections_overhead",
         "100",
-        "The memory, in megabytes, reserved for connection overhead.",
+        "The amount of memory to be reserved for Memcached connections and other miscellaneous \
+         overhead.",
         "integer",
         "0-",
         true,
@@ -1551,9 +1605,22 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "modern",
+        "1",
+        "An alias to multiple features. Enabling modern is equivalent to turning the following \
+         commands on and using a murmur3 hash algorithm: slab_reassign, slab_automove, \
+         lru_crawler, lru_maintainer, maxconns_fast, and hash_algorithm=murmur3.",
+        "boolean",
+        "0,1",
+        true,
+        "1.4.33",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
         "requests_per_event",
         "20",
-        "How many requests one connection is served per event before the next is served.",
+        "The maximum number of requests per event for a given connection.",
         "integer",
         "1-",
         true,
@@ -1564,7 +1631,10 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "slab_automove",
         "1",
-        "How a slab page is moved between slab classes.",
+        "Adjusts the slab automove algorithm. If this parameter is set to 0 (zero), the automove \
+         algorithm is disabled. If it is set to 1 (one), Memcached moves a slab page from a \
+         class with no evictions to the class that needs it most. If it is set to 2 (two), \
+         Memcached moves slab pages aggressively.",
         "integer",
         "0,1,2",
         true,
@@ -1575,7 +1645,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "slab_chunk_max",
         "524288",
-        "The largest chunk size, in bytes, a slab page is divided into.",
+        "Specifies the maximum size of a slab. Setting a smaller slab size uses memory more \
+         efficiently.",
         "integer",
         "1-",
         true,
@@ -1586,7 +1657,8 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "slab_reassign",
         "1",
-        "Whether a slab page may be reassigned between slab classes.",
+        "Enables or disables slab reassignment, which allows memory to be moved from one slab \
+         class to another.",
         "boolean",
         "0,1",
         true,
@@ -1595,9 +1667,43 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "track_sizes",
+        "0",
+        "Shows the sizes each slab group has consumed, which lets you determine whether slab \
+         classes are receiving too many or too few items.",
+        "boolean",
+        "0,1",
+        true,
+        "1.4.33",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
+        "watcher_logbuf_size",
+        "256",
+        "Watcher client logging buffer size, in kilobytes.",
+        "integer",
+        "1-",
+        true,
+        "1.4.33",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
+        "worker_logbuf_size",
+        "64",
+        "Logging buffer size per worker thread, in kilobytes.",
+        "integer",
+        "1-",
+        true,
+        "1.4.33",
+        CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
         "max_cache_memory",
         "",
-        "The memory, in megabytes, available to the cache on a node.",
+        "The maximum amount of memory, in megabytes, available to the cache.",
         "integer",
         "1-100000",
         false,
@@ -1609,7 +1715,7 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "num_threads",
         "",
-        "How many threads a node serves requests with.",
+        "The number of threads to use for processing requests.",
         "integer",
         "1-",
         false,
