@@ -6,7 +6,7 @@
 //! # The gap this closes
 //!
 //! The model a service crate is generated from is a SNAPSHOT of the API, and the live wire
-//! has moved past it in seven places:
+//! has moved past it in eight places:
 //!
 //! * The domain listing's 200 body carries its domain summaries under `domains`, while the
 //!   model snapshot declares the member as `items`
@@ -51,6 +51,14 @@
 //!   `CreateDomainUnitOutput` alone (`smithy_query(query="operation",operation="CreateDomainUnit,GetDomainUnit")`).
 //!   A client walking the tree keys off `domainUnitId` and renders the breadcrumb from the
 //!   ancestor chain; without them a read reports neither.
+//! * Every answer that reports one stored SUBSCRIPTION states, under `pushedSubscription`,
+//!   whether the access that subscription records has been pushed out to the principal that
+//!   holds it. The model declares the member on none of the shapes that report a subscription
+//!   (`smithy_query(query="operation",operation="GetSubscription,CancelSubscription,RevokeSubscription,ListSubscriptions")`
+//!   and `smithy_query(query="shape",shape="SubscriptionSummary")` name it nowhere), while the
+//!   live wire carries it on each of them. A client that reads a subscription to decide
+//!   whether the grant has reached the consumer cannot otherwise tell "not pushed" from
+//!   "member dropped".
 //!
 //! A member the model does not declare cannot be a field of a generated shape, so it cannot
 //! be written from a handler. It is written HERE instead, at the one seam where this service
@@ -92,6 +100,14 @@
 //!   profile's record — and held for this seam the same way
 //!   ([`hold_subscription_request_creator_name`]). A request whose creator the domain holds
 //!   no profile for carries no name, rather than one invented from its id.
+//! * Whether a subscription's access has been pushed follows from what the store holds about
+//!   it: a subscription exists only because a decision on an ask MATERIALISED the access
+//!   (`crate::state::record_approved_subscription`), and this service delivers that access to
+//!   the principal with the record rather than through a later step, so every subscription a
+//!   body reports has been pushed. Giving the access up afterwards does not un-push it, which
+//!   is why the member reads the same on a cancelled or revoked subscription as on an
+//!   approved one. The rule is keyed on a body that REPORTS a subscription, so a body that
+//!   reports none carries nothing.
 //!
 //! # The invariant the held metadata rests on
 //!
@@ -178,6 +194,25 @@ const LIST_DOMAIN_UNITS_FOR_PARENT: &str = "ListDomainUnitsForParent";
 /// The member name the served wire reports a domain unit's own id under, duplicating the
 /// modelled `id`.
 const SERVED_DOMAIN_UNIT_ID: &str = "domainUnitId";
+
+/// The operations whose success body reports ONE stored subscription, which the model gives
+/// the same members (`smithy_query(query="operation",operation="GetSubscription,CancelSubscription,RevokeSubscription")`):
+/// the read of one and the two calls that give its access up.
+const SUBSCRIPTION_OPERATIONS: &[&str] =
+    &["GetSubscription", "CancelSubscription", "RevokeSubscription"];
+
+/// The operation whose success body reports a PAGE of subscription summaries, each of which
+/// reports one subscription and so carries the served member as well.
+const LIST_SUBSCRIPTIONS: &str = "ListSubscriptions";
+
+/// The member name the served wire states a subscription's push state under.
+const SERVED_PUSHED_SUBSCRIPTION: &str = "pushedSubscription";
+
+/// The member every body that reports a subscription names the published listing the access
+/// is ON by: `subscribedListing` is `@required` on each of them and on `SubscriptionSummary`
+/// (`smithy_query(query="shape",shape="SubscriptionSummary")`), which is what says an object
+/// IS a reported subscription rather than some other entity carrying an `id`.
+const SUBSCRIBED_LISTING: &str = "subscribedListing";
 
 /// The member name a domain unit's chain of ancestors is reported under, which the model
 /// declares on the CREATE's output only.
@@ -405,6 +440,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     written |= with_served_asset_forms_metadata(operation, &mut document, held);
     written |= with_served_creator_name(operation, &mut document, held_creator_name);
     written |= with_served_domain_unit_members(operation, &mut document, held_ancestors);
+    written |= with_served_pushed_subscription(operation, &mut document);
     written |= with_served_rendering_configs(&mut document, MAX_REWRITE_DEPTH);
     if !written {
         return None;
@@ -671,6 +707,57 @@ fn with_served_summary_domain_unit_ids(document: &mut Value) -> bool {
     written
 }
 
+/// The push state of every subscription `document` reports — the body of an operation that
+/// reports one, or each entry of a page of them.
+///
+/// Keyed on the operation that is being answered and then on the object actually reporting a
+/// subscription, so a body of another shape carries nothing.
+fn with_served_pushed_subscription(operation: &str, document: &mut Value) -> bool {
+    if operation == LIST_SUBSCRIPTIONS {
+        let Some(items) = document
+            .as_object_mut()
+            .and_then(|object| object.get_mut(ITEMS))
+            .and_then(Value::as_array_mut)
+        else {
+            return false;
+        };
+        let mut written = false;
+        for item in items.iter_mut() {
+            if let Some(object) = item.as_object_mut() {
+                written |= with_pushed_subscription(object);
+            }
+        }
+        return written;
+    }
+    if !SUBSCRIPTION_OPERATIONS.contains(&operation) {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    with_pushed_subscription(object)
+}
+
+/// `object` — a body or a page entry reporting one subscription — stating that the access it
+/// records has been pushed to the principal that holds it.
+///
+/// An object that reports no subscription in full (no id, or no subscribed listing) carries
+/// nothing: the rule is about a reported subscription, not about every object a subscription
+/// answer happens to nest.
+fn with_pushed_subscription(object: &mut Map<String, Value>) -> bool {
+    if object.contains_key(SERVED_PUSHED_SUBSCRIPTION) {
+        return false;
+    }
+    if text(object, ID).is_none() || !object.contains_key(SUBSCRIBED_LISTING) {
+        return false;
+    }
+    // TRUE for every subscription this service reports, for the reason the module docs give:
+    // the access is delivered with the record that materialises it, and giving it up again
+    // does not undo the delivery.
+    object.insert(SERVED_PUSHED_SUBSCRIPTION.to_string(), Value::Bool(true));
+    true
+}
+
 /// One form of the published asset as its metadata entry: the form's name, and the type it
 /// is an instance of when it names one. The rendering configuration is added by the walk
 /// every reported form goes through ([`with_served_rendering_configs`]).
@@ -774,7 +861,8 @@ mod tests {
         CREATE_DOMAIN, GET_DOMAIN, MODELLED_DOMAIN_VERSION, MODELLED_SERVICE_ROLE,
         SERVED_ANCESTOR_DOMAIN_UNIT_IDS, SERVED_ASSET_FORMS_METADATA, SERVED_CREATOR_NAME,
         SERVED_DOMAIN_SERVICE_ROLE, SERVED_DOMAIN_SUMMARIES, SERVED_DOMAIN_UNIT_ID,
-        SERVED_RENDERING_CONFIG, SERVED_SUPPORTED_DOMAIN_VERSIONS,
+        SERVED_PUSHED_SUBSCRIPTION, SERVED_RENDERING_CONFIG, SERVED_SUPPORTED_DOMAIN_VERSIONS,
+        LIST_SUBSCRIPTIONS,
     };
     use aws_smithy_types::body::SdkBody;
     use serde_json::{json, Value};
@@ -1590,6 +1678,104 @@ mod tests {
         ];
         for (case, operation, rendered) in not_its_own {
             hold_ancestors(&["root"]);
+            let bytes = serde_json::to_vec(rendered).expect("the row serializes");
+            assert!(
+                served_success_body(operation, &bytes).is_none(),
+                "case {case:?}: expected no rewrite"
+            );
+        }
+    }
+
+    /// RULE over every body that reports a stored SUBSCRIPTION: it states the access as
+    /// pushed to the principal that holds it, whatever status the subscription is in and
+    /// whichever of the four operations reports it — the read of one, the two calls that give
+    /// its access up, and each entry of a page of them. The rows differ along the operation,
+    /// the status reported and how many subscriptions a page carries.
+    #[test]
+    fn every_reported_subscription_states_its_access_as_pushed() {
+        let subscription = |status: &str| {
+            json!({
+                "id": "sub1",
+                "domainId": "dzd_pushed",
+                "status": status,
+                "subscribedListing": { "id": "listing1", "description": "" },
+                "subscribedPrincipal": { "project": { "id": "prj1" } },
+            })
+        };
+        let rows: &[(&str, &str, Value)] = &[
+            (
+                "the read of an approved access",
+                "GetSubscription",
+                subscription("APPROVED"),
+            ),
+            (
+                "the cancel that gave one up",
+                "CancelSubscription",
+                subscription("CANCELLED"),
+            ),
+            (
+                "the revoke that took one away",
+                "RevokeSubscription",
+                subscription("REVOKED"),
+            ),
+        ];
+        for (case, operation, rendered) in rows {
+            let document = rewritten(case, operation, rendered);
+            assert_eq!(
+                document.get(SERVED_PUSHED_SUBSCRIPTION),
+                Some(&Value::Bool(true)),
+                "case {case:?}: expected the access reported as pushed, got {document:?}"
+            );
+        }
+
+        // A page states it on every entry it carries, and on none when it carries no
+        // subscription at all.
+        let page = json!({
+            "items": [subscription("APPROVED"), subscription("CANCELLED")],
+            "nextToken": "647a645f32",
+        });
+        let document = rewritten("a page of two", LIST_SUBSCRIPTIONS, &page);
+        let states: Vec<Option<&Value>> = document
+            .get("items")
+            .and_then(Value::as_array)
+            .expect("the page carries its entries")
+            .iter()
+            .map(|item| item.get(SERVED_PUSHED_SUBSCRIPTION))
+            .collect();
+        assert_eq!(
+            states,
+            vec![Some(&Value::Bool(true)), Some(&Value::Bool(true))],
+            "a page states the push state on every entry, got {document:?}"
+        );
+
+        // Bodies this rule owns nothing about are answered unchanged.
+        let not_its_own: &[(&str, &str, Value)] = &[
+            (
+                "an empty page",
+                LIST_SUBSCRIPTIONS,
+                json!({ "items": [] }),
+            ),
+            (
+                "an operation that reports no subscription",
+                "GetProject",
+                json!({ "id": "prj1", "domainId": "dzd_pushed" }),
+            ),
+            (
+                "a body naming no subscription in full",
+                "GetSubscription",
+                json!({ "domainId": "dzd_pushed", "status": "APPROVED" }),
+            ),
+            (
+                "a body that already states it",
+                "GetSubscription",
+                json!({
+                    "id": "sub1",
+                    "subscribedListing": { "id": "listing1" },
+                    "pushedSubscription": false,
+                }),
+            ),
+        ];
+        for (case, operation, rendered) in not_its_own {
             let bytes = serde_json::to_vec(rendered).expect("the row serializes");
             assert!(
                 served_success_body(operation, &bytes).is_none(),

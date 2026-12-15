@@ -68,10 +68,15 @@ pub struct Subscription {
     pub listing: SubscribedListingRef,
     pub created_by: String,
     pub created_at_ms: i64,
-    /// The caller and instant of the last change to the subscription. `updated_at_ms`
-    /// equals [`Self::created_at_ms`] and `updated_by` is absent until something updates
-    /// it, because `updatedAt` is a REQUIRED output member while `updatedBy` is not
-    /// (smithy_query operation="GetSubscription").
+    /// The caller of the last change to the subscription, and the instant of it.
+    ///
+    /// A subscription is not ORIGINATED by the call that records it: the access is
+    /// materialised by a DECISION taken on an ask this store already held, so that call is
+    /// itself a change to what the domain holds, and the principal that made it is the
+    /// subscription's last updater as well as its creator. `updated_by` therefore carries
+    /// [`Self::created_by`] from the moment the subscription exists, and each later change
+    /// to it ([`Subscription::record_revocation`], [`Subscription::record_cancellation`])
+    /// replaces it; `updated_at_ms` equals [`Self::created_at_ms`] until one of those runs.
     pub updated_by: Option<String>,
     pub updated_at_ms: i64,
     /// Whether the permissions were retained when the access was given up — the
@@ -237,9 +242,12 @@ pub fn approved_subscription(
         subscription_request_id: request.id.clone(),
         principal: request.principals.first()?.clone(),
         listing: request.listings.first()?.clone(),
+        // The decision that materialised the access is a change to what the domain holds,
+        // so the principal that took it is the record's last updater as well as its
+        // creator — see [`Subscription::updated_by`].
+        updated_by: Some(created_by.clone()),
         created_by,
         created_at_ms: now,
-        updated_by: None,
         updated_at_ms: now,
         retain_permissions: None,
     })

@@ -661,8 +661,9 @@ async fn a_decision_materialises_a_subscription_only_when_it_accepts() {
         );
         assert_eq!(
             got.body.get("updatedBy"),
-            None,
-            "case {label:?}: nothing has updated the subscription yet, got {:?}",
+            got.body.get("createdBy"),
+            "case {label:?}: the decision that materialised the subscription is itself the \
+             last change to it, got {:?}",
             got.body
         );
         assert_eq!(
@@ -1462,8 +1463,9 @@ async fn a_reported_summary_is_the_stored_subscription() {
         );
         assert_eq!(
             item.get("updatedBy"),
-            None,
-            "case {label:?}: nothing has updated the access, got {item:?}"
+            item.get("createdBy"),
+            "case {label:?}: the decision that materialised the access is itself the last \
+             change to it, got {item:?}"
         );
 
         // The reader that did not write it answers the same record, member for member.
@@ -1676,8 +1678,9 @@ async fn a_revoke_of_an_access_given_up_another_way_is_refused() {
     );
     assert_eq!(
         read.body.get("updatedBy"),
-        None,
-        "the refused revoke updated nobody, got {:?}",
+        read.body.get("createdBy"),
+        "the refused revoke updated nobody, so the record still names the principal that \
+         materialised it, got {:?}",
         read.body
     );
 }
