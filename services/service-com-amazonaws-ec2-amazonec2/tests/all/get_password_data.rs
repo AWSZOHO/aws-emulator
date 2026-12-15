@@ -6,13 +6,14 @@
 //! The rules under test are:
 //!
 //! 1. the operation REPORTS THE PASSWORD DATA THE SERVICE HOLDS for the instance the
-//!    request names, read out of the instance store: the instance's own id, and an
-//!    EMPTY `passwordData` for an instance whose password is not available ("Returns an
-//!    empty string if the password is not available",
-//!    `GetPasswordDataResult$PasswordData`) — which is every instance here, since no key
-//!    pair material exists for a launch to have named, so EC2 would hold no password
-//!    encrypted under one. `timestamp` is "the time the data was last updated", so it is
-//!    reported for data that exists and omitted when there is none;
+//!    request names, read out of the store: the instance's own id, and an EMPTY
+//!    `passwordData` for an instance whose password is not available ("Returns an empty
+//!    string if the password is not available", `GetPasswordDataResult$PasswordData`) —
+//!    which is every launch form whose boot generates no password at all, a non-Windows AMI
+//!    or a launch that named no key pair. A Windows instance launched with an RSA key pair
+//!    publishes the blob instead, which is `tests/all/windows_instance_password_data.rs`'s
+//!    own table. `timestamp` is "the time the data was last updated", so it is reported for
+//!    data that exists and omitted when there is none;
 //! 2. an instance id OUTSIDE THE FORM EC2 ISSUES is refused by syntax, before any
 //!    lookup, with `InvalidInstanceID.Malformed`, and only an id inside that form which
 //!    names no instance of the account is `InvalidInstanceID.NotFound`;
@@ -28,11 +29,11 @@
 //! case, a non-hex digit, the retired short form, a leading digit above zero, the null
 //! id) beside two ids inside it — so no row is the specification.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_PLATFORM_WINDOWS, ImageSpec,
-    PLATFORM_DETAILS_WINDOWS, TRANSITION_DELAY,
+    PLATFORM_DETAILS_WINDOWS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -57,10 +58,31 @@ async fn api(
     call(router, REGION, action, params).await
 }
 
-/// Wait until every clock-owed transition started before now has certainly fallen due.
-/// Derived from the service's own span, not a literal, so the two cannot drift.
-async fn past_the_transition() {
-    tokio::time::sleep(TRANSITION_DELAY + Duration::from_millis(200)).await;
+/// How long a case looks again for a state another clock owes.
+///
+/// Generous on purpose: an instance's move is a stored due instant and nothing sleeps for it,
+/// so a case looks again until the instance is in the state it was taken to rather than
+/// waiting a fixed time.
+const DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long one look-again cycle pauses before polling again.
+const POLL_PAUSE: Duration = Duration::from_millis(50);
+
+/// Look again until `DescribeInstances` reports `instance_id` in `state`, or fail when
+/// [`DEADLINE`] passes first.
+async fn when_in_state(router: &MultiServiceRouter, instance_id: &str, state: &str) {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let held = described_state(router, instance_id).await;
+        if held == state {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "expected {instance_id} to reach {state:?}, and it is still {held:?}"
+        );
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
 }
 
 /// A Windows AMI, as a register operation would store one: "this value is set to
@@ -148,9 +170,9 @@ async fn instance_in_state(
         // A launch answers `pending`, and the transition span is never zero, so the
         // caller that calls straight after the launch still sees it.
         "pending" => {}
-        "running" => past_the_transition().await,
+        "running" => when_in_state(router, &instance_id, "running").await,
         "stopped" => {
-            past_the_transition().await;
+            when_in_state(router, &instance_id, "running").await;
             let (status, body) = api(
                 router,
                 "StopInstances",
@@ -158,7 +180,7 @@ async fn instance_in_state(
             )
             .await;
             assert_eq!(status, 200, "StopInstances must succeed, got {status}: {body}");
-            past_the_transition().await;
+            when_in_state(router, &instance_id, "stopped").await;
         }
         other => panic!("no way to park an instance in state {other:?}"),
     }
@@ -179,19 +201,12 @@ struct Case {
     state: &'static str,
 }
 
-/// Rule 1: whatever the launch form, the service reports the instance's own id and an
-/// empty `passwordData`, because it holds no key pair material to have encrypted a
-/// password under — and reports no `timestamp`, because no password data was ever
-/// written for that instant to belong to.
+/// Rule 1: for a launch form whose boot generates no password at all, the service reports
+/// the instance's own id and an empty `passwordData` — and no `timestamp`, because no
+/// password data was ever written for that instant to belong to.
 #[tokio::test]
 async fn password_data_is_reported_for_every_launch_form() {
     let cases = [
-        Case {
-            label: "a Windows instance launched with a key pair, running",
-            windows: true,
-            key_name: Some("password-data-key"),
-            state: "running",
-        },
         Case {
             label: "a Windows instance launched with no key pair, running",
             windows: true,
@@ -199,15 +214,15 @@ async fn password_data_is_reported_for_every_launch_form() {
             state: "running",
         },
         Case {
-            label: "a Windows instance still pending",
+            label: "a Windows instance launched with no key pair, still pending",
             windows: true,
-            key_name: Some("password-data-key"),
+            key_name: None,
             state: "pending",
         },
         Case {
-            label: "a Windows instance that has been stopped",
+            label: "a Windows instance launched with no key pair, stopped",
             windows: true,
-            key_name: Some("password-data-key"),
+            key_name: None,
             state: "stopped",
         },
         Case {
@@ -215,6 +230,12 @@ async fn password_data_is_reported_for_every_launch_form() {
             windows: false,
             key_name: Some("password-data-key"),
             state: "running",
+        },
+        Case {
+            label: "a Linux instance launched with a key pair, stopped",
+            windows: false,
+            key_name: Some("password-data-key"),
+            state: "stopped",
         },
         Case {
             label: "a Linux instance launched with no key pair, running",
@@ -393,8 +414,8 @@ async fn an_unresolvable_instance_id_is_refused_before_the_password_data_is_read
 #[tokio::test]
 async fn dry_run_reports_whether_the_call_would_have_succeeded() {
     let (router, images) = emulator();
-    let instance_id = launch(&router, &images.windows, Some("password-data-key")).await;
-    past_the_transition().await;
+    let instance_id = launch(&router, &images.linux, Some("password-data-key")).await;
+    when_in_state(&router, &instance_id, "running").await;
 
     // (what the dry run names, the id, the status and code EC2 answers)
     let cases: [(&str, String, u16, &str); 3] = [

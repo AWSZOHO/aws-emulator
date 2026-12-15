@@ -412,6 +412,10 @@ impl ComAmazonawsEc2Amazonec2State {
             self.take_capacity_reservation_capacity(&capacity_reservation_id);
         }
         self.mint_launched_root_volume(&instance_id);
+        // And the password its Windows boot agent generates, for a launch that owes one: the
+        // blob is encrypted under the public half of the key pair THIS launch named, so it is
+        // minted where the launch is recorded ([`Self::mint_windows_password_data`]).
+        self.mint_windows_password_data(&instance_id);
         // And the other Amazon EBS volumes the launch's own block device mapping names, by
         // the same rule and in the same place ([`Self::mint_launched_data_volumes`]).
         self.mint_launched_data_volumes(&instance_id);

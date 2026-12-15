@@ -461,6 +461,11 @@ pub mod ops_metadata;
 /// managed nodes, and the node record that registration writes.
 pub mod node_registration;
 
+/// The `AWS:InstanceInformation` inventory a node LEAVES BEHIND when its Amazon EC2 instance
+/// stops or terminates: the item `GetInventory` still answers for it, and the status it
+/// carries.
+pub mod node_inventory_history;
+
 /// The operating system inside a managed node's guest, as the node reports it: the
 /// `PlatformName` and `PlatformVersion` of the image the instance was launched from.
 pub mod node_platform;
@@ -2889,6 +2894,18 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// them, so creating one adds no node here either.
     pub managed_nodes: BTreeMap<(String, String), ManagedNodeRecord>,
 
+    /// The `AWS:InstanceInformation` inventory item of each node that has LEFT the registry
+    /// above because its Amazon EC2 instance stopped or terminated, keyed the same way
+    /// ([`node_inventory_history`]).
+    ///
+    /// `GetInventory` "includes managed node status, such as `Stopped` or `Terminated`", so
+    /// such a node's item survives the node: this is where it is held, and it is read beside
+    /// the registry by that query alone — every other node read reports the registry, which is
+    /// the set `DescribeInstanceInformation` "does not return information for nodes that are
+    /// either Stopped or Terminated" describes. Starts EMPTY, and bounded by the instance store
+    /// it is derived from, which holds at most one instance per entry.
+    pub retired_node_inventory: BTreeMap<(String, String), ManagedNodeRecord>,
+
     /// Every hybrid activation, keyed by `(region, activation id)`: an activation is
     /// created at one Region's endpoint and is identified there by the id the create
     /// minted. A `BTreeMap` so a report walks a stable, total order — ascending by
@@ -3217,6 +3234,8 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             execution_previews: BTreeMap::new(),
             minted_execution_preview_ids: 0,
             managed_nodes: BTreeMap::new(),
+            // No node has registered, so none has left the registry behind either.
+            retired_node_inventory: BTreeMap::new(),
             activations: BTreeMap::new(),
             cloud_connectors: BTreeMap::new(),
             ops_items: BTreeMap::new(),

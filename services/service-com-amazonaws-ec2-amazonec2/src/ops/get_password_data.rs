@@ -3,30 +3,36 @@
 //! @op GetPasswordData
 //!
 //! Implemented: reports the password data EC2 holds for one instance of the calling
-//! account — the instance's own id, read back off the stored record, and the
-//! `PasswordData` blob, which is empty for an instance whose password is not
-//! available. An id outside the form EC2 issues is `InvalidInstanceID.Malformed` and an
+//! account — the instance's own id, read back off the stored record, the `PasswordData`
+//! blob its Windows boot generated encrypted under the launch key pair's public key, and the
+//! instant that boot wrote it. The blob is empty for an instance whose password is not
+//! available (see below). An id outside the form EC2 issues is `InvalidInstanceID.Malformed` and an
 //! id inside that form which names no instance of the account is
 //! `InvalidInstanceID.NotFound` (both from [`crate::state::require_instance_record`],
 //! which is where that form is read, and which resolves the id only among the instances of
 //! the Region the request was signed for), answered before `DryRun`, so a dry run reports
 //! whether the request WOULD have succeeded.
 //!
-//! ## Why the password data is empty
+//! ## When the password data is empty
 //!
 //! EC2's Windows boot agent generates the administrator password once, at boot, and EC2
 //! keeps it ENCRYPTED under the PUBLIC KEY of the key pair the launch named; the caller
 //! decrypts it with the private half it kept ("The password is encrypted using the key
 //! pair that you specified when you launched the instance. You must provide the
-//! corresponding key pair file"). What EC2 would need to do that is the public key of the
-//! key pair a launch named — which `CreateKeyPair` now stores — and a password its Windows
-//! boot agent generated at boot. This emulator runs no guest boot agent, so no instance of
-//! it has ever had an administrator password generated for it, and there is nothing to
-//! encrypt. A blob no caller could decrypt would be a FABRICATED password rather than a
-//! password, so what this reports is the answer the model documents for an instance whose
-//! password is not available: "Returns an empty string if the password is not available"
-//! (`GetPasswordDataResult$PasswordData`). The encryption step belongs here, over the
-//! public key of the named key pair, the day a boot generates one.
+//! corresponding key pair file"). Both halves of that are state this service holds: the
+//! public key of the key pair a launch named (`CreateKeyPair` stores it) and the password the
+//! launch's own boot generated and stored encrypted under it
+//! ([`crate::state::windows_password_data`], which is where the generation and the encryption
+//! live). This handler REPORTS that blob.
+//!
+//! The empty string is what the model documents for an instance whose password is not
+//! available — "returns an empty string if the password is not available"
+//! (`GetPasswordDataResult$PasswordData`) — and that is every instance whose boot generates
+//! none: one launched from a non-Windows AMI, which runs no Windows boot agent at all; one
+//! launched with no key pair, so there is no public key to encrypt under; one launched with an
+//! ED25519 key pair, which is not a key an RSA block can be produced under. It is also what a
+//! Windows instance reports before its boot has generated the password: "if you try to
+//! retrieve the password before it's available, the output returns an empty string".
 //!
 //! `Timestamp` is "the time the data was last updated", so it is reported only for data
 //! that exists: an instance the service holds no password data for has no instant at
@@ -172,6 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{require_instance_record, require_service_state};
+        use ::std::time::SystemTime;
 
         // The password data of an instance is a fact of that instance, and the instance a
         // request can ask about is one of the Region it was signed for: EC2 is reached
@@ -196,17 +203,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
+        // The password data EC2 PUBLISHES for this instance right now: the blob its Windows
+        // boot generated, once that boot has fallen due, and nothing at all for an instance
+        // whose boot generates none ([`crate::state::windows_password_data`]). A pure read —
+        // the blob and its instant were written by the launch.
+        let published = store.published_password_data(&instance.instance_id, SystemTime::now());
+
         Ok(GetPasswordDataOutput {
             // The id is read back off the stored record rather than echoed from the
             // request, so the response names the instance the service resolved.
             instance_id: Some(instance.instance_id.clone()),
-            // No Windows boot agent ever generated a password for this instance, so EC2
-            // would hold no encrypted password for it: the documented empty string. See the
-            // module docs for why anything else here would be a fabrication.
-            password_data: Some(String::new()),
-            // "The time the data was last updated" — there is no data, so there is no
-            // such instant to report.
-            timestamp: None,
+            // "Returns an empty string if the password is not available"
+            // (`GetPasswordDataResult$PasswordData`) — which is every instance no Windows boot
+            // agent generated a password for, and a Windows instance whose boot has not
+            // generated it yet.
+            password_data: Some(
+                published
+                    .map(|held| held.password_data.clone())
+                    .unwrap_or_default(),
+            ),
+            // "The time the data was last updated", reported only for data that exists: an
+            // instance this service holds no password data for has no instant at which that
+            // data was last written.
+            timestamp: published
+                .map(|held| crate::state::system_time_to_date_time(held.generated_at)),
         })
     }
 }

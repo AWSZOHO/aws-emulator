@@ -210,11 +210,15 @@ fn imported_key_fingerprint(key: &::ssh_key::PublicKey) -> Option<String> {
 /// `openssl rsa -pubout -outform DER` writes, which an imported RSA pair's MD5 fingerprint
 /// is taken over.
 ///
+/// Shared with [`super::windows_password_data`], which hands that same structure to the RSA
+/// implementation a Windows instance's password blob is encrypted with, so one stored public
+/// key has one DER encoding wherever this crate needs one.
+///
 /// The structure is written by the crates that implement the standards it comes from: the
 /// PKCS#1 `RSAPublicKey` body by [`pkcs1`] (RFC 8017), under the `rsaEncryption` algorithm
 /// identifier that crate publishes, and the `SubjectPublicKeyInfo` that carries it by
 /// [`spki`] (RFC 5280).
-fn rsa_subject_public_key_info(rsa: &::ssh_key::public::RsaPublicKey) -> Option<Vec<u8>> {
+pub fn rsa_subject_public_key_info(rsa: &::ssh_key::public::RsaPublicKey) -> Option<Vec<u8>> {
     use ::pkcs1::der::Encode as _;
 
     let body = ::pkcs1::RsaPublicKey {

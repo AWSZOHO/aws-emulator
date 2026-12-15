@@ -25,6 +25,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             reservations: HashMap::new(),
             reservation_order: Vec::new(),
             instances: HashMap::new(),
+            // A fresh account holds no instance, so no boot of one has generated an
+            // Administrator password either.
+            windows_password_data: BTreeMap::new(),
             // A fresh account holds no instance, so this store's clock has moved none.
             applied_instance_moves: VecDeque::new(),
             // A fresh account holds no EC2-Classic instance, so nothing is linked to a

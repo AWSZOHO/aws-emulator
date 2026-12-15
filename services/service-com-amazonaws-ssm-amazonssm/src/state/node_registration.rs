@@ -189,7 +189,13 @@ pub const SOURCE_TYPE_EC2_INSTANCE: &str = "AWS::EC2::Instance";
 /// whether the agent can still reach the service ([`agent_reaches_service`]), because that
 /// status IS whether the agent is reporting.
 pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &str) {
-    let due = due_nodes(engine, region, SystemTime::now());
+    let now = SystemTime::now();
+    let due = due_nodes(engine, region, now);
+    // What Amazon EC2 holds for the instances of this Region whose machine is NOT up, as the
+    // `InstanceStatus` the inventory of a node they registered reports from now on
+    // ([`left_the_fleet`]). Read before this service's store is locked, like every other read
+    // of another service's.
+    let left = left_the_fleet(engine, region);
     let Some(state) = super::service_state(engine) else {
         return;
     };
@@ -199,11 +205,29 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
         .filter_map(|due| due.node.node_id())
         .collect();
     let mut store = state.lock();
+    // The nodes this walk withdraws whose instance is STOPPED or TERMINATED rather than gone
+    // from Amazon EC2 or refused by its role: their inventory item survives the node, carrying
+    // the state the instance reached ([`super::node_inventory_history`]).
+    let mut retired: Vec<(String, &'static str)> = Vec::new();
     store.managed_nodes.retain(|(held_region, id), node| {
-        held_region != region
+        let keeps = held_region != region
             || !node.registered_from_instance
-            || ids.contains(id.as_str())
+            || ids.contains(id.as_str());
+        if !keeps {
+            if let Some(status) = left.get(id.as_str()) {
+                retired.push((id.clone(), *status));
+            }
+        }
+        keeps
     });
+    for (id, status) in retired {
+        store.retire_node_inventory(region, &id, status, now);
+    }
+    // And a machine that is back reports as the live node it registered again, so the item it
+    // left behind is dropped.
+    for id in ids.iter().copied() {
+        store.resume_node_inventory(region, id);
+    }
     for DueNode { node, registration } in due {
         let Some(id) = node.node_id().map(str::to_string) else {
             continue;
@@ -279,6 +303,43 @@ impl Registration {
             (Some(_), None) => Self::Withdrawn,
         }
     }
+}
+
+/// The instances of `region` whose MACHINE IS NOT UP, each with the `InstanceStatus` the
+/// inventory of a node it registered reports from now on: [`NODE_STATUS_STOPPED`] for an
+/// instance Amazon EC2 holds `stopped` or on its way there, and [`NODE_STATUS_TERMINATED`] for
+/// one it holds `terminated` or on its way there.
+///
+/// The complement of the rows [`due_nodes`] answers, read off the same store by the same
+/// reading of a state the clock already owes ([`is_up`]): between them they cover every
+/// instance Amazon EC2 holds in this Region, so a node that leaves the registry leaves it with
+/// the state its own instance reached.
+///
+/// A read of one other service's store and nothing else; the guard is released before it
+/// answers.
+fn left_the_fleet<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+) -> BTreeMap<String, &'static str> {
+    let Some(ec2_state) = ec2::service_state(engine) else {
+        return BTreeMap::new();
+    };
+    let store = ec2_state.lock();
+    let settled = Instant::now();
+    store
+        .instances
+        .values()
+        .filter(|instance| ec2::region_of_zone_name(&instance.placement_az) == region)
+        .filter(|instance| !is_up(instance, settled))
+        .map(|instance| {
+            let status = if settled_state(instance, settled).is_terminating() {
+                super::node_inventory_history::NODE_STATUS_TERMINATED
+            } else {
+                super::node_inventory_history::NODE_STATUS_STOPPED
+            };
+            (instance.instance_id.clone(), status)
+        })
+        .collect()
 }
 
 /// One instance this endpoint has a node to decide about at `now`, with the node record its
@@ -595,14 +656,23 @@ fn registered_at(instance: &ec2::InstanceRecord) -> SystemTime {
 /// EC2 since — materialising it is that service's own write, not this one's, so the state
 /// is derived here rather than written.
 fn is_up(instance: &ec2::InstanceRecord, settled: Instant) -> bool {
-    let state = match instance.pending_transition.as_ref() {
-        Some(pending) if pending.due_at <= settled => pending.to,
-        _ => instance.state,
-    };
     matches!(
-        state,
+        settled_state(instance, settled),
         ec2::InstanceStateName::Running | ec2::InstanceStateName::Pending
     )
+}
+
+/// The state Amazon EC2 OWES `instance` at `settled`: the state a move whose due instant has
+/// passed takes it to, and the state it is held in otherwise.
+///
+/// Materialising that move is Amazon EC2's own write, not this service's, so the state is
+/// derived here rather than written — which is what lets both readings of an instance's
+/// lifecycle in this module ([`is_up`] and [`left_the_fleet`]) answer from one derivation.
+fn settled_state(instance: &ec2::InstanceRecord, settled: Instant) -> ec2::InstanceStateName {
+    match instance.pending_transition.as_ref() {
+        Some(pending) if pending.due_at <= settled => pending.to,
+        _ => instance.state,
+    }
 }
 
 /// The SSM Agent build the guest of `instance` holds, for a node registering at

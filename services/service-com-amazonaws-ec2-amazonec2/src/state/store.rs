@@ -1693,6 +1693,19 @@ pub struct ComAmazonawsEc2Amazonec2State {
     pub reservation_order: Vec<String>,
     /// Instances by `InstanceId`.
     pub instances: HashMap<String, InstanceRecord>,
+    /// The ADMINISTRATOR PASSWORD data EC2 holds for an instance, by the `InstanceId` whose
+    /// boot generated it ([`crate::state::windows_password_data`]).
+    ///
+    /// Held beside the instance rather than on its record because it is what the GUEST's boot
+    /// agent produced rather than anything the launch chose, and because only a Windows
+    /// instance launched with an RSA key pair has any: an entry exists for exactly those
+    /// instances, and `GetPasswordData` reports the documented empty string for every other.
+    /// Written ONCE, by the store's one writer of a launched instance
+    /// ([`Self::insert_launched_instance`]) — "this usually only happens the first time an
+    /// instance is launched" — so a read of it can never change what a later caller sees, and
+    /// bounded by the instance store's own ceiling ([`MAX_STORED_INSTANCES`]), since it holds
+    /// at most one entry per instance.
+    pub windows_password_data: BTreeMap<String, crate::state::WindowsPasswordData>,
     /// The instance state moves this store's CLOCK has applied and nothing has reported yet,
     /// oldest first.
     ///

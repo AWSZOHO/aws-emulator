@@ -11,8 +11,10 @@
 //! instance profile carries allows the call the agent registers with — so a host whose role is
 //! allowed that call is reported `Online` and carried in inventory whatever the machine has been
 //! through in between (nothing, a reboot, or a stop and a start, in either order relative to the
-//! grant), a host whose machine is down is reported by neither however much its role allows, and
-//! a host whose role is allowed nothing is reported by neither however often it is restarted.
+//! grant), a host whose machine is down is reported by the node list no longer (its inventory
+//! record stays, reporting the state its machine reached — `tests/all/node_views_follow_the_instance_lifecycle.rs`
+//! is that rule's own table) however much its role allows, and a host whose role is allowed
+//! nothing is reported by neither reader however often it is restarted.
 //!
 //! The rows differ along what the rule generalises over: WHAT the host goes through between the
 //! read that reports nothing and the read that reports it (no restart at all, a reboot, a stop
@@ -159,11 +161,26 @@ async fn stopped(router: &MultiServiceRouter, case: &str, instance_id: &str) {
     }
 }
 
-/// Look again until this service reports NO managed node for `instance_id`, through either
-/// reader — the node list this family's shared poll reads and the inventory projection of it.
-async fn unreported(router: &MultiServiceRouter, case: &str, instance_id: &str) {
+/// Look again until this service reports NO managed node for `instance_id` in the node list,
+/// and then assert its inventory record reports the state its machine reached.
+///
+/// A host that HAD registered keeps its `AWS:InstanceInformation` record when its machine goes
+/// down: `GetInventory` "includes managed node status, such as `Stopped` or `Terminated`", so
+/// the node leaves the node list while the record stays and carries that status.
+async fn down(router: &MultiServiceRouter, case: &str, instance_id: &str) {
     reported_when_withdrawn(router, case, instance_id).await;
-    assert_inventory_absent(router, case, instance_id).await;
+    let carried = inventory(router, REGION, instance_id).await;
+    let row = carried.unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the inventory record of {instance_id} to survive its \
+             machine going down, and it carried none"
+        )
+    });
+    assert_eq!(
+        row["InstanceStatus"].as_str(),
+        Some("Stopped"),
+        "case {case:?}: expected the surviving record to report Stopped, got {row}"
+    );
 }
 
 /// Assert this service reports no managed node for `instance_id` through either reader, as an
@@ -270,7 +287,7 @@ async fn remediate(router: &MultiServiceRouter, row: &Row, instance_id: &str) {
                 &[("InstanceId.1", instance_id)],
             )
             .await;
-            unreported(router, row.case, instance_id).await;
+            down(router, row.case, instance_id).await;
             stopped(router, row.case, instance_id).await;
             ec2_ok(
                 router,

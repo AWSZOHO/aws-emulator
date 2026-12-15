@@ -2147,6 +2147,12 @@ pub use key_pairs::*;
 pub mod key_pair_material;
 pub use key_pair_material::*;
 
+/// The ADMINISTRATOR PASSWORD a Windows instance's boot generates and the blob EC2 publishes
+/// it as, encrypted under the public half of the key pair the launch named. Re-exported, so a
+/// handler reaches them as `crate::state::<item>` like every other primitive of this module.
+pub mod windows_password_data;
+pub use windows_password_data::*;
+
 /// The PUBLIC key material an `ImportKeyPair` carries: what counts as a key EC2 can take,
 /// which `KeyType` it is, and the fingerprint an IMPORTED key of that type is published
 /// with. Re-exported, so a handler reaches them as `crate::state::<item>` like every other

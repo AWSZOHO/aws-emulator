@@ -9,8 +9,12 @@
 //! node store itself: a node's `AWS:InstanceInformation` item is the projection of the
 //! record it registered with ([`crate::state::inventory::instance_information_content`]),
 //! so an account that has registered no node holds no inventory and nothing here invents
-//! an item. The one write it makes is materialising the registrations the clock already
-//! owed ([`crate::state::node_registration::settle_registrations`]): an EC2 instance that
+//! an item. Beside that store it reads the items of the nodes that have LEFT it because their
+//! instance stopped or terminated ([`crate::state::node_inventory_history`]): this query
+//! "includes managed node status, such as `Stopped` or `Terminated`", so it is the one node
+//! read that answers for a node `DescribeInstanceInformation` no longer reports. The one write
+//! it makes is materialising the registrations the clock already owed
+//! ([`crate::state::node_registration::settle_registrations`]): an EC2 instance that
 //! has been running long enough with a profile that lets its agent register was a managed
 //! node at that instant whether or not anybody called, and its own information is the
 //! inventory it has collected.
@@ -348,15 +352,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
         let snapshot: Vec<(String, crate::state::ManagedNodeRecord)> = {
             let store = state.lock();
-            store
+            // The nodes the registry holds, and BESIDE them the inventory items of the nodes
+            // that have left it because their instance stopped or terminated: this query
+            // "includes managed node status, such as `Stopped` or `Terminated`"
+            // ([`crate::state::node_inventory_history`]), which is what makes it the one node
+            // read that answers for a node `DescribeInstanceInformation` no longer reports.
+            let mut held: Vec<(String, crate::state::ManagedNodeRecord)> = store
                 .managed_nodes_in_region(&region)
+                .chain(store.retired_node_inventory_in_region(&region))
                 .filter(|(_, node)| {
                     filters.iter().all(|filter| {
                         matches_filter(node, &filter.key, &filter.values, filter.r#type.as_deref())
                     })
                 })
                 .map(|(id, node)| (id.to_string(), node.clone()))
-                .collect()
+                .collect();
+            // Both stores are walked in ascending node-id order, so one ascending order over
+            // the two is what the resume cursor below needs: it is a node id, not an offset.
+            held.sort_by(|(left, _), (right, _)| left.cmp(right));
+            held
         };
         let selected: Vec<(&str, &crate::state::ManagedNodeRecord)> = snapshot
             .iter()
