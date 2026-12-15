@@ -850,36 +850,44 @@ async fn the_route_listing_refuses_what_it_cannot_act_on() {
         );
     }
 
-    // A `gateway` filter has to name a gateway this account holds: this listing is the one whose
-    // model declares `GatewayNotFoundException`, so a filter naming a gateway that is not there
-    // is answered rather than reported as holding no routes.
-    for (row, reference) in [
-        (
-            "a name this account holds no gateway under",
-            "routes-absent".to_string(),
-        ),
-        (
-            "an ARN of a gateway that is not there",
-            format!(
-                "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/routes-absent/\
-                 00000000-0000-0000-0000-000000000000"
-            ),
-        ),
-    ] {
-        let (code, message) = refusal(
-            &env.router,
-            "ListGatewayRoutes",
-            json!({ "gateway": reference }),
-            row,
-        )
-        .await;
-        assert_eq!(code, GATEWAY_NOT_FOUND, "case {row:?}: got {code}: {message}");
-        assert_eq!(
-            message,
-            format!("Gateway not found: {reference}"),
-            "case {row:?}: expected the refusal to name the reference the request carried"
-        );
-    }
+    // A `gateway` filter spelled as a NAME has to name a gateway this account holds: this
+    // listing is the one whose model declares `GatewayNotFoundException`, so a name this account
+    // holds no gateway under is answered rather than reported as holding no routes. An ARN
+    // already identifies one gateway of one account and Region, so it is read as the filter it
+    // is: the routes it selects are reported, none of them where the account holds no such
+    // gateway (RECORDED behaviour — a listing filtered by the ARN of a gateway the account does
+    // not hold answers an empty listing).
+    let row = "a name this account holds no gateway under";
+    let reference = "routes-absent";
+    let (code, message) = refusal(
+        &env.router,
+        "ListGatewayRoutes",
+        json!({ "gateway": reference }),
+        row,
+    )
+    .await;
+    assert_eq!(code, GATEWAY_NOT_FOUND, "case {row:?}: got {code}: {message}");
+    assert_eq!(
+        message,
+        format!("Gateway not found: {reference}"),
+        "case {row:?}: expected the refusal to name the reference the request carried"
+    );
+    let row = "an ARN of a gateway that is not there";
+    let absent = format!(
+        "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/routes-absent/\
+         00000000-0000-0000-0000-000000000000"
+    );
+    let body = ok(
+        &env.router,
+        "ListGatewayRoutes",
+        json!({ "gateway": absent }),
+        row,
+    )
+    .await;
+    assert!(
+        list(&body, "gatewayRoutes", row).is_empty(),
+        "case {row:?}: expected the ARN filter to select no route, got {body}"
+    );
 
     // And a token minted for ONE scope of this listing names no page in another: the filters the
     // walk was started with are part of what the cursor resumes.

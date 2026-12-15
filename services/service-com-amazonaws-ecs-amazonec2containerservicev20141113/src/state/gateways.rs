@@ -118,54 +118,42 @@ pub fn gateway_page_size_violation_within(max_results: i32, ceiling: i32) -> Opt
 /// two cannot word one condition differently.
 pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
-/// The member every gateway listing filters by status through.
-const GATEWAY_STATUS_FILTER_MEMBER: &str = "status";
-/// The value sets the `status` filter of a gateway listing holds its entries to, as the model
-/// publishes them (`smithy_query(query="shape",shape="GatewayStatus,GatewayClusterAssociationStatus,GatewayRouteStatus")`)
-/// — the statuses of a gateway, of a gateway's association with a cluster, and of a gateway
-/// route.
+/// The `status` a gateway listing will not filter its results by: the FIRST value `requested`
+/// names that is not one the listing's own enum publishes (`published`), and `None` when every
+/// value it names is one of them.
 ///
-/// What tells such a filter from the `status` of another resource of this API, whose own
-/// listing words that refusal in its own way.
-const GATEWAY_STATUS_FILTER_SETS: [&[&str]; 3] = [
-    &[
-        GATEWAY_ACTIVE,
-        GATEWAY_UPDATE_IN_PROGRESS,
-        GATEWAY_UPDATE_COMPLETE,
-        "UPDATE_FAILED",
-        GATEWAY_DELETED,
-    ],
-    &["ACTIVE", "DISASSOCIATING", "INACTIVE"],
-    &[
-        "ACTIVE",
-        "CREATE_IN_PROGRESS",
-        "CREATE_FAILED",
-        "UPDATE_IN_PROGRESS",
-        "UPDATE_FAILED",
-        "DELETE_IN_PROGRESS",
-        "DELETE_FAILED",
-    ],
-];
+/// A `status` member of this surface is a FILTER — "The <resource> status to filter the results
+/// by" — so what it names is a SET of statuses to report: the set two entries name is the set
+/// one of them names, and a filter naming more statuses than the member's modelled list admits
+/// still names a set of them. So the listing reads the VALUES, and nothing about how many
+/// entries carry them or how often one is repeated — RECORDED behaviour of this surface, which
+/// serves a filter that repeats a status and one that carries more statuses than that maximum.
+/// Each listing's own enum is what a value has to be a member of
+/// ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
+/// [`crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES`],
+/// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): a value outside it names no status the
+/// resource is ever in, so it selects nothing and the listing refuses it
+/// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
+/// filtered by.
+pub fn gateway_status_filter_violation<'a>(
+    requested: &'a [String],
+    published: &[&str],
+) -> Option<&'a str> {
+    requested
+        .iter()
+        .map(String::as_str)
+        .find(|value| !published.contains(value))
+}
 
 /// `ClientException$message` for a gateway listing's `status` filter carrying a value its own
-/// enum does not publish, and `None` for any other member outside an enum's set.
+/// enum does not publish.
 ///
 /// RECORDED wording: the fixed words and the value the request carried, naming neither the
 /// member nor the values it does accept — a FILTER that names no status selects nothing, which
 /// is the client's own doing rather than a parameter this service can act on, so this surface
 /// answers it as a `ClientException`.
-pub fn gateway_status_filter_message(
-    member_path: &str,
-    value: &str,
-    accepted: &[String],
-) -> Option<String> {
-    if super::member_named(member_path) != GATEWAY_STATUS_FILTER_MEMBER {
-        return None;
-    }
-    let of_this_surface = GATEWAY_STATUS_FILTER_SETS
-        .iter()
-        .any(|published| super::publishes_exactly(published, accepted));
-    of_this_surface.then(|| format!("Invalid status filter value: {value}"))
+pub fn gateway_status_filter_message(value: &str) -> String {
+    format!("Invalid status filter value: {value}")
 }
 
 /// How many gateways this emulator holds. EMULATOR-CHOSEN, so a caller cannot grow the

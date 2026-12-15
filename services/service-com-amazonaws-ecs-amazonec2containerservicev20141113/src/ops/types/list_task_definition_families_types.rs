@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#ListTaskDefinitionFamiliesRequest")]
+// `skip_validation = ["status"]`: `ListTaskDefinitionFamilies$status` is read WITHOUT REGARD TO
+// CASE — Amazon ECS serves a request that spells a published `TaskDefinitionFamilyStatus` in
+// another case and answers the families that status selects — so the modelled value set cannot
+// be enforced as case-sensitive equality at the boundary. The set is still enforced, by the
+// reading this service gives the filter (`crate::state::task_definition_family_status_filter`),
+// which also canonicalises the spelling the listing then filters on.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#ListTaskDefinitionFamiliesRequest",
+    skip_validation = ["status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListTaskDefinitionFamiliesInput {
     pub family_prefix: Option<String>,

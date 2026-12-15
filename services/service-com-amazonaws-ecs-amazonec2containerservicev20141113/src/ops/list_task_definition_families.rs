@@ -216,7 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             &[
                 input.family_prefix.as_deref().unwrap_or_default(),
-                input.status.as_deref().unwrap_or_default(),
+                // The SPELLING the filter is read in, so a page minted for one spelling of a
+                // status resumes a walk filtered the same way whichever spelling the
+                // continuation carries.
+                input
+                    .status
+                    .as_deref()
+                    .and_then(crate::state::task_definition_family_status_filter)
+                    .unwrap_or_default(),
             ],
         );
         let token_key = guard.page_token_key();
@@ -269,8 +276,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ACTIVE task definition revision are returned. If this parameter is set to
         // INACTIVE, only task definition families that do not have any ACTIVE task
         // definition revisions are returned." The third `TaskDefinitionFamilyStatus`
-        // value, `ALL`, is that default made explicit, so it narrows nothing.
-        let wanted_active = match input.status.as_deref() {
+        // value, `ALL`, is that default made explicit, so it narrows nothing. The filter is
+        // read without regard to case, so the status the request spelled is taken in the
+        // spelling the model publishes it in
+        // ([`crate::state::task_definition_family_status_filter`]) and a value that names no
+        // status of the set is refused before this handler runs
+        // ([`crate::service::refusal_wording`]).
+        let wanted_active = match input
+            .status
+            .as_deref()
+            .and_then(crate::state::task_definition_family_status_filter)
+        {
             Some(crate::state::TASK_DEFINITION_ACTIVE) => Some(true),
             Some(crate::state::TASK_DEFINITION_INACTIVE) => Some(false),
             _ => None,

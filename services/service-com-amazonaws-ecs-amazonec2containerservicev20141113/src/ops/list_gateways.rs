@@ -161,6 +161,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // "The gateway statuses to filter the results by": a FILTER names the statuses to
+        // report, so how MANY entries name them does not matter and neither does a status named
+        // twice — the dispatch boundary leaves the member to this reading
+        // ([`crate::ops::types::ListGatewaysInput`]). What it names IS held to the statuses a
+        // gateway is ever in: a value that is no `GatewayStatus` selects nothing, and the
+        // gateway surface answers it as the client action it is
+        // ([`crate::state::gateway_status_filter_violation`]).
+        let filtered_statuses = input.status.as_deref();
+        if let Some(value) = filtered_statuses.and_then(|statuses| {
+            crate::state::gateway_status_filter_violation(statuses, GATEWAY_STATUS_VALUES)
+        }) {
+            return Err(ListGatewaysErrorModeled::ClientException(ClientException {
+                message: Some(crate::state::gateway_status_filter_message(value)),
+            })
+            .into());
+        }
+
         // "You can specify up to 10 names" — the documented size of this filter. It is
         // bounded HERE, before the set it is read into is built, and the refusal states the
         // entries the member holds and the cap and nothing of the names the request carried.
@@ -202,12 +219,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map(|names| names.iter().map(String::as_str).collect());
         // "The gateway statuses to filter the results by": a gateway matches when the status
-        // it is IN is one the request asked for. The model bounds this list and keeps its
-        // entries distinct, so a request carrying more of them or repeating one is refused
-        // before this handler runs.
-        let wanted_statuses: Option<::std::collections::HashSet<&str>> = input
-            .status
-            .as_ref()
+        // it is IN is one the filter names. The entries are read as a SET, so a status named
+        // twice selects what it selects once.
+        let wanted_statuses: Option<::std::collections::HashSet<&str>> = filtered_statuses
             .map(|statuses| statuses.iter().map(String::as_str).collect());
 
         let mut guard = state.lock();

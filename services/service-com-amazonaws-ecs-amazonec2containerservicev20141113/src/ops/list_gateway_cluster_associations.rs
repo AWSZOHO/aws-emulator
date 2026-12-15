@@ -164,6 +164,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // "The association status to filter the results by": a FILTER names the statuses to
+        // report, so how MANY entries name them does not matter and neither does a status named
+        // twice — the dispatch boundary leaves the member to this reading
+        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). What it names IS held to
+        // the statuses an association is ever in: a value that is no
+        // `GatewayClusterAssociationStatus` selects nothing, and the gateway surface answers it
+        // as the client action it is ([`crate::state::gateway_status_filter_violation`]).
+        let filtered_statuses = input.status.as_deref();
+        if let Some(value) = filtered_statuses.and_then(|statuses| {
+            crate::state::gateway_status_filter_violation(
+                statuses,
+                GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
+            )
+        }) {
+            return Err(
+                ListGatewayClusterAssociationsErrorModeled::ClientException(ClientException {
+                    message: Some(crate::state::gateway_status_filter_message(value)),
+                })
+                .into(),
+            );
+        }
+
         // Each filter takes "the name or Amazon Resource Name (ARN)" of a resource, and an ARN
         // is a WHOLE identifier, Region and account included
         // ([`crate::state::request_arn_violation`]).
@@ -217,12 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
         // "The association status to filter the results by": an association matches when the
-        // status it is IN is one the request asked for. The model bounds this list and keeps its
-        // entries distinct, so a request carrying more of them or repeating one is refused
-        // before this handler runs.
-        let wanted_statuses: Option<::std::collections::HashSet<&str>> = input
-            .status
-            .as_ref()
+        // status it is IN is one the filter names. The entries are read as a SET, so a status
+        // named twice selects what it selects once.
+        let wanted_statuses: Option<::std::collections::HashSet<&str>> = filtered_statuses
             .map(|statuses| statuses.iter().map(String::as_str).collect());
 
         let mut guard = state.lock();
@@ -231,16 +250,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // disassociation started and the clock has carried out.
         guard.advance_clock(::std::time::SystemTime::now());
 
-        // A `gateway` filter addresses ONE gateway of this account, so a reference it resolves
-        // no gateway of its own for is refused rather than reported as a gateway holding no
-        // associations — the same reading every operation of this surface gives a `gateway`
-        // reference. This listing's model declares no `GatewayNotFoundException` (the sibling
-        // `ListGatewayRoutes` does, and answers it with its own sentence), so the condition is
-        // answered with the ONE refusal this surface publishes for a gateway it will not act
-        // on, which says no more to a caller that may not see the gateway than to one naming a
-        // gateway that is not there ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]).
+        // A `gateway` filter spelled as a NAME names one gateway only once this account has
+        // resolved it, so a name this account holds no gateway under names none and is refused
+        // rather than reported as a gateway holding no associations. This listing's model
+        // declares no `GatewayNotFoundException` (the sibling `ListGatewayRoutes` does, and
+        // answers it with its own sentence), so the condition is answered with the ONE refusal
+        // this surface publishes for a gateway it will not act on, which says no more to a
+        // caller that may not see the gateway than to one naming a gateway that is not there
+        // ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]). A filter spelled as a gateway
+        // ARN resolves nothing: the ARN already identifies one gateway of one account and
+        // Region ([`crate::state::is_gateway_arn`]), so it is read as the filter it is and the
+        // associations it selects are reported — none, where this account holds no such
+        // gateway.
         if let Some(reference) = input.gateway.as_deref() {
-            if guard.gateway(reference).is_none() {
+            if !crate::state::is_gateway_arn(reference) && guard.gateway(reference).is_none() {
                 return Err(crate::state::GatewayWireRefusal::reference_denied().into());
             }
         }

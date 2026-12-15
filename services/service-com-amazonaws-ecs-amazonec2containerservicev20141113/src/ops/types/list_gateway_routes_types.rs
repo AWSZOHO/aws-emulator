@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#ListGatewayRoutesRequest")]
+// `skip_validation = ["status"]`, for the reason the sibling gateway listings carry it
+// (`ListGatewaysInput` in `list_gateways_types`): the member is a FILTER naming the statuses to
+// report, so repeating one or naming more of them than the modelled list's maximum selects the
+// same routes, and Amazon ECS serves such a request. The VALUES are still held to the member's
+// own enum by the handler (`crate::state::gateway_status_filter_violation`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ecs#ListGatewayRoutesRequest",
+    skip_validation = ["status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListGatewayRoutesInput {
     pub gateway: Option<String>,

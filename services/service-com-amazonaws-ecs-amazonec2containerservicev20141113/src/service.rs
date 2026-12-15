@@ -121,11 +121,6 @@ pub fn read_input_or_absent<T: DeserializableStruct>(
 /// besides it.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
-/// The error a client action this service will not carry out is answered with, which the
-/// gateway surface answers a `status` filter naming no status of its resource with
-/// ([`refusal_answer`]). Declared by every gateway operation that takes a filter.
-const CLIENT_EXCEPTION: &str = "ClientException";
-
 /// The member a describe names the optional fields it wants back in.
 const INCLUDE_MEMBER: &str = "include";
 
@@ -299,33 +294,19 @@ fn single_gateway_connector(violation: &Violation) -> Option<String> {
     crate::state::single_gateway_connector_message(&violation.path)
 }
 
-/// Whether `violation` is a gateway listing's `status` filter carrying a value its own enum
-/// does not publish, and the sentence that surface answers it with
-/// ([`crate::state::gateway_status_filter_message`]).
-fn gateway_status_filter(violation: &Violation) -> Option<String> {
-    let ViolationKind::EnumValue(accepted) = &violation.kind else {
-        return None;
-    };
-    let value = violation.value.as_deref()?;
-    crate::state::gateway_status_filter_message(&violation.path, value, accepted)
-}
-
 /// The error CODE and the sentence this service answers a request the framework refused
 /// before any handler ran with.
 ///
 /// Amazon ECS answers such a refusal with an error it MODELS: a client branches on the error
-/// type, and this service declares no validation error shape at all. Which modelled error it
-/// is, is the condition's own: a gateway listing's `status` FILTER naming no status of its
-/// resource is the client action the gateway surface answers as a `ClientException`, and every
-/// other condition is the `InvalidParameterException` every operation of this service that
-/// takes parameters declares. The wording comes from [`refusal_message`].
+/// type, and this service declares no validation error shape at all, so the one error it
+/// declares for a request whose parameters it will not serve is the class every such refusal
+/// carries. The wording comes from [`refusal_message`].
+///
+/// A `status` FILTER of the gateway surface is not among them: the listing reads that member
+/// itself ([`crate::state::gateway_status_filter_violation`]) and answers it as the
+/// `ClientException` that surface words it with, so the refusal comes from the operation
+/// rather than from this walk.
 fn refusal_answer(violations: &[Violation]) -> Refused {
-    if let Some(message) = violations.iter().find_map(gateway_status_filter) {
-        return Refused {
-            code: CLIENT_EXCEPTION.to_string(),
-            message,
-        };
-    }
     Refused {
         code: INVALID_PARAMETER_EXCEPTION.to_string(),
         message: refusal_message(violations),

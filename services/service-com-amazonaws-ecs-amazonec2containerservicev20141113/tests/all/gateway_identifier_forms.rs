@@ -10,9 +10,10 @@
 //! identifies no gateway in any account, so it is refused before the gateway is resolved, with
 //! HTTP 400 `InvalidParameterException` and the one fixed sentence this surface publishes for
 //! an identifier it cannot read as a gateway. A value that IS one of the two forms is resolved
-//! exactly as before: a gateway this account holds is served, and a well-formed reference it
-//! holds nothing for is still reported as a gateway that is not there rather than as a
-//! malformed identifier.
+//! exactly as before: a gateway this account holds is served, a NAME this account holds no
+//! gateway under is still reported as a gateway that is not there rather than as a malformed
+//! identifier, and an ARN — which identifies one gateway of one account and Region by itself —
+//! is read as the filter it is by the two listings that take one.
 //!
 //! The table spans the ways an identifier is neither form rather than the one value a client
 //! happened to send — an ARN that stops at the resource type, one that stops at the name, one
@@ -196,25 +197,39 @@ async fn an_identifier_in_either_documented_form_is_resolved_exactly_as_before()
         }
     }
 
-    // A WELL-FORMED reference this account resolves no gateway for is still answered as the
-    // gateway that is not there, in each listing's own modelled class: the rule above is about
-    // the FORM of the identifier, not about what the account holds.
+    // A well-formed ARN names one gateway whatever this account holds under it, so a listing
+    // FILTERED by one is served and reports the resources it selects: none, for a gateway the
+    // account does not hold. The rule above is about the FORM of the identifier; a NAME, which
+    // names a gateway only once this account has resolved it, is still answered as the gateway
+    // that is not there, in each listing's own modelled class.
     let row = "a well-formed ARN whose gateway nothing holds";
     let absent = held.replace(&format!("gateway/{HELD}/"), "gateway/absent/");
-    let (code, message) = refusal(
+    let (status, body) = answered(
         &router,
         "ListGatewayRoutes",
-        json!({ "gateway": absent }),
+        json!({ "gateway": absent.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {row:?}: expected the ARN filter to be served, got {status} with {body}"
+    );
+    assert!(
+        list(&body, "gatewayRoutes", row).is_empty(),
+        "case {row:?}: expected {absent:?} to select no route, got {body}"
+    );
+    let row = "a gateway name nothing holds";
+    let (code, _message) = refusal(
+        &router,
+        "ListGatewayRoutes",
+        json!({ "gateway": "never-made" }),
         row,
     )
     .await;
-    let not_found = format!("Gateway not found: {absent}");
     assert_eq!(
-        (code.as_str(), message.as_str()),
-        ("GatewayNotFoundException", not_found.as_str()),
-        "case {row:?}: expected the listing's own not-found refusal, got {code} with {message:?}"
+        code, "GatewayNotFoundException",
+        "case {row:?}: expected the listing's own not-found refusal, got {code}"
     );
-    let row = "a gateway name nothing holds";
     let (code, _message) = refusal(
         &router,
         "ListGatewayClusterAssociations",

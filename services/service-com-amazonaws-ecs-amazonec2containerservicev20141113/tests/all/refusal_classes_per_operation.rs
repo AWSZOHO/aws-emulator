@@ -245,11 +245,12 @@ async fn a_task_definition_listings_status_filter_names_the_set_that_listing_pub
     );
     let family_sentence = format!("Status should be one of [{}]", FAMILY_STATUSES.join(","));
 
-    // The rows cross each listing with the forms an out-of-set value takes: a member of the
-    // set in the wrong case, a truncation, a value that is no status at all, an empty string,
-    // and — the row that shows the two sets are not one set — a status that IS a member of
-    // the other listing's set.
-    let rows: [(&str, &str, &str, &str); 10] = [
+    // The rows cross each listing with the forms an out-of-set value takes: a truncation, a
+    // value that is no status at all, an empty string, and — the row that shows the two sets are
+    // not one set — a status that IS a member of the other listing's set. A member of the set in
+    // the wrong CASE is a row of the revision listing only: the FAMILY listing reads its filter
+    // without regard to case and serves it (see the control below).
+    let rows: [(&str, &str, &str, &str); 9] = [
         (
             "a lower-case member on the revision listing",
             "ListTaskDefinitions",
@@ -279,12 +280,6 @@ async fn a_task_definition_listings_status_filter_names_the_set_that_listing_pub
             "ListTaskDefinitions",
             "ALL",
             &task_definition_sentence,
-        ),
-        (
-            "a lower-case member on the family listing",
-            "ListTaskDefinitionFamilies",
-            "active",
-            &family_sentence,
         ),
         (
             "a truncation on the family listing",
@@ -331,7 +326,8 @@ async fn a_task_definition_listings_status_filter_names_the_set_that_listing_pub
     }
 
     // The CONTROL: every status each listing publishes is SERVED, so the rows above were
-    // refused for being outside that listing's own set.
+    // refused for being outside that listing's own set. The FAMILY listing serves each of its
+    // own in ANY case, which is how it reads the filter.
     for (operation, published) in [
         ("ListTaskDefinitions", TASK_DEFINITION_STATUSES),
         ("ListTaskDefinitionFamilies", FAMILY_STATUSES),
@@ -344,5 +340,21 @@ async fn a_task_definition_listings_status_filter_names_the_set_that_listing_pub
                 "case {case:?}: expected the listing to be served, got {body}"
             );
         }
+    }
+    for status in FAMILY_STATUSES {
+        let spelled = status.to_lowercase();
+        let case = format!("ListTaskDefinitionFamilies filtered by {spelled}");
+        let body = ok(
+            &router,
+            "ListTaskDefinitionFamilies",
+            json!({ "status": spelled }),
+            &case,
+        )
+        .await;
+        assert!(
+            body.is_object(),
+            "case {case:?}: expected the family listing to serve a published status in another \
+             case, got {body}"
+        );
     }
 }

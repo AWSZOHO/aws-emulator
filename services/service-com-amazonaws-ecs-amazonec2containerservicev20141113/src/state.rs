@@ -1424,6 +1424,24 @@ pub const TASK_DEFINITION_INACTIVE: &str = "INACTIVE";
 /// console and returned in the API" — so the revision stays stored and readable.
 pub const TASK_DEFINITION_DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 
+/// The `TaskDefinitionFamilyStatus` a FAMILY listing's `status` filter names, in the spelling
+/// the model publishes it in, and `None` for a value that names no status of that set at all.
+///
+/// `ListTaskDefinitionFamilies$status` is read WITHOUT REGARD TO CASE: Amazon ECS serves a
+/// request that spells a published value in another case and answers the families that value
+/// selects, so the spelling a caller sends is canonicalised here and the published spelling is
+/// what the listing filters on — the reading the dispatch boundary cannot express, which is why
+/// it leaves the member to this one
+/// ([`crate::ops::types::ListTaskDefinitionFamiliesInput`]). A value that is no member of
+/// `TaskDefinitionFamilyStatus` in ANY case names no status to filter by and is refused
+/// ([`crate::service::refusal_wording`]).
+pub fn task_definition_family_status_filter(requested: &str) -> Option<&'static str> {
+    crate::ops::types::TASK_DEFINITION_FAMILY_STATUS_VALUES
+        .iter()
+        .find(|published| published.eq_ignore_ascii_case(requested))
+        .copied()
+}
+
 /// `DaemonTaskDefinition$status` for a registered daemon revision. One of the
 /// `DaemonTaskDefinitionStatus` values
 /// (`smithy_query(query="shape", shape="DaemonTaskDefinitionStatus")`: `ACTIVE`,

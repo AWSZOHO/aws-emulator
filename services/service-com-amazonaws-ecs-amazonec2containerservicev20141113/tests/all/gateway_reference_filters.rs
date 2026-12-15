@@ -4,20 +4,24 @@
 //! wire harness in [`crate::ecs_wire`].
 //!
 //! The rule under test: every operation of the gateway surface that takes a `gateway`
-//! reference resolves it against the gateways the account holds, so a listing FILTERED by one
-//! is refused for a reference that resolves nothing rather than answering as a gateway that
-//! holds nothing. WHICH refusal is the operation's own modelled one: `ListGatewayRoutes`
-//! declares `GatewayNotFoundException` and names the reference it could not resolve, while
+//! reference reads it as one of the two forms the member documents. A NAME names one gateway
+//! only once this account has resolved it, so a listing FILTERED by a name this account holds no
+//! gateway under is refused for it rather than answering as a gateway that holds nothing. WHICH
+//! refusal is the operation's own modelled one: `ListGatewayRoutes` declares
+//! `GatewayNotFoundException` and names the reference it could not resolve, while
 //! `ListGatewayClusterAssociations` declares none
 //! (`smithy_query(query="operation",operation="ListGatewayClusterAssociations,ListGatewayRoutes")`)
 //! and answers the ONE refusal this surface publishes for a gateway it will not act on — the
 //! same sentence a read, an update and a delete of such a reference earn, which says no more
-//! to a caller that may not see a gateway than to one naming a gateway that is not there.
+//! to a caller that may not see a gateway than to one naming a gateway that is not there. An ARN
+//! resolves nothing: it already identifies one gateway of one account and Region, so a listing
+//! filtered by one reports the resources it selects — none, where the account holds no such
+//! gateway.
 //!
 //! The rows span the ways a reference resolves nothing — a name no gateway was created under,
-//! either form (name and ARN) of a gateway this account DELETED, and a well-formed ARN of this
-//! Region and account whose name nothing holds — beside the control rows that name the gateway
-//! the account does hold, by either form, and are answered.
+//! the name of a gateway this account DELETED, and, on the serving side, either ARN form of a
+//! gateway the account does not hold — beside the control rows that name the gateway the account
+//! does hold, by either form, and are answered.
 //!
 //! The docs the rows are read off:
 //!
@@ -124,16 +128,11 @@ async fn a_gateway_filter_naming_no_gateway_of_the_account_is_refused() {
         );
     }
 
-    // And every reference that resolves no gateway of this account earns the one sentence
-    // this surface publishes for it.
+    // And every NAME that resolves no gateway of this account earns the one sentence this
+    // surface publishes for it.
     for (row, reference) in [
         ("a name no gateway was created under", "never-made".to_string()),
         ("the name of a deleted gateway", DELETED.to_string()),
-        ("the ARN of a deleted gateway", retired.clone()),
-        (
-            "an ARN of this Region and account whose name nothing holds",
-            held.replace(&format!("gateway/{HELD}/"), "gateway/absent/"),
-        ),
     ] {
         let (code, message) = refusal(
             &router,
@@ -150,9 +149,31 @@ async fn a_gateway_filter_naming_no_gateway_of_the_account_is_refused() {
         );
     }
 
-    // The SIBLING listing of the same surface refuses the same references, in the modelled
-    // class its own operation declares for them: one condition, told in each operation's own
-    // modelled terms rather than reported as an empty listing by either.
+    // An ARN names one gateway whatever this account holds under it, so the filter selects the
+    // associations of that gateway — none, for a gateway the account does not hold.
+    for (row, reference) in [
+        ("the ARN of a deleted gateway", retired.clone()),
+        (
+            "an ARN of this Region and account whose name nothing holds",
+            held.replace(&format!("gateway/{HELD}/"), "gateway/absent/"),
+        ),
+    ] {
+        let body = ok(
+            &router,
+            "ListGatewayClusterAssociations",
+            json!({ "gateway": reference }),
+            row,
+        )
+        .await;
+        assert!(
+            list(&body, "gatewayClusterAssociations", row).is_empty(),
+            "case {row:?}: expected {reference:?} to select no association, got {body}"
+        );
+    }
+
+    // The SIBLING listing of the same surface refuses the same NAME, in the modelled class its
+    // own operation declares for it: one condition, told in each operation's own modelled terms
+    // rather than reported as an empty listing by either.
     let row = "the sibling route listing";
     let (code, message) = refusal(
         &router,

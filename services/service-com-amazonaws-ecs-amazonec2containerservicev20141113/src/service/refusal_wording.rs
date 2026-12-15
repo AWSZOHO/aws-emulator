@@ -611,11 +611,7 @@ fn operation_condition_refusal(
                 LIST_TASK_DEFINITION_FAMILIES_INPUT_SCHEMA,
                 req,
             )?;
-            listed_status_refusal(
-                TASK_DEFINITION_FAMILY_STATUS_VALUES,
-                &LISTED_TASK_DEFINITION_FAMILY_STATUSES,
-                input.status.as_deref(),
-            )
+            family_status_refusal(input.status.as_deref())
         }
         "ListAttributes" => {
             let input =
@@ -734,6 +730,27 @@ fn listed_status_refusal(
     let requested = requested?;
     (!modelled.contains(&requested))
         .then(|| crate::state::value_set_message(LISTED_STATUS_MEMBER, published))
+}
+
+/// The sentence the FAMILY listing's `status` filter earns for a value that is no
+/// `TaskDefinitionFamilyStatus` at all, or `None` for one that names a status of that set —
+/// in ANY case, since that listing reads the filter without regard to case
+/// ([`crate::state::task_definition_family_status_filter`]) and serves the families the value
+/// selects.
+///
+/// The sentence is the one the task-definition listings state a value outside their set with
+/// ([`listed_status_refusal`]): the subject this surface names the filter by and the statuses
+/// this listing publishes, in the order it publishes them.
+fn family_status_refusal(requested: Option<&str>) -> Option<String> {
+    let requested = requested?;
+    crate::state::task_definition_family_status_filter(requested)
+        .is_none()
+        .then(|| {
+            crate::state::value_set_message(
+                LISTED_STATUS_MEMBER,
+                &LISTED_TASK_DEFINITION_FAMILY_STATUSES,
+            )
+        })
 }
 
 /// The sentence a `services` list that names one service more than once earns, or `None`
