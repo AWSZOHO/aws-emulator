@@ -190,8 +190,8 @@ struct UpgradeCase {
 
 /// `UpgradeProfileVersion` re-pins the association at the version the profile is at,
 /// whatever that version's spelling, and records a milestone of the PRE-upgrade workload
-/// exactly when the request names one. A workload already at that version is served without
-/// a write.
+/// exactly when the request names one AND there is a move to record the association from. A
+/// workload already at that version is served without a write.
 #[tokio::test]
 async fn upgrade_repins_the_association_at_the_profile_version() {
     // A `ProfileVersion` is `@length(min: 1, max: 32)`, `^[A-Za-z0-9-]+$`
@@ -297,12 +297,17 @@ async fn upgrade_repins_the_association_at_the_profile_version() {
             );
         }
 
-        match row.milestone {
+        // A milestone is the record of the association as it stood BEFORE the move, so one
+        // is recorded exactly when the request names one and the upgrade moves the
+        // association: an upgrade that moves nothing keeps nothing, because the state the
+        // request asks for already holds.
+        match row.milestone.filter(|_| pinned != current) {
             None => assert!(
                 milestone_numbers(&client, &workload_id, row.case)
                     .await
                     .is_empty(),
-                "case {:?}: a request naming no milestone records none",
+                "case {:?}: a request that names no milestone, or that moves nothing, \
+                 records none",
                 row.case
             ),
             Some(milestone) => {
@@ -509,12 +514,13 @@ async fn upgrade_refuses_what_it_cannot_resolve_and_writes_nothing() {
 /// parameters replays the original empty success without recording a second milestone, and
 /// the same token with different parameters is the modelled 409. A request carrying no token
 /// is served on its own, so repeating its milestone name collides with the milestone the
-/// first one recorded.
+/// first one recorded — once the association is behind the profile again, because an upgrade
+/// that moves nothing records no milestone to collide with.
 #[tokio::test]
 async fn upgrade_performs_one_token_once() {
     let client = Client::new();
     let case = "idempotent upgrade";
-    let (workload_id, profile_arn, _, current) =
+    let (workload_id, profile_arn, _, _) =
         fixture(&client, "upgrade-idempotent", Some("4")).await;
 
     let first = upgrade(
@@ -597,10 +603,31 @@ async fn upgrade_performs_one_token_once() {
         "case {case:?}: the refused token records no milestone"
     );
 
-    // A request carrying NO token is not replayable, so it is served on its own: the
-    // milestone name the first upgrade recorded is taken — compared the way this service
-    // compares a milestone name, which ignores capitalization and whitespace — and a free
-    // one is recorded.
+    // A request carrying NO token is not replayable, so it is served on its own — but the
+    // association is now at the profile's version, so it moves nothing and therefore records
+    // nothing: the milestone name the first upgrade recorded is not even metered against it.
+    let settled = upgrade(
+        &client,
+        &workload_id,
+        &profile_arn,
+        json!({ "MilestoneName": "FIRST   upgrade" }),
+    )
+    .await;
+    assert_eq!(
+        settled.status, 200,
+        "case {case:?}: an upgrade with nothing to move is served, got {settled:?}"
+    );
+    assert_eq!(
+        milestone_numbers(&client, &workload_id, case).await,
+        vec![1],
+        "case {case:?}: an upgrade that moves nothing records no milestone"
+    );
+
+    // Once the profile is revised again the association IS behind, so a tokenless upgrade
+    // moves it — and now the milestone name the first upgrade recorded is taken, compared
+    // the way this service compares a milestone name, which ignores capitalization and
+    // whitespace.
+    client.revise_profile_version(&profile_arn, "5");
     let taken = upgrade(
         &client,
         &workload_id,
@@ -634,10 +661,10 @@ async fn upgrade_performs_one_token_once() {
         "case {case:?}: the served request records the next milestone"
     );
     // Every one of those requests left the association at the profile's version, which the
-    // first upgrade moved it to.
+    // last upgrade moved it to.
     assert_eq!(
         profiles_of(&client, &workload_id, case).await,
-        vec![pinned_profile(&profile_arn, &current, "upgrade-idempotent")],
+        vec![pinned_profile(&profile_arn, "5", "upgrade-idempotent")],
         "case {case:?}: the association must stay at the profile's version"
     );
 }
@@ -764,11 +791,17 @@ async fn upgrade_refuses_a_request_the_model_does_not_allow() {
     }
 
     // Each published bound is tested one step past it above and ON the bound here, where the
-    // same request is served.
-    for (case, name) in [
+    // same request is served. The profile is revised before each of them, so each upgrade has
+    // a move to make and therefore records the milestone it names: an upgrade that moves
+    // nothing records none.
+    for (index, (case, name)) in [
         ("a MilestoneName at the minimum length", "abc".to_string()),
         ("a MilestoneName at the maximum length", "m".repeat(100)),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        client.revise_profile_version(&profile_arn, &format!("{}", 7 + index));
         let answer = upgrade(
             &client,
             &workload_id,

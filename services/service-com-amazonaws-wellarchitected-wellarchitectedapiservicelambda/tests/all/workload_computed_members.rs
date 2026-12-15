@@ -75,7 +75,10 @@ fn workload_of(answer: &Value) -> Value {
 #[tokio::test]
 async fn risk_roll_up_counts_the_questions_of_the_attached_lenses() {
     let cases: Vec<(&str, Value, i64)> = vec![
-        ("no-lenses", json!([]), 0),
+        // The AWS Well-Architected Framework lens joins every workload whatever the create
+        // names, so even a create naming no lens is reviewed against it and its questions
+        // are what the roll-up counts.
+        ("no-lenses", json!([]), FRAMEWORK_LENS_QUESTIONS),
         (
             "framework-lens-by-alias",
             json!(["wellarchitected"]),
@@ -98,8 +101,13 @@ async fn risk_roll_up_counts_the_questions_of_the_attached_lenses() {
             FRAMEWORK_LENS_QUESTIONS,
         ),
         // A lens whose content this emulator's catalog does not carry asks no questions
-        // here, so it adds nothing to the roll-up.
-        ("uncarried-lens-only", json!([UNCARRIED_LENS]), 0),
+        // here, so it adds nothing to the roll-up over and above the framework lens every
+        // workload carries.
+        (
+            "uncarried-lens-only",
+            json!([UNCARRIED_LENS]),
+            FRAMEWORK_LENS_QUESTIONS,
+        ),
         (
             "framework-lens-and-uncarried-lens",
             json!(["wellarchitected", UNCARRIED_LENS]),
@@ -474,9 +482,12 @@ async fn each_workload_reports_its_own_roll_up() {
     with_framework["Lenses"] = json!(["wellarchitected"]);
     let with_framework_id = created_id(&client.create(with_framework).await, "with-framework");
 
-    let mut without = minimal_create("roll-up-none", "tok-roll-none");
-    without["Lenses"] = json!([]);
-    let without_id = created_id(&client.create(without).await, "without");
+    // The framework lens joins every workload, so a second lens set differs from the first
+    // by the questions ANOTHER lens adds: this one reviews a second AWS-official lens whose
+    // question set this emulator ships.
+    let mut with_two = minimal_create("roll-up-two-lenses", "tok-roll-two");
+    with_two["Lenses"] = json!(["wellarchitected", "serverless"]);
+    let with_two_id = created_id(&client.create(with_two).await, "with-two-lenses");
 
     let listed = client.list(json!({})).await;
     let summaries = listed
@@ -491,26 +502,39 @@ async fn each_workload_reports_its_own_roll_up() {
         "both workloads must be listed, got {listed:?}"
     );
 
-    for (case, workload_id, unanswered) in [
-        ("with-framework-lens", &with_framework_id, FRAMEWORK_LENS_QUESTIONS),
-        ("with-no-lens", &without_id, 0),
+    let unanswered_of = |workload: &Value| -> i64 {
+        workload
+            .get("RiskCounts")
+            .and_then(|counts| counts.get("UNANSWERED"))
+            .and_then(Value::as_i64)
+            .unwrap_or(-1)
+    };
+    let mut counts: Vec<i64> = Vec::new();
+    for (case, workload_id) in [
+        ("with-the-framework-lens-alone", &with_framework_id),
+        ("with-a-second-lens", &with_two_id),
     ] {
-        let expected = expected_risk_counts(unanswered);
         let workload = workload_of(&client.get(workload_id).await.body);
-        assert_eq!(
-            workload.get("RiskCounts"),
-            Some(&expected),
-            "case {case:?}: expected {expected:?}, got {workload:?}"
-        );
         let summary = summaries
             .iter()
             .find(|summary| summary.get("WorkloadId").and_then(Value::as_str) == Some(workload_id))
             .cloned()
             .unwrap_or(Value::Null);
         assert_eq!(
+            workload.get("RiskCounts"),
             summary.get("RiskCounts"),
-            Some(&expected),
-            "case {case:?}: the summary must carry the same roll-up {expected:?}, got {summary:?}"
+            "case {case:?}: the summary must carry the same roll-up as the read, got \
+             {summary:?} for {workload:?}"
         );
+        counts.push(unanswered_of(&workload));
     }
+    assert_eq!(
+        counts[0], FRAMEWORK_LENS_QUESTIONS,
+        "the framework lens alone leaves its own questions unanswered, got {counts:?}"
+    );
+    assert!(
+        counts[1] > counts[0],
+        "a workload reviewing a second lens has more questions outstanding than one \
+         reviewing the framework lens alone, got {counts:?}"
+    );
 }

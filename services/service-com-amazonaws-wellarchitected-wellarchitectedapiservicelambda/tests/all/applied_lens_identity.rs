@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     created_arn, created_id, encode_path_segment, member, minimal_create, minimal_template,
-    official_lens_arn, template_lens_set, Answer, Client, SIGNED_REGION,
+    applied_lens_set, official_lens_arn, Answer, Client, SIGNED_REGION,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -326,8 +326,8 @@ async fn a_created_review_template_applies_each_named_lens_once() {
         let template_arn = template_applying(&client, row.slug, &row.sent).await;
         // The AWS Well-Architected Framework lens joins every review template, so the lens
         // set a template reports is the list the request applied with that lens at its head
-        // unless the request already named it (`template_lens_set`).
-        let applied = template_lens_set(&row.applied);
+        // unless the request already named it (`applied_lens_set`).
+        let applied = applied_lens_set(&row.applied);
 
         let template = stored_template(&client, &template_arn, case).await;
         assert_eq!(
@@ -379,19 +379,22 @@ async fn a_created_workload_attaches_each_named_lens_once() {
         let case = row.case;
         let workload_id = workload_attaching(&client, row.slug, &row.sent).await;
 
+        // The framework lens joins every workload, at the head of the list unless the
+        // request already named it (`applied_lens_set`).
+        let applied = applied_lens_set(&row.applied);
         let workload = stored_workload(&client, &workload_id, case).await;
         assert_eq!(
             lenses_of(&workload),
-            row.applied,
+            applied,
             "case {case:?}: sent {:?}, expected Workload$Lenses {:?}, got {:?}",
             row.sent,
-            row.applied,
+            applied,
             lenses_of(&workload)
         );
 
         // Rule 2: one review per reported lens, and each readable under the name the
         // workload records.
-        let mut expected = row.applied.clone();
+        let mut expected = applied.clone();
         expected.sort();
         let reviewed = reviewed_lenses(&client, &workload_id, case).await;
         assert_eq!(
@@ -399,7 +402,7 @@ async fn a_created_workload_attaches_each_named_lens_once() {
             "case {case:?}: expected one lens review per reported lens {expected:?}, got \
              {reviewed:?}"
         );
-        for lens in &row.applied {
+        for lens in &applied {
             let answer = get_lens_review(&client, &workload_id, lens).await;
             assert_eq!(
                 answer.status, 200,

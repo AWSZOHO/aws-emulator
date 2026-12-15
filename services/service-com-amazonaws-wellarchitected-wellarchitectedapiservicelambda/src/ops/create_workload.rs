@@ -6,7 +6,9 @@
 //! so `GetWorkload`, `ListWorkloads`, `UpdateWorkload` and `DeleteWorkload` all see it.
 //! A `ReviewTemplateArns` entry is resolved against the stored review templates, and the
 //! lenses, notes and recorded review content (the answers, and each lens review's notes
-//! and pillar notes) of an applied template carry over to the new workload. Every lens
+//! and pillar notes) of an applied template carry over to the new workload. The AWS
+//! Well-Architected Framework lens joins the lenses the request names, because it cannot
+//! be removed from a workload. Every lens
 //! the request names is resolved against the service's lens catalog first, a member
 //! whose documentation publishes a value set — the Regions the workload runs in, its
 //! industry type — is held to that set, and every entry of the pillar order the workload
@@ -286,7 +288,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // place that identity rule lives (`crate::state::distinct_lenses`), the same rule
         // `AssociateLenses` applies to the lenses it attaches to a stored workload, so
         // which path a workload's lenses arrived through cannot change the list it reports.
-        let mut lenses = crate::state::distinct_lenses(&input.lenses);
+        //
+        // Plus the AWS Well-Architected Framework lens, which is part of every workload
+        // whatever the request named: it "cannot be removed from a workload"
+        // (`DisassociateLenses` doc, which is why no stored workload can lose it either),
+        // so it is joined to the set here (`crate::state::with_framework_lens`, the one
+        // place this service joins it to a resource's lens set, shared with
+        // `CreateReviewTemplate`) rather than left to the request to name. The workload
+        // therefore reports it among its `Lenses` and carries its lens review — which is
+        // what a client answering or upgrading the workload's framework questions reaches.
+        // Idempotent in the SPELLING of it, so a request that already names the framework
+        // lens, by its alias or by an ARN, keeps that name and its position.
+        let mut lenses =
+            crate::state::with_framework_lens(crate::state::distinct_lenses(&input.lenses));
 
         // How many lenses one workload may attach is a QUOTA this emulator sets, not a
         // modelled constraint: `WorkloadLenses` publishes no `@length`, so the boundary

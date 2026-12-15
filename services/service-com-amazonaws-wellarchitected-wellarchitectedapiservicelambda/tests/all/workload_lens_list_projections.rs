@@ -42,8 +42,8 @@
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    created_arn, created_id, minimal_create, minimal_template, official_lens_arn, stored_workload,
-    Client, SIGNED_REGION,
+    applied_lens_set, created_arn, created_id, minimal_create, minimal_template, official_lens_arn,
+    stored_workload, Client, SIGNED_REGION,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -223,6 +223,9 @@ async fn every_reader_of_a_workloads_lens_list_reports_each_applied_lens_once() 
         let case = row.case;
         let workload_id = workload_attaching(&client, row.slug, &row.sent, &[]).await;
 
+        // The framework lens joins every workload, at the head of the list unless the
+        // request already named it (`applied_lens_set`).
+        let applied = applied_lens_set(&row.applied);
         for (reader, workload) in [
             (
                 "GetWorkload",
@@ -239,24 +242,22 @@ async fn every_reader_of_a_workloads_lens_list_reports_each_applied_lens_once() 
         ] {
             assert_eq!(
                 lenses_of(&workload),
-                row.applied,
-                "case {case:?}: sent {:?}, expected {reader} to report Lenses {:?}, got {:?}",
+                applied,
+                "case {case:?}: sent {:?}, expected {reader} to report Lenses {applied:?}, got {:?}",
                 row.sent,
-                row.applied,
                 lenses_of(&workload)
             );
         }
 
         // The list and the reviews agree about how many lenses the workload has: one
         // review per reported lens.
-        let mut expected = row.applied.clone();
+        let mut expected = applied.clone();
         expected.sort();
         let reviewed = reviewed_lenses(&client, &workload_id, case).await;
         assert_eq!(
             reviewed, expected,
-            "case {case:?}: a workload reporting Lenses {:?} must hold exactly those lens \
-             reviews, got {reviewed:?}",
-            row.applied
+            "case {case:?}: a workload reporting Lenses {applied:?} must hold exactly those \
+             lens reviews, got {reviewed:?}"
         );
     }
 }
@@ -352,16 +353,15 @@ async fn a_review_templates_lenses_are_applied_once_beside_the_requests_own() {
             applied: vec![FRAMEWORK_LENS.to_string(), "serverless".to_string()],
         },
         TemplateMergeCase {
-            // The template carries the framework lens every review template carries, so
-            // applying it brings that lens to the workload too — after the lenses the
-            // request named, in the template's own order.
+            // The framework lens joins every workload whatever the request named, so it
+            // heads the list here, and the one the template carries is the same lens.
             case: "the request names as an ARN a lens the template names as its alias",
             slug: "template-alias-request-arn",
             template_lenses: vec!["devops".to_string()],
             sent: vec![official_lens_arn(SIGNED_REGION, "devops")],
             applied: vec![
-                official_lens_arn(SIGNED_REGION, "devops"),
                 FRAMEWORK_LENS.to_string(),
+                official_lens_arn(SIGNED_REGION, "devops"),
             ],
         },
         TemplateMergeCase {
@@ -384,8 +384,8 @@ async fn a_review_templates_lenses_are_applied_once_beside_the_requests_own() {
                 "iot".to_string(),
             ],
             applied: vec![
-                "iot".to_string(),
                 FRAMEWORK_LENS.to_string(),
+                "iot".to_string(),
                 "machinelearning".to_string(),
             ],
         },

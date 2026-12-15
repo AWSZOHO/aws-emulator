@@ -3735,14 +3735,16 @@ pub fn distinct_lenses(lenses: &[String]) -> Vec<String> {
 /// `lenses` with the AWS Well-Architected Framework lens ([`FRAMEWORK_LENS_ALIAS`]) at the
 /// head of the list unless some spelling of it is already there.
 ///
-/// The framework lens is part of every review template: it "cannot be unapplied"
-/// (`UpdateReviewTemplateInput$LensesToDisassociate` doc, which is also why a stored
-/// template can never lose it), so it is joined to the lens set the request applies rather
-/// than left to the request to name — and a template whose create named only other lenses
-/// still carries the framework lens review a client answers and upgrades. Idempotent in the
-/// SPELLING of it, because a lens is one lens however it is named ([`lens_alias`]): a list
-/// that already names the framework lens — by its alias or by an ARN — keeps that name and
-/// its position rather than gaining a second entry for one lens.
+/// The framework lens is part of every resource this service reviews a lens set with: it
+/// "cannot be unapplied" from a review template
+/// (`UpdateReviewTemplateInput$LensesToDisassociate` doc) and "cannot be removed from a
+/// workload" (`DisassociateLenses` doc, which is also why a stored one can never lose it),
+/// so it is joined to the lens set the request applies rather than left to the request to
+/// name — and a create that named only other lenses still carries the framework lens review
+/// a client answers and upgrades. Idempotent in the SPELLING of it, because a lens is one
+/// lens however it is named ([`lens_alias`]): a list that already names the framework lens
+/// — by its alias or by an ARN — keeps that name and its position rather than gaining a
+/// second entry for one lens.
 pub fn with_framework_lens(mut lenses: Vec<String>) -> Vec<String> {
     if !lenses
         .iter()

@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use super::custom_lens_import::{import, imported_arn, lens_document};
 use super::custom_lens_versions::create_version;
 use super::workload_harness::{
-    created_arn, minimal_template, official_lens_arn, template_lens_set, Client,
+    applied_lens_set, created_arn, minimal_template, official_lens_arn, Client,
 };
 
 /// The alias of the AWS Well-Architected Framework lens.
@@ -170,10 +170,10 @@ async fn every_created_review_template_carries_the_framework_lens() {
     ];
 
     for (case, sent, expected) in rows {
-        // The expectation is the rule's own (`template_lens_set`) as well as the row's, so a
+        // The expectation is the rule's own (`applied_lens_set`) as well as the row's, so a
         // row cannot state one the rule does not produce.
         assert_eq!(
-            template_lens_set(&sent),
+            applied_lens_set(&sent),
             expected,
             "case {case:?}: the row's expectation must be the rule's"
         );

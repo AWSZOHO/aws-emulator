@@ -11,7 +11,8 @@
 //!    changed is `UPDATED`, and a pillar that is identical is not reported at all. Rows
 //!    differ along WHAT changed between the versions — a question added, a question
 //!    dropped, a question's choices rewritten, a whole pillar added or dropped, and
-//!    several of those at once.
+//!    several of those at once. A reported pillar names itself by the identifier it keeps
+//!    across both versions, in `PillarId` and in `PillarName` alike.
 //! 2. The difference is symmetric: swapping base and target maps `NEW` to `DELETED`,
 //!    `DELETED` to `NEW` and leaves `UPDATED` alone, over that same table.
 //! 3. A version the request omits is the lens's LATEST published version — the one
@@ -110,6 +111,12 @@ fn reported(answer: &Answer, case: &str) -> Vec<ReportedPillar> {
             assert!(
                 !pillar_id.is_empty() && !pillar_name.is_empty(),
                 "case {case:?}: a pillar difference must name the pillar, got {pillar:?}"
+            );
+            // A difference names the pillar by the identifier it keeps across both versions,
+            // in `PillarId` and in `PillarName` alike — checked on every pillar of every row.
+            assert_eq!(
+                pillar_name, pillar_id,
+                "case {case:?}: PillarName must be the pillar's identifier, got {pillar:?}"
             );
             assert!(
                 DIFFERENCE_STATUS_VALUES.contains(&status.as_str()),
@@ -376,18 +383,26 @@ async fn the_difference_reports_every_pillar_and_question_that_changed() {
         }
     }
 
-    // The pillar NAME is reported as the version under comparison spells it: the table's
-    // documents name a pillar after its position, which is what `lens_document` writes.
+    // The pillar NAME a difference reports is the pillar's IDENTIFIER, the same token as
+    // its `PillarId`, and not the display name the lens version declares: the table's
+    // documents name a pillar after its position ("Pillar 1: security", which is what
+    // `lens_document` writes), so the two are distinguishable here.
     let answer = difference(&client, &arns[4], Some(BASE_VERSION), Some(TARGET_VERSION)).await;
     let pillar = answer
         .body
         .pointer("/VersionDifferences/PillarDifferences/0")
         .cloned()
         .unwrap_or(Value::Null);
+    let reported_id = string_member(&pillar, "PillarId");
+    assert_ne!(
+        reported_id, "Pillar 1: security",
+        "the document under test must give the pillar a display name of its own, got \
+         {answer:?}"
+    );
     assert_eq!(
         string_member(&pillar, "PillarName"),
-        "Pillar 1: security",
-        "a reported pillar must carry the name its lens version gives it, got {answer:?}"
+        reported_id,
+        "a reported pillar must carry its identifier as its PillarName, got {answer:?}"
     );
 }
 

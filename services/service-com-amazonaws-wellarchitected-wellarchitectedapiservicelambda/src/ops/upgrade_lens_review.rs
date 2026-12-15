@@ -13,8 +13,8 @@
 //! `GetMilestone` and through a milestone-scoped read of the review.
 //!
 //! A review already against the lens's latest version has nothing to move, so the upgrade
-//! records its milestone and leaves the review where it is; a lens this emulator holds no
-//! content for has no version to move a review to.
+//! writes nothing at all — no milestone, no re-pin — and still answers its empty success; a
+//! lens this emulator holds no content for has no version to move a review to.
 //!
 //! A lens review exists exactly while the lens is associated with the workload, so a lens
 //! the workload does not review is a modelled 404 as much as a `WorkloadId` nothing is
@@ -289,32 +289,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_string)
             .or_else(|| latest.clone());
 
-        // "The name of the milestone in a workload" is `@required` here, so a successful
-        // upgrade always keeps the review as it stood: the milestone is recorded BEFORE
-        // the move, through the one place a milestone is recorded
-        // (`crate::state::record_milestone`) — the same rules, and the same refusals,
-        // `CreateMilestone` records one by. Every refusal is decided before anything is
-        // written, so a refused request upgrades nothing.
-        store
-            .record_milestone(&input.workload_id, input.milestone_name, now)
-            .map_err(|refusal| match refusal {
-                crate::state::MilestoneRefusal::NotFound(exception) => {
-                    UpgradeLensReviewErrorModeled::ResourceNotFoundException(exception)
-                }
-                crate::state::MilestoneRefusal::NameTaken(exception) => {
-                    UpgradeLensReviewErrorModeled::ConflictException(exception)
-                }
-                crate::state::MilestoneRefusal::QuotaExceeded(exception) => {
-                    UpgradeLensReviewErrorModeled::ServiceQuotaExceededException(exception)
-                }
-            })?;
+        // Whether this upgrade MOVES the review at all: it does exactly when the lens has a
+        // published version to move to and the review is not already against it. A review
+        // already at the lens's latest version is already upgraded, and a lens this emulator
+        // holds no published version for has none to move a review to.
+        let upgrades_review = latest.is_some() && reported != latest;
 
-        // The move itself: the review is re-pinned at the lens's latest version. A review
-        // already against that version is already upgraded, and a lens with no published
-        // version here has none to move a review to: either way there is nothing to write,
-        // so nothing records an update that moved no review and nothing clears a pin the
-        // lens's catalog cannot answer for.
-        if latest.is_some() && reported != latest {
+        // Everything a successful upgrade writes is the MOVE and the record of the review as
+        // it stood before it, so an upgrade that moves nothing writes nothing: the state the
+        // request asks for already holds, so there is no earlier state to keep as a
+        // milestone, no version to re-pin and no change for `UpdatedAt` to report. It is
+        // still the empty success this operation models — the review IS against the lens's
+        // latest version — so a client that upgrades twice is not refused the second time,
+        // and the milestone name it names again is not metered against the milestone the
+        // first upgrade recorded.
+        if upgrades_review {
+            // "The name of the milestone in a workload" is `@required` here, so an upgrade
+            // that moves the review always keeps it as it stood: the milestone is recorded
+            // BEFORE the move, through the one place a milestone is recorded
+            // (`crate::state::record_milestone`) — the same rules, and the same refusals,
+            // `CreateMilestone` records one by. Every refusal is decided before anything is
+            // written, so a refused request upgrades nothing.
+            store
+                .record_milestone(&input.workload_id, input.milestone_name, now)
+                .map_err(|refusal| match refusal {
+                    crate::state::MilestoneRefusal::NotFound(exception) => {
+                        UpgradeLensReviewErrorModeled::ResourceNotFoundException(exception)
+                    }
+                    crate::state::MilestoneRefusal::NameTaken(exception) => {
+                        UpgradeLensReviewErrorModeled::ConflictException(exception)
+                    }
+                    crate::state::MilestoneRefusal::QuotaExceeded(exception) => {
+                        UpgradeLensReviewErrorModeled::ServiceQuotaExceededException(exception)
+                    }
+                })?;
+
+            // The move itself: the review is re-pinned at the lens's latest version.
+            //
             // Defensive: the workload was resolved above and the milestone just recorded
             // of it, under this same lock, so this lookup finds it — it is taken again
             // only because recording the milestone needed the store itself.

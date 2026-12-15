@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    created_arn, created_id, minimal_create, minimal_template, template_lens_set, Answer, Client,
+    applied_lens_set, created_arn, created_id, minimal_create, minimal_template, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -197,7 +197,7 @@ async fn a_created_review_template_round_trips_through_get() {
         // `Lenses` comes back as sent too, except that a list naming one lens several ways
         // applies that lens once (a lens is one lens however it is spelled) and that the
         // framework lens joins every template, heading the list when the request did not
-        // name it (`template_lens_set`).
+        // name it (`applied_lens_set`).
         let sent: Vec<String> = request
             .get("Lenses")
             .and_then(Value::as_array)
@@ -209,7 +209,7 @@ async fn a_created_review_template_round_trips_through_get() {
             })
             .unwrap_or_default();
         let expected_lenses =
-            applied_lenses.unwrap_or_else(|| json!(template_lens_set(&sent)));
+            applied_lenses.unwrap_or_else(|| json!(applied_lens_set(&sent)));
         assert_eq!(
             template.get("Lenses").cloned().unwrap_or(Value::Null),
             expected_lenses,
@@ -323,8 +323,8 @@ async fn the_lens_ceiling_bounds_a_stored_review_template() {
             let template = template_of(&client.get_review_template(&arn).await);
             // The quota counts the lenses the template applies, the framework lens every
             // template carries included, so a row that named `count` of them stores exactly
-            // `count` (`template_lens_set`).
-            let stored = template_lens_set(&lenses).len();
+            // `count` (`applied_lens_set`).
+            let stored = applied_lens_set(&lenses).len();
             assert_eq!(
                 template.get("Lenses").and_then(Value::as_array).map(Vec::len),
                 Some(stored),

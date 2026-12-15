@@ -37,7 +37,7 @@ use super::custom_lens_import::{
 };
 use super::custom_lens_versions::create_version;
 use super::workload_harness::{
-    assert_unresolvable_lens, minimal_create, official_lens_arn, template_lens_set, Answer, Client,
+    applied_lens_set, assert_unresolvable_lens, minimal_create, official_lens_arn, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -165,7 +165,7 @@ async fn every_lens_of_the_official_catalog_can_be_applied() {
             let template_arn = member(&created, "TemplateArn").to_string();
             assert_eq!(
                 template_lenses(&client, &template_arn).await,
-                template_lens_set(&lenses),
+                applied_lens_set(&lenses),
                 "case {case:?}: the stored template must report the lens as sent, beside the \
                  framework lens every template carries"
             );
@@ -185,8 +185,9 @@ async fn every_lens_of_the_official_catalog_can_be_applied() {
             let workload_id = member(&created, "WorkloadId").to_string();
             assert_eq!(
                 workload_lenses(&client, &workload_id).await,
-                lenses,
-                "case {case:?}: the stored workload must report the lens as sent"
+                applied_lens_set(&lenses),
+                "case {case:?}: the stored workload must report the lens as sent, beside the \
+                 framework lens every workload carries"
             );
         }
     }
@@ -346,7 +347,7 @@ async fn a_custom_lens_is_applicable_only_once_a_version_is_published() {
         let template_arn = member(&created, "TemplateArn").to_string();
         assert_eq!(
             template_lenses(&client, &template_arn).await,
-            template_lens_set(&lenses),
+            applied_lens_set(&lenses),
             "case {case:?}: the stored template must report the custom lens as sent, beside the \
              framework lens every template carries"
         );
@@ -366,8 +367,9 @@ async fn a_custom_lens_is_applicable_only_once_a_version_is_published() {
         let workload_id = member(&created, "WorkloadId").to_string();
         assert_eq!(
             workload_lenses(&client, &workload_id).await,
-            lenses,
-            "case {case:?}: the stored workload must report the custom lens as sent"
+            applied_lens_set(&lenses),
+            "case {case:?}: the stored workload must report the custom lens as sent, beside \
+             the framework lens every workload carries"
         );
     }
 
@@ -401,11 +403,16 @@ async fn the_lens_ceiling_bounds_a_workloads_lens_list() {
         ("one-past-the-ceiling", MAX_LENSES + 1),
     ] {
         // Distinct aliases of lenses that exist, so the row varies the COUNT and nothing
-        // else.
-        let lenses: Vec<String> = state::AWS_OFFICIAL_LENS_ALIASES
-            .iter()
+        // else — and the framework lens, which joins every workload, is named by the row
+        // itself, so a row of `count` entries is a workload of `count` lenses.
+        let lenses: Vec<String> = std::iter::once(state::FRAMEWORK_LENS_ALIAS.to_string())
+            .chain(
+                state::AWS_OFFICIAL_LENS_ALIASES
+                    .iter()
+                    .filter(|alias| **alias != state::FRAMEWORK_LENS_ALIAS)
+                    .map(|alias| (*alias).to_string()),
+            )
             .take(count)
-            .map(|alias| (*alias).to_string())
             .collect();
         let workloads_before = stored_workloads(&client);
         let answer = client
@@ -424,7 +431,7 @@ async fn the_lens_ceiling_bounds_a_workloads_lens_list() {
             let workload_id = member(&answer, "WorkloadId").to_string();
             assert_eq!(
                 workload_lenses(&client, &workload_id).await,
-                lenses,
+                applied_lens_set(&lenses),
                 "case {case:?}: a workload at or under the ceiling must attach all {count} lenses"
             );
         } else {

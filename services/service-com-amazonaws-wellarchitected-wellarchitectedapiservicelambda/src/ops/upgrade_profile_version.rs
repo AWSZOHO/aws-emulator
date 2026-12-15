@@ -3,9 +3,9 @@
 //! @op UpgradeProfileVersion
 //! IMPLEMENTED: moves the named workload's association of the named profile to the
 //! version that profile is now at, recording a milestone of the workload as it stood
-//! before the move when the request names one. Mutating: the association's
-//! `ProfileVersion`, the workload's `UpdatedAt`, the recorded milestone and the
-//! idempotency ledger are what it writes. A workload that is not stored, and a
+//! before the move when the request names one and the move happens. Mutating: the
+//! association's `ProfileVersion`, the workload's `UpdatedAt`, the recorded milestone and
+//! the idempotency ledger are what it writes. A workload that is not stored, and a
 //! `ProfileArn` that names no profile associated with it, are each a modelled
 //! `ResourceNotFoundException`.
 //!
@@ -280,13 +280,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // Whether this upgrade MOVES the association at all: it does exactly when the
+        // workload is reviewed against some other version of the profile than the one the
+        // profile is now at. Read BEFORE anything is written, because everything written
+        // below is that move and the record of the review as it stood before it.
+        let upgrades_profile = store
+            .workloads
+            .get(&input.workload_id)
+            .is_some_and(|workload| {
+                workload.profiles.iter().any(|associated| {
+                    associated.profile_arn == input.profile_arn && *associated != latest
+                })
+            });
+
         // "The name of the milestone in a workload": a request that names one asks for the
         // review AS IT STANDS to be kept before the upgrade changes which profile version
         // it is against, so the milestone is recorded BEFORE the move, through the one
         // place a milestone is recorded (`crate::state::record_milestone`) — the same
         // rules, and the same refusals, `CreateMilestone` records one by. Every refusal is
         // decided before anything is written, so a refused request upgrades nothing.
-        if let Some(milestone_name) = input.milestone_name.clone() {
+        //
+        // An upgrade that moves nothing keeps nothing: the state the request asks for
+        // already holds, so there is no earlier state to record — exactly as the sibling
+        // `UpgradeLensReview` records no milestone for a review already at its lens's
+        // latest version — and the name such a request names stays free.
+        if let Some(milestone_name) = input.milestone_name.clone().filter(|_| upgrades_profile) {
             store
                 .record_milestone(&input.workload_id, milestone_name, now)
                 .map_err(|refusal| match refusal {

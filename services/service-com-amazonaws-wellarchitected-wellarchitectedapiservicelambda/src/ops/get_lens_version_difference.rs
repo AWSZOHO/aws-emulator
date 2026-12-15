@@ -291,15 +291,32 @@ impl VersionedLens<'_> {
 }
 
 /// One pillar of one version of a lens, reduced to what a difference is taken over: the
-/// pillar's identity, its name and the questions it asks.
+/// pillar's identity, the name that version gives it and the questions it asks.
 #[derive(Debug)]
 struct PillarView {
     /// `PillarDifference$PillarId` — a pillar's identity, so the same id in both versions
-    /// is the same pillar.
+    /// is the same pillar. It is also what a reported difference carries as its
+    /// `PillarName` ([`pillar_difference_name`]).
     id: String,
-    /// `PillarDifference$PillarName`.
+    /// The name the version under comparison gives the pillar. It is not what a difference
+    /// REPORTS (see [`pillar_difference_name`]); it is part of what a difference is taken
+    /// OVER, because a pillar the newer version renamed changed.
     name: String,
     questions: Vec<QuestionView>,
+}
+
+/// The `PillarName` a reported pillar difference carries: the pillar's IDENTIFIER, the
+/// same token as its `PillarId`, as the recorded response for a lens whose pillar's
+/// declared name differs from its id shows.
+///
+/// A difference is taken between two versions of a lens, so the one thing it can name a
+/// pillar by that holds across both is the identifier the pillar keeps — "a pillar is
+/// identified by its `PillarReviewSummary$PillarId`" (`smithy_query(query="shape",
+/// shape="PillarId")`) — rather than the display name either version happens to give it,
+/// which is itself one of the things that can differ. A client correlating a difference
+/// with the lens's pillars therefore reads the same token in both members.
+fn pillar_difference_name(pillar_id: &str) -> Option<String> {
+    Some(pillar_id.to_string())
 }
 
 /// One question of one version of a lens, reduced the same way as [`PillarView`].
@@ -406,7 +423,7 @@ fn pillar_differences(base: &[PillarView], target: &[PillarView]) -> Vec<PillarD
         match base.iter().find(|candidate| candidate.id == pillar.id) {
             None => differences.push(PillarDifference {
                 pillar_id: Some(pillar.id.clone()),
-                pillar_name: Some(pillar.name.clone()),
+                pillar_name: pillar_difference_name(&pillar.id),
                 difference_status: Some(DIFFERENCE_STATUS_NEW.to_string()),
                 // A pillar the target added asks every one of its questions for the
                 // first time.
@@ -427,7 +444,7 @@ fn pillar_differences(base: &[PillarView], target: &[PillarView]) -> Vec<PillarD
                 }
                 differences.push(PillarDifference {
                     pillar_id: Some(pillar.id.clone()),
-                    pillar_name: Some(pillar.name.clone()),
+                    pillar_name: pillar_difference_name(&pillar.id),
                     difference_status: Some(DIFFERENCE_STATUS_UPDATED.to_string()),
                     question_differences: Some(questions),
                 });
@@ -441,7 +458,7 @@ fn pillar_differences(base: &[PillarView], target: &[PillarView]) -> Vec<PillarD
         }
         differences.push(PillarDifference {
             pillar_id: Some(pillar.id.clone()),
-            pillar_name: Some(pillar.name.clone()),
+            pillar_name: pillar_difference_name(&pillar.id),
             difference_status: Some(DIFFERENCE_STATUS_DELETED.to_string()),
             // A pillar the target dropped takes every question it asked with it.
             question_differences: Some(

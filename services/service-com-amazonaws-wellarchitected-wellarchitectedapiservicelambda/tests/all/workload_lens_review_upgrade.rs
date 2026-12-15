@@ -19,12 +19,14 @@
 //!    the lens was associated (with the create or by `AssociateLenses`) and whether the
 //!    request carries a `ClientRequestToken`.
 //! 2. An AWS-official lens carries exactly one version here, so a review of one is already
-//!    against the lens's latest version and the upgrade moves nothing while still recording
-//!    its milestone — including for a lens this emulator holds no content for, which has no
-//!    version to be at.
+//!    against the lens's latest version: the upgrade moves nothing, and because the
+//!    milestone it records is the record of the review as it stood BEFORE a move, it
+//!    records none either — including for a lens this emulator holds no content for, which
+//!    has no version to be at.
 //! 3. A `WorkloadId` or a `LensAlias` that names no lens review, and a `MilestoneName` the
-//!    workload already holds a milestone under, are each the modelled refusal, and the
-//!    refused request writes nothing: neither the review nor the milestone list moves.
+//!    workload already holds a milestone under where the upgrade does move the review, are
+//!    each the modelled refusal, and the refused request writes nothing: neither the review
+//!    nor the milestone list moves.
 //! 4. The upgrade is idempotent per `ClientRequestToken`: the same token with the same
 //!    parameters answers the original request's result WITHOUT moving the review again or
 //!    recording a second milestone, and with different parameters is the modelled 409.
@@ -429,26 +431,33 @@ async fn upgrading_moves_the_review_to_the_lenss_latest_version() {
         // The milestone the request named records the workload as it stood BEFORE the
         // move, so a read scoped to it still reports the version the review was against
         // then — reported against the lens as it stands NOW, so a version a later publish
-        // superseded reads as NOT_CURRENT.
-        let frozen = (
-            Some(applied_version.to_string()),
-            Some(
-                if later.is_empty() { CURRENT } else { NOT_CURRENT }
-                    .to_string(),
-            ),
-            Some(applied_name.clone()),
-        );
+        // superseded reads as NOT_CURRENT. A row that published no later version had
+        // nothing to move, and a milestone is the record of what a move left behind, so
+        // such an upgrade records none.
+        let recorded_milestones = if later.is_empty() {
+            Vec::new()
+        } else {
+            vec![(1, milestone_name.clone())]
+        };
         assert_eq!(
             milestones(&client, &workload_id, case).await,
-            vec![(1, milestone_name.clone())],
-            "case {case:?}: the upgrade must record the milestone it was asked for"
+            recorded_milestones,
+            "case {case:?}: an upgrade records the milestone it was asked for exactly when it \
+             moves the review"
         );
-        assert_eq!(
-            reviewed_lens(&client, &workload_id, &arn, Some(1), case).await,
-            frozen,
-            "case {case:?}: the milestone must report the review as it stood before the \
-             upgrade"
-        );
+        if !later.is_empty() {
+            let frozen = (
+                Some(applied_version.to_string()),
+                Some(NOT_CURRENT.to_string()),
+                Some(applied_name.clone()),
+            );
+            assert_eq!(
+                reviewed_lens(&client, &workload_id, &arn, Some(1), case).await,
+                frozen,
+                "case {case:?}: the milestone must report the review as it stood before the \
+                 upgrade"
+            );
+        }
 
         // Upgrading again, under a milestone and a token of its own, has nothing left to
         // move.
@@ -471,21 +480,19 @@ async fn upgrading_moves_the_review_to_the_lenss_latest_version() {
             "case {case:?}: an upgrade with nothing to move must leave the review where it is"
         );
         assert_eq!(
-            milestones(&client, &workload_id, case)
-                .await
-                .into_iter()
-                .map(|(number, _)| number)
-                .collect::<Vec<i64>>(),
-            vec![1, 2],
-            "case {case:?}: every successful upgrade records the milestone it names"
+            milestones(&client, &workload_id, case).await,
+            recorded_milestones,
+            "case {case:?}: an upgrade that moves nothing records no milestone, so the \
+             milestone list is exactly what it was"
         );
     }
 }
 
 /// Rule 2. An AWS-official lens carries exactly one version here, so a review of one is
 /// already against the lens's latest version and the upgrade moves nothing; a lens this
-/// emulator holds no content for has no version to be at, and the upgrade still answers its
-/// empty success and records its milestone.
+/// emulator holds no content for has no version to be at. Either way the upgrade answers its
+/// empty success and writes nothing at all — the milestone it would record is the record of
+/// the review as it stood before a move, and there was no move.
 ///
 /// Rows differ along the lens reviewed, whether this emulator ships its content, and the
 /// spelling the upgrade names it by (bare alias or official lens ARN).
@@ -551,11 +558,26 @@ async fn upgrading_an_official_lens_review_answers_without_moving_it() {
             "case {case:?}: an upgrade with nothing to move must leave the review exactly as \
              it was"
         );
+        assert!(
+            milestones(&client, &workload_id, case).await.is_empty(),
+            "case {case:?}: an upgrade that moves nothing records no milestone, got {:?}",
+            milestones(&client, &workload_id, case).await
+        );
+
+        // …and because it recorded none, the SAME milestone name is still free: a client
+        // that upgrades an already-current review twice is not refused the second time.
+        let again = upgrade(
+            &client,
+            &workload_id,
+            named_by,
+            &format!("milestone for {case}"),
+            Some(&format!("tok-again-{case}")),
+        )
+        .await;
         assert_eq!(
-            milestones(&client, &workload_id, case).await,
-            vec![(1, format!("milestone for {case}"))],
-            "case {case:?}: the upgrade records the milestone it names even when the review \
-             does not move"
+            (again.status, again.error_code.as_str()),
+            (200, ""),
+            "case {case:?}: repeating an upgrade that moves nothing must succeed, got {again:?}"
         );
     }
 }
@@ -585,6 +607,26 @@ async fn an_upgrade_that_resolves_no_lens_review_is_refused_and_writes_nothing()
         recorded.status, 200,
         "case \"seed\": expected CreateMilestone 200, got {recorded:?}"
     );
+
+    // A milestone is the record of the review as it stood BEFORE the upgrade moved it, so
+    // only an upgrade that MOVES a review records one — and only such an upgrade can
+    // collide with a milestone name the workload already holds. The name rows below
+    // therefore name a review with a version to move to: a custom lens this workload was
+    // associated with at 1.0 and a 2.0 published since.
+    let document = lens_document("Refusal lens", None, &[("governance", 1, 2)]).to_string();
+    let arn = custom_lens_at(&client, "upgrade-refusals", &document, "1.0").await;
+    associate_lenses(&client, &workload_id, &[arn.as_str()], "upgrade-refusals").await;
+    let later_document =
+        lens_document("Refusal lens revision", None, &[("governance", 2, 2)]).to_string();
+    publish_later_version(
+        &client,
+        &arn,
+        "upgrade-refusals",
+        "later",
+        &later_document,
+        "2.0",
+    )
+    .await;
 
     let before_review = reviewed_lens(&client, &workload_id, FRAMEWORK_LENS, None, "before").await;
     let before_milestones = milestones(&client, &workload_id, "before").await;
@@ -618,7 +660,7 @@ async fn an_upgrade_that_resolves_no_lens_review_is_refused_and_writes_nothing()
         (
             "milestone-name-already-taken",
             workload_id.as_str(),
-            FRAMEWORK_LENS,
+            arn.as_str(),
             taken_name,
             409,
             "ConflictException",
@@ -626,7 +668,7 @@ async fn an_upgrade_that_resolves_no_lens_review_is_refused_and_writes_nothing()
         (
             "milestone-name-taken-up-to-case-and-space",
             workload_id.as_str(),
-            FRAMEWORK_LENS,
+            arn.as_str(),
             "The Milestone  Already Recorded",
             409,
             "ConflictException",

@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    created_id, encode_path_segment, framework_answer,
+    applied_lens_set, created_id, encode_path_segment, framework_answer,
     framework_answer_that_does_not_apply, minimal_create, official_lens_arn, Answer, Client,
     InPlace,
 };
@@ -325,10 +325,12 @@ fn assert_summary(summary: &Value, stored: &str, questions: i64, case: &str) {
 #[tokio::test]
 async fn a_summary_is_reported_for_every_lens_the_workload_carries() {
     let framework_arn = official_lens_arn("us-east-1", FRAMEWORK_LENS);
+    // The expected count is the lenses the workload CARRIES: the ones the create named,
+    // each once, plus the AWS Well-Architected Framework lens that joins every workload.
     let rows: [(&str, Vec<String>, usize); 7] = [
-        ("no-lenses", Vec::new(), 0),
+        ("no-lenses", Vec::new(), 1),
         ("the-framework-lens", vec![FRAMEWORK_LENS.to_string()], 1),
-        ("another-official-lens", vec![OTHER_LENSES[8].to_string()], 1),
+        ("another-official-lens", vec![OTHER_LENSES[8].to_string()], 2),
         (
             "three-lenses",
             vec![
@@ -341,7 +343,7 @@ async fn a_summary_is_reported_for_every_lens_the_workload_carries() {
         (
             "arn-spelled-lens",
             vec![official_lens_arn("us-east-1", OTHER_LENSES[0])],
-            1,
+            2,
         ),
         (
             "two-spellings-of-one-lens",
@@ -422,6 +424,7 @@ async fn a_summary_is_reported_for_every_lens_the_workload_carries() {
                 applied.push(stored.clone());
             }
         }
+        let applied = applied_lens_set(&applied);
         assert_eq!(
             reported, applied,
             "case {case:?}: the summaries must be served in the order the workload applies \

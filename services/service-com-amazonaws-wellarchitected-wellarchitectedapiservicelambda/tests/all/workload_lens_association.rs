@@ -229,14 +229,16 @@ async fn associate_lenses_records_one_review_per_distinct_lens_named() {
             reviews: 2,
         },
         AssociationCase {
-            case: "a workload whose framework lens arrives second",
+            // The framework lens joins every workload at its create, so naming it in an
+            // association adds nothing and moves nothing: the list stays as it stands.
+            case: "a workload whose create never named the framework lens",
             name: "lens-associate-order",
             created: vec!["serverless".to_string()],
             associated: vec!["machinelearning".to_string(), "wellarchitected".to_string()],
             stored: vec![
+                "wellarchitected".to_string(),
                 "serverless".to_string(),
                 "machinelearning".to_string(),
-                "wellarchitected".to_string(),
             ],
             reviews: 3,
         },
@@ -636,10 +638,15 @@ async fn the_lens_aliases_quota_bounds_one_request() {
 async fn the_per_workload_ceiling_bounds_the_lenses_a_workload_reviews() {
     const MAX_LENSES: usize = state::MAX_LENSES_ASSOCIATED_PER_WORKLOAD;
 
-    let official: Vec<String> = state::AWS_OFFICIAL_LENS_ALIASES
+    let mut official: Vec<String> = state::AWS_OFFICIAL_LENS_ALIASES
         .iter()
         .map(|alias| (*alias).to_string())
         .collect();
+    // The AWS Well-Architected Framework lens joins every workload at its create, so it is
+    // one of the lenses the create's own quota counts: the fill starts from it, which keeps
+    // the created list inside that quota and leaves the rest of the catalog to be
+    // associated below.
+    official.sort_by_key(|alias| alias != state::FRAMEWORK_LENS_ALIAS);
     assert!(
         official.len() <= MAX_LENSES,
         "this test fills a workload from the official catalog upwards, so the catalog must not \

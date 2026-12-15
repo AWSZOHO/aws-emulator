@@ -972,10 +972,16 @@ async fn a_review_that_does_not_exist_is_a_not_found() {
     }
 
     // A lens the workload does not review names no review of it, whichever workload of the
-    // two is asked and whichever lens it is: the value is refused as input.
+    // two is asked and whichever lens it is: the value is refused as input. (The framework
+    // lens is not a row here: it joins every workload, so no workload is without its
+    // review.)
     for (case, host, lens) in [
         ("lens-not-associated", &workload_id, UNSHIPPED_LENS),
-        ("framework-lens-not-associated", &unshipped_id, FRAMEWORK_LENS),
+        (
+            "another-official-lens-not-associated",
+            &unshipped_id,
+            "iot",
+        ),
     ] {
         let answer = list_improvements(&client, host, lens, &[]).await;
         assert_field_validation(

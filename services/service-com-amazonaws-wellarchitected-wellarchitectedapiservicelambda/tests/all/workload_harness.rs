@@ -1413,24 +1413,36 @@ pub(crate) fn minimal_template(name: &str, token: &str) -> Value {
     })
 }
 
-/// The `Lenses` a review template created with `sent` reports: the AWS Well-Architected
-/// Framework lens joins every template, so it heads the list unless the request already
-/// named some spelling of it, in which case the list is exactly what was sent.
+/// The `Lenses` a workload or a review template created with `sent` reports: the AWS
+/// Well-Architected Framework lens joins every one of them, so it heads the list unless the
+/// request already named some spelling of it, in which case the list is exactly what was
+/// sent.
+///
+/// It is ONE rule for both resources — the framework lens "cannot be unapplied" from a
+/// review template (`smithy_query(query="doc", shape="UpdateReviewTemplateInput",
+/// member="LensesToDisassociate")`) and "cannot be removed from a workload"
+/// (`DisassociateLenses` doc) — so the suites state it once here.
 ///
 /// The expectation is SPELLED here — the alias written out, and an ARN recognised by the
 /// `lens/<alias>` its resource part ends in — rather than read back out of the code under
 /// test, so a suite's expectation cannot follow the implementation. The one place the
 /// suites state it, so none of them restates the rule; the rule itself, over lists that
 /// name the framework lens in every position and spelling, is pinned by
-/// `super::review_template_framework_lens`.
-pub(crate) fn template_lens_set<S: AsRef<str>>(sent: &[S]) -> Vec<String> {
+/// `super::review_template_framework_lens` for a template and by
+/// `super::workload_framework_lens` for a workload.
+pub(crate) fn applied_lens_set<S: AsRef<str>>(sent: &[S]) -> Vec<String> {
     /// The alias AWS publishes the Well-Architected Framework lens under.
     const FRAMEWORK_LENS: &str = "wellarchitected";
 
     let mut expected: Vec<String> = sent.iter().map(|lens| lens.as_ref().to_string()).collect();
-    let already_named = expected
-        .iter()
-        .any(|lens| lens == FRAMEWORK_LENS || lens.ends_with(&format!("lens/{FRAMEWORK_LENS}")));
+    // A lens is one lens however it is named: a bare alias, an ARN whose resource part ends
+    // in `lens/<alias>`, or such an ARN with a version pinned after the alias.
+    let already_named = expected.iter().any(|lens| {
+        let after_lens = lens
+            .rsplit_once("lens/")
+            .map_or(lens.as_str(), |(_, rest)| rest);
+        after_lens.split('/').next() == Some(FRAMEWORK_LENS)
+    });
     if !already_named {
         expected.insert(0, FRAMEWORK_LENS.to_string());
     }

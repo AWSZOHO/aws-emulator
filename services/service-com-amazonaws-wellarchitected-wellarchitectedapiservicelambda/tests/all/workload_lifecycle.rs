@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::workload_harness::{created_id, minimal_create, Client};
+use super::workload_harness::{applied_lens_set, created_id, minimal_create, Client};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
 
@@ -146,7 +146,7 @@ async fn created_workload_round_trips_through_get_workload() {
             FRAMEWORK_LENS_QUESTIONS,
             "the framework lens asks {FRAMEWORK_LENS_QUESTIONS} questions"
         );
-        let attached: BTreeSet<String> = request
+        let mut attached: BTreeSet<String> = request
             .get("Lenses")
             .and_then(Value::as_array)
             .map(|lenses| {
@@ -157,6 +157,9 @@ async fn created_workload_round_trips_through_get_workload() {
                     .collect()
             })
             .unwrap_or_default();
+        // The AWS Well-Architected Framework lens joins every workload whatever the create
+        // named, so its questions are part of every roll-up.
+        attached.insert("wellarchitected".to_string());
         let unanswered: usize = attached
             .iter()
             .map(|lens| state::lens_question_count(lens))
@@ -216,7 +219,6 @@ async fn created_workload_round_trips_through_get_workload() {
             "IndustryType",
             "Industry",
             "Notes",
-            "Lenses",
             "Applications",
         ] {
             match request.get(member) {
@@ -234,6 +236,27 @@ async fn created_workload_round_trips_through_get_workload() {
                 }
             }
         }
+
+        // `Lenses` is the one member a create does not round-trip verbatim: the AWS
+        // Well-Architected Framework lens joins every workload whatever the request named,
+        // so what comes back is the lenses as sent beside it (`applied_lens_set`).
+        let sent_lenses: Vec<String> = request
+            .get("Lenses")
+            .and_then(Value::as_array)
+            .map(|lenses| {
+                lenses
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            workload.get("Lenses"),
+            Some(&json!(applied_lens_set(&sent_lenses))),
+            "case {case:?}: Lenses must report the lenses sent beside the framework lens \
+             every workload carries, got {workload:?}"
+        );
     }
 }
 
