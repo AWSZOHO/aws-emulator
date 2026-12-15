@@ -1122,7 +1122,10 @@ pub trait VersionedRecord {
 /// Rendered through the record's own `Debug`, so it covers every member BY CONSTRUCTION —
 /// including a member added to the struct later, which is exactly what a hand-listed
 /// digest gets wrong. The tags come separately, through [`tag_fingerprint`], because a
-/// `HashMap`'s `Debug` order is unspecified and a rehash must not look like a change.
+/// `HashMap`'s `Debug` order is unspecified and a rehash must not look like a change. The
+/// two halves cannot run together either: [`tag_fingerprint`] answers a digest in one fixed
+/// length, over an alphabet the separator is not in, so a change to the tags and a change
+/// to the rest of the record stay distinguishable however either one is spelled.
 fn scrubbed_fingerprint(
     scrubbed: &impl ::std::fmt::Debug,
     tags: &HashMap<String, String>,
@@ -3352,16 +3355,27 @@ pub fn etag(fields: &[String]) -> String {
     )
 }
 
-/// A tag map rendered in a canonical order, for feeding to [`etag`]. A `HashMap`
-/// iterates in an arbitrary order, so hashing it directly would make the ETag depend on
-/// the iteration rather than on the tags — the ordering is
-/// [`tag_entries_in_canonical_order`], the one this crate reads a tag map in.
+/// A tag map rendered as ONE field, for feeding to [`etag`] or to
+/// [`request_fingerprint`]. A `HashMap` iterates in an arbitrary order, so hashing it
+/// directly would make the ETag depend on the iteration rather than on the tags — the
+/// ordering is [`tag_entries_in_canonical_order`], the one this crate reads a tag map in.
+///
+/// Every key and every value goes in as a field of its OWN, so the rendering is injective
+/// in the map: two tag maps share this value exactly when they are the same map. A
+/// rendering that joined the pairs into one string with a separator could not be, because
+/// `TagKey` and `TagValue` carry no `@pattern` and no `@length` in this model and the
+/// crate's tag-bounds rule limits only how long they are, so whatever character such a
+/// rendering separated on is one a request may legitimately carry inside a key or a value
+/// — and two DIFFERENT maps would then render alike. The length prefix [`field_digest`]
+/// writes per field is the separator no field content can forge, which is why the pairs
+/// are handed to it as separate fields rather than pre-joined into one.
 pub fn tag_fingerprint(tags: &HashMap<String, String>) -> String {
-    tag_entries_in_canonical_order(tags)
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("\u{1f}")
+    let mut fields: Vec<String> = Vec::with_capacity(tags.len().saturating_mul(2));
+    for (key, value) in tag_entries_in_canonical_order(tags) {
+        fields.push(key.clone());
+        fields.push(value.clone());
+    }
+    etag(&fields)
 }
 
 // =============================================================================

@@ -1284,6 +1284,75 @@ fn a_token_match_tells_a_retry_from_a_changed_request() {
     );
 }
 
+/// A tag map's fingerprint is a function of the MAP and injective in it: two maps share
+/// it exactly when they hold the same keys with the same values, whatever characters those
+/// carry.
+///
+/// The cases are maps a rendering that joined the pairs into one string could not tell
+/// apart — they differ in where a key ends and a value begins, or in how many entries the
+/// map holds — using only characters a request may carry (`TagKey` and `TagValue` have no
+/// `@pattern` and no `@length` in this model, and the service's own tag rules bound only
+/// their length and reserve the `aws:` key prefix). The `tests/all` suite
+/// `tag_map_boundary_characters` drives the same class over the wire.
+#[test]
+fn a_tag_fingerprint_tells_two_different_tag_maps_apart() {
+    let cases: Vec<(&str, HashMap<String, String>)> = vec![
+        ("no tags at all", tags_of(&[])),
+        ("an equals sign in the value", tags_of(&[("a", "b=c")])),
+        ("the same characters, split at the key", tags_of(&[("a=b", "c")])),
+        ("one entry holding a separator", tags_of(&[("k", "1\u{1f}z=9")])),
+        ("two entries of the same characters", tags_of(&[("k", "1"), ("z", "9")])),
+        ("an empty value under a key ending in `=`", tags_of(&[("t=", "")])),
+        ("an equals sign as the whole value", tags_of(&[("t", "=")])),
+        (
+            "three entries folded into one value",
+            tags_of(&[("a", "1\u{1f}b=2\u{1f}c=3")]),
+        ),
+        (
+            "the same three as three entries",
+            tags_of(&[("a", "1"), ("b", "2"), ("c", "3")]),
+        ),
+        ("a separator inside a key", tags_of(&[("x=\u{1f}y=z", "w")])),
+        (
+            "the same characters as two entries",
+            tags_of(&[("x", ""), ("y=z", "w")]),
+        ),
+        ("non-ASCII, one entry", tags_of(&[("é", "1\u{1f}ü=2")])),
+        ("non-ASCII, two entries", tags_of(&[("é", "1"), ("ü", "2")])),
+    ];
+
+    for (index, (label, tags)) in cases.iter().enumerate() {
+        for (other_label, other) in cases.iter().skip(index + 1) {
+            assert_ne!(
+                tag_fingerprint(tags),
+                tag_fingerprint(other),
+                "case {label:?} vs {other_label:?}: two different tag maps must not share a \
+                 fingerprint, both answered {}",
+                tag_fingerprint(tags)
+            );
+        }
+        // The same map, however it was built up, is the same map: the fingerprint depends
+        // on the entries and never on the insertion order a `HashMap` iterates in.
+        let mut rebuilt: HashMap<String, String> = HashMap::new();
+        for (key, value) in tag_entries_in_canonical_order(tags).into_iter().rev() {
+            rebuilt.insert(key.clone(), value.clone());
+        }
+        assert_eq!(
+            tag_fingerprint(tags),
+            tag_fingerprint(&rebuilt),
+            "case {label:?}: the same tag map built in another order must keep its fingerprint"
+        );
+    }
+}
+
+/// `pairs` as the tag map the state module reads.
+fn tags_of(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
 #[test]
 fn a_container_serves_only_its_own_manifest_families() {
     // Read off the model's `ValidationExceptionType`: TS serves the HLS families,
