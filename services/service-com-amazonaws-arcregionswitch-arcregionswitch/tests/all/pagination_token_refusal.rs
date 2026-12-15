@@ -289,6 +289,13 @@ async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
             "ValidationException",
         ),
         (
+            // The account-wide quota-warning listing names no plan, so it reaches its
+            // token check whatever the fixture's plans carry.
+            "ListServiceQuotaWarnings",
+            json!({}),
+            "ValidationException",
+        ),
+        (
             "ListRoute53HealthChecks",
             json!({"arn": plan_arn}),
             "IllegalArgumentException",

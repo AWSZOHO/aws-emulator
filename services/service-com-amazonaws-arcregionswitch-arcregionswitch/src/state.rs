@@ -40,6 +40,8 @@ pub mod execution_role;
 /// from a clock reading to a stored timestamp.
 mod reported_timestamps;
 pub use reported_timestamps::*;
+/// The service quota warnings a plan carries, which `ListServiceQuotaWarnings` reports.
+pub mod service_quota_warnings;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
