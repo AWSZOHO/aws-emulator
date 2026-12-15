@@ -99,6 +99,7 @@ fn source_rows() -> Vec<SourceRow> {
                 "ACMCertificateRevoked",
                 "ACMCertificateRevokedByCA",
                 "ACMCertificateRevokedbyCertificateAuthorityCA",
+                "ACMCertificateRotated",
             ],
             cloud_trail_family: true,
             extra_cloud_trail_spelling: None,

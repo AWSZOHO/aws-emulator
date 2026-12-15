@@ -183,6 +183,11 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "ACM Certificate Revoked by Certificate Authority CA",
         "ACMCertificateRevokedbyCertificateAuthorityCA",
     ),
+    // The rotation event of the same source: a certificate replaced by a new one is a
+    // state of its own beside expiry, renewal and revocation, and the catalogue publishes
+    // an entry for it, so it is a row here rather than a name the revocation rows stand
+    // in for.
+    ManagedEventType::identified("aws.acm", "ACM Certificate Rotated", "ACMCertificateRotated"),
     ManagedEventType::identified(
         "aws.acm-pca",
         "ACM Private CA Audit Report Generation",
@@ -213,6 +218,22 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "Trust Bundle Association Version Updated",
         "TrustBundleAssociationVersionUpdated",
     ),
+    // The registry lifecycle `aws.agent-registry` publishes: one event type per state a
+    // registry reaches, beside the CloudTrail-delivered family [`AWS_EVENT_SOURCES`]
+    // carries for it.
+    ManagedEventType::identified(
+        "aws.agent-registry",
+        "Registry Create Failed",
+        "RegistryCreateFailed",
+    ),
+    ManagedEventType::identified("aws.agent-registry", "Registry Creating", "RegistryCreating"),
+    ManagedEventType::identified(
+        "aws.agent-registry",
+        "Registry Delete Failed",
+        "RegistryDeleteFailed",
+    ),
+    ManagedEventType::identified("aws.agent-registry", "Registry Deleting", "RegistryDeleting"),
+    ManagedEventType::identified("aws.agent-registry", "Registry Ready", "RegistryReady"),
     // The investigation lifecycle `aws.aidevops` publishes: one event type per state an
     // investigation reaches.
     ManagedEventType::identified(
@@ -241,6 +262,19 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "aws.aidevops",
         "Investigation Pending Triage",
         "InvestigationPendingTriage",
+    ),
+    // The capacity events `aws.aoss` publishes, beside the CloudTrail-delivered family
+    // [`AWS_EVENT_SOURCES`] carries for it: the collection's compute capacity approaching
+    // and reaching the account's maximum.
+    ManagedEventType::identified(
+        "aws.aoss",
+        "OCU Utilization Approaching Max Limit",
+        "OCUUtilizationApproachingMaxLimit",
+    ),
+    ManagedEventType::identified(
+        "aws.aoss",
+        "OCU Utilization Reached Max Limit",
+        "OCUUtilizationReachedMaxLimit",
     ),
     ManagedEventType::identified(
         "aws.appflow",
@@ -937,6 +971,7 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.acm",
     "aws.acm-pca",
     "aws.act",
+    "aws.agent-registry",
     // `aws.aidevops` is deliberately NOT here: the catalogue publishes its investigation
     // lifecycle event types ([`AWS_SERVICE_EVENT_TYPES`]) and no CloudTrail-delivered
     // schema for it, so its block of the catalogue is those entries alone.
@@ -947,6 +982,7 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.amplify",
     "aws.amplifybackend",
     "aws.amplifyuibuilder",
+    "aws.aoss",
     "aws.apigateway",
     "aws.appconfig",
     "aws.appflow",

@@ -826,3 +826,134 @@ async fn a_newly_held_sources_block_does_not_displace_the_next_source() {
         }
     }
 }
+
+/// The rows the per-source block case below runs over.
+///
+/// Source: the published `aws.events` catalogue read one source at a time — which event
+/// types a source publishes is per-source published data, so a row carries the event
+/// types written for that source rather than a template fanned out over sources. They
+/// differ along what the rule generalises over: a source the catalogue publishes a whole
+/// lifecycle family of its own for beside the CloudTrail-delivered family, one it
+/// publishes two capacity events for beside that family, one whose own event types run to
+/// eight beside that family, one it publishes event types of its own and NO
+/// CloudTrail-delivered schema for, and one whose single own event name carries a hyphen
+/// out of its `detail-type`.
+fn source_block_rows() -> Vec<SourceRow> {
+    vec![
+        SourceRow {
+            source: "aws.agent-registry",
+            own: &[
+                "RegistryCreateFailed",
+                "RegistryCreating",
+                "RegistryDeleteFailed",
+                "RegistryDeleting",
+                "RegistryReady",
+            ],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.aoss",
+            own: &[
+                "OCUUtilizationApproachingMaxLimit",
+                "OCUUtilizationReachedMaxLimit",
+            ],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.acm",
+            own: &[
+                "ACMCertificateApproachingExpiration",
+                "ACMCertificateAvailable",
+                "ACMCertificateExpired",
+                "ACMCertificateRenewalActionRequired",
+                "ACMCertificateRevoked",
+                "ACMCertificateRevokedByCA",
+                "ACMCertificateRevokedbyCertificateAuthorityCA",
+                "ACMCertificateRotated",
+            ],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.access-analyzer",
+            own: &["AccessAnalyzerFinding", "UnusedAccessFindingforIAMentities"],
+            cloud_trail_family: false,
+        },
+        SourceRow {
+            source: "aws.account",
+            own: &["RegionOpt-InStatusChange"],
+            cloud_trail_family: true,
+        },
+    ]
+}
+
+/// RULE: a walk of the service-owned registry reports, for every event source the
+/// catalogue publishes, exactly that source's own published event types together with the
+/// CloudTrail-delivered family where the source carries it, collated by `SchemaName` —
+/// so the source's entries stand as one contiguous block whose length is its membership,
+/// each name behind a readable schema, and no entry of a later source stands at an offset
+/// an absent entry freed.
+#[tokio::test]
+async fn a_source_block_holds_its_own_event_types_and_the_family_it_carries() {
+    let emulator = Emulator::new();
+    let walked = walk(&emulator, &catalogue_uri(), None, schema_names).await;
+
+    for row in source_block_rows() {
+        let expected = published_names(&row);
+        let listed = walk(&emulator, &source_listing_uri(row.source), None, schema_names).await;
+        assert_eq!(
+            listed, expected,
+            "case {:?}: the source's block must hold exactly the entries the catalogue \
+             publishes for it, got {listed:?}",
+            row.source
+        );
+
+        // The same block inside a walk of the WHOLE registry: a missing entry would
+        // shorten it and pull every later entry of the walk onto an offset that is not
+        // its own.
+        let prefix = format!("{}@", row.source);
+        let block: Vec<String> = walked
+            .iter()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        assert_eq!(
+            block, expected,
+            "case {:?}: a walk of the whole registry reads the same block, got {block:?}",
+            row.source
+        );
+        let first = walked.iter().position(|name| name.starts_with(&prefix));
+        let last = walked.iter().rposition(|name| name.starts_with(&prefix));
+        let (Some(first), Some(last)) = (first, last) else {
+            panic!(
+                "case {:?}: the catalogue must publish this source, got first={first:?} \
+                 last={last:?}",
+                row.source
+            );
+        };
+        assert_eq!(
+            last - first + 1,
+            expected.len(),
+            "case {:?}: the block is contiguous and as long as its membership, got \
+             {first}..={last} for {} entries",
+            row.source,
+            expected.len()
+        );
+
+        for name in &expected {
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, name), None)
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {name:?}: expected 200 from DescribeSchema, got {} {:?}",
+                described.status, described.body
+            );
+            assert_eq!(
+                described.str_at("SchemaName"),
+                *name,
+                "case {name:?}: the read answers the schema the listing named, got {:?}",
+                described.body
+            );
+        }
+    }
+}
