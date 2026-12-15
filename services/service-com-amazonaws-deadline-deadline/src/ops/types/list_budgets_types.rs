@@ -7,8 +7,8 @@
 //! modules, and `types/mod.rs` re-exports them all.
 //!
 //! `BudgetSummary`'s schema is written out rather than derived, for two reasons the derive
-//! cannot serve. The first is the one `shared_types` states in full for
-//! [`FixedBudgetSchedule`]: `createdAt` and
+//! cannot serve. The first is the one every hand-written schema of this crate shares:
+//! `createdAt` and
 //! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="shape", shape="BudgetSummary")` reports
 //! `"timestampFormat": "date-time"` on both), and the vendored codegen never chains

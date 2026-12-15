@@ -23,12 +23,16 @@ no hand-written schema, serializer or validator. The same mechanism is used by
   values rather than parsing them out of one string.
 - **What the snapshot declares**: `ExceptionContext` as `map<String, String>`, whose value can
   carry no list at all, so the entry could not be stated in the shape the wire carries.
-- **Where it is declared**: `src/ops/types/shared_types.rs`, naming `local-additions.json`,
-  which restates `ConflictException` against the snapshot's own member targets and
+- **Where it is declared**: `src/ops/types_local/conflict_exception_wire.rs`, naming
+  `local-additions.json`, which restates `ConflictException` against the snapshot's own
+  member targets and
   `@required` markings — `message`, `reason`, `resourceId`, `resourceType` and `context`,
   under `@error("client")` and `@httpError(409)` — with the map's value a `Document`. The
   crate's other exception shapes keep the snapshot's string-valued `context`, which is all
-  their recorded refusals carry.
+  their recorded refusals carry. The declaration lives OUTSIDE the rendered `types/` modules
+  (its `mod` line is in `src/ops/types_local/mod.rs`, and `types/mod.rs` re-exports it)
+  because `shared_types.rs`, where it used to live, carries `@generated` and is rewritten
+  from the snapshot by every model update.
 
 ## Every answer that reports a resource names that resource's `arn`
 
@@ -47,10 +51,11 @@ no hand-written schema, serializer or validator. The same mechanism is used by
   (`src/ops/types/{create,get,list,batch_get}_*_types.rs`) names the overlay. The shapes whose
   schema this crate writes out by hand for another reason — the worker shapes and the budget
   shapes, whose `date-time` members the vendored codegen cannot express — carry the member by
-  hand instead (`src/ops/types/shared_types.rs`'s `recorded_arn_member`), which puts the same
-  `arn` on the wire. `src/state/resource_arns.rs` builds every one of those values, from the
-  Region the call was signed for, the account this emulator presents and the ids the resource
-  is stored under.
+  hand instead (`src/ops/types_local/recorded_arn_wire.rs`'s `recorded_arn_member`, declared
+  outside the rendered `types/` modules for the same reason as the shape above), which puts
+  the same `arn` on the wire. `src/state/resource_arns.rs` builds every one of those values,
+  from the Region the call was signed for, the account this emulator presents and the ids the
+  resource is stored under.
 
 ## What else is in the overlay
 

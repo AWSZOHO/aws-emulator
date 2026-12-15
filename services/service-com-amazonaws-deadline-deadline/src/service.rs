@@ -67,6 +67,14 @@ mod validation;
 /// How this service words a refusal of a value its request carries in its BODY.
 pub mod constraint_refusal;
 
+/// The `mod` lines of this service's HAND-AUTHORED type modules, declared from THIS file
+/// because it is the one file the scaffold emits once and never regenerates: the rendered
+/// `src/ops/types/mod.rs` and `shared_types.rs` carry `@generated` and are rewritten from
+/// the model by every model update, which drops a hand-authored declaration from them. See
+/// `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use service_common::front_door::{FrontDoorTable, UnauthorizedDefinition};
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Service,

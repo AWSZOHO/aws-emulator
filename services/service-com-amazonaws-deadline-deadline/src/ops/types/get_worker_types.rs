@@ -7,7 +7,7 @@
 //! modules, and `types/mod.rs` re-exports them all.
 //!
 //! `GetWorkerOutput`'s schema is written out rather than derived, for two reasons: the
-//! reason `shared_types` states in full for [`FixedBudgetSchedule`] — `createdAt` and
+//! reason every hand-written schema of this crate shares — `createdAt` and
 //! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="operation", operation="GetWorker")` reports
 //! `"timestampFormat": "date-time"` on each), and the vendored codegen never chains
@@ -20,7 +20,7 @@
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
 //! that order, the `<SHAPE>_SCHEMA` alias, and the serialize/deserialize pair. The member
 //! the model does not declare is appended LAST, with its shape id in the namespace
-//! `shared_types` states for one (`crate::ops::types::RECORDED_NAMESPACE`).
+//! `crate::ops::types_local::recorded_arn_wire` states for one.
 //! Constraint traits are deliberately absent: the validating walk runs on operation
 //! INPUTS only, so the macro's captured constraints are inert on an output shape too.
 #![allow(unused_imports)]

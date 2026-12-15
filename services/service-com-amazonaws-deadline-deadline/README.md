@@ -26,6 +26,8 @@ service-com-amazonaws-deadline-deadline/
     ├── state.rs          # ComAmazonawsDeadlineDeadlineState — this service's in-memory state
     ├── scaffolded.rs     # Scaffolded<E> — the 501 stubs return, and `validation` for a 400
     └── ops/              # ONE FILE PER OPERATION
+        ├── types/        # the shapes, rendered from the model (@generated — do not hand-edit)
+        └── types_local/  # the `mod` lines of the HAND-WRITTEN shapes, which no update rewrites
 ```
 
 ## Where the wire differs from the model snapshot

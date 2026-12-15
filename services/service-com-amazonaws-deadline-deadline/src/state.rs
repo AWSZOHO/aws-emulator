@@ -1017,9 +1017,14 @@ impl Worker {
     /// The worker's host properties as a response reports them.
     ///
     /// A request carries only the host's own addresses and name
-    /// (`HostPropertiesRequest`), while the response shape adds the host EC2 instance's
-    /// ARN and type. This emulator launches no instance for a worker, so those two are
-    /// reported by nothing.
+    /// (`HostPropertiesRequest`), while the response shape adds three members that describe
+    /// the host the SERVICE placed: the host EC2 instance's ARN, its instance type, and the
+    /// Region it is running in — "for a worker in a multi-Region fleet, this can differ from
+    /// the Region of the fleet's farm" (`smithy_query(query="shape",
+    /// shape="HostPropertiesResponse")`), so it is where the fleet launched the instance and
+    /// not where any call was addressed. This emulator launches no instance for a worker, so
+    /// all three are reported by nothing rather than invented from a request that carries
+    /// none of them.
     ///
     /// Reported for every worker this store holds, EMPTY for one registered without any:
     /// `HostPropertiesResponse` is the host of an existing worker, so a reader that
@@ -1032,6 +1037,7 @@ impl Worker {
             host_name: properties.and_then(|properties| properties.host_name.clone()),
             ec2_instance_arn: None,
             ec2_instance_type: None,
+            region: None,
         })
     }
 

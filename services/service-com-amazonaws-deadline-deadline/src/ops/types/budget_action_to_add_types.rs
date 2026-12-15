@@ -8,20 +8,28 @@
 //! member's modeled `@range` to the handler
 //! ([`crate::state::check_budget_actions`]) — the way the two request shapes that carry
 //! the list already leave their own `@length` and `@range` members to it
-//! ([`super::create_budget_types`], [`super::update_budget_types`], the latter declaring
+//! ([`crate::ops::types::create_budget_types`], [`crate::ops::types::update_budget_types`],
+//! the latter declaring
 //! `BudgetActionToRemove` — the same member on the removal side — the same way). Every
 //! other constraint on the shape, `description`'s `@length` included, is captured from
 //! the model and enforced at the boundary exactly as the generator captures it, so
 //! nothing about the wire is hand-written here.
 //!
-//! It is declared in THIS module rather than beside the other shapes more than one
-//! operation reaches because `skip_validation` is a choice of this crate that the model
-//! cannot express: `shared_types` is rendered from the model and is rewritten whenever the
-//! upstream model changes, which drops the choice and lets the framework's generic
-//! constraint sentence reach a caller in place of this service's finding list.
+//! It is declared OUTSIDE the rendered module tree rather than beside the other shapes
+//! more than one operation reaches because `skip_validation` is a choice of this crate that
+//! the model cannot express: `shared_types` is rendered from the model and is rewritten
+//! whenever the upstream model changes, which drops the choice and lets the framework's
+//! generic constraint sentence reach a caller in place of this service's finding list.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`], for the reason that module states — `types/mod.rs`
+//! carries `@generated` too, so a model update rewrites its `mod` lines from the model and
+//! lists only the modules the generator rendered.
 #![allow(unused_imports)]
 
-use super::*;
+// `crate::ops::types` rather than `super::*`, because this module is declared from
+// `crate::service::types_local` and re-exported from there into `types`.
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json");
 

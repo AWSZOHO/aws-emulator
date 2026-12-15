@@ -25,7 +25,7 @@
 //! member (index = position in the model's member list), a `SCHEMA` naming them in that
 //! order, the `<SHAPE>_SCHEMA` alias, and the serialize/deserialize pair. The member the
 //! model does not declare is appended LAST, with its shape id in the namespace
-//! `shared_types` states for one (`crate::ops::types::RECORDED_NAMESPACE`) rather than in
+//! `crate::ops::types_local::recorded_arn_wire` states for one rather than in
 //! this service's, so it can neither claim to be modelled nor collide with a member a later
 //! model refresh may declare. Constraint traits are deliberately absent: the validating walk
 //! runs on operation INPUTS only, so the macro's captured constraints are inert on an output

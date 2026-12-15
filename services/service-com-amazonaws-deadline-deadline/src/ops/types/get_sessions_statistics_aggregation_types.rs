@@ -45,6 +45,7 @@ pub struct Statistics {
     pub runtime_in_seconds: Stats,
     pub aggregation_start_time: Option<::aws_smithy_types::DateTime>,
     pub aggregation_end_time: Option<::aws_smithy_types::DateTime>,
+    pub region: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.deadline#Stats")]
