@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCalculatedAttributeForProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCalculatedAttributeForProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Computes the calculated attribute the request names for ONE customer profile: the
+//! definition the domain holds under `{CalculatedAttributeName}` aggregated over THAT
+//! profile's own ingested objects, so the answer is derived from the objects the domain
+//! already holds rather than from a stored number, and changes nothing a later caller sees.
+//! A domain, a definition or a profile this emulator does not hold is
+//! `ResourceNotFoundException` (404).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCalculatedAttributeForProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The aggregation is the definition's own, and it is the one reading every projection of a
+//! calculated attribute value is served from
+//! ([`crate::state::profile_calculated_attribute`]): the statistic, the data the definition
+//! includes (`UseHistoricalData`) and the conditions and filter it narrows that data by. This
+//! operation's input carries no `ConditionOverrides`, so the definition's own conditions are
+//! what the reading is narrowed by.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +161,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCalculatedAttributeForProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCalculatedAttributeForProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCalculatedAttributeForProfile"))
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        // A reporting operation: a calculated attribute value is DERIVED from the objects the
+        // domain already holds, so nothing here writes to the store.
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        // The definition is resolved before the profile, the order the batch sibling resolves
+        // them in, so a name the domain holds no definition under reads the same whichever
+        // profile it was asked for.
+        let definition = domain
+            .calculated_attributes
+            .get(&input.calculated_attribute_name)
+            .ok_or_else(|| {
+                not_found(crate::state::calculated_attribute_not_found(
+                    &input.calculated_attribute_name,
+                ))
+            })?;
+        if !domain.profiles.contains_key(&input.profile_id) {
+            return Err(not_found(crate::state::profile_not_found(&input.profile_id)));
+        }
+
+        // The reading itself, over this profile's own objects. The work one request costs is
+        // bounded by the state it reads: one profile's objects under one object type, a set
+        // already capped by [`crate::state::MAX_PROFILE_OBJECTS_PER_DOMAIN`].
+        let computed = crate::state::profile_calculated_attribute(
+            domain,
+            definition,
+            &input.profile_id,
+            None,
+            now,
+        );
+        Ok(GetCalculatedAttributeForProfileOutput {
+            calculated_attribute_name: Some(definition.name.clone()),
+            display_name: Some(definition.display_name.clone()),
+            is_data_partial: Some(computed.is_data_partial_text()),
+            value: computed.value,
+            last_object_timestamp: computed
+                .last_object_timestamp
+                .map(crate::state::to_date_time),
+        })
     }
+}
+
+/// A domain, a calculated attribute definition in it, or a profile of it the request names is
+/// not stored.
+fn not_found(message: String) -> GetCalculatedAttributeForProfileError {
+    GetCalculatedAttributeForProfileErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetCalculatedAttributeForProfileError {
+    GetCalculatedAttributeForProfileErrorModeled::InternalServerException(
+        crate::state::store_unavailable(),
+    )
+    .into()
 }

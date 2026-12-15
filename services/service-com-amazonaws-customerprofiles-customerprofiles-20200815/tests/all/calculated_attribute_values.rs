@@ -26,14 +26,14 @@ use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
 use crate::profile_objects::{ingest, put_object_type};
 
 /// The profile object type every case aggregates an attribute of.
-const OBJECT_TYPE: &str = "Orders";
+pub(crate) const OBJECT_TYPE: &str = "Orders";
 
 /// The account of the profile most cases read, carried by exactly one profile so the
 /// objects quoting it are tied to that profile.
-const ACCOUNT_ONE: &str = "ACC-1";
+pub(crate) const ACCOUNT_ONE: &str = "ACC-1";
 
 /// The account of the second profile, which has one order of its own.
-const ACCOUNT_TWO: &str = "ACC-2";
+pub(crate) const ACCOUNT_TWO: &str = "ACC-2";
 
 /// Milliseconds in one day — the unit a relative period is stated in (`Unit`/`RangeUnit`
 /// declare `DAYS`), as the epoch milliseconds the orders carry their instant in.
@@ -42,16 +42,16 @@ const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Milliseconds in one hour. The orders are placed at hour offsets rather than at whole-day
 /// ones, so no case asks whether an order placed exactly at a period's endpoint is inside
 /// it: every order is well inside or well outside every period under test.
-const HOUR_MILLIS: i64 = 60 * 60 * 1000;
+pub(crate) const HOUR_MILLIS: i64 = 60 * 60 * 1000;
 
 /// A profile id the modelled `uuid` pattern (`^[a-f0-9]{32}$`) admits and no domain holds.
-fn absent_profile_id() -> String {
+pub(crate) fn absent_profile_id() -> String {
     "f".repeat(32)
 }
 
 /// The current instant in epoch milliseconds, truncated to a whole second so an order's
 /// instant is reported back as a whole number of seconds.
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("an instant after the epoch")
@@ -62,7 +62,7 @@ fn now_millis() -> i64 {
 /// Define [`OBJECT_TYPE`] in a domain: the amount every case aggregates, the instant an
 /// order was placed, the channel a filter selects on, the key identifying one order, and
 /// the account tying an order to its profile.
-async fn define_orders(emulator: &Emulator, domain: &str) {
+pub(crate) async fn define_orders(emulator: &Emulator, domain: &str) {
     put_object_type(
         emulator,
         domain,
@@ -86,7 +86,13 @@ async fn define_orders(emulator: &Emulator, domain: &str) {
 }
 
 /// One order, as the ingest is handed it.
-fn order(order_id: &str, account: &str, amount: Value, placed_at: i64, channel: &str) -> Value {
+pub(crate) fn order(
+    order_id: &str,
+    account: &str,
+    amount: Value,
+    placed_at: i64,
+    channel: &str,
+) -> Value {
     json!({
         "orderId": order_id,
         "accountNumber": account,
@@ -98,7 +104,7 @@ fn order(order_id: &str, account: &str, amount: Value, placed_at: i64, channel: 
 
 /// `CreateCalculatedAttributeDefinition` over the wire, asserting it succeeded: the
 /// aggregation, and whatever conditions and filter the case states.
-async fn define_attribute(emulator: &Emulator, domain: &str, name: &str, body: Value) {
+pub(crate) async fn define_attribute(emulator: &Emulator, domain: &str, name: &str, body: Value) {
     let (status, created) = emulator
         .post(
             &format!("/domains/{domain}/calculated-attributes/{name}"),
@@ -113,7 +119,7 @@ async fn define_attribute(emulator: &Emulator, domain: &str, name: &str, body: V
 
 /// A definition body: the attribute aggregated, in the `{ObjectTypeName.AttributeName}` form
 /// the model documents, and the statistic that aggregates it.
-fn definition(statistic: &str) -> Value {
+pub(crate) fn definition(statistic: &str) -> Value {
     json!({
         "AttributeDetails": {
             "Attributes": [{ "Name": "amount" }],
@@ -125,7 +131,7 @@ fn definition(statistic: &str) -> Value {
 
 /// A `Range` reading each order's own instant out of the object, over a period of `days`
 /// (or, for `None`, over no period at all).
-fn timestamp_range(days: Option<i32>) -> Value {
+pub(crate) fn timestamp_range(days: Option<i32>) -> Value {
     let mut range = json!({
         "TimestampSource": format!("{{{OBJECT_TYPE}.placedAt}}"),
         "TimestampFormat": "EPOCHMILLI",
@@ -192,7 +198,7 @@ fn error_entries(body: &Value) -> Vec<(String, String, String)> {
 }
 
 /// A domain holding [`OBJECT_TYPE`] and two profiles, answering their ids.
-async fn domain_with_two_profiles(emulator: &Emulator, domain: &str) -> (String, String) {
+pub(crate) async fn domain_with_two_profiles(emulator: &Emulator, domain: &str) -> (String, String) {
     emulator.create_domain(domain, 90).await;
     define_orders(emulator, domain).await;
     let first = emulator
