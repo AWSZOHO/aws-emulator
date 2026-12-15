@@ -772,8 +772,10 @@ fn publishes_authority(domain: &Domain, authority: &str) -> bool {
 /// Whether `domain` publishes `host`: the NAME this emulator ANNOUNCES for its public
 /// endpoint, beside the address the control plane publishes (`DomainStatus$Endpoint`), the
 /// host AWS names that endpoint by, the dual-stack
-/// public host beside it (`DomainStatus$EndpointV2`), or one of the VPC-access hosts
-/// `DomainStatus$Endpoints` reports for a domain provisioned inside a VPC.
+/// public host beside it (`DomainStatus$EndpointV2`), one of the VPC-access hosts
+/// `DomainStatus$Endpoints` reports for a domain provisioned inside a VPC, or the name of the
+/// caller's OWN that domain's endpoint options enable a custom endpoint on
+/// ([`Domain::custom_endpoint_host`]).
 ///
 /// Every host the control plane publishes or announces for the domain's data plane is here,
 /// because each of them is an address a client was told to send index and search requests to:
@@ -789,6 +791,15 @@ fn publishes_host(domain: &Domain, host: &str) -> bool {
     if domain
         .public_endpoint_v2()
         .is_some_and(|published| published == host)
+    {
+        return true;
+    }
+    // A custom endpoint is a name the CALLER chose, so it is matched the way a name is
+    // resolved — case-insensitively — rather than as the exact bytes of a value this service
+    // minted.
+    if domain
+        .custom_endpoint_host()
+        .is_some_and(|published| published.eq_ignore_ascii_case(host))
     {
         return true;
     }

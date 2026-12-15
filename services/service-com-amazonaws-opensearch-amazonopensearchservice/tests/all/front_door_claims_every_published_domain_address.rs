@@ -61,7 +61,12 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// `CreateDomain` with fine-grained access control switched on and its master user named by
 /// the identity the harness's default credential speaks for, plus the members `extra` carries
 /// for the access mode a test wants.
-fn fgac_create(name: &str, extra: &Value) -> Value {
+///
+/// `pub(crate)` for the sibling suite that drives the same cluster on the CUSTOM endpoint a
+/// domain's endpoint options enable ([`super::custom_endpoint_serves_the_domain_data_plane`]):
+/// both suites are about which published address reaches the domain, so the create they are
+/// about is written once.
+pub(crate) fn fgac_create(name: &str, extra: &Value) -> Value {
     let mut body = json!({
         "DomainName": name,
         "EncryptionAtRestOptions": { "Enabled": true },

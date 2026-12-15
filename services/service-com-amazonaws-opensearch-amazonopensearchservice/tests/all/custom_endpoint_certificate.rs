@@ -280,7 +280,11 @@ fn minted(names: &[&str]) -> (String, String) {
 /// The stored certificate is read back with that service's own `DescribeCertificate` and its
 /// `SubjectAlternativeNames` asserted to be the names handed in, so a row's expectation
 /// rests on the name set Certificate Manager holds rather than on what this file assumed.
-async fn imported(emulator: &Emulator, region: &str, names: &[&str]) -> String {
+///
+/// `pub(crate)` for the sibling suite that drives a domain's DATA plane on the custom endpoint
+/// a certificate covers ([`super::custom_endpoint_serves_the_domain_data_plane`]), so the
+/// certificates both suites need are minted and imported in one place.
+pub(crate) async fn imported(emulator: &Emulator, region: &str, names: &[&str]) -> String {
     let (certificate, private_key) = minted(names);
     let answer = emulator
         .acm_call(

@@ -1237,6 +1237,30 @@ impl Domain {
         (!label.is_empty()).then(|| dual_stack_host(label, &self.region))
     }
 
+    /// The NAME OF THE CALLER'S OWN this domain's data plane also answers on — the host
+    /// `DomainEndpointOptions$CustomEndpoint` carries, "the fully qualified URL for the custom
+    /// endpoint" — or `None` for a domain whose endpoint options enable none.
+    ///
+    /// A custom endpoint is served exactly when the options ENABLE one
+    /// (`DomainEndpointOptions$CustomEndpointEnabled`, "whether to enable a custom endpoint for
+    /// the domain") and name the host to serve: a container that enables none asks for no name
+    /// of the caller's own to be answered, and one that enables a host is admitted only together
+    /// with a certificate covering it ([`crate::state::custom_endpoint`]), so an enabled host is
+    /// one this service undertook to serve.
+    ///
+    /// Reported to a client beside the addresses `DomainStatus` publishes — the container
+    /// travels in `DomainStatus$DomainEndpointOptions` — so it is an address a client is
+    /// configured with, and the data plane resolves it for the reason it resolves the others
+    /// ([`crate::service::domain_rest`]).
+    pub fn custom_endpoint_host(&self) -> Option<&str> {
+        let options = self.domain_endpoint_options.as_ref()?;
+        if !options.custom_endpoint_enabled.unwrap_or(false) {
+            return None;
+        }
+        let host = options.custom_endpoint.as_deref()?.trim();
+        (!host.is_empty()).then_some(host)
+    }
+
     /// This domain as `DomainStatus` — what `CreateDomain`, `DescribeDomain` and
     /// `DeleteDomain` answer with.
     ///
