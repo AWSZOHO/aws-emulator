@@ -9,9 +9,10 @@
 //!
 //! RULE: the FORM of an `If-Match` header is a property of the HEADER the request carried and
 //! of nothing else — no version of any resource could make a value that is no version token
-//! valid — so a conditional call of this service answers it BEFORE it resolves the resource
-//! the path addresses: `InvalidIfMatchVersion` (HTTP 400) under the one sentence this service
-//! states that condition with, whatever the store holds for that identifier. A header that
+//! valid — so a conditional call of a route whose recorded contract judges the header first
+//! answers it BEFORE it resolves the resource the path addresses: `InvalidIfMatchVersion`
+//! (HTTP 400) under the one sentence this service states that condition with, whatever the
+//! store holds for that identifier. A header that
 //! CAN name a version is the other way round: the identifier is resolved first, so one no
 //! stored resource answers to is that resource reported absent (HTTP 404), and only a request
 //! that gets past both reaches the comparison against the stored version.
@@ -19,6 +20,13 @@
 //! Which is what a caller needs the two refusals to tell apart: "re-read the ETag and retry"
 //! and "the resource is gone" are different recoveries, and a request whose header no version
 //! could make usable has to be told about the header.
+//!
+//! WHERE each ordering holds is each operation's own recorded contract, and this suite states
+//! it per route rather than assuming one ordering for the service: the Anycast static IP list
+//! update resolves its TARGET first, so an identifier it can read that no list answers to is
+//! the absent list under every header form — a version token states which version THAT list
+//! stands at, and a list that does not exist stands at none — while the two routes beside it
+//! answer a header that names no version on the header itself.
 //!
 //! The rows span what the rule generalises over: three operations of three different resource
 //! kinds (an Anycast static IP list, a connection function and a distribution tenant), two
@@ -53,6 +61,10 @@ use crate::distribution_tenant_update::{update_tenant, update_xml};
 /// crate, so a reworded refusal fails this suite.
 const INVALID_IF_MATCH_SENTENCE: &str = "The If-Match version is missing or not valid for the resource.";
 
+/// The sentence an absent Anycast static IP list is reported with, spelled out here for the
+/// same reason.
+const ANYCAST_IP_LIST_ABSENT_SENTENCE: &str = "The specified Anycast IP list does not exist";
+
 /// The code every one of these operations models for an entity it cannot find
 /// (`smithy_query(query="operation",operation="UpdateAnycastIpList,PublishConnectionFunction,\
 /// UpdateDistributionTenant")` — `EntityNotFound`, HTTP 404).
@@ -83,6 +95,23 @@ impl Route {
             Route::AnycastIpListUpdate => "ipl-7f3c1a9b2d4e6f80",
             Route::ConnectionFunctionPublish => "cf-probe-if-match-order",
             Route::DistributionTenantUpdate => "dt_probeIfMatchOrder",
+        }
+    }
+
+    /// What this route answers an identifier it can read that the store holds nothing under,
+    /// when the header carries NO version at all: `(status, code, message)`.
+    ///
+    /// The two routes that judge the header first answer on the header. The Anycast static IP
+    /// list update does not: its recorded contract resolves the target first, so the absent
+    /// list is the answer under every header form.
+    fn under_a_header_naming_no_version(self) -> (u16, &'static str, &'static str) {
+        match self {
+            Route::AnycastIpListUpdate => {
+                (404, NOT_FOUND_CODE, ANYCAST_IP_LIST_ABSENT_SENTENCE)
+            }
+            Route::ConnectionFunctionPublish | Route::DistributionTenantUpdate => {
+                (400, "InvalidIfMatchVersion", INVALID_IF_MATCH_SENTENCE)
+            }
         }
     }
 
@@ -156,31 +185,35 @@ fn headers_naming_no_version() -> Vec<(&'static str, String)> {
 
 /// RULE: a header that names no version at all is refused on the HEADER — 400
 /// `InvalidIfMatchVersion` with the one sentence this service states for it — even though the
-/// identifier the request addresses names no stored resource, because the form of the header
-/// is decided first.
+/// identifier the request addresses names no stored resource, on the routes whose recorded
+/// contract judges the header before the lookup; on the route that resolves its target first
+/// the same rows are the absent resource (404), because no stored version exists for the
+/// header to be judged against.
 #[tokio::test]
-async fn a_header_naming_no_version_is_refused_before_the_identifier_is_resolved() {
+async fn a_header_naming_no_version_is_answered_by_the_routes_own_ordering() {
     let router = emulator();
 
     for route in routes() {
+        let (expected_status, expected_code, expected_message) =
+            route.under_a_header_naming_no_version();
         for (header_case, header) in headers_naming_no_version() {
             let case = format!("{route:?} under {header_case}");
             let answer = route.call(&router, &header).await;
             assert_eq!(
-                answer.status, 400,
-                "case {case}: expected HTTP 400, got {} with {}",
+                answer.status, expected_status,
+                "case {case}: expected HTTP {expected_status}, got {} with {}",
                 answer.status, answer.raw
             );
             assert_eq!(
                 answer.error_code(),
-                "InvalidIfMatchVersion",
-                "case {case}: expected InvalidIfMatchVersion, got {:?} in {}",
+                expected_code,
+                "case {case}: expected {expected_code}, got {:?} in {}",
                 answer.error_code(),
                 answer.raw
             );
             assert_eq!(
                 answer.root().find_text("Message").unwrap_or_default(),
-                INVALID_IF_MATCH_SENTENCE,
+                expected_message,
                 "case {case}: expected the sentence this refusal carries, got {}",
                 answer.raw
             );

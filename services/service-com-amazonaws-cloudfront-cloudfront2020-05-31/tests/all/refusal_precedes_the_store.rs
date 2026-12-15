@@ -15,11 +15,11 @@
 //!   before it evaluates the `If-Match` the mutation runs under: a value of no such form is
 //!   the argument the operation cannot read — 400 `InvalidArgument`,
 //!   [`id_format_invalid_message`] naming the member it arrived in — whatever the header
-//!   carries. A value of either form is then resolved against the store under a header that
-//!   COULD name a version, so one the store holds nothing for is the absent list (404
-//!   `EntityNotFound`, [`ANYCAST_IP_LIST_NOT_FOUND_MESSAGE`]) — while a header that could name
-//!   no version at all is the one thing decided between the two, on the header itself (400
-//!   `InvalidIfMatchVersion`, [`INVALID_IF_MATCH_VERSION_MESSAGE`]);
+//!   carries. A value of either form is then resolved against the store, and one the store
+//!   holds nothing for is the absent list (404 `EntityNotFound`,
+//!   [`ANYCAST_IP_LIST_NOT_FOUND_MESSAGE`]) under every header too, because an `If-Match`
+//!   states which version the addressed list stands at and a list that does not exist stands at
+//!   none;
 //! * the resource-policy surface decides the resource TYPE from the parsed `ResourceArn`
 //!   before it resolves it: an ARN naming any type other than the one the surface attaches
 //!   policies to is refused on that TYPE (400 `InvalidArgument`, each operation's own
@@ -44,9 +44,9 @@
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     id_format_invalid_message, ANYCAST_IP_LIST_NOT_FOUND_MESSAGE, EMPTY_RESOURCE_POLICY_DOCUMENT,
-    INVALID_IF_MATCH_VERSION_MESSAGE, INVALID_RESOURCE_POLICY_ARN_MESSAGE,
-    INVALID_RESOURCE_POLICY_RESOURCE_TYPE_MESSAGE, IP_ADDRESS_TYPE_IPV4, IP_ADDRESS_TYPE_IPV6,
-    MALFORMED_ARN_MESSAGE, NO_SUCH_RESOURCE_MESSAGE, RESOURCE_POLICY_RESOURCE_TYPE,
+    INVALID_RESOURCE_POLICY_ARN_MESSAGE, INVALID_RESOURCE_POLICY_RESOURCE_TYPE_MESSAGE,
+    IP_ADDRESS_TYPE_IPV4, IP_ADDRESS_TYPE_IPV6, MALFORMED_ARN_MESSAGE, NO_SUCH_RESOURCE_MESSAGE,
+    RESOURCE_POLICY_RESOURCE_TYPE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -171,25 +171,19 @@ fn readable_but_absent() -> Vec<(String, String)> {
 
 /// Every `If-Match` the update can run under for a row about the IDENTIFIER: the list's
 /// current version, a value that is no version token at all, and a well-formed token this
-/// service never minted. `IfMatch` is a required member, so there is no row without one. The
-/// flag says whether the value could name a version AT ALL, which is what decides whether a
-/// readable identifier's row is answered on the identifier or on the header.
-fn if_match_forms(current: &str) -> Vec<(String, String, bool)> {
+/// service never minted. `IfMatch` is a required member, so there is no row without one. None
+/// of them changes what a row about the identifier is answered with, which is what makes the
+/// identifier the thing being read.
+fn if_match_forms(current: &str) -> Vec<(String, String)> {
     vec![
-        (
-            "the list's current version".to_string(),
-            current.to_string(),
-            true,
-        ),
+        ("the list's current version".to_string(), current.to_string()),
         (
             "a value that is no version token".to_string(),
             "not-a-version".to_string(),
-            false,
         ),
         (
             "a well-formed token never minted".to_string(),
             "E1PDK09ESLDGHD".to_string(),
-            true,
         ),
     ]
 }
@@ -221,7 +215,7 @@ async fn the_anycast_update_reads_its_identifier_before_the_store_and_the_precon
             read.raw
         );
 
-        for (header_case, if_match, _) in if_match_forms(&etag) {
+        for (header_case, if_match) in if_match_forms(&etag) {
             let answer = update_anycast_ip_list(
                 &router,
                 &candidate,
@@ -254,20 +248,13 @@ async fn the_anycast_update_reads_its_identifier_before_the_store_and_the_precon
     }
 
     // An identifier the operation CAN read that no list carries is the ABSENT list — under
-    // every header that could name a version, since the list is resolved before the
-    // precondition it would be checked against. A header that could name NO version is the
-    // one refusal decided ahead of the lookup, so those rows answer on the header.
+    // every header the mutation can carry, since the list is resolved before the precondition
+    // it would be checked against and a list that does not exist stands at no version for a
+    // header to be judged against.
     for (case, candidate) in readable_but_absent() {
-        for (header_case, if_match, names_a_version) in if_match_forms(&etag) {
-            let (expected_status, expected_code, expected_message) = if names_a_version {
-                (404, "EntityNotFound", ANYCAST_IP_LIST_NOT_FOUND_MESSAGE)
-            } else {
-                (
-                    400,
-                    "InvalidIfMatchVersion",
-                    INVALID_IF_MATCH_VERSION_MESSAGE,
-                )
-            };
+        for (header_case, if_match) in if_match_forms(&etag) {
+            let (expected_status, expected_code, expected_message) =
+                (404, "EntityNotFound", ANYCAST_IP_LIST_NOT_FOUND_MESSAGE);
             let answer = update_anycast_ip_list(
                 &router,
                 &candidate,
