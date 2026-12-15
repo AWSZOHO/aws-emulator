@@ -26,6 +26,19 @@
 //! reclaimed, in the order they stopped, while the task that is still RUNNING is kept
 //! whatever the map holds.
 //!
+//! The row that ends its own work is ONE batch, waited out before anything else is placed,
+//! and the records that carry the map past the ceiling are stops a CALLER asked for. That is
+//! deliberate: a task ends its own work when an ESSENTIAL container of it has exited, and this
+//! emulator performs at most `state::MAX_CONTAINER_RUNS` container programs at once, giving
+//! the room for a container that starts later up out of the run that has been going longest —
+//! a run it then claims nothing about, so the task it belonged to records no exit and goes on
+//! running. How many of a few hundred tasks placed together ever end their own work is
+//! therefore a question about how fast the host performed their programs, while a stop a
+//! caller asked for is recorded against the task itself and taken to `STOPPED` by the clock
+//! alone. Driving the bulk of the fill through `StopTask` is what makes this case say the same
+//! thing on an idle machine and on a loaded one; every wait below is for the CONDITION the
+//! store has to reach ([`poll_until`]), never for a span.
+//!
 //! Nothing here reaches into the state struct: every task asserted is read back through
 //! `DescribeTasks` and `RunTask`'s own answer, so a store that refused a placement, or dropped
 //! a live task, cannot pass.
@@ -64,11 +77,12 @@ const LIVE_IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 /// to place ... up to 10 tasks per call".
 const PER_CALL: usize = 10;
 
-/// How many `RunTask` calls the fill makes. Their tasks, plus the batch a caller stops, carry
-/// the stopped records past [`MAX_STOPPED_TASKS`] — which is what makes the reclamation
-/// observable — while staying inside [`MAX_TASKS`], so nothing here is placed into a map that
-/// is already full.
-const FILL_CALLS: usize = (MAX_STOPPED_TASKS + MAX_STOPPED_TASKS / 2) / PER_CALL;
+/// How many `RunTask` calls the fill makes. Its tasks, plus the two rows asserted below, carry
+/// the stopped records past [`MAX_STOPPED_TASKS`] by more than those two rows hold between
+/// them — so the ceiling reclaims the WHOLE of both rows, which is what makes the rule
+/// observable rather than a boundary — while staying inside [`MAX_TASKS`], so nothing here is
+/// placed into a map that is already full.
+const FILL_CALLS: usize = MAX_STOPPED_TASKS.div_ceil(PER_CALL) + 1;
 
 /// `Task$lastStatus` of a task that is up, and of one that has stopped.
 const RUNNING: &str = "RUNNING";
@@ -76,6 +90,13 @@ const STOPPED: &str = "STOPPED";
 
 /// The `Failure$reason` `DescribeTasks` reports for an id this store holds no task for.
 const MISSING: &str = "MISSING";
+
+/// `StopTask$reason` every stop this suite asks for carries.
+const STOP_REASON: &str = "making room";
+
+/// How many ids one `DescribeTasks` reads: `DescribeTasksRequest$tasks` is "a list of up to
+/// 100 task IDs or full ARN entries".
+const DESCRIBE_IDS: usize = 100;
 
 /// Register one revision of `family` whose single container starts from `image` and runs
 /// `program` when the definition states one.
@@ -131,7 +152,24 @@ async fn run_tasks(
     placed
 }
 
-/// `DescribeTasks` over `arns` — at most [`PER_CALL`] times ten ids, which is the batch the
+/// Place `count` tasks and have a CALLER stop them, answering their ARNs: `StopTask` records
+/// the stop against the task itself and the clock takes it to `STOPPED` from there, so a
+/// record stopped this way needs no program performed for it.
+async fn run_and_stop(router: &MultiServiceRouter, count: usize, case: &str) -> Vec<String> {
+    let placed = run_tasks(router, ENDING_FAMILY, count, case).await;
+    for arn in &placed {
+        ok(
+            router,
+            "StopTask",
+            json!({ "cluster": CLUSTER, "task": arn, "reason": STOP_REASON }),
+            case,
+        )
+        .await;
+    }
+    placed
+}
+
+/// `DescribeTasks` over `arns` — at most [`DESCRIBE_IDS`] ids, which is the batch the
 /// operation accepts.
 async fn describe(router: &MultiServiceRouter, arns: &[String], case: &str) -> Value {
     ok(
@@ -166,6 +204,68 @@ async fn status_of(router: &MultiServiceRouter, arn: &str, case: &str) -> Option
     reported
 }
 
+/// How many of `arns` this store still holds a task record for, read back through
+/// `DescribeTasks` in the batches that operation accepts ([`DESCRIBE_IDS`]).
+async fn held_records(router: &MultiServiceRouter, arns: &[String], case: &str) -> usize {
+    let mut held = 0;
+    for batch in arns.chunks(DESCRIBE_IDS) {
+        held += list(&describe(router, batch, case).await, "tasks", case).len();
+    }
+    held
+}
+
+/// Wait for every record of `batch` to report the status `wanted`, and answer nothing: a task
+/// reaches a status when the CLOCK takes it there, so a case that needs a batch to have got
+/// there waits for the batch to say so.
+async fn poll_batch_status(
+    router: &MultiServiceRouter,
+    batch: &[String],
+    wanted: &str,
+    case: &str,
+) {
+    poll_until(
+        case,
+        &format!("every task of the batch to report {wanted:?}"),
+        || async { json!({ "tasks": list(&describe(router, batch, case).await, "tasks", case) }) },
+        |reported| {
+            let tasks = list(reported, "tasks", case);
+            tasks.len() == batch.len()
+                && tasks
+                    .iter()
+                    .all(|task| string(task, "lastStatus", case) == wanted)
+        },
+    )
+    .await;
+}
+
+/// Wait for the WHOLE of `batch` to be reclaimed, and assert it record by record.
+///
+/// The whole batch is what is waited for, not the one record that happens to go first: the
+/// ceiling reclaims as many of the oldest stops as there are records past it, and the fill's
+/// stops arrive one batch after another, so a pass that finds the stopped records a few over
+/// the ceiling reclaims only the few oldest — the rest of a batch goes as the later stops
+/// arrive.
+async fn assert_batch_reclaimed(
+    router: &MultiServiceRouter,
+    batch: &[String],
+    row: &str,
+    case: &str,
+) {
+    poll_until(
+        case,
+        &format!("the whole of {row} to be reclaimed"),
+        || async { json!({ "tasks": list(&describe(router, batch, case).await, "tasks", case) }) },
+        |reported| list(reported, "tasks", case).is_empty(),
+    )
+    .await;
+    for arn in batch {
+        assert!(
+            status_of(router, arn, case).await.is_none(),
+            "case {case:?}: expected the whole of {row} to be reclaimed, {arn} is still reported"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn the_task_maps_ceiling_falls_on_the_oldest_stopped_records_and_never_on_a_live_task() {
     let case = "the ceiling falls on the oldest stopped records";
@@ -190,95 +290,75 @@ async fn the_task_maps_ceiling_falls_on_the_oldest_stopped_records_and_never_on_
         .expect("one task was placed");
 
     // Row one: a batch a CALLER stops, which is the earliest stop in the store.
-    let caller_stopped = run_tasks(&router, ENDING_FAMILY, PER_CALL, case).await;
-    for arn in &caller_stopped {
-        ok(
-            &router,
-            "StopTask",
-            json!({ "cluster": CLUSTER, "task": arn, "reason": "making room" }),
-            case,
-        )
-        .await;
-    }
+    let caller_stopped = run_and_stop(&router, PER_CALL, case).await;
+    poll_batch_status(&router, &caller_stopped, STOPPED, case).await;
 
-    // Row two: the tasks that end the work they were placed to do on their own. Every call is
-    // asserted to have placed what it asked for, so a ceiling that refused one would fail here
-    // rather than later.
-    let mut ended: Vec<Vec<String>> = Vec::new();
+    // Row two: a batch that ends the work it was placed to do on its own, waited out here so
+    // that its stops are IN the store — and so that the records below, every one of which
+    // stops later, are younger than it however long this machine took over its programs.
+    let ended = run_tasks(&router, ENDING_FAMILY, PER_CALL, case).await;
+    poll_batch_status(&router, &ended, STOPPED, case).await;
+
+    // And the fill that carries the stopped records past the ceiling. Every call is asserted
+    // to have placed what it asked for, so a ceiling that refused one would fail here rather
+    // than later.
+    let mut filled: Vec<Vec<String>> = Vec::new();
     for _ in 0..FILL_CALLS {
-        ended.push(run_tasks(&router, ENDING_FAMILY, PER_CALL, case).await);
+        filled.push(run_and_stop(&router, PER_CALL, case).await);
     }
-    let held = caller_stopped.len() + ended.len() * PER_CALL + 1;
+    let rows = caller_stopped.len() + ended.len();
+    let held = rows + filled.len() * PER_CALL + 1;
     assert!(
         held <= MAX_TASKS,
         "case {case:?}: this suite places {held} tasks, which must fit inside the {MAX_TASKS} \
          the store holds"
     );
     assert!(
-        held > MAX_STOPPED_TASKS,
+        held > MAX_STOPPED_TASKS + rows,
         "case {case:?}: this suite places {held} tasks, which must carry the stopped records \
-         past the {MAX_STOPPED_TASKS} the store keeps"
+         past the {MAX_STOPPED_TASKS} the store keeps by more than the {rows} records the two \
+         rows hold"
     );
 
     // Both rows are reclaimed once the stopped records pass what the store keeps, oldest stop
-    // first: the batch the caller stopped went first, so it is the first to go.
-    //
-    // The WHOLE batch is what is waited for, record by record, not the one record that happens
-    // to go first: the ceiling reclaims as many of the oldest stops as there are records past
-    // it, and the fill's own stops fall due one after another, so a pass that finds the stopped
-    // records a few over the ceiling reclaims only the few oldest — the rest of this batch goes
-    // as the later stops arrive. Waiting for one record and then asserting the other nine is
-    // waiting for less than the rule says, which is why the condition below is the batch.
-    poll_until(
-        case,
-        "the whole of the oldest stopped batch to be reclaimed",
-        || async {
-            json!({
-                "tasks": list(&describe(&router, &caller_stopped, case).await, "tasks", case),
-            })
-        },
-        |reported| list(reported, "tasks", case).is_empty(),
-    )
-    .await;
-    for arn in &caller_stopped {
-        assert!(
-            status_of(&router, arn, case).await.is_none(),
-            "case {case:?}: expected the whole of the oldest stopped batch to be reclaimed, \
-             {arn} is still reported"
-        );
+    // first — the row a caller stopped went first, so it goes first — and a stopped record is
+    // a stopped record however it got there, which is what the two rows differ along.
+    for (row, batch) in [
+        ("the batch the caller stopped", &caller_stopped),
+        ("the batch that ended its own work", &ended),
+    ] {
+        assert_batch_reclaimed(&router, batch, row, case).await;
     }
 
-    // The stops the store still REPORTS are the most recent ones: the last batch placed is the
-    // last to stop, so it is kept.
-    let newest = ended.last().cloned().expect("a filled batch");
+    // The stops the store still REPORTS are the most recent ones: the last batch stopped is
+    // the last to reach `STOPPED`, so it is kept.
+    let newest = filled.last().cloned().expect("a filled batch");
+    poll_batch_status(&router, &newest, STOPPED, case).await;
     for arn in &newest {
-        let reported = status_of(&router, arn, case).await;
         assert!(
-            reported.is_some(),
+            status_of(&router, arn, case).await.is_some(),
             "case {case:?}: expected the most recent stops to still be reported, {arn} is not"
         );
     }
-    let newest_statuses = poll_until(
+
+    // And what the store is left holding is the ceiling itself, counted over every task this
+    // case placed: [`MAX_STOPPED_TASKS`] stopped records beside the task that is still
+    // running, so the reclamation took every record past the ceiling and not one record more.
+    let mut placed: Vec<String> = vec![live.clone()];
+    placed.extend(caller_stopped.iter().cloned());
+    placed.extend(ended.iter().cloned());
+    placed.extend(filled.iter().flatten().cloned());
+    let kept = MAX_STOPPED_TASKS + 1;
+    poll_until(
         case,
-        "the most recent batch to report the stop it reached",
-        || async {
-            json!({ "tasks": list(&describe(&router, &newest, case).await, "tasks", case) })
-        },
-        |reported| {
-            let tasks = list(reported, "tasks", case);
-            tasks.len() == PER_CALL
-                && tasks
-                    .iter()
-                    .all(|task| string(task, "lastStatus", case) == STOPPED)
-        },
+        &format!(
+            "the store to be left holding {MAX_STOPPED_TASKS} stopped records beside the task \
+             that is still running"
+        ),
+        || async { json!({ "held": held_records(&router, &placed, case).await }) },
+        |reported| reported["held"] == json!(kept),
     )
     .await;
-    assert_eq!(
-        list(&newest_statuses, "tasks", case).len(),
-        PER_CALL,
-        "case {case:?}: expected every task of the most recent batch back, got \
-         {newest_statuses}"
-    );
 
     // The LIVE task is kept whatever the map holds: what a caller asked to run is not this
     // emulator's to drop.
@@ -291,11 +371,11 @@ async fn the_task_maps_ceiling_falls_on_the_oldest_stopped_records_and_never_on_
     // And the store still PLACES: the ceiling fell on records nobody is owed, so the work a
     // caller asks for afterwards is served.
     let after = run_tasks(&router, ENDING_FAMILY, PER_CALL, case).await;
-    let placed = describe(&router, &after, case).await;
+    let reported = describe(&router, &after, case).await;
     assert_eq!(
-        list(&placed, "tasks", case).len(),
+        list(&reported, "tasks", case).len(),
         PER_CALL,
         "case {case:?}: expected the tasks placed after the reclamation to be held, got \
-         {placed}"
+         {reported}"
     );
 }
