@@ -11,6 +11,9 @@
 //! normalized names by default, and under `Administrative` the official
 //! administrative name of a US county, its division word included.
 //!
+//! The reported `PostalCodeDetails` are the details of the postal code this place's
+//! own address holds ([`crate::state::postal_code_details`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -306,6 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             title: place.title_modeled_in(view, language),
             pricing_bucket: state.pricing_bucket(Self::NAME, input.intended_use.as_deref()),
             address: Some(place.address_modeled_in(view, language, naming)),
+            // "Contains details about the postal code of the place": the details
+            // of the code this place's own address holds.
+            postal_code_details: place.postal_code_details_in(view),
             position: Some(place.position_modeled()),
             map_view: Some(place.map_view_modeled()),
             categories: place.categories_modeled(),

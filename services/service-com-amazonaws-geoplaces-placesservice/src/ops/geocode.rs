@@ -20,6 +20,21 @@
 //! the record for that area is known by
 //! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::translations_of`]).
 //!
+//! A result's `PostalCodeDetails` are the details of the postal code the result's
+//! own address holds — the code, the postal authority it belongs to and the form it
+//! is written in ([`crate::state::postal_code_details`]).
+//!
+//! One request member this catalog cannot distinguish on:
+//!
+//! * `PostalCodeMode` chooses how a postal code that SPANS several localities is
+//!   enumerated into result entries: merged under one entry, one entry per spanned
+//!   locality, or one per combination of the code with a district and a locality.
+//!   Every postal code this catalog holds belongs to one locality, so there is no
+//!   spanned code to enumerate and all three modes report the same entries, each
+//!   carrying the single `PostalCodeDetails` entry of its own code. A value outside
+//!   the enumeration is still refused rather than ignored, the way every other
+//!   enumerated member of this request is.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -426,6 +441,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     address: Some(
                         place.address_modeled_in(political_view.as_deref(), language, naming),
                     ),
+                    // "Contains details about the postal code of the place/result":
+                    // the details of the code the result's own address holds, one
+                    // entry per code the result spans.
+                    postal_code_details: place
+                        .postal_code_details_in(political_view.as_deref()),
                     position: Some(place.position_modeled()),
                     distance: candidate.distance,
                     map_view: Some(place.map_view_modeled()),

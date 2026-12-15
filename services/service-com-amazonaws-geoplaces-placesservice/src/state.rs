@@ -39,6 +39,8 @@ mod naming;
 pub use naming::*;
 mod page;
 pub use page::*;
+mod postal;
+pub use postal::*;
 mod query_id;
 pub use query_id::*;
 mod seed;
