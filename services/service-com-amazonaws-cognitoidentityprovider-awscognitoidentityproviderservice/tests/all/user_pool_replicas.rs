@@ -764,14 +764,6 @@ async fn a_replica_call_a_pool_does_not_admit_is_refused_and_persists_nothing() 
             message: Some("User pool us-east-1_absentpool does not exist."),
         },
         RefusalCase {
-            case: "a listing resumed from a token this listing never issued",
-            operation: "ListUserPoolReplicas",
-            body: |pool| json!({ "UserPoolId": pool, "NextToken": "not-a-token" }),
-            status: 400,
-            code: "InvalidParameterException",
-            message: None,
-        },
-        RefusalCase {
             case: "an update naming a pool that does not exist",
             operation: "UpdateUserPoolReplica",
             body: |_| json!({
@@ -819,7 +811,17 @@ async fn a_replica_call_a_pool_does_not_admit_is_refused_and_persists_nothing() 
         &json!({ "UserPoolId": user_pool_id, "RegionName": REGION }),
     )
     .await;
-    tokio::time::sleep(PAST_THE_ACTIVATION).await;
+    // The created secondary settles INACTIVE on the clock's own schedule: the wait ends on
+    // that CONDITION rather than on a span of time, so the rows below run against the
+    // listing they are compared with.
+    wait_for(
+        &router,
+        "refusals",
+        &user_pool_id,
+        REGION,
+        Some(REPLICA_STATUS_INACTIVE),
+    )
+    .await;
     let before = replicas(&router, &user_pool_id).await;
 
     for RefusalCase {

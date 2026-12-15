@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ORDER the clauses about ONE member of one constraint refusal are stated in, which this
-//! endpoint states per OPERATION and MEMBER.
+//! The ORDER one constraint refusal states its clauses in: the clauses about ONE member,
+//! which this endpoint states per OPERATION and MEMBER, and the order the MEMBERS themselves
+//! are stated in, which follows whether each clause states a value.
 //!
 //! One value can break two requirements of the member carrying it at once — a `@length` bound
 //! and the `@pattern` beside it — and the refusal then carries a clause about each, joined in
@@ -34,10 +35,10 @@
 //! [`super::quoting_the_submitted_value`] wrote; the two orders a member's clauses are stated
 //! in, which are the fleet's own
 //! (`service_common::validation_message::in_pattern_first_order` and
-//! `in_length_floor_first_order`); and the order of the MEMBERS of one message, which stays
-//! the order the walk found them in. Only WHICH operations state WHICH member's expression
-//! ahead of its bounds is decided here, so a listed pair cannot word a clause differently from
-//! an unlisted one.
+//! `in_length_floor_first_order`). WHICH operations state WHICH member's expression ahead of
+//! its bounds, and where each member sits among the other members reported
+//! ([`with_the_stated_values_first`]), are decided here, so a listed pair cannot word a clause
+//! differently from an unlisted one.
 
 use ::aws_smithy_schema_server::constraints::Violation;
 use ::service_common::validation_message::{in_length_floor_first_order, in_pattern_first_order};
@@ -128,8 +129,10 @@ fn states_the_expression_first(operation: &str, path: &str) -> bool {
 
 /// `violations` in the order one refusal of `operation` states them: within one member the
 /// expression ahead of every other requirement on the pairs recorded that way, and the
-/// `@length` floor ahead of the expression with everything else behind it on every other pair,
-/// with the members themselves left where the walk found them.
+/// `@length` floor ahead of the expression with everything else behind it on every other pair.
+///
+/// Across MEMBERS the clauses that state a value lead, with the members on each side of that
+/// split left where the walk found them ([`with_the_stated_values_first`]).
 ///
 /// Neither order is written here — both are the fleet's own
 /// (`service_common::validation_message::in_pattern_first_order`,
@@ -146,7 +149,7 @@ pub(super) fn in_recorded_clause_order<'v>(
 ) -> Vec<&'v Violation> {
     let expression_first = in_pattern_first_order(violations);
     let floor_first = in_length_floor_first_order(violations);
-    expression_first
+    let within_each_member: Vec<&Violation> = expression_first
         .iter()
         .zip(floor_first.iter())
         .map(|(stated_expression_first, stated_floor_first)| {
@@ -156,7 +159,35 @@ pub(super) fn in_recorded_clause_order<'v>(
                 *stated_floor_first
             }
         })
-        .collect()
+        .collect();
+    with_the_stated_values_first(within_each_member)
+}
+
+/// `stated` with every clause that STATES A VALUE ahead of every clause that states none,
+/// each member's own clauses left in the order they arrived in.
+///
+/// A refusal reporting several members states them in the order the validating walk found
+/// them — the order the input shape declares them — for as long as each clause quotes the
+/// value its member carried: the read of one app client states its pool id and then its
+/// client id, which is the order `DescribeUserPoolClientRequest` declares the two in. A clause
+/// about a member whose value the refusal states NOTHING of is reported BEHIND those: the
+/// device status update's refusal of a malformed device key beside a malformed access token
+/// states the device key, whose value it quotes, and then the access token, whose value the
+/// model's mark withholds, though `UpdateDeviceStatusRequest` declares the token ahead of the
+/// key (`smithy_query(query="shape",shape="UpdateDeviceStatusRequest")`).
+///
+/// Whether a clause states a value is read off the violation itself, which carries exactly
+/// that by the time this runs ([`super::quoting_the_submitted_value`] has already withheld
+/// what this endpoint withholds and restored the one marked member it quotes anyway), so no
+/// member, shape or operation is named here and a member the model marks later needs no row.
+///
+/// STABLE, so the members on one side of that split keep the order the walk reported them in,
+/// and one member's clauses — which all carry that member's own mark — stay together in the
+/// order [`in_recorded_clause_order`] put them in.
+fn with_the_stated_values_first(stated: Vec<&Violation>) -> Vec<&Violation> {
+    let mut ordered = stated;
+    ordered.sort_by_key(|violation| violation.sensitive);
+    ordered
 }
 
 #[cfg(test)]
@@ -220,7 +251,8 @@ mod tests {
     /// RULE: a recorded operation/member pair states that member's expression clause ahead of
     /// every other requirement on it, whichever bound the value also broke; every other pair
     /// states the length floor first and keeps each other requirement behind the expression;
-    /// and the members themselves stay where the walk reported them.
+    /// and the members themselves stay where the walk reported them, every clause here
+    /// stating the value its member carried.
     #[test]
     fn only_a_recorded_operation_and_member_states_the_expression_clause_first() {
         // (case, operation, the clauses as collected, the paths and classes as stated)
@@ -400,6 +432,114 @@ mod tests {
             let expected: Vec<(String, bool)> = expected
                 .into_iter()
                 .map(|(path, pattern)| (path.to_string(), pattern))
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A violation of the expression of `path` whose clause states NO value, the member's
+    /// being one this endpoint withholds.
+    fn withheld_expression(path: &str) -> Violation {
+        Violation {
+            sensitive: true,
+            value: None,
+            ..expression(path)
+        }
+    }
+
+    /// A violation of the length FLOOR of `path` whose clause states no value either.
+    fn withheld_floor(path: &str) -> Violation {
+        Violation {
+            sensitive: true,
+            value: None,
+            ..floor(path)
+        }
+    }
+
+    /// The member path and whether the clause states a value, for each clause in the order
+    /// stated.
+    fn states_a_value(violations: &[&Violation]) -> Vec<(String, bool)> {
+        violations
+            .iter()
+            .map(|violation| (violation.path.clone(), !violation.sensitive))
+            .collect()
+    }
+
+    /// RULE: the clauses that state the value their member carried are stated ahead of the
+    /// clauses that state none, with the members on each side of that split left where the
+    /// walk reported them and one member's clauses kept together.
+    #[test]
+    fn a_clause_stating_no_value_is_stated_behind_every_clause_that_states_one() {
+        // (case, operation, the clauses as collected, the paths and whether each states a
+        // value, as stated)
+        let rows: Vec<Row> = vec![
+            (
+                "a withheld member the walk reported FIRST: it is stated last",
+                "UpdateDeviceStatus",
+                vec![withheld_expression("accessToken"), expression("deviceKey")],
+                vec![("deviceKey", true), ("accessToken", false)],
+            ),
+            (
+                "a withheld member the walk reported between two stated ones: the two keep \
+                 the order the walk found them in",
+                "AdminUpdateDeviceStatus",
+                vec![
+                    expression("userPoolId"),
+                    withheld_expression("username"),
+                    expression("deviceKey"),
+                ],
+                vec![
+                    ("userPoolId", true),
+                    ("deviceKey", true),
+                    ("username", false),
+                ],
+            ),
+            (
+                "both members stated: the walk's own order stands",
+                "DescribeUserPoolClient",
+                vec![expression("userPoolId"), expression("clientId")],
+                vec![("userPoolId", true), ("clientId", true)],
+            ),
+            (
+                "both members withheld: the walk's own order stands there too",
+                "SignUp",
+                vec![
+                    withheld_expression("username"),
+                    withheld_expression("secretHash"),
+                ],
+                vec![("username", false), ("secretHash", false)],
+            ),
+            (
+                "two clauses about one withheld member behind a stated one: they stay \
+                 together, in that member's own order",
+                "AdminUpdateDeviceStatus",
+                vec![
+                    withheld_floor("username"),
+                    withheld_expression("username"),
+                    expression("deviceKey"),
+                ],
+                vec![
+                    ("deviceKey", true),
+                    ("username", false),
+                    ("username", false),
+                ],
+            ),
+            (
+                "one withheld clause alone: nothing to order",
+                "GetUser",
+                vec![withheld_expression("accessToken")],
+                vec![("accessToken", false)],
+            ),
+        ];
+
+        for (case, operation, collected, expected) in rows {
+            let actual = states_a_value(&in_recorded_clause_order(operation, &collected));
+            let expected: Vec<(String, bool)> = expected
+                .into_iter()
+                .map(|(path, stated)| (path.to_string(), stated))
                 .collect();
             assert_eq!(
                 actual, expected,

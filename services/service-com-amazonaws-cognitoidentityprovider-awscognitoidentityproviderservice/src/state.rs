@@ -4721,16 +4721,33 @@ pub fn page_of(
             keys.partition_point(|key| key <= &after)
         }
     };
+    Some(page_from(scope, keys, limit, start))
+}
+
+/// The FIRST page of `keys` for `limit` in `scope`'s listing: the page a request
+/// that resumes from no token asks for.
+///
+/// The same page [`page_of`] answers a request carrying no `NextToken`, without
+/// the `Option` a token that resumes nothing would be reported through — for the
+/// listing whose whole set is one page, which mints no token to resume from.
+#[must_use]
+pub fn first_page_of(scope: &str, keys: &[String], limit: Option<i32>) -> Page {
+    page_from(scope, keys, limit, 0)
+}
+
+/// The page of `keys` for `limit` that begins at `start`, with the token the
+/// page after it resumes at.
+fn page_from(scope: &str, keys: &[String], limit: Option<i32>, start: usize) -> Page {
     let end = start.saturating_add(page_size(limit)).min(keys.len());
     let served = keys.get(start..end).unwrap_or_default().to_vec();
     let next_token = match served.last() {
         Some(last) if end < keys.len() => Some(encode_page_token(scope, last)),
         _ => None,
     };
-    Some(Page {
+    Page {
         keys: served,
         next_token,
-    })
+    }
 }
 
 /// Whether `c` counts as a symbol for a password policy: anything that is

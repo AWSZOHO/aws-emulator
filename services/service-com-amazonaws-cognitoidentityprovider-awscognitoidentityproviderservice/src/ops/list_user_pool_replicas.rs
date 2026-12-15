@@ -173,15 +173,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored replica a secondary. Ascending by Region is a stable order
         // over the whole set — the order a page token indexes into.
         let regions = pool.replica_regions(now);
-        let page = crate::state::page_of(
+        // A pool holds one replica per Region, so this listing's whole set fits inside the
+        // page every listing of this service serves at most ([`crate::state::page_size`]) and
+        // it mints no `NextToken` of its own. A token presented here therefore names no page
+        // of it, and this listing is recorded ANSWERING such a request with its own single
+        // page rather than refusing it
+        // (`cognito-idp-list-user-pool-replicas-next-token-bounds#task#3`), so the submitted
+        // token resumes nothing and is not read at all. The member's own modelled `@length`
+        // and `@pattern` still refuse a malformed token, ahead of this handler.
+        let page = crate::state::first_page_of(
             Self::NAME,
             &regions,
             // This listing models no page-size member, so every page is the
             // listing's own maximum.
             None,
-            input.next_token.as_deref(),
-        )
-        .ok_or_else(invalid_next_token)?;
+        );
 
         // Rendered from the STORED replicas, so an entry is what a read of
         // that one replica sees.
@@ -202,18 +208,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn user_pool_not_found(user_pool_id: &str) -> ListUserPoolReplicasError {
     ListUserPoolReplicasErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(format!("User pool {user_pool_id} does not exist.")),
-    })
-    .into()
-}
-
-/// This operation's `InvalidParameterException` for a `NextToken` that names no
-/// page of this listing ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
-fn invalid_next_token() -> ListUserPoolReplicasError {
-    ListUserPoolReplicasErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
-        // `ReasonCode` is an optional machine code AWS fills in for a few
-        // specific refusals only, so none is invented here.
-        reason_code: None,
     })
     .into()
 }

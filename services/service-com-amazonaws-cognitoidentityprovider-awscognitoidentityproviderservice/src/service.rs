@@ -170,8 +170,9 @@ mod collection_constraints;
 /// ([`published_constraints`]).
 mod published_constraints;
 
-/// The ORDER the clauses about one member of one refusal are stated in, which this endpoint
-/// states per operation and member ([`clause_order::in_recorded_clause_order`]).
+/// The ORDER one refusal states its clauses in: the clauses about one member, which this
+/// endpoint states per operation and member, and the members themselves, whose clauses that
+/// state a value lead ([`clause_order::in_recorded_clause_order`]).
 mod clause_order;
 
 /// How a request's integer members are read: at a value the member's modelled integral type
@@ -774,8 +775,10 @@ fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
 }
 
 /// The clauses of one refusal of `operation` in the order this endpoint states them: the
-/// members in the order the validating walk found them, and within ONE member the order that
-/// operation states THAT member's requirements in ([`clause_order`]).
+/// members whose value the refusal STATES ahead of the members whose value it withholds and,
+/// on each side of that split, in the order the validating walk found them; and within ONE
+/// member the order that operation states THAT member's requirements in ([`clause_order`],
+/// which owns both orders).
 ///
 /// Amazon Cognito reports a value carrying too LITTLE for its member before it reports the
 /// FORM of that value on most members of most of its operations: a member submitted EMPTY is

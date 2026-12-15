@@ -110,7 +110,7 @@ impl Read {
 /// The gets of the one transaction every arm below reads, interleaved across both tables: a get
 /// that comes to a pair, one whose list index is past the end of the stored list, one whose nested
 /// path names nothing of the document it found, one whose aliased attribute the item does not
-/// hold, one against a key that holds no item, and a last one that comes to a pair.
+/// hold, and two against a key that holds no item at all.
 fn reads() -> Vec<Read> {
     vec![
         Read::of(FIRST, "pairs", "note"),
