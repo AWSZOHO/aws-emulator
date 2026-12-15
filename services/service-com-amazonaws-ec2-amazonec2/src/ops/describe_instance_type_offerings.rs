@@ -199,12 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The modelled `LocationType` enum is already enforced at the boundary, so a
         // value outside it does not reach here; mapping the request's text onto one of
         // the enum's own values keeps it that way, rather than letting an unknown
-        // value read as the default.
+        // value read as the default. The refusal this backstop answers is the one the
+        // boundary answers for the same value, through the one wording this crate has for
+        // that class ([`crate::state::location_type_refusal_message`]).
         let requested_location_type = input.location_type.as_deref();
         let location_type = crate::state::location_type(requested_location_type).ok_or_else(|| {
-            crate::state::invalid_parameter_value(format!(
-                "Invalid value '{}' for LocationType",
-                requested_location_type.unwrap_or_default()
+            crate::state::invalid_parameter_value(crate::state::location_type_refusal_message(
+                requested_location_type.unwrap_or_default(),
             ))
         })?;
 

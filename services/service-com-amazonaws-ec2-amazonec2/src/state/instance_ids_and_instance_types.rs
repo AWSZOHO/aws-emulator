@@ -1732,6 +1732,39 @@ pub fn location_type(requested: Option<&str>) -> Option<&'static str> {
         .find(|value| *value == requested)
 }
 
+/// Is `allowed` the `LocationType` catalog — the value set the model declares for the form
+/// of location a report of offerings is asked per
+/// (`crate::ops::types::LOCATION_TYPE_VALUES`)?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`is_modelled_catalog`] records that rule), so every member of this model that names a
+/// location type is refused a value outside it in the same words.
+pub fn is_location_type_catalog(allowed: &[String]) -> bool {
+    is_modelled_catalog(allowed, LOCATION_TYPE_VALUES)
+}
+
+/// How EC2 states a location type outside the catalog: HTTP 400 `InvalidParameterValue`
+/// with the value the request sent and the location types it accepts — "Invalid value for
+/// location type: `<value>`. Must be one of [availability-zone, availability-zone-id,
+/// outpost, region]".
+///
+/// EC2 does not state a modelled refusal as the generic validation clause: it names the
+/// value it could not read and the set a caller has to choose from, which is the catalog
+/// the model publishes, read off the generated value set rather than written out here. The
+/// only part built from the request is the value, echoed through [`echoed_resource_id`] so
+/// naming it cannot amplify a request into an arbitrarily long response.
+///
+/// The ONE wording for this class, so the refusal the boundary gives for a value outside
+/// the modelled catalog and the one `DescribeInstanceTypeOfferings` gives for a location
+/// type it cannot resolve ([`location_type`]) cannot be worded two ways.
+pub fn location_type_refusal_message(value: &str) -> String {
+    format!(
+        "Invalid value for location type: {}. Must be one of [{}]",
+        echoed_resource_id(value),
+        LOCATION_TYPE_VALUES.join(", "),
+    )
+}
+
 /// The locations of type `location_type` that Region `region` has.
 ///
 /// Each form is the one the `LocationType` member's own doc gives for that value: the

@@ -656,12 +656,13 @@ async fn key_pair_requests_outside_the_rules_are_refused() {
         ),
         (
             // The modelled `KeyType` enum is enforced at the BOUNDARY, before any handler
-            // runs, so an out-of-catalog value is refused as a modelled-constraint
-            // violation rather than by this operation.
+            // runs — and EC2 answers that refusal under its parameter-value code, over AWS's
+            // own validation clause for the value, rather than under the framework's
+            // model-constraint code (`crate::service::parameter_refusals`).
             "a key type outside the modelled catalog",
             "CreateKeyPair",
             vec![param("KeyName", "dsa-please"), param("KeyType", "dsa")],
-            "ValidationError",
+            "InvalidParameterValue",
             400,
             None,
         ),
@@ -670,7 +671,7 @@ async fn key_pair_requests_outside_the_rules_are_refused() {
             "a key format outside the modelled catalog",
             "CreateKeyPair",
             vec![param("KeyName", "der-please"), param("KeyFormat", "der")],
-            "ValidationError",
+            "InvalidParameterValue",
             400,
             None,
         ),

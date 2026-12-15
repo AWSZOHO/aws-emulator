@@ -1292,6 +1292,34 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 }
 
+/// Is `allowed` the `ResourceType` catalog — the value set the model declares for the
+/// resource a `TagSpecification` names ([`crate::ops::types::RESOURCE_TYPE_VALUES`])?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`is_modelled_catalog`] records that rule). Every member of this model that targets it
+/// names the resource kind a tag specification tags, so a value outside it is a value EC2's
+/// request-parameter layer cannot read as a taggable resource type at all — which is what
+/// [`untaggable_resource_type_message`] states.
+pub fn is_resource_type_catalog(allowed: &[String]) -> bool {
+    is_modelled_catalog(allowed, crate::ops::types::RESOURCE_TYPE_VALUES)
+}
+
+/// How EC2 states a tag specification's resource type it cannot read as a taggable resource
+/// type for the call: `'<value>' is not a valid taggable resource type for this operation.`
+///
+/// RECORDED: "you must specify the resource type to tag, otherwise the request will fail"
+/// (`TagSpecification`), and WHICH types a call may name is a fact of that operation rather
+/// than of a global value set — so EC2 states the refusal about the operation the request
+/// named ("for this operation") and names no catalog back. The only part built from the
+/// request is the value, echoed through [`echoed_resource_id`] so naming it cannot amplify a
+/// request into an arbitrarily long response.
+pub fn untaggable_resource_type_message(value: &str) -> String {
+    format!(
+        "'{}' is not a valid taggable resource type for this operation.",
+        echoed_resource_id(value)
+    )
+}
+
 /// The tags a create assigns to the ONE resource it creates, from the request's
 /// `TagSpecifications`.
 ///

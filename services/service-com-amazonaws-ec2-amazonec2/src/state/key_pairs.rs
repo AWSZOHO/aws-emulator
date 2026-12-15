@@ -60,12 +60,43 @@ pub fn validate_key_pair_name<E>(key_name: &str) -> Result<(), Scaffolded<E>> {
         )));
     }
     if !key_name.is_ascii() {
-        return Err(invalid_parameter_value(format!(
-            "Value ({key_name}) for parameter keyName is invalid. \
-             A key pair name accepts ASCII characters only"
+        // The characters beyond ASCII are a refusal of the PARAMETER, worded the one way
+        // this crate words that class ([`beyond_ascii_parameter_message`]) — the same
+        // sentence the front door answers for a blob parameter carrying them — so a caller
+        // reads one wording whichever member carried them. The member is named as the
+        // recorded refusal of THIS parameter names it, by its wire name.
+        return Err(invalid_parameter_value(beyond_ascii_parameter_message(
+            KEY_PAIR_NAME_PARAMETER,
+            Some(key_name),
         )));
     }
     Ok(())
+}
+
+/// The parameter a key pair name arrives under, as the recorded refusals of it name it: the
+/// member's wire name in lowerCamel (`CreateKeyPairRequest$KeyName`).
+pub const KEY_PAIR_NAME_PARAMETER: &str = "keyName";
+
+/// Is `allowed` one of the catalogs that name the TYPE or the FORMAT of a key pair — the
+/// value sets the model declares for "the type of key pair" and "the format of the key
+/// pair" (`crate::ops::types::KEY_TYPE_VALUES`, `KEY_FORMAT_VALUES`)?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`is_modelled_catalog`] records that rule), so every member of this model that names
+/// the type or the format a key pair is minted in is refused a value outside it in the same
+/// words.
+///
+/// RECORDED: the refusal AWS answers a value outside one of these two with carries AWS's own
+/// validation clause for the value — the sentence the boundary's walk builds — under EC2's
+/// parameter-value code rather than a model-constraint code, which is why the wording side
+/// ([`crate::service::parameter_refusals`]) keeps the clause and states only the code.
+pub fn is_key_pair_parameter_catalog(allowed: &[String]) -> bool {
+    [
+        crate::ops::types::KEY_TYPE_VALUES,
+        crate::ops::types::KEY_FORMAT_VALUES,
+    ]
+    .iter()
+    .any(|catalog| is_modelled_catalog(allowed, catalog))
 }
 
 /// The largest number of key pairs this store holds.

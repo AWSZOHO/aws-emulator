@@ -155,6 +155,12 @@ pub mod boolean_parameters;
 /// walk anything.
 pub mod integer_parameters;
 
+/// How this front door reads the value of every BLOB request parameter — as the base64 text an
+/// ec2Query request carries a blob member's bytes as — and the refusal it answers for a value no
+/// blob can be read out of, which [`Ec2QueryEnvelope::deserialize_input`] asks beside the integer
+/// screen above, before it hands the framework's walk anything.
+pub mod blob_parameters;
+
 /// How this front door words the refusals the FRAMEWORK gives for the rules the MODEL declares
 /// — an absent `@required` member, a value outside a declared catalog or `@range` — in EC2's
 /// own vocabulary: the choice [`Service::override_refusal`] makes, and the input shape it is
@@ -662,6 +668,14 @@ impl ServerProtocol for Ec2QueryEnvelope {
         // reported as the structural violation it is — which is what reaches this service's own
         // wording ([`integer_parameters`], [`parameter_refusals`]).
         if let Some(violation) = integer_parameters::unreadable_integer(request, input_schema) {
+            return Err(ProtocolError::Invalid(vec![violation]));
+        }
+        // A value no blob can be read out of, under a member the model declares as one, is
+        // screened here for the same reason and reported the same way: the walk's reader answers
+        // such a body under a transport code of its own where EC2 answers the parameter-value
+        // code its clients branch on, naming the parameter the caller has to fix
+        // ([`blob_parameters`], [`parameter_refusals`]).
+        if let Some(violation) = blob_parameters::unreadable_blob(request, input_schema) {
             return Err(ProtocolError::Invalid(vec![violation]));
         }
         if let Some(rewritten) = request

@@ -384,25 +384,34 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
     }
 }
 
-/// A `LocationType` outside the modelled enum is refused with HTTP 400 naming the member
-/// and the value, rather than answered as the Region or with an empty list.
+/// A `LocationType` outside the modelled enum is refused with HTTP 400
+/// `InvalidParameterValue`, in EC2's own sentence for that parameter — the value it could not
+/// read and the location types it accepts — rather than answered as the Region, with an empty
+/// list, or with the framework's model-constraint code over a clause that states the catalog.
 ///
 /// The modelled `LocationType` enum (`smithy_query(query="shape",shape="LocationType")`)
 /// is a constraint the request walk enforces before the handler runs, so the refusal here
-/// is the boundary validator's; the handler keeps its own `InvalidParameterValue` path for
-/// the same case so no unknown value can ever read as the default `region`.
+/// is the boundary validator's, worded by this service; the handler keeps its own path for
+/// the same case, in the same words, so no unknown value can ever read as the default
+/// `region`.
 ///
 /// The rows differ in how the value is wrong: a near-miss plural, a member-cased value, a
-/// value from another API's vocabulary, and the empty string.
+/// value from another API's vocabulary, the value the fixtures of this class carry, and the
+/// empty string.
 #[tokio::test]
 async fn an_unknown_location_type_is_refused() {
     let (router, _engine) = super::ec2_query::emulator();
-    let cases: [(&str, &str); 4] = [
+    let cases: [(&str, &str); 5] = [
         ("plural near-miss", "availability-zones"),
         ("member-cased", "AvailabilityZone"),
         ("another vocabulary", "local-zone"),
+        ("an abbreviation", "az"),
         ("empty", ""),
     ];
+    // The location types the sentence offers: the modelled catalog, in the order AWS states
+    // it (`ec2::ops::types::LOCATION_TYPE_VALUES`, generated from the model), so a
+    // regenerated enum is covered without editing this row.
+    let accepted = ec2::ops::types::LOCATION_TYPE_VALUES.join(", ");
 
     for (case, value) in cases {
         let (status, body) = describe(&router, "us-east-1", &location_type(value)).await;
@@ -410,14 +419,16 @@ async fn an_unknown_location_type_is_refused() {
             status, 400,
             "case {case:?}: expected 400 for LocationType {value:?}, got {status} {body}"
         );
-        let message = unescaped(&element(&body, "Message").unwrap_or_default());
-        assert!(
-            message.to_lowercase().contains("locationtype"),
-            "case {case:?}: the refusal must name the member, got {message:?}"
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidParameterValue",
+            "case {case:?}: expected EC2's parameter-value code, got {code:?} in {body}"
         );
-        assert!(
-            message.contains(value),
-            "case {case:?}: the refusal must name the value {value:?}, got {message:?}"
+        let message = unescaped(&element(&body, "Message").unwrap_or_default());
+        let expected = format!("Invalid value for location type: {value}. Must be one of [{accepted}]");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected EC2's sentence {expected:?}, got {message:?}"
         );
         assert!(
             element(&body, "instanceTypeOfferingSet").is_none(),

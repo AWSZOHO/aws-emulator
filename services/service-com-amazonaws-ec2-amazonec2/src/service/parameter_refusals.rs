@@ -180,6 +180,28 @@ fn nonexistent_instance_types(
 /// parameter type ([`crate::state::invalid_payer_responsibility_message`]), keyed on that
 /// catalog the same way ([`crate::state::is_payer_responsibility_type_catalog`]).
 ///
+/// A location type outside the `LocationType` catalog is the next: EC2 answers its own
+/// `InvalidParameterValue` with the sentence it words for that parameter type
+/// ([`crate::state::location_type_refusal_message`]), which states the location types the
+/// model publishes in the order AWS offers them, keyed on that catalog the same way.
+///
+/// An endpoint type outside the `VpcEndpointType` catalog is the one refusal of this class
+/// EC2 answers a CODE OF ITS OWN for ([`crate::state::INVALID_VPC_ENDPOINT_TYPE`]), over the
+/// sentence it words for that parameter type
+/// ([`crate::state::unrecognized_vpc_endpoint_type_message`]).
+///
+/// A tag specification naming a resource type EC2 cannot read as one is refused by the
+/// request-parameter layer that reads it: EC2's own `InvalidParameter` with the sentence that
+/// layer words about the OPERATION the request named
+/// ([`crate::state::untaggable_resource_type_message`]), keyed on the `ResourceType` catalog
+/// the same way — every member of this model that targets it naming the resource kind a tag
+/// specification tags.
+///
+/// A value outside one of the catalogs that name the TYPE or the FORMAT a key pair is minted
+/// in ([`crate::state::is_key_pair_parameter_catalog`]) is the one catalog refusal where only
+/// the CODE is this service's: EC2 answers its `InvalidParameterValue` over AWS's own
+/// validation clause for the value, which the framework builds from the violation.
+///
 /// A `MaxResults` below the smallest page the operation publishes is the other refusal this
 /// service states: EC2 answers its own code and sentence for it, naming the value and the
 /// bound ([`crate::state::max_results_refusal`]). It is keyed on the member the constraint
@@ -214,6 +236,13 @@ fn nonexistent_instance_types(
 /// non-empty sentence for a member that selects what the operation reports. That is the sentence
 /// this service's handlers answer for a member they resolve as absent themselves, so a caller
 /// reads one code and one wording whichever side of dispatch found the absence.
+///
+/// A value no BLOB can be read out of is the refusal here that is about the request's TEXT rather
+/// than about a modelled rule: EC2 answers its own `InvalidParameterValue` naming the parameter a
+/// caller has to fix ([`crate::state::unreadable_blob_parameter_message`], the one sentence this
+/// crate words that class with — recorded for material that is all ASCII as well as for material
+/// beyond it), which is the class the screen that reads a blob parameter reports
+/// ([`super::blob_parameters`]).
 pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
     use aws_smithy_schema_server::ViolationKind;
 
@@ -231,6 +260,22 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
                 message: crate::state::invalid_integer_value_message(
                     violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::Pattern(form) if form == crate::state::BASE64_PARAMETER_FORM => {
+            // A value no blob can be read out of, under a member the model declares as one: the
+            // other violation this service REPORTS itself, from the screen that reads a blob
+            // parameter ahead of the framework's walk
+            // ([`super::blob_parameters::unreadable_blob`]). EC2 answers it under the
+            // parameter-value code its clients branch on, in the one sentence this crate words
+            // that class with ([`crate::state::unreadable_blob_parameter_message`], which the
+            // handlers that read a NAME outside ASCII answer the valued form of), naming the
+            // parameter as the API spells it and echoing no part of the value the request sent.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::unreadable_blob_parameter_message(
+                    &crate::state::declared_member_name(&violation.path),
                 ),
             })
         }
@@ -483,6 +528,77 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 message: crate::state::ipam_policy_resource_type_refusal_message(
                     violation.value.as_deref().unwrap_or_default(),
                 ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::is_location_type_catalog(allowed) =>
+        {
+            // A location type outside the `LocationType` catalog is EC2's own
+            // `InvalidParameterValue` rather than a validation clause, in the sentence EC2
+            // words for that parameter type ([`crate::state::location_type_refusal_message`],
+            // which the handler that resolves the member answers with too, so a caller reads
+            // one code and one wording whichever side of dispatch refused the value). That
+            // sentence states the location types a caller may choose from — the catalog the
+            // model publishes, in the order AWS offers them — and the value it names is
+            // already elided to the framework's `MAX_ECHOED_VALUE`, so echoing it cannot
+            // amplify a request into an arbitrarily long response.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::location_type_refusal_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::is_vpc_endpoint_type_catalog(allowed) =>
+        {
+            // An endpoint type outside the `VpcEndpointType` catalog is the one refusal of
+            // this class EC2 answers a code of its OWN for
+            // ([`crate::state::INVALID_VPC_ENDPOINT_TYPE`]) rather than a parameter code,
+            // over the sentence it words for that parameter type
+            // ([`crate::state::unrecognized_vpc_endpoint_type_message`]) — which names the
+            // value it could not read and the types it accepts, rather than the whole
+            // modelled catalog. The value is already elided to the framework's
+            // `MAX_ECHOED_VALUE`, so echoing it cannot amplify a request into an arbitrarily
+            // long response.
+            Some(Refused {
+                code: crate::state::INVALID_VPC_ENDPOINT_TYPE.to_string(),
+                message: crate::state::unrecognized_vpc_endpoint_type_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed) if crate::state::is_resource_type_catalog(allowed) => {
+            // A tag specification naming a resource type EC2 cannot read as one at all is
+            // refused by the request-PARAMETER layer that reads it: EC2's own
+            // `InvalidParameter`, the code that layer answers, with the sentence it words
+            // about the OPERATION the request named rather than about a value set
+            // ([`crate::state::untaggable_resource_type_message`]) — which resource types a
+            // call may tag being a fact of that call. The value is already elided to the
+            // framework's `MAX_ECHOED_VALUE`, so echoing it cannot amplify a request into an
+            // arbitrarily long response, and the catalog itself is not stated back.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::untaggable_resource_type_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::is_key_pair_parameter_catalog(allowed) =>
+        {
+            // A value outside one of the catalogs that name the TYPE or the FORMAT a key pair
+            // is minted in is refused under EC2's parameter-value code over AWS's OWN
+            // validation clause for the value — the sentence the framework builds from the
+            // violation, which names the member, the value the request sent and the value set
+            // it failed. RECORDED: that clause IS what AWS answers for these two members, so
+            // only the CODE is this service's and nothing of one run's request is written
+            // here. The clause is built from this violation alone, because EC2 reports one
+            // parameter at a time.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: aws_smithy_schema_server::envelope(::std::slice::from_ref(violation))
+                    .unwrap_or_default(),
             })
         }
         ViolationKind::MinValue(minimum)

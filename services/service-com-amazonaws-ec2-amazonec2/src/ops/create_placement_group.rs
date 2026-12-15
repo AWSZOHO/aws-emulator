@@ -174,10 +174,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         if !group_name.is_ascii() {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({group_name}) for parameter groupName is invalid. \
-                 A placement group name accepts ASCII characters only"
-            )));
+            // The characters beyond ASCII are a refusal of the PARAMETER, worded the one way
+            // this crate words that class ([`crate::state::beyond_ascii_parameter_message`]),
+            // so a caller reads one sentence whichever member carried them.
+            return Err(state::invalid_parameter_value(
+                state::beyond_ascii_parameter_message("groupName", Some(group_name)),
+            ));
         }
 
         // "The placement strategy" (`$Strategy`), one of the modelled `PlacementStrategy`

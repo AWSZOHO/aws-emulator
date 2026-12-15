@@ -844,11 +844,13 @@ async fn a_tag_specification_for_another_resource_type_is_refused() {
 
     // Rows: the subnet the reservation is part of, and an unrelated type — both refused by
     // the handler; then the reservation's own type with the wrong case, which the model's own
-    // `ResourceType` enum refuses at the boundary before the handler runs.
+    // `ResourceType` enum refuses at the boundary before the handler runs, under the code
+    // EC2's request-parameter layer answers for a resource type it cannot read at all
+    // (`crate::service::parameter_refusals`).
     for (case, expected_code) in [
         ("subnet", "InvalidParameterValue"),
         ("instance", "InvalidParameterValue"),
-        ("Subnet-Cidr-Reservation", "ValidationError"),
+        ("Subnet-Cidr-Reservation", "InvalidParameter"),
     ] {
         let extra = vec![
             param("TagSpecification.1.ResourceType", case),

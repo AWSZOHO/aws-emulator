@@ -213,6 +213,74 @@ pub fn invalid_parameter_enum_value<E>(
     )
 }
 
+/// The FORM a value the model declares as a BLOB has to take: base64 text, which is how an
+/// ec2Query request carries a blob member's bytes.
+///
+/// The screen that reads a blob parameter ahead of the framework's walk reports a value outside
+/// this form as the structural violation it is ([`crate::service::blob_parameters`]), under this
+/// name, and the wording side answers EC2's sentence for that class
+/// ([`unreadable_blob_parameter_message`]) — the same seam the integer form is read and worded
+/// through ([`INTEGER_LITERAL_FORM`]).
+///
+/// Named rather than written out as a pattern, which is what the integer form could be: what
+/// decides whether a value is base64 is the codec crate that decodes it
+/// ([`blob_parameter_is_readable`]), the same crate the framework's own reader decodes a blob
+/// with, so the two cannot disagree about which values are unreadable.
+pub const BASE64_PARAMETER_FORM: &str = "base64";
+
+/// Whether `value` is text the base64 codec reads — the question the screen above asks of
+/// every value a request writes under a member the model declares as a blob.
+///
+/// Asked through the codec crate rather than against an alphabet written here, because what
+/// the handler receives is whatever that crate decodes: a value it reads is a blob the
+/// operation gets to judge, and a value it does not is one no operation can be given. An
+/// EMPTY value reads (as the empty blob), so a member a request wrote nothing under is left
+/// to the refusal the operation words for a blob it was handed none of.
+pub fn blob_parameter_is_readable(value: &str) -> bool {
+    ::aws_smithy_types::base64::decode(value).is_ok()
+}
+
+/// How EC2 states a blob parameter it could not read: `Value for parameter <Member> is invalid.
+/// Character sets beyond ASCII are not supported.`
+///
+/// RECORDED, and recorded for a value that is ALL ASCII: the refusal of an import whose public
+/// key material was the key's own OpenSSH line, sent without being encoded — ASCII text that is
+/// no base64 — carries exactly this sentence. So the class AWS words it for is "a blob parameter
+/// this service could not read", whatever characters the value held, rather than a claim about
+/// the characters of one request: the base64 alphabet is ASCII, so EC2 states the character set
+/// it does take. Keyed on readability for that reason, and NOT on whether the value happened to
+/// carry a character beyond ASCII — which would word two sentences for one recorded class.
+///
+/// It names the parameter as the API spells it ([`declared_member_name`] of the path the screen
+/// reports) and echoes NO part of the value: the bytes a caller sent under a blob member are not
+/// stated back, which is why this is [`beyond_ascii_parameter_message`] asked without a value.
+pub fn unreadable_blob_parameter_message(member: &str) -> String {
+    beyond_ascii_parameter_message(member, None)
+}
+
+/// The ONE sentence EC2 words for a parameter whose value it does not take the characters of —
+/// `Value (<value>) for parameter <parameter> is invalid. Character sets beyond ASCII are not
+/// supported.`, and the same sentence without the parenthesis for a parameter whose value is
+/// not echoed back (a BLOB member, whose bytes are not stated back to the caller).
+///
+/// RECORDED: the tail is AWS's own for this class, and the head is the parameter template
+/// every refused value of this API is stated in. `parameter` is spelled the way the refusal
+/// of THAT parameter was recorded spelling it — the wire name for a member EC2 names in
+/// lowerCamel, the API's own spelling where it names it that way — and `value` is what the
+/// request sent, echoed through [`echoed_resource_id`] so naming it cannot amplify a request
+/// into an arbitrarily long response. A caller is told which parameter to fix whichever
+/// member carried the value.
+pub fn beyond_ascii_parameter_message(parameter: &str, value: Option<&str>) -> String {
+    let sent = match value {
+        None => String::new(),
+        Some(value) => format!(" ({})", echoed_resource_id(value)),
+    };
+    format!(
+        "Value{sent} for parameter {parameter} is invalid. Character sets beyond ASCII are \
+         not supported."
+    )
+}
+
 /// Is `allowed` one of the value sets the VPC flow-log surface's parameters take?
 ///
 /// The flow-log operations are the ones whose members this service has recorded the parameter

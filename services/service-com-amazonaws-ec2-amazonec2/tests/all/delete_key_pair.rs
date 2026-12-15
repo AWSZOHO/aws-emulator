@@ -439,8 +439,11 @@ async fn delete_key_pair_refuses_a_request_it_cannot_read() {
             "a name outside ASCII",
             vec![param("KeyName", "clé-de-déploiement")],
             "InvalidParameterValue",
+            // EC2's own sentence for a parameter carrying characters beyond ASCII
+            // (`ec2::state::beyond_ascii_parameter_message`), written out here rather than
+            // read off the crate, so a drift in that wording fails this row.
             "Value (clé-de-déploiement) for parameter keyName is invalid. \
-             A key pair name accepts ASCII characters only"
+             Character sets beyond ASCII are not supported."
                 .to_string(),
         ),
         (

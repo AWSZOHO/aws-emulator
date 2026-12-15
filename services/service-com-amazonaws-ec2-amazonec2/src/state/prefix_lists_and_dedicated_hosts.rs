@@ -2315,6 +2315,59 @@ pub const VPC_ENDPOINT_TYPE_GATEWAY_LOAD_BALANCER: &str = "GatewayLoadBalancer";
 /// `CreateVpcEndpoint` `TagSpecification` may name, since that is the resource it creates.
 pub const RESOURCE_TYPE_VPC_ENDPOINT: &str = "vpc-endpoint";
 
+/// EC2's own error code for an endpoint type it cannot read — "InvalidVpcEndpointType" (EC2
+/// API error codes), the code a client branches on for this refusal rather than a generic
+/// model-constraint one.
+///
+/// Answered through [`crate::service::parameter_refusals`] for a value outside the modelled
+/// `VpcEndpointType` catalog, with the sentence
+/// [`unrecognized_vpc_endpoint_type_message`] words.
+pub const INVALID_VPC_ENDPOINT_TYPE: &str = "InvalidVpcEndpointType";
+
+/// The endpoint types EC2 OFFERS a caller in the sentence below, in the order it offers
+/// them.
+///
+/// RECORDED: the refusal AWS answers an unreadable `VpcEndpointType` with names these three
+/// — neither the order the model declares the catalog in
+/// ([`crate::ops::types::VPC_ENDPOINT_TYPE_VALUES`]) nor all of it — so the set is stated
+/// the way the service states it. Each entry names the catalog member it offers
+/// ([`VPC_ENDPOINT_TYPE_GATEWAY`], [`VPC_ENDPOINT_TYPE_INTERFACE`],
+/// [`VPC_ENDPOINT_TYPE_GATEWAY_LOAD_BALANCER`]), so a regenerated catalog that renamed one
+/// fails to compile here rather than offering a spelling the service does not accept.
+pub const VPC_ENDPOINT_TYPES_OFFERED: &[&str] = &[
+    VPC_ENDPOINT_TYPE_GATEWAY,
+    VPC_ENDPOINT_TYPE_INTERFACE,
+    VPC_ENDPOINT_TYPE_GATEWAY_LOAD_BALANCER,
+];
+
+/// Is `allowed` the `VpcEndpointType` catalog — the value set the model declares for the
+/// type an endpoint is created as ([`crate::ops::types::VPC_ENDPOINT_TYPE_VALUES`])?
+///
+/// Keyed to the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`is_modelled_catalog`] records that rule), so every member of this model that names an
+/// endpoint's type is refused an unreadable one in the same words.
+pub fn is_vpc_endpoint_type_catalog(allowed: &[String]) -> bool {
+    is_modelled_catalog(allowed, crate::ops::types::VPC_ENDPOINT_TYPE_VALUES)
+}
+
+/// How EC2 states a `VpcEndpointType` it cannot read: HTTP 400
+/// [`INVALID_VPC_ENDPOINT_TYPE`] with the value the request sent and the types it offers —
+/// "Unrecognized VPC endpoint type `<value>`, expected one of [Gateway, Interface,
+/// GatewayLoadBalancer]".
+///
+/// EC2 does not state this refusal as the generic validation clause and does not report the
+/// whole modelled catalog back: it names the value it could not read and the types it
+/// accepts ([`VPC_ENDPOINT_TYPES_OFFERED`]). The only part built from the request is that
+/// value, echoed through [`echoed_resource_id`] so naming it cannot amplify a request into
+/// an arbitrarily long response.
+pub fn unrecognized_vpc_endpoint_type_message(value: &str) -> String {
+    format!(
+        "Unrecognized VPC endpoint type {}, expected one of [{}]",
+        echoed_resource_id(value),
+        VPC_ENDPOINT_TYPES_OFFERED.join(", "),
+    )
+}
+
 /// DNS records for IPv4 addresses only: the `DnsRecordIpType` enum's `ipv4` member
 /// ([`crate::ops::types::DNS_RECORD_IP_TYPE_VALUES`]), which is what an endpoint whose
 /// address type is [`IP_ADDRESS_TYPE_IPV4`] has records for.
