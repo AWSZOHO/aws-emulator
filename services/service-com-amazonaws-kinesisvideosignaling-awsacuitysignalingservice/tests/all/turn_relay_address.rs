@@ -11,10 +11,12 @@
 //! > host AWS publishes an endpoint at and never an address a request merely carried, in the
 //! > `turn:`/`turns:` URI form `IceServer$Uris` documents.
 //!
-//! So a case asserts the announced authority as a PROPERTY as well as a value: it is the
-//! authority of the base this process is served at, it names the interface this emulator's
-//! listeners are bound on (an address of this process, by the tree's own reading of that
-//! question), and it is none of the addressings the request carried.
+//! So a case asserts the announced authority as a PROPERTY as well as a value: it is READ
+//! back out of each announced URI by the tree's own reading of which address a URI names
+//! (`service_common::data_plane_addressing::announced_uri_authority`), it is the authority of
+//! the base this process is served at, it names the interface this emulator's listeners are
+//! bound on (an address of this process, by the tree's own reading of that question), and it
+//! is none of the addressings the request carried.
 //!
 //! The rows span what the rule generalises over: the addressing a request carries (the served
 //! endpoint itself, another of this emulator's own names, a bracketed IPv6 literal, a port
@@ -558,5 +560,123 @@ async fn an_emulator_served_on_no_port_announces_the_address_it_is_configured_to
             "case {addressed:?}: the announced relay authority must not name the host an \
              unserved base reports, got {authority:?}"
         );
+    }
+}
+
+/// RULE, asserted the way a CLIENT reads it: every announced relay URI carries this
+/// emulator's own `host` and `port` in the URI's AUTHORITY component, so a reader that knows
+/// nothing about TURN — the tree's own reading of which address a URI names
+/// (`service_common::data_plane_addressing::announced_uri_authority`, over `host_only` and
+/// `addressed_port`) — resolves the address this process answers on out of each one, port
+/// included.
+///
+/// This is what the announced value is FOR: a client hands each URI to an ICE agent, which
+/// dials the address it reads out of it. So the rows below assert the host and the port a
+/// reader resolves, and that the host is one this emulator answers on, rather than the
+/// spelling this service writes.
+///
+/// The rows span the served endpoint's form — a loopback literal with a port, an ephemeral
+/// port, a bracketed IPv6 literal, and a name carrying no port of its own (dialled on the port
+/// `https` implies) — because the authority a client must read back is the served one in every
+/// one of them. The channel's region and name differ with the rows and are part of no answer.
+#[tokio::test]
+async fn a_uri_reader_resolves_this_emulators_host_and_port_from_every_announced_relay_uri() {
+    use service_common::data_plane_addressing as addressing;
+
+    // served base, the host a reader must resolve, the port it must resolve, and the channel.
+    let cases: [(&str, &str, &str, i32, &str); 4] = [
+        (
+            "the loopback endpoint this process is served at",
+            "https://127.0.0.1:9297",
+            "127.0.0.1",
+            9297,
+            "arn:aws:kinesisvideo:us-west-2:123456789012:channel/read-back/1700000000",
+        ),
+        (
+            "an ephemeral port chosen at boot",
+            "https://127.0.0.1:35713",
+            "127.0.0.1",
+            35713,
+            "arn:aws:kinesisvideo:eu-west-1:000000000001:channel/read.back_2/1700000001",
+        ),
+        (
+            "a bracketed IPv6 endpoint keeps its brackets",
+            "https://[::1]:9443",
+            "[::1]",
+            9443,
+            "arn:aws:kinesisvideo:ap-southeast-2:999999999999:channel/read-back-ipv6/7",
+        ),
+        (
+            "a served base naming no port is dialled on the port https implies",
+            "https://localhost",
+            "localhost",
+            i32::from(addressing::IMPLICIT_HTTPS_PORT),
+            "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/read-back-implicit/1700000002",
+        ),
+    ];
+
+    for (case, served_base, expected_host, expected_port, arn) in cases {
+        let (engine, router) = emulator_served_at(Some(served_base));
+        seed_channel(&engine, arn);
+
+        let (status, answer) = get_ice_server_config(&router, "127.0.0.1:9297", arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answer}"
+        );
+
+        let servers = answer["IceServerList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no IceServerList in {answer}"));
+        assert_eq!(
+            servers.len(),
+            signaling::state::OFFERED_RELAYS,
+            "case {case:?}: expected one ICE server per offered relay, got {servers:?}"
+        );
+        for (index, server) in servers.iter().enumerate() {
+            let uris = server["Uris"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no Uris in {server}"));
+            assert_eq!(
+                uris.len(),
+                RELAY_TRANSPORTS.len(),
+                "case {case:?}: ICE server {index} must offer one URI per transport, got {uris:?}"
+            );
+            for uri in uris {
+                let uri = uri
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: a Uri is not a string"));
+                // What a reader does with the value: resolve the authority the URI names, in
+                // whichever of the two forms a URI writes one, and read the host and port out
+                // of it.
+                let authority = addressing::announced_uri_authority(uri);
+                assert_ne!(
+                    authority, uri,
+                    "case {case:?}: the URI {uri:?} must name an authority a reader can resolve, \
+                     so it cannot read back as the whole value"
+                );
+                let host = addressing::host_only(authority);
+                assert_eq!(
+                    host, expected_host,
+                    "case {case:?}: expected the host {expected_host:?} in {uri:?}, got {host:?}"
+                );
+                let port = addressing::addressed_port(Some(authority));
+                assert_eq!(
+                    port,
+                    Some(expected_port),
+                    "case {case:?}: expected the port {expected_port} in {uri:?}, got {port:?}"
+                );
+                assert!(
+                    addressing::host_names_the_bound_interface(host),
+                    "case {case:?}: the host read out of {uri:?} must name the interface this \
+                     emulator is bound on, got {host:?}"
+                );
+                assert!(
+                    !addressing::addresses_an_aws_endpoint(host),
+                    "case {case:?}: the host read out of {uri:?} must name no AWS endpoint, got \
+                     {host:?}"
+                );
+            }
+        }
     }
 }

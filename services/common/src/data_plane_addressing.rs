@@ -522,10 +522,72 @@ pub fn served_endpoint_authority(served_base: &str) -> Option<String> {
 
 /// The authority of `url`: what follows its `scheme://`, or the whole value when it names
 /// no scheme — which is an authority already.
+///
+/// The reading for a URL whose authority follows the `//` marker, which is every `http`/`https`
+/// address this emulator publishes. A URI whose scheme fixes the OTHER form — the authority
+/// directly after the scheme's colon — is read with [`announced_uri_authority`], which composes
+/// over this one.
 #[must_use]
 pub fn url_authority(url: &str) -> &str {
     url.split_once("://")
         .map_or(url, |(_scheme, authority)| authority)
+}
+
+/// The `host[:port]` an announced URI NAMES, for either of the two forms a URI writes an
+/// authority in — the question "which address does this value send a client to", asked of an
+/// announced address whatever its member's own URI spec is.
+///
+/// Two forms, because the schemes this emulator announces addresses under do not agree on one:
+///
+/// * `scheme://host[:port]/…` — the authority after the `//` marker RFC 3986 section 3.2
+///   fixes, which is what an `http`, `https` or `wss` address carries ([`url_authority`]);
+/// * `scheme:host[:port][?parameters]` — the authority directly after the scheme's colon, the
+///   form RFC 7065 fixes for the `turn:`/`turns:` URIs an ICE answer hands a client (and the
+///   one `IceServer$Uris` of `com.amazonaws.kinesisvideosignaling` documents).
+///
+/// Reading only the first form leaves the second UNREADABLE rather than wrong: the whole value
+/// comes back as if it were an authority, so [`host_only`] reports a "host" that is the scheme,
+/// and every judgement made on it ([`host_names_the_bound_interface`],
+/// [`addresses_an_aws_endpoint`], [`names_the_loopback_interface`]) answers about a value that
+/// names no host at all. This reading is what those judgements are made over for such a value.
+///
+/// What follows the authority — a path, a query, a fragment — is not part of it, and a value
+/// that names no scheme is an authority already. A scheme is read as RFC 3986 section 3.1
+/// defines one ("ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )"), and a `host:port` is told from a
+/// `scheme:authority` by what follows the colon: a PORT is digits alone, so `localhost:443` is
+/// read as the authority it is rather than as a scheme naming `443`.
+#[must_use]
+pub fn announced_uri_authority(uri: &str) -> &str {
+    let uri = uri.trim();
+    let after_scheme = match uri.split_once("://") {
+        Some((_scheme, rest)) => rest,
+        None => authority_after_scheme_colon(uri).unwrap_or(uri),
+    };
+    let end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    &after_scheme[..end]
+}
+
+/// What follows the scheme's colon in a URI that writes its authority there, and `None` for a
+/// value that is not one: a value naming no scheme, a bracketed IPv6 literal (whose own colons
+/// precede no scheme), and a `host:port`, whose colon is followed by the port alone.
+fn authority_after_scheme_colon(uri: &str) -> Option<&str> {
+    let (scheme, rest) = uri.split_once(':')?;
+    let names_a_scheme = scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+    if !names_a_scheme || rest.is_empty() {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let addressed = &rest[..authority_end];
+    // `host:port`, not `scheme:authority`: what follows a port's colon is the port alone.
+    if !addressed.is_empty() && addressed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(rest)
 }
 
 /// The authority a request STATES for the endpoint `url` names — the value its `Host` field
@@ -1469,6 +1531,75 @@ mod tests {
             assert_eq!(
                 authority, *expected,
                 "case {base:?}: expected {expected:?}, got {authority:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_announced_uri_reads_as_the_authority_it_names_in_either_uri_form() {
+        // The rows span both forms a URI writes an authority in and what can follow it: an
+        // authority after the `//` marker (with and without a path, a query or a trailing
+        // slash), an authority directly after the scheme's colon (the `turn:`/`turns:` form
+        // RFC 7065 fixes, with and without a port, with a bracketed IPv6 literal and with a
+        // transport parameter), a bare authority that names no scheme at all (whose own colon
+        // precedes a port, not a scheme), and a value that names nothing.
+        let cases: &[(&str, &str)] = &[
+            ("https://127.0.0.1:9297", "127.0.0.1:9297"),
+            ("https://127.0.0.1:9297/", "127.0.0.1:9297"),
+            ("https://[::1]:9443/a/b?q=1", "[::1]:9443"),
+            ("wss://localhost:39355", "localhost:39355"),
+            ("turn:127.0.0.1:9297?transport=udp", "127.0.0.1:9297"),
+            ("turns:127.0.0.1:9297?transport=tcp", "127.0.0.1:9297"),
+            ("turn:[::1]:9297?transport=udp", "[::1]:9297"),
+            ("turn:localhost?transport=udp", "localhost"),
+            ("stun:stun.example.localhost:3478", "stun.example.localhost:3478"),
+            ("127.0.0.1:9297", "127.0.0.1:9297"),
+            ("localhost:443", "localhost:443"),
+            ("[::1]:9297", "[::1]:9297"),
+            ("localhost", "localhost"),
+            ("", ""),
+        ];
+        for (uri, expected) in cases {
+            let authority = announced_uri_authority(uri);
+            assert_eq!(
+                authority, *expected,
+                "case {uri:?}: expected the announced authority {expected:?}, got {authority:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_announced_uri_is_judged_by_the_host_its_authority_names() {
+        // The judgements an announced address is made by read the HOST of the authority this
+        // reading returns, so the rows pair a URI in each form with the host it names and
+        // whether that host is this machine's loopback interface.
+        let cases: &[(&str, &str, bool)] = &[
+            ("turn:127.0.0.1:9297?transport=udp", "127.0.0.1", true),
+            ("turns:localhost:9297?transport=tcp", "localhost", true),
+            ("turn:[::1]:9297?transport=udp", "[::1]", true),
+            (
+                "turn:3-14-15-92.t-abcdef12.kinesisvideo.us-west-2.amazonaws.com:443?transport=udp",
+                "3-14-15-92.t-abcdef12.kinesisvideo.us-west-2.amazonaws.com",
+                false,
+            ),
+            ("https://127.0.0.1:9297", "127.0.0.1", true),
+            ("wss://10.0.0.7:8443", "10.0.0.7", false),
+        ];
+        for (uri, expected_host, loopback) in cases {
+            let host = host_only(announced_uri_authority(uri));
+            assert_eq!(
+                host, *expected_host,
+                "case {uri:?}: expected the host {expected_host:?}, got {host:?}"
+            );
+            assert_eq!(
+                names_the_loopback_interface(host),
+                *loopback,
+                "case {uri:?}: expected names_the_loopback_interface({host:?}) to be {loopback}"
+            );
+            assert_eq!(
+                addresses_an_aws_endpoint(host),
+                host.ends_with("amazonaws.com"),
+                "case {uri:?}: an AWS endpoint host must be read as one, got {host:?}"
             );
         }
     }

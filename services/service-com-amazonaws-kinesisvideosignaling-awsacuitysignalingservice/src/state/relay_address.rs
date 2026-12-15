@@ -36,6 +36,12 @@
 //! where this emulator answers — and the front door is the socket this operation's own
 //! request arrived on.
 //!
+//! The announced value carries that address in the URI form `IceServer$Uris` documents —
+//! `scheme ":" host [":" port] ["?transport=" transport]`, with no `//` authority marker —
+//! and the reading that resolves an authority back OUT of such a URI is the tree's own
+//! ([`::service_common::data_plane_addressing::announced_uri_authority`]), so the form this
+//! module writes and the reading that judges which address it names cannot drift apart.
+//!
 //! The emulator serves no TURN relay of its own, so what this address gives a client is the
 //! emulator itself: a dial that fails locally, in the environment the call was served from,
 //! instead of one that leaves it. Were a TURN listener ever served in-process, its own
@@ -58,17 +64,24 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 /// the data port's post-bind address), else the one it is configured to serve on.
 ///
 /// Reported with a port in every case, because an address a client DIALS a relay at names
-/// one: an authority that states none is dialled on the port `https` implies
-/// ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]).
+/// one: an authority that states NO port is dialled on the port `https` implies
+/// ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]). A served base stating
+/// something that is not a port at all is a different case and not that one — no socket of
+/// this process answers there — so the address this emulator is CONFIGURED to serve on is
+/// announced rather than a port nothing here serves.
 #[must_use]
 pub fn relay_authority(served_base: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
     match addressing::served_endpoint_authority(served_base) {
         Some(authority) => {
             let host = addressing::host_only(&authority).to_string();
-            let port = addressing::addressed_port(Some(authority.as_str()))
-                .and_then(|port| u16::try_from(port).ok())
-                .unwrap_or(addressing::IMPLICIT_HTTPS_PORT);
+            let port = match addressing::addressed_port(Some(authority.as_str())) {
+                None => addressing::IMPLICIT_HTTPS_PORT,
+                Some(stated) => match u16::try_from(stated) {
+                    Ok(port) => port,
+                    Err(_) => return configured_authority(),
+                },
+            };
             addressing::host_port_authority(&host, port)
         }
         None => configured_authority(),
@@ -108,9 +121,16 @@ pub const OFFERED_RELAYS: usize = 2;
 /// The relay URIs that name `authority`, in the documented URI form.
 ///
 /// That form is `scheme ":" host [":" port] ["?transport=" transport]` and carries NO `//`
-/// authority marker: `IceServer$Uris` documents the `turn:`/`turns:` URI spec, which spells
-/// a relay address that way, and a WebRTC client parses the member by that grammar — so the
-/// address goes on the wire as the spec writes it, not as an `https`-style URL.
+/// authority marker: `IceServer$Uris` is "an array of URIs, in the form specified in the
+/// I-D.petithuguenin-behave-turn-uris spec" (`smithy_query(query="shape", shape="IceServer")`),
+/// which spells a relay address that way, and a WebRTC client parses the member by that
+/// grammar — so the address goes on the wire as the spec writes it, not as an `https`-style
+/// URL.
+///
+/// Which address a value in that form NAMES is read back with the tree's own reading of that
+/// question ([`::service_common::data_plane_addressing::announced_uri_authority`]), which is
+/// how an announced address is judged whichever of the two forms a URI writes its authority
+/// in.
 #[must_use]
 pub fn turn_uris(authority: &str) -> Vec<String> {
     RELAY_TRANSPORTS
@@ -150,12 +170,13 @@ mod tests {
     /// always named, because a client dials one.
     ///
     /// The rows differ along the form of the served base (a loopback literal with a port, an
-    /// ephemeral port, a bracketed IPv6 literal, a name carrying no port, a trailing `/`)
-    /// and a process served on no port at all.
+    /// ephemeral port, a bracketed IPv6 literal, a name carrying no port, a trailing `/`), a
+    /// base stating something that is not a port at all, and a process served on no port at
+    /// all.
     #[test]
     fn the_relay_authority_is_an_address_this_emulator_is_served_at() {
         let configured = configured_authority();
-        let cases: [(&str, &str, String); 6] = [
+        let cases: [(&str, &str, String); 8] = [
             (
                 "the loopback endpoint this process is served at",
                 "https://127.0.0.1:9443",
@@ -186,6 +207,16 @@ mod tests {
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
                 configured.clone(),
             ),
+            (
+                "a served base stating a value no port can hold: the configured address",
+                "https://127.0.0.1:70000",
+                configured.clone(),
+            ),
+            (
+                "a served base stating a negative port: the configured address",
+                "https://127.0.0.1:-1",
+                configured.clone(),
+            ),
         ];
         for (case, base, expected) in cases {
             let resolved = relay_authority(base);
@@ -202,21 +233,47 @@ mod tests {
     }
 
     /// The URI form: one `turn:`/`turns:` URI per offered transport, each naming the relay
-    /// authority and the transport it is reached over.
+    /// authority in the documented form — no `//` marker — and the transport it is reached
+    /// over.
+    ///
+    /// Asserted by READING each URI back, with the tree's own reading of which address a URI
+    /// names, rather than by rebuilding the format string: the case then states what a holder
+    /// of the value resolves out of it and not this function's own spelling.
     #[test]
     fn every_relay_uri_names_the_authority_in_the_documented_form() {
         // The rows differ along the authority's form: a loopback address with a port, a
         // name without one, and a bracketed IPv6 literal.
         for authority in ["127.0.0.1:9297", "localhost:443", "[::1]:9297"] {
             let uris = turn_uris(authority);
-            let expected: Vec<String> = RELAY_TRANSPORTS
-                .iter()
-                .map(|(scheme, transport)| format!("{scheme}:{authority}?transport={transport}"))
-                .collect();
             assert_eq!(
-                uris, expected,
-                "case {authority:?}: expected {expected:?}, got {uris:?}"
+                uris.len(),
+                RELAY_TRANSPORTS.len(),
+                "case {authority:?}: expected one URI per offered transport, got {uris:?}"
             );
+            for (uri, (scheme, transport)) in uris.iter().zip(RELAY_TRANSPORTS) {
+                let after_scheme = uri.strip_prefix(&format!("{scheme}:")).unwrap_or_else(|| {
+                    panic!("case {authority:?}: expected a {scheme}: URI, got {uri:?}")
+                });
+                assert!(
+                    !after_scheme.starts_with("//"),
+                    "case {authority:?}: the documented TURN URI form carries no `//` authority \
+                     marker, got {uri:?}"
+                );
+                let read_authority =
+                    ::service_common::data_plane_addressing::announced_uri_authority(uri);
+                assert_eq!(
+                    read_authority, authority,
+                    "case {authority:?}: the URI {uri:?} must name the relay authority, got \
+                     {read_authority:?}"
+                );
+                let parameters = after_scheme.split_once('?').map(|(_, query)| query);
+                assert_eq!(
+                    parameters,
+                    Some(format!("transport={transport}").as_str()),
+                    "case {authority:?}: expected transport={transport} on {uri:?}, got \
+                     {parameters:?}"
+                );
+            }
         }
     }
 }
