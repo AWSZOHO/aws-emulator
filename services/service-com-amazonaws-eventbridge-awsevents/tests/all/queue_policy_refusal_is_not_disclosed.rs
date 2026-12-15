@@ -26,7 +26,10 @@
 //! whose document GRANTS this service the send and withheld only this rule's deliveries
 //! through a condition on the grant is the PERMISSION class (`NO_PERMISSIONS`) under that
 //! same answer: that document named the queue and the caller, so what the delivery lacks is
-//! a permission.
+//! a permission. The row whose queue carries NO document at all is the PERMISSION class
+//! too, under the OTHER answer that service gives: there is no document whose existence an
+//! undisclosed answer could protect, so the send is refused as the permission it lacks
+//! (`AccessDenied`, HTTP 403), naming the principal, the call and the queue.
 //!
 //! The table spans the class rather than the one case the defect was found on: its rows
 //! differ along the FORM the withholding takes (no document at all, a document with no
@@ -51,8 +54,9 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    granting_events, is_request_id, not_disclosed_answer_head, publish, Emulator,
-    QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
+    granting_events, is_request_id, not_disclosed_answer_head, publish,
+    queue_unauthorized_sentence, unauthorized_answer_head, Emulator, QUEUE_ABSENT_SENTENCE,
+    QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE, QUEUE_UNAUTHORIZED_CODE, REGION,
 };
 
 /// The rule every row below publishes through.
@@ -151,12 +155,43 @@ enum Setup {
 }
 
 /// One row: the case, how its withheld target is brought about, the class the dead
-/// letter is to carry and the sentence the answer beside it must state.
+/// letter is to carry and WHICH answer that service gave the refused send.
 struct Row {
     case: &'static str,
     setup: Setup,
     class: &'static str,
-    sentence: &'static str,
+    answer: Answer,
+}
+
+/// Which answer a refused send read back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// The undisclosed one: that service's not-found code under the sentence stating the
+    /// absence and the want of access without saying which holds.
+    NotDisclosed,
+    /// The same code under the sentence that service words for an absence it is sure of.
+    Absent,
+    /// The authorization one, which names the principal, the call and the queue.
+    Unauthorized,
+}
+
+impl Answer {
+    /// The error code that answer carries.
+    fn code(self) -> &'static str {
+        match self {
+            Self::NotDisclosed | Self::Absent => QUEUE_NOT_DISCLOSED_CODE,
+            Self::Unauthorized => QUEUE_UNAUTHORIZED_CODE,
+        }
+    }
+
+    /// The sentence it states about a send on the queue `queue_arn`.
+    fn sentence(self, queue_arn: &str) -> String {
+        match self {
+            Self::NotDisclosed => QUEUE_NOT_DISCLOSED_SENTENCE.to_string(),
+            Self::Absent => QUEUE_ABSENT_SENTENCE.to_string(),
+            Self::Unauthorized => queue_unauthorized_sentence(queue_arn),
+        }
+    }
 }
 
 /// The string value of the dead letter's message attribute `name`.
@@ -204,20 +239,20 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            class: NO_PERMISSIONS,
+            answer: Answer::Unauthorized,
         },
         Row {
             case: "a queue whose document states no statement",
             setup: Setup::Queue(Some(no_statements)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            answer: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",
             setup: Setup::Queue(Some(granting_then_denying)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            answer: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
@@ -226,25 +261,25 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
             // rule's deliveries: it named the queue and the caller, so the class names the
             // permission the delivery lacks rather than a resource. The answer is the same one.
             class: NO_PERMISSIONS,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            answer: Answer::NotDisclosed,
         },
         Row {
             case: "a queue granting this service another action",
             setup: Setup::Queue(Some(granting_another_action)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            answer: Answer::NotDisclosed,
         },
         Row {
             case: "a queue granting the send to another service principal",
             setup: Setup::Queue(Some(granting_another_principal)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            answer: Answer::NotDisclosed,
         },
         Row {
             case: "a queue ARN no queue was created for",
             setup: Setup::NeverCreated,
             class: NO_RESOURCE,
-            sentence: QUEUE_ABSENT_SENTENCE,
+            answer: Answer::Absent,
         },
     ];
 
@@ -319,14 +354,17 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
         // the dead letter is told both why the event was not delivered and what the
         // delivery was told.
         let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
-        for stated in [QUEUE_NOT_DISCLOSED_CODE, row.sentence] {
+        for stated in [
+            row.answer.code().to_string(),
+            row.answer.sentence(&withheld_arn),
+        ] {
             assert!(
-                reported.contains(stated),
+                reported.contains(&stated),
                 "case {case:?}: expected the answering service's own answer to state {stated:?}, \
                  got {reported:?}"
             );
         }
-        if row.sentence == QUEUE_NOT_DISCLOSED_SENTENCE {
+        if row.answer == Answer::NotDisclosed {
             // That answer discloses nothing of the queue it was asked about: not the
             // principal the call was made as, not the action, not the queue.
             let head = not_disclosed_answer_head();
@@ -347,6 +385,21 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
                      {withheld:?} must not appear in {reported:?}"
                 );
             }
+        }
+        if row.answer == Answer::Unauthorized {
+            // The authorization answer states the one refused call in full, down to the id
+            // of that call.
+            let head = unauthorized_answer_head(&withheld_arn);
+            let request_id = answered_request_id(&reported, &head).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected {head:?} then the id of the refused call, got \
+                     {reported:?}"
+                )
+            });
+            assert!(
+                is_request_id(&request_id),
+                "case {case:?}: expected a request id in the 8-4-4-4-12 form, got {request_id:?}"
+            );
         }
         // The class names neither the rule nor the target, so the letter names both.
         assert_eq!(
@@ -395,8 +448,8 @@ async fn the_refusal_clears_when_the_queues_policy_grants_the_send() {
     );
     let class = attribute(&parked[0], ERROR_CODE_ATTRIBUTE);
     assert_eq!(
-        class, NO_RESOURCE,
-        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, got \
+        class, NO_PERMISSIONS,
+        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_PERMISSIONS:?}, got \
          {class:?} in {:?}",
         parked[0]
     );

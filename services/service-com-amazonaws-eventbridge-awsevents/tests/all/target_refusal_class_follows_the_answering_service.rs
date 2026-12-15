@@ -72,6 +72,11 @@ const PUBLISH: &str = "sns:Publish";
 /// (`AuthorizationErrorException`'s `awsQueryError` code).
 const AUTHORIZATION_ERROR: &str = "AuthorizationError";
 
+/// The fixed head of the sentence Amazon SQS answers a send on a queue carrying NO document at
+/// all: everything up to the queue it names.
+const UNAUTHORIZED_SENTENCE_HEAD: &str =
+    "User: events.amazonaws.com is not authorized to perform: sqs:sendmessage on resource: ";
+
 /// A statement list wrapped as a policy document.
 fn document(statements: Value) -> String {
     json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
@@ -217,7 +222,9 @@ async fn a_withheld_deliverys_class_is_the_one_the_answering_services_code_belon
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            expected: Some((QUEUE_NOT_DISCLOSED_SENTENCE, NO_RESOURCE)),
+            // No document at all: that service answers under its authorization code, which is
+            // the permission class.
+            expected: Some((UNAUTHORIZED_SENTENCE_HEAD, NO_PERMISSIONS)),
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",

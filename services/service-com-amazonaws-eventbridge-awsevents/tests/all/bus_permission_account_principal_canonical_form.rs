@@ -6,14 +6,14 @@
 //!
 //! The RULE asserted here: in a resource-policy statement this service ASSEMBLES from a
 //! grant's own members, a whole account named by its bare id is written under the `AWS`
-//! principal type in the canonical spelling a policy document carries an account principal
-//! in — that account's root ARN, `arn:aws:iam::<account id>:root` — while the wildcard,
+//! principal type as the VALUE the grant carried — that bare account id, expanded into no
+//! other spelling of the same principal — while the wildcard,
 //! which names every principal there is rather than an account, stays the bare string the
 //! policy language writes it as. `PutPermission$Principal` is "The 12-digit Amazon Web
 //! Services account ID that you are permitting to put events to your default event bus.
 //! Specify \"*\" to permit any account", with `@length(min: 1, max: 12)` and
 //! `@pattern ^(\d{12}|\*)$` (`smithy_query(query="shape",shape="Principal")`), so those are
-//! the two values the member can ever carry.
+//! the two values the member can ever carry — and the ONLY two a statement states.
 //!
 //! The rows span what the rule generalises over — which account id the grant names (another
 //! account, this emulator's own, an id carrying leading zeros, the smallest and the largest
@@ -24,7 +24,7 @@
 //!
 //! The rendering is also asserted as a FIXED POINT: the document a client reads back and
 //! submits again whole installs the same bytes, so a reconciler comparing
-//! `Statement[].Principal.AWS` against the canonical account principal finds it and reports
+//! `Statement[].Principal.AWS` against the account id it granted finds it and reports
 //! no drift.
 
 use serde_json::{json, Value};
@@ -53,9 +53,9 @@ fn event_bus_arn(name: &str) -> String {
     format!("arn:aws:events:{REGION}:{}:event-bus/{name}", account())
 }
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, which is the
-/// canonical spelling of a whole account in a policy's `Principal` element; composed here so
-/// a rendering that keeps the bare account id fails.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, a principal form a
+/// grant naming a bare account id never carries; composed here so a rendering that expands
+/// the id into it fails.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -71,11 +71,11 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    // A named account: the statement names that account canonically.
+    // A named account: the statement names the account the grant named.
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": account_root_arn(&principal) }),
+        expected: json!({ "AWS": principal.clone() }),
         principal,
         condition: None,
     };
@@ -213,9 +213,9 @@ fn statement_of<'a>(case: &str, held: &'a [Value], sid: &str) -> &'a Value {
 }
 
 /// RULE: a grant naming an account installs a statement whose `Principal.AWS` is that
-/// account's root ARN; a grant naming the wildcard installs the bare wildcard.
+/// account id; a grant naming the wildcard installs the bare wildcard.
 #[tokio::test]
-async fn a_granted_account_is_written_as_that_accounts_root_arn() {
+async fn a_granted_account_is_written_as_the_account_id_it_named() {
     let router = emulator();
     let bus = "canonical-principal";
     create_bus(&router, bus).await;
@@ -259,13 +259,14 @@ async fn a_granted_account_is_written_as_that_accounts_root_arn() {
                 "case {:?}: {reader} must report the bus ARN as the Resource, got {statement}",
                 row.case
             );
-            // An account is named canonically and in NO other spelling: the bare id the
-            // request carried is not what the document holds.
+            // An account is named as the grant named it and in NO other spelling: that
+            // account's root ARN is not what the document holds.
             if row.principal != WILDCARD {
                 assert_ne!(
                     statement["Principal"],
-                    json!({ "AWS": row.principal.clone() }),
-                    "case {:?}: {reader} must not report the bare account id, got {statement}",
+                    json!({ "AWS": account_root_arn(&row.principal) }),
+                    "case {:?}: {reader} must not expand the account id into its root ARN, got \
+                     {statement}",
                     row.case
                 );
             }
@@ -290,7 +291,7 @@ async fn a_granted_account_is_written_as_that_accounts_root_arn() {
     }
 }
 
-/// RULE, as a fixed point: the canonical principal a reader reports is what a re-grant under
+/// RULE, as a fixed point: the account principal a reader reports is what a re-grant under
 /// the same statement id reports again, and submitting the document that was read back whole
 /// installs the same bytes — so a reconciler finds the account it granted and reports no
 /// drift.
@@ -316,8 +317,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
             .collect();
         assert_eq!(
             granted,
-            vec![json!(account_root_arn(principal))],
-            "case {case:?}: expected the granted account's canonical principal among the \
+            vec![json!(principal)],
+            "case {case:?}: expected the granted account id among the \
              policy's principals, got {granted:?}"
         );
 
@@ -351,8 +352,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
         );
         assert_eq!(
             held[0]["Principal"],
-            json!({ "AWS": account_root_arn(principal) }),
-            "case {case:?}: expected the canonical account principal after the re-put, got {:?}",
+            json!({ "AWS": principal }),
+            "case {case:?}: expected the granted account id after the re-put, got {:?}",
             held[0]
         );
     }

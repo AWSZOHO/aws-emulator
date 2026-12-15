@@ -118,6 +118,13 @@ const QUEUE_NOT_DISCLOSED_STATUS: u16 = 400;
 const QUEUE_NOT_DISCLOSED_SENTENCE: &str =
     "The specified queue does not exist or you do not have access to it.";
 
+/// The answer that service gives instead when the queue carries NO document at all: its
+/// authorization class, naming the principal, the call — spelled as that answer words it, in
+/// lower case — and the queue.
+const UNAUTHORIZED_CODE: &str = "AccessDenied";
+const UNAUTHORIZED_STATUS: u16 = 403;
+const ANSWERED_SEND_MESSAGE: &str = "sqs:sendmessage";
+
 /// The code and status that service relays when the key an ENCRYPTED queue's messages are
 /// sealed under withholds the data key — the one refusal of a send it answers as an
 /// authorization failure — and the call that refusal is about.
@@ -382,6 +389,10 @@ enum Expected {
     /// that answer and the class its not-found code belongs to — the deployed document admits
     /// this service's send nowhere, so it establishes neither the queue nor the caller.
     Undisclosed,
+    /// The stack declared NO document for that queue at all, so there is nothing whose
+    /// existence an undisclosed answer could protect: that service answers under its
+    /// authorization code, naming the principal, the call and the queue.
+    Unauthorized,
     /// That same answer, where the deployed document GRANTS this service's send on that queue
     /// and scoped the grant to other deliveries: it named the queue and the caller, so the
     /// class names the permission this rule's delivery lacks.
@@ -397,7 +408,9 @@ impl Expected {
         match self {
             Self::Delivered => "",
             Self::Undisclosed => NO_RESOURCE,
-            Self::WithheldByAScopedGrant | Self::KeyWithheld => NO_PERMISSIONS,
+            Self::Unauthorized | Self::WithheldByAScopedGrant | Self::KeyWithheld => {
+                NO_PERMISSIONS
+            }
         }
     }
 }
@@ -424,7 +437,7 @@ fn withholding_rows() -> Vec<Row> {
             stack: "deployed-target-no-document",
             statements: |_| Vec::new(),
             encrypted: false,
-            expected: Expected::Undisclosed,
+            expected: Expected::Unauthorized,
         },
         Row {
             case: "a deployed document denying this service's send outright",
@@ -924,6 +937,31 @@ async fn check(row: &Row) {
                 );
             }
         }
+        Expected::Unauthorized => {
+            // The authorization answer names the one refused call in full: who was refused,
+            // which action, on which queue, with only the id of that call varying.
+            let head = format!(
+                "User: {EVENTS_PRINCIPAL} is not authorized to perform: \
+                 {ANSWERED_SEND_MESSAGE} on resource: {target_arn} because no resource-based \
+                 policy allows the {ANSWERED_SEND_MESSAGE} action (Service: \
+                 {SQS_SERVICE_NAME}; Status Code: {UNAUTHORIZED_STATUS}; Error Code: \
+                 {UNAUTHORIZED_CODE}; Request ID: "
+            );
+            let request_id = reported
+                .strip_prefix(head.as_str())
+                .and_then(|rest| rest.strip_suffix(ANSWER_TAIL))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the answer that service gives a send on a queue \
+                         carrying no document at all, got {reported:?}"
+                    )
+                });
+            assert!(
+                is_request_id(request_id),
+                "case {case:?}: expected the refused call's own request id between the fixed \
+                 text, got {request_id:?}"
+            );
+        }
         Expected::KeyWithheld => {
             let relayed = format!(
                 "(Service: {SQS_SERVICE_NAME}; Status Code: {KEY_WITHHELD_STATUS}; Error Code: \
@@ -969,7 +1007,7 @@ async fn check(row: &Row) {
 
     if matches!(
         row.expected,
-        Expected::Undisclosed | Expected::WithheldByAScopedGrant
+        Expected::Undisclosed | Expected::Unauthorized | Expected::WithheldByAScopedGrant
     ) {
         // The answer names no absence it is sure of, and the queue really is there: the
         // client's own write reaches the very queue that answer refused to disclose.
@@ -992,8 +1030,9 @@ async fn check(row: &Row) {
 
 /// RULE: every FORM a deployed document takes that withholds this service's send is answered by
 /// Amazon SQS under its own not-found code, so the dead letter carries that answer and the
-/// RESOURCE class — and the queue was there all along, which the client sees by writing to it
-/// itself.
+/// RESOURCE class — while a stack declaring NO document for the queue at all is answered under
+/// that service's authorization code in the PERMISSION class — and the queue was there all
+/// along, which the client sees by writing to it itself.
 #[tokio::test]
 async fn a_deployed_document_withholding_the_send_dead_letters_under_the_resource_class() {
     for row in withholding_rows() {

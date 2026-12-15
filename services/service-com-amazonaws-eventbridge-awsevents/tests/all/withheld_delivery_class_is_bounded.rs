@@ -72,11 +72,14 @@ const RESOURCE_ABSENT_CODES: [&str; 3] = [
 
 /// Every error code a target's service answers when it refuses the IDENTITY the invocation was
 /// made as, from the same models: `AuthorizationErrorException`'s `awsQueryError` code for
-/// Amazon SNS, `AccessDeniedException` for the services that model it under its shape name, and
+/// Amazon SNS, `AccessDeniedException` for the services that model it under its shape name,
+/// `AccessDenied` for the authorization answer Amazon SQS gives a send on a queue carrying no
+/// resource policy at all, and
 /// the code Amazon SQS relays a refusal of the key its messages are encrypted under under
 /// (`smithy_query(query="shape", shape="KmsAccessDenied")`).
-const ACCESS_DENIED_CODES: [&str; 3] = [
+const ACCESS_DENIED_CODES: [&str; 4] = [
     "AuthorizationError",
+    "AccessDenied",
     "AccessDeniedException",
     "KMS.AccessDeniedException",
 ];
@@ -234,7 +237,9 @@ async fn the_dead_letter_class_is_the_class_of_the_answers_own_code() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            class: Some(NO_RESOURCE),
+            // That service answers such a send under its authorization code, there being no
+            // document whose existence an undisclosed answer could protect.
+            class: Some(NO_PERMISSIONS),
             granted: false,
         },
         Row {

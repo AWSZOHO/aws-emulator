@@ -21,14 +21,17 @@
 //! What the class does NOT cover is either of the two other things a refused delivery can
 //! be. A role this service cannot assume at all is `FAILED_TO_ASSUME_ROLE`, the step that
 //! failed, asserted here as the contrast that keeps the permission class from swallowing
-//! every failed delivery. And a send a queue's own `Policy` withheld is the RESOURCE class,
+//! every failed delivery. And a send a queue's own `Policy` WITHHOLDS is the RESOURCE class,
 //! because that is the class of the answer Amazon SQS gave it: that service models no
 //! authorization failure on `SendMessage` at all
 //! (`smithy_query(query="operation", operation="SendMessage",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
 //! because it does not disclose a queue it will not let the caller write to, so the answer
 //! the dead letter's `ERROR_MESSAGE` carries comes back under that service's own not-found
-//! code and the class beside it is read off that same code.
+//! code and the class beside it is read off that same code. A send on a queue carrying NO
+//! document at all is the permission class again, under that service's authorization code
+//! (`AccessDenied`): there is no document whose existence an undisclosed answer could
+//! protect, so the refusal names the principal, the call and the queue.
 //!
 //! The rows therefore differ along the SERVICE that answered and along WHAT it was
 //! asked (a publish its topic's document withholds, an execution the invoking role's
@@ -44,12 +47,12 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    FAILED_TO_ASSUME_ROLE, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
+    FAILED_TO_ASSUME_ROLE, NO_PERMISSIONS, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
     drain, emulator, given_queue, given_queue_with_policy, given_role, given_rule,
-    given_state_machine, publish, sns, xml_text, Emulator, QUEUE_NOT_DISCLOSED_CODE,
+    given_state_machine, publish, sns, xml_text, Emulator, QUEUE_UNAUTHORIZED_CODE,
 };
 
 /// The rule every row below publishes through.
@@ -197,8 +200,11 @@ async fn the_permission_class_is_the_class_of_a_withheld_delivery() {
         Row {
             case: "a queue carrying no policy at all",
             refused: Refused::QueueGrantingNothing,
-            class: NO_RESOURCE,
-            states: Some(QUEUE_NOT_DISCLOSED_CODE),
+            // A queue with no document at all has nothing whose existence an undisclosed
+            // answer could protect, so that service answers the send as the permission it
+            // lacks — the authorization code, which is this class.
+            class: NO_PERMISSIONS,
+            states: Some(QUEUE_UNAUTHORIZED_CODE),
         },
     ];
 

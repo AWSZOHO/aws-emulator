@@ -718,10 +718,9 @@ fn json_text(value: &str) -> String {
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
 /// member order. `Principal` is "the 12-digit Amazon Web Services account ID
 /// that you are permitting to put events to your default event bus. Specify "*"
-/// to permit any account", and the statement states the principal that value
-/// names in the spelling a policy document carries it in
-/// ([`rendered_principal`]): a NAMED account under `AWS` as that account's root
-/// ARN, the canonical spelling of a whole account, and the WILDCARD as the bare
+/// to permit any account", and the statement states that value as the request
+/// carried it ([`rendered_principal`]): a NAMED account under `AWS` as the
+/// account id itself, and the WILDCARD as the bare
 /// string `"*"` ([`WILDCARD_PRINCIPAL`]) the policy language writes "every
 /// principal" as. A named account is an Amazon Web Services principal and is
 /// rendered under `AWS`. `condition` is
@@ -770,26 +769,23 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. An account named by its bare id is written under `AWS` in
-/// the CANONICAL spelling a policy store reports an account principal in — that
-/// account's root ARN, `arn:aws:iam::<account id>:root`
-/// (`::service_common::iam_policy_principals::account_root_principal`, the
-/// tree's one statement of that spelling) — because the id and the root ARN name
-/// the same principal, a whole account, and the root ARN is the form the stored
-/// document carries. `PutPermission$Principal` is "the 12-digit Amazon Web
+/// the string itself. The VALUE under `AWS` is the one the grant supplied, kept
+/// exactly as it arrived: `PutPermission$Principal` is "the 12-digit Amazon Web
 /// Services account ID that you are permitting", whose modelled
 /// `@length(max 12)` and pattern `^(\d{12}|\*)$` admit a bare account id and the
-/// wildcard alone, so those are the two values this renders. It is a FIXED POINT
-/// — a root ARN is no account id, and the wildcard is left as it is — so a
-/// document a client reads back and submits again as a whole `Policy` installs
-/// the same bytes.
+/// wildcard alone, and the statement states that value rather than another
+/// spelling of the same principal — an account id expanded into that account's
+/// root ARN is a principal form this grant never names, which a client diffing
+/// or re-submitting the reported document reads as a difference that is not
+/// there, and which the modelled pattern would refuse if it were submitted back
+/// as a `Principal`. It is a FIXED POINT — the value goes in as it came, the
+/// wildcard included — so a document a client reads back and submits again as a
+/// whole `Policy` installs the same bytes.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
-        .unwrap_or_else(|| principal.to_string());
-    format!("{{\"AWS\":{}}}", json_text(&named))
+    format!("{{\"AWS\":{}}}", json_text(principal))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a
@@ -930,9 +926,11 @@ pub const FAILED_TO_ASSUME_ROLE: &str = "FAILED_TO_ASSUME_ROLE";
 /// not a verdict this service reaches: a service that answered its AUTHORIZATION
 /// code refused the call on a target that is there, which is this class, while
 /// [`NO_RESOURCE`] is the class of every answer given under a service's NOT-FOUND
-/// code — including Amazon SQS's refusal of a send the queue's document does not
-/// admit at all, which that service answers without disclosing the queue
-/// ([`SQS_QUEUE_UNDISCLOSED_CODE`]).
+/// code — including Amazon SQS's refusal of a send the queue's own `Policy` does
+/// not admit, which that service answers without disclosing the queue
+/// ([`SQS_QUEUE_UNDISCLOSED_CODE`]). A send on a queue carrying NO document at all
+/// is answered under that service's authorization code instead
+/// ([`SQS_ACCESS_DENIED_CODE`]), so it is this class.
 ///
 /// One withheld delivery is this class whatever the target's service answered,
 /// because its own document established the target: a document carrying a grant of
@@ -2913,15 +2911,18 @@ fn target_invocation_request<T>(
 /// reached about why that service refused: ONE answer fills the condition and the
 /// sentence beside it, so the two can never name two different failures.
 ///
-/// So a send Amazon SQS refused because no document in force over the queue admits
-/// this service's send on it AT ALL is this class, not the permission one: that
+/// So a send Amazon SQS refused because the queue's own `Policy` does not admit
+/// this service's send on it is this class, not the permission one: that
 /// service does not disclose a queue it will not let the caller write to, and
 /// answers under its own
 /// not-found code ([`SQS_QUEUE_UNDISCLOSED_CODE`]) — which is what the delivery
 /// saw and so what the dead letter reports, both in the `ERROR_MESSAGE` carrying
 /// that answer and in the condition read off its code. A document that DOES admit
 /// that send and withheld this delivery through a `Condition` on the grant is the
-/// permission class instead, for the reason [`NO_PERMISSIONS`] gives. A refusal
+/// permission class instead, for the reason [`NO_PERMISSIONS`] gives — and so is a
+/// send on a queue carrying NO document at all, which that service answers under
+/// its authorization code instead ([`SQS_ACCESS_DENIED_CODE`]), there being no
+/// document whose existence an undisclosed answer could protect. A refusal
 /// THIS service
 /// decides instead of reading off an answer (a role's documents, an event bus's
 /// policy, an HTTP endpoint's status) names its own condition, which for a
@@ -2961,6 +2962,37 @@ pub(crate) const SQS_QUEUE_UNDISCLOSED_STATUS: u16 = 400;
 /// classes of the one code word differently, so neither is used for the other.
 pub(crate) const SQS_QUEUE_UNDISCLOSED_MESSAGE: &str =
     "The specified queue does not exist or you do not have access to it.";
+
+/// The error code and the status Amazon SQS answers a send on a queue that
+/// carries NO resource policy AT ALL: the authorization class, `AccessDenied`
+/// under HTTP 403.
+///
+/// RECORDED behaviour, and the one case that answer differs from the undisclosed
+/// one above: a queue whose own `Policy` WITHHOLDS the send is not disclosed to
+/// the caller at all ([`SQS_QUEUE_UNDISCLOSED_CODE`]), while a queue that carries
+/// no document for anything to be read out of is refused as the permission it is
+/// — the caller is told which action it lacks on which queue
+/// ([`queue_send_unauthorized_message`]), because there is no document whose
+/// existence that answer could disclose.
+pub(crate) const SQS_ACCESS_DENIED_CODE: &str = "AccessDenied";
+pub(crate) const SQS_ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The sentence that answer carries: the one AWS words when the RESOURCE a call
+/// names grants the calling principal nothing
+/// (`::service_common::iam_authorization::not_authorized_by_resource_policy`,
+/// the tree's one statement of it), naming the principal the delivery was made
+/// as, the call it made and the queue it made it on.
+///
+/// `action` is spelled the way Amazon SQS words it in this sentence — in LOWER
+/// CASE, as the recorded answer carries it — so the action a client matches on is
+/// the one that answer states rather than the one the grant is written with.
+pub(crate) fn queue_send_unauthorized_message(action: &str, queue_arn: &str) -> String {
+    ::service_common::iam_authorization::not_authorized_by_resource_policy(
+        SERVICE_PRINCIPAL,
+        &action.to_lowercase(),
+        queue_arn,
+    )
+}
 
 /// The IAM action publishing an event onto an event bus performs — the action an
 /// event bus's resource policy grants or denies a publisher, and the one

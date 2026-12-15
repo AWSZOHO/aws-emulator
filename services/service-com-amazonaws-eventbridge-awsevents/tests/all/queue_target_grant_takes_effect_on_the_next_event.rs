@@ -32,7 +32,7 @@
 //! grant" from "this target is never delivered to".
 //!
 //! The rows differ along what the rule generalises over and nothing else: the FORM the
-//! withholding takes (no document at all, an explicit `Deny` of the send, a grant scoped by
+//! withholding takes (a document with no statement at all, an explicit `Deny` of the send, a\n//! grant scoped by
 //! `aws:SourceArn` to another rule of the bus, a grant of the send to another service
 //! principal) and the FORM the grant that restores delivery takes (unconditioned, scoped by
 //! `aws:SourceArn` to the publishing rule, spelled in the console's casing of the action,
@@ -117,6 +117,11 @@ fn grant(action: &str, resource: &str, condition: Option<Value>) -> Value {
         statement["Condition"] = condition;
     }
     statement
+}
+
+/// A document carrying NO statement at all: there IS a document, and it grants nothing.
+fn no_statements(_queue_arn: &str) -> String {
+    document(json!([]))
 }
 
 /// A document stating an explicit `Deny` of the send beside a grant of it: the deny refuses the
@@ -290,8 +295,8 @@ fn assert_delivered_envelope(case: &str, message: &Value) {
 async fn a_queue_grant_written_after_a_withheld_delivery_admits_the_next_event() {
     let rows = [
         Row {
-            case: "no document at all, then an unconditioned grant",
-            withholding: None,
+            case: "a document with no statement at all, then an unconditioned grant",
+            withholding: Some(no_statements),
             class: NO_RESOURCE,
             restoring: granting_events,
         },

@@ -63,9 +63,9 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    granting_events, is_request_id, not_disclosed_answer_head, publish, sqs, Emulator,
-    QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE,
-    QUEUE_NOT_DISCLOSED_STATUS, REGION,
+    granting_events, is_request_id, not_disclosed_answer_head, publish, sqs,
+    unauthorized_answer_head, Emulator, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE,
+    QUEUE_NOT_DISCLOSED_SENTENCE, QUEUE_NOT_DISCLOSED_STATUS, REGION,
 };
 
 /// The id the one target of every rule below carries.
@@ -141,18 +141,36 @@ fn attribute(message: &Value, name: &str) -> String {
         .to_string()
 }
 
+/// Which answer a withheld send read back: the one that service gives without disclosing
+/// the queue, and the authorization one it gives a send on a queue carrying NO document at
+/// all, which names the principal, the call and the queue.
+#[derive(Clone, Copy)]
+enum Answer {
+    NotDisclosed,
+    Unauthorized,
+}
+
 /// Assert the dead letter `message` reports the withheld send on `queue_arn` by the
-/// rule `rule` under the class `class`, and beside it that
-/// service's answer for a queue it will not disclose, whose id is the only part of the
-/// sentence that varies at all.
-fn assert_withheld(case: &str, message: &Value, queue_arn: &str, rule: &str, class: &str) {
+/// rule `rule` under the class `class`, and beside it the answer `answer` that service
+/// gave, whose id is the only part of the sentence that varies at all.
+fn assert_withheld(
+    case: &str,
+    message: &Value,
+    queue_arn: &str,
+    rule: &str,
+    class: &str,
+    answer: Answer,
+) {
     let reported_class = attribute(message, ERROR_CODE_ATTRIBUTE);
     assert_eq!(
         reported_class, class,
         "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {class:?}, got \
          {reported_class:?} in {message:?}"
     );
-    let head = withheld_answer_head();
+    let head = match answer {
+        Answer::NotDisclosed => withheld_answer_head(),
+        Answer::Unauthorized => unauthorized_answer_head(queue_arn),
+    };
     let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
     let request_id = answered_request_id(&reported, &head).unwrap_or_else(|| {
         panic!("case {case:?}: expected {head:?} then the id of the refused call, got {reported:?}")
@@ -161,9 +179,17 @@ fn assert_withheld(case: &str, message: &Value, queue_arn: &str, rule: &str, cla
         is_request_id(&request_id),
         "case {case:?}: expected a request id in the 8-4-4-4-12 form, got {request_id:?}"
     );
-    // That answer discloses nothing of the queue it was asked about, and is not the
-    // sentence that service keeps for a queue which is simply gone.
-    for withheld in [queue_arn, SERVICE_PRINCIPAL, SEND_MESSAGE, QUEUE_ABSENT_SENTENCE] {
+    // The undisclosed answer discloses nothing of the queue it was asked about; neither
+    // answer is the sentence that service keeps for a queue which is simply gone.
+    let withheld_of: &[&str] = match answer {
+        Answer::NotDisclosed => &[queue_arn, SERVICE_PRINCIPAL, SEND_MESSAGE],
+        Answer::Unauthorized => &[],
+    };
+    for withheld in withheld_of
+        .iter()
+        .copied()
+        .chain([QUEUE_ABSENT_SENTENCE])
+    {
         assert!(
             !reported.contains(withheld),
             "case {case:?}: that service discloses nothing of the refused send, so {withheld:?} \
@@ -262,6 +288,7 @@ async fn a_grant_scoped_to_another_rule_dead_letters_under_the_permission_class(
         &misscoped_arn,
         MISSCOPED_RULE,
         NO_PERMISSIONS,
+        Answer::NotDisclosed,
     );
 
     // The repair: granting THIS rule the send makes the same queue receive the next
@@ -334,6 +361,8 @@ struct Row {
     /// permission one where the queue's own document GRANTS this send and reaches only other
     /// deliveries, the resource one where it admits the send nowhere.
     class: &'static str,
+    /// Which answer that service gave the withheld send.
+    answer: Answer,
     repairable: bool,
 }
 
@@ -352,7 +381,10 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
             withheld: true,
-            class: NO_RESOURCE,
+            // No document at all: nothing whose existence an undisclosed answer could
+            // protect, so the send is refused as the permission it lacks.
+            class: NO_PERMISSIONS,
+            answer: Answer::Unauthorized,
             repairable: true,
         },
         Row {
@@ -360,6 +392,7 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             setup: Setup::Queue(Some(granting_another_rule)),
             withheld: true,
             class: NO_PERMISSIONS,
+            answer: Answer::NotDisclosed,
             repairable: true,
         },
         Row {
@@ -367,6 +400,7 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             setup: Setup::Queue(Some(granting_another_principal)),
             withheld: true,
             class: NO_RESOURCE,
+            answer: Answer::NotDisclosed,
             repairable: true,
         },
         Row {
@@ -374,6 +408,7 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             setup: Setup::Queue(Some(granting_another_action)),
             withheld: true,
             class: NO_RESOURCE,
+            answer: Answer::NotDisclosed,
             repairable: true,
         },
         Row {
@@ -381,6 +416,7 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             setup: Setup::NeverCreated,
             withheld: false,
             class: NO_RESOURCE,
+            answer: Answer::NotDisclosed,
             repairable: false,
         },
     ];
@@ -441,7 +477,7 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
         );
         let message = &parked[0];
         if row.withheld {
-            assert_withheld(case, message, &target_arn, TABLE_RULE, row.class);
+            assert_withheld(case, message, &target_arn, TABLE_RULE, row.class, row.answer);
         } else {
             let class = attribute(message, ERROR_CODE_ATTRIBUTE);
             assert_eq!(

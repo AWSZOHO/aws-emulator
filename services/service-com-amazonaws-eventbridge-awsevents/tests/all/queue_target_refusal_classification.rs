@@ -16,13 +16,17 @@
 //! (`smithy_query(query="operation",
 //! operation="SendMessage",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
-//! and answers a send no document in force over the queue permits under its own
+//! and answers a send the queue's own document WITHHOLDS under its own
 //! not-found code, the code it answers an absent queue under too, with a different
-//! SENTENCE for each. The class beside that one answer is what tells the failures apart: a
+//! SENTENCE for each — while a send on a queue carrying no document at all is answered
+//! under its authorization code instead (`AccessDenied`, HTTP 403), naming the caller, the
+//! call and the queue, there being no document whose existence that answer could protect.
+//! The class beside that one answer is what tells the failures apart: a
 //! document admitting this service's send NOWHERE establishes neither the queue nor the
 //! caller, so the delivery is the resource class (`NO_RESOURCE`) that code belongs to, while
 //! one that GRANTS that send and reaches only other deliveries named both, so what this
-//! delivery lacks is a permission (`NO_PERMISSIONS`). Each row
+//! delivery lacks is a permission (`NO_PERMISSIONS`) — which is also the class of the
+//! authorization answer above. Each row
 //! states the sentence its answer must carry beside the class, so the two kinds of
 //! answer stay told apart by what that service said as well.
 //!
@@ -56,7 +60,8 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     drain, emulator, given_queue, given_queue_with_policy, given_rule, granting_events, publish,
-    sqs, Emulator, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
+    queue_unauthorized_sentence, sqs, Emulator, QUEUE_ABSENT_SENTENCE,
+    QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
 };
 
 /// The rule every row publishes through.
@@ -117,12 +122,34 @@ enum Setup {
 }
 
 /// One row: the case, how its target queue is brought about, the class the dead
-/// letter is to report and the sentence the answer beside it is to carry.
+/// letter is to report and WHICH of Amazon SQS's answers the sentence beside it is to
+/// carry.
 struct Row {
     case: &'static str,
     setup: Setup,
     class: &'static str,
-    sentence: &'static str,
+    sentence: Answer,
+}
+
+/// Which answer a row's refused send reads back: the two sentences that service's one
+/// not-found code carries, and the authorization answer it gives a send on a queue that
+/// carries no document at all.
+#[derive(Clone, Copy)]
+enum Answer {
+    NotDisclosed,
+    Absent,
+    Unauthorized,
+}
+
+impl Answer {
+    /// The sentence this answer states for a send on the queue `queue_arn`.
+    fn sentence(self, queue_arn: &str) -> String {
+        match self {
+            Self::NotDisclosed => QUEUE_NOT_DISCLOSED_SENTENCE.to_string(),
+            Self::Absent => QUEUE_ABSENT_SENTENCE.to_string(),
+            Self::Unauthorized => queue_unauthorized_sentence(queue_arn),
+        }
+    }
 }
 
 /// A document carrying no statement at all, which grants nothing.
@@ -244,20 +271,23 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            // There is no document whose existence an undisclosed answer could protect,
+            // so that service answers the send as the permission it lacks, naming the
+            // caller, the call and the queue.
+            class: NO_PERMISSIONS,
+            sentence: Answer::Unauthorized,
         },
         Row {
             case: "a queue whose document states no statement",
             setup: Setup::Queue(Some(no_statements)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",
             setup: Setup::Queue(Some(granting_then_denying)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
@@ -266,43 +296,43 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
             // deliveries, so it named the queue and the caller: the class names the
             // permission, under the one answer that service gives either way.
             class: NO_PERMISSIONS,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceAccount to another account",
             setup: Setup::Queue(Some(granting_another_account)),
             class: NO_PERMISSIONS,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue granting this service another action",
             setup: Setup::Queue(Some(granting_another_action)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose grant names another queue as its resource",
             setup: Setup::Queue(Some(granting_another_resource)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue granting the send to another service principal",
             setup: Setup::Queue(Some(granting_another_principal)),
             class: NO_RESOURCE,
-            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue ARN no queue was created for",
             setup: Setup::NeverCreated,
             class: NO_RESOURCE,
-            sentence: QUEUE_ABSENT_SENTENCE,
+            sentence: Answer::Absent,
         },
         Row {
             case: "a queue deleted after the target was written",
             setup: Setup::Deleted,
             class: NO_RESOURCE,
-            sentence: QUEUE_ABSENT_SENTENCE,
+            sentence: Answer::Absent,
         },
     ];
 
@@ -364,10 +394,10 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
         // The answer beside the class is the one that service worded for what it
         // answered, which is how the two kinds of answer under one code stay apart.
         let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
+        let stated = row.sentence.sentence(&target_arn);
         assert!(
-            reported.contains(row.sentence),
-            "case {case:?}: expected the answer to state {:?}, got {reported:?}",
-            row.sentence
+            reported.contains(&stated),
+            "case {case:?}: expected the answer to state {stated:?}, got {reported:?}"
         );
     }
 }
@@ -405,8 +435,8 @@ async fn the_queue_a_withheld_delivery_names_receives_once_its_policy_grants_the
     );
     let code = attribute(&dead_lettered[0], ERROR_CODE_ATTRIBUTE);
     assert_eq!(
-        code, NO_RESOURCE,
-        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, got \
+        code, NO_PERMISSIONS,
+        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_PERMISSIONS:?}, got \
          {code:?} in {:?}",
         dead_lettered[0]
     );

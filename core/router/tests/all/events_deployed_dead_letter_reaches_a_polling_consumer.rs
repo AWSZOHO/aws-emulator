@@ -85,29 +85,30 @@ const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
 const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 
 /// The class EventBridge records for a delivery the target's own document refused: the class of
-/// the code Amazon SQS answered under, which is its own not-found one, because it does not
-/// disclose a queue it will not let the caller write to.
-const NO_RESOURCE: &str = "NO_RESOURCE";
+/// the code Amazon SQS answered under, which for a queue carrying NO document at all is its
+/// authorization one: there is nothing whose existence an undisclosed answer could protect.
+const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
-/// The fixed sentence that answer carries, with the status and the error code beside it
-/// (`smithy_query(query="shape", shape="QueueDoesNotExist",
-/// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
-/// — stated here rather than read from any implementation, so a wrong answer cannot make this
-/// suite pass.
-const QUEUE_NOT_DISCLOSED_SENTENCE: &str =
-    "The specified queue does not exist or you do not have access to it.";
-const QUEUE_NOT_DISCLOSED_CODE: &str = "AWS.SimpleQueueService.NonExistentQueue";
-const QUEUE_NOT_DISCLOSED_STATUS: u16 = 400;
+/// The sentence that answer carries, with the status and the error code beside it — stated
+/// here rather than read from any implementation, so a wrong answer cannot make this suite
+/// pass. Its one variable part is the queue it names.
+const UNAUTHORIZED_CODE: &str = "AccessDenied";
+const UNAUTHORIZED_STATUS: u16 = 403;
+const ANSWERED_SEND_MESSAGE: &str = "sqs:sendmessage";
+const EVENTS_SERVICE_PRINCIPAL: &str = "events.amazonaws.com";
 
 /// What closes that answer, after the id of the refused call.
 const ANSWER_TAIL: &str = "; Proxy: null)";
 
-/// The whole of that answer up to the id of the ONE refused call: its fixed text inside the
-/// metadata block naming that service, the status and the code.
-fn withheld_answer_head() -> String {
+/// The whole of that answer up to the id of the ONE refused call: who was refused, which
+/// action, on which queue, inside the metadata block naming that service, the status and the
+/// code.
+fn withheld_answer_head(queue_arn: &str) -> String {
     format!(
-        "{QUEUE_NOT_DISCLOSED_SENTENCE} (Service: AmazonSQS; Status Code: \
-         {QUEUE_NOT_DISCLOSED_STATUS}; Error Code: {QUEUE_NOT_DISCLOSED_CODE}; Request ID: "
+        "User: {EVENTS_SERVICE_PRINCIPAL} is not authorized to perform: \
+         {ANSWERED_SEND_MESSAGE} on resource: {queue_arn} because no resource-based policy \
+         allows the {ANSWERED_SEND_MESSAGE} action (Service: AmazonSQS; Status Code: \
+         {UNAUTHORIZED_STATUS}; Error Code: {UNAUTHORIZED_CODE}; Request ID: "
     )
 }
 
@@ -581,7 +582,7 @@ async fn a_deployed_dead_letter_is_there_for_the_first_receive_under_every_wait_
         for (name, expected) in [
             (RULE_ARN_ATTRIBUTE, rule_arn.clone()),
             (TARGET_ARN_ATTRIBUTE, queue_arn.clone()),
-            (ERROR_CODE_ATTRIBUTE, NO_RESOURCE.to_string()),
+            (ERROR_CODE_ATTRIBUTE, NO_PERMISSIONS.to_string()),
         ] {
             let actual = attribute(dead_letter, name);
             assert_eq!(
@@ -591,11 +592,11 @@ async fn a_deployed_dead_letter_is_there_for_the_first_receive_under_every_wait_
             );
         }
         let reported = attribute(dead_letter, ERROR_MESSAGE_ATTRIBUTE);
-        let head = withheld_answer_head();
+        let head = withheld_answer_head(&queue_arn);
         assert!(
             reported.starts_with(head.as_str()) && reported.ends_with(ANSWER_TAIL),
             "case {case:?}: expected the dead letter's {ERROR_MESSAGE_ATTRIBUTE} to be the \
-             answer that service gives a send it will not disclose the queue of, got \
+             answer that service gives a send on a queue carrying no document at all, got \
              {reported:?}"
         );
         // What varies in that answer is the id of the ONE refused call, and nothing else: an

@@ -55,8 +55,9 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    is_request_id, not_disclosed_answer_head, publish, Emulator, ANSWER_TAIL,
-    QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
+    is_request_id, not_disclosed_answer_head, publish, queue_unauthorized_sentence,
+    unauthorized_answer_head, Emulator, ANSWER_TAIL, QUEUE_ABSENT_SENTENCE,
+    QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
 };
 
 /// The rule every delivery below is made by.
@@ -186,25 +187,33 @@ enum Answer {
     /// The answer for a queue that is not there, which that service words its own way
     /// under the same code.
     Absent,
+    /// The authorization answer, which that service gives a send on a queue carrying NO
+    /// document at all: there is nothing whose existence an undisclosed answer could
+    /// protect, so it names the principal, the call and the queue.
+    Unauthorized,
 }
 
 impl Answer {
-    /// The sentence that service words for that answer, which is what tells the two
-    /// reasons apart — the code being one for both.
-    fn sentence(self) -> &'static str {
+    /// The sentence that service words for that answer about a send on `queue_arn`, which
+    /// is what tells the reasons apart — the code being one for the first three.
+    fn sentence(self, queue_arn: &str) -> String {
         match self {
-            Self::Withheld | Self::WithheldByAScopedGrant => QUEUE_NOT_DISCLOSED_SENTENCE,
-            Self::Absent => QUEUE_ABSENT_SENTENCE,
+            Self::Withheld | Self::WithheldByAScopedGrant => {
+                QUEUE_NOT_DISCLOSED_SENTENCE.to_string()
+            }
+            Self::Absent => QUEUE_ABSENT_SENTENCE.to_string(),
+            Self::Unauthorized => queue_unauthorized_sentence(queue_arn),
         }
     }
 
     /// The class EventBridge dead-letters that delivery under: the permission one where the
-    /// queue's own document granted this send and reached only other deliveries, and the
-    /// resource one where the document admits the send nowhere or the queue is not there at
-    /// all — the code that service answered with being one for every row.
+    /// queue's own document granted this send and reached only other deliveries, or where
+    /// there is no document at all and that service answered under its authorization code,
+    /// and the resource one where the document admits the send nowhere or the queue is not
+    /// there at all.
     fn class(self) -> &'static str {
         match self {
-            Self::WithheldByAScopedGrant => NO_PERMISSIONS,
+            Self::WithheldByAScopedGrant | Self::Unauthorized => NO_PERMISSIONS,
             Self::Withheld | Self::Absent => NO_RESOURCE,
         }
     }
@@ -265,7 +274,7 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            answer: Answer::Withheld,
+            answer: Answer::Unauthorized,
         },
         Row {
             case: "a queue whose document states no statement",
@@ -342,10 +351,10 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
             row.answer.class()
         );
         let reported = attribute(&parked, ERROR_MESSAGE_ATTRIBUTE);
+        let stated = row.answer.sentence(&target_arn);
         assert!(
-            reported.contains(row.answer.sentence()),
-            "case {case:?}: expected the answer to state {:?}, got {reported:?}",
-            row.answer.sentence()
+            reported.contains(&stated),
+            "case {case:?}: expected the answer to state {stated:?}, got {reported:?}"
         );
         match row.answer {
             Answer::Withheld | Answer::WithheldByAScopedGrant => {
@@ -384,6 +393,20 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
                      got {reported:?}"
                 );
             }
+            Answer::Unauthorized => {
+                let head = unauthorized_answer_head(&target_arn);
+                let request_id = answered_request_id(&reported, &head).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected {head:?} then the id of the refused call and \
+                         {ANSWER_TAIL:?}, got {reported:?}"
+                    )
+                });
+                assert!(
+                    is_request_id(&request_id),
+                    "case {case:?}: expected a request id in the 8-4-4-4-12 form, got \
+                     {request_id:?}"
+                );
+            }
         }
     }
 }
@@ -399,7 +422,7 @@ async fn the_reported_answer_states_one_call_and_the_refusal_it_was() {
     let emulator = emulator();
     let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "per-call-dlq").await;
     let (_target_url, target_arn) =
-        given_queue_with_policy(&emulator, "per-call-target", None).await;
+        given_queue_with_policy(&emulator, "per-call-target", Some(&no_statements)).await;
     given_rule(
         &emulator,
         RULE,

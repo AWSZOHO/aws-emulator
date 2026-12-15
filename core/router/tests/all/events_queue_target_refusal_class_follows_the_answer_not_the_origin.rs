@@ -142,10 +142,20 @@ const ANSWER_CLASSES: [AnswerClass; 2] = [
         status: 400,
     },
     AnswerClass {
-        code: "AccessDenied",
+        code: ACCESS_DENIED_CODE,
         status: 403,
     },
 ];
+
+/// The code an authorization refusal of a send is answered under, which is what a queue
+/// carrying NO resource policy at all answers: there is no document whose existence an
+/// undisclosed answer could protect.
+const ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// The clause that answer states, which the undisclosed one never does: which action the
+/// caller lacks on the queue it names.
+const UNAUTHORIZED_SENTENCE_CLAUSE: &str =
+    "because no resource-based policy allows the sqs:sendmessage action";
 
 /// How long the arrival of what a row expects is waited for, and how long between two
 /// looks. Generous: each wait is on the CONDITION (the message is there), and the deadline
@@ -188,8 +198,11 @@ impl Document {
     /// answer alone can say.
     fn class(self) -> &'static str {
         match self {
-            Self::ScopedToAnotherRule => NO_PERMISSIONS,
-            Self::None | Self::DenyBesideGrant | Self::Grants => NO_RESOURCE,
+            // A queue carrying NO document at all is answered under that service's
+            // authorization code, which is the permission class; one whose document admits
+            // the send nowhere is not disclosed at all, under its not-found code.
+            Self::ScopedToAnotherRule | Self::None => NO_PERMISSIONS,
+            Self::DenyBesideGrant | Self::Grants => NO_RESOURCE,
         }
     }
 }
@@ -776,9 +789,17 @@ fn assert_withheld_class(case: &str, message: &Value, class: &str) {
         "case {case:?}: expected the class {class:?} for a send the queue's \
          documents withheld, got {reported_class:?} with {reported:?}"
     );
+    // WHICH sentence that answer states follows the code it came under: a queue whose
+    // document withholds the send is not disclosed to the sender at all, while one carrying
+    // NO document is told which permission it lacks.
+    let stated = if answer.code == ACCESS_DENIED_CODE {
+        UNAUTHORIZED_SENTENCE_CLAUSE
+    } else {
+        QUEUE_NOT_DISCLOSED_SENTENCE
+    };
     assert!(
-        reported.contains(QUEUE_NOT_DISCLOSED_SENTENCE),
-        "case {case:?}: expected the sentence {QUEUE_NOT_DISCLOSED_SENTENCE:?}, got {reported:?}"
+        reported.contains(stated),
+        "case {case:?}: expected the sentence {stated:?}, got {reported:?}"
     );
 }
 

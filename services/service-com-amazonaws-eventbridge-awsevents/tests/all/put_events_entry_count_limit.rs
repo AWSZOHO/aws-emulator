@@ -290,3 +290,75 @@ async fn a_request_past_the_entry_bound_is_refused_whole() {
         }
     }
 }
+
+/// Entries of a batch are counted, never collapsed: a request carrying the bound's worth
+/// of IDENTICAL entries is accepted with one result entry per submitted entry, each under
+/// its own `EventId`, and the rule's target receives one message per entry rather than one
+/// per distinct payload.
+///
+/// The rows differ along how many copies the request carries (one, half the bound, the
+/// bound itself), because what the rule generalises over is the COUNT: the content of the
+/// entries is the same in every row by construction.
+#[tokio::test]
+async fn identical_entries_are_delivered_once_each_rather_than_collapsed() {
+    for count in [1usize, MAX_ENTRIES / 2, MAX_ENTRIES] {
+        let case = format!("{count} identical entries");
+        let emulator = emulator();
+        let url = given_bus_rule_and_queue(&emulator, &format!("identical-entries-{count}")).await;
+        // Every entry of the batch is byte for byte the same event.
+        let submitted: Vec<Value> = (0..count)
+            .map(|_| {
+                json!({
+                    "Source": SOURCE,
+                    "DetailType": DETAIL_TYPE,
+                    "Detail": json!({ "marker": "the same event" }).to_string(),
+                    "EventBusName": BUS,
+                })
+            })
+            .collect();
+        let (status, answer) = events(
+            &emulator,
+            "PutEvents",
+            &json!({ "Entries": &submitted }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: PutEvents answered {status} {answer}"
+        );
+        assert_eq!(
+            answer["FailedEntryCount"],
+            json!(0),
+            "case {case:?}: every entry is accepted, got {answer}"
+        );
+        let ids: Vec<String> = answer["Entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| entry["EventId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            ids.len(),
+            count,
+            "case {case:?}: one result entry per submitted entry, got {answer}"
+        );
+        let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            count,
+            "case {case:?}: every accepted entry carries its own non-empty EventId, got {ids:?}"
+        );
+        assert!(
+            ids.iter().all(|id| !id.is_empty()),
+            "case {case:?}: every accepted entry carries a non-empty EventId, got {ids:?}"
+        );
+        let messages = received(&emulator, &url, count).await;
+        assert_eq!(
+            messages.len(),
+            count,
+            "case {case:?}: expected one message per published entry on the rule's target, got \
+             {messages:?}"
+        );
+    }
+}

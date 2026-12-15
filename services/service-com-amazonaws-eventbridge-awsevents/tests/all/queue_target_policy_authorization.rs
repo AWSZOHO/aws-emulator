@@ -19,13 +19,11 @@
 //! is one that FAILED, so it is counted on the rule's `FailedInvocations` and sent to
 //! the target's dead-letter queue — which is the same send by the same principal, so
 //! that queue's own policy decides it the same way. What the dead letter REPORTS is
-//! the answer Amazon SQS gave the refused `sqs:SendMessage`: that service models no
-//! authorization failure on `SendMessage` at all, because it does not disclose a queue
-//! it will not let the caller write to — so the answer is its not-found code at HTTP
-//! 400 (`AWS.SimpleQueueService.NonExistentQueue`) under the fixed sentence that states
-//! the absence and the want of access without saying which holds, and the condition
-//! beside it is the class that answer's own code belongs to, which is the resource one
-//! (`NO_RESOURCE`).
+//! the answer Amazon SQS gave the refused `sqs:SendMessage`: for a queue carrying NO
+//! document at all there is nothing whose existence an undisclosed answer could protect,
+//! so that service answers under its authorization code at HTTP 403 (`AccessDenied`),
+//! naming the principal, the call and the queue, and the condition beside it is the class
+//! that code belongs to, which is the permission one (`NO_PERMISSIONS`).
 //!
 //! The first test spans a TABLE whose rows differ along what the queue's document
 //! states: whether there is one at all, which principal it names, which action and
@@ -45,14 +43,14 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
     rule_arn, DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_METRIC,
-    NO_RESOURCE,
+    NO_PERMISSIONS,
     SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    granting_events, is_request_id, metric_sum_over, not_disclosed_answer_head, publish,
-    rule_name_dimensions, sqs, Emulator, REGION,
+    granting_events, is_request_id, metric_sum_over, publish,
+    rule_name_dimensions, sqs, unauthorized_answer_head, Emulator, REGION,
 };
 
 /// The IAM action a delivery to a queue target performs on that queue.
@@ -445,15 +443,15 @@ async fn a_withheld_delivery_is_dead_lettered_only_where_that_queue_allows_it() 
                 .as_str()
                 .unwrap_or_default();
             assert_eq!(
-                code, NO_RESOURCE,
+                code, NO_PERMISSIONS,
                 "case {case:?}: expected the dead letter to name the class of the answer that \
                  service gave, got {message:?}"
             );
-            // The sentence is the one Amazon SQS answers a caller whose send the
-            // queue's documents did not permit, as the refused delivery read it: that
-            // service's own fixed text, where only the id of the refused request
-            // varies.
-            let expected = not_disclosed_answer_head();
+            // The sentence is the one Amazon SQS answers a caller whose send a queue
+            // carrying NO document at all could not admit, as the refused delivery read
+            // it: that service's own fixed text around the queue it names, where only the
+            // id of the refused request varies.
+            let expected = unauthorized_answer_head(&target_arn);
             let reported = message["MessageAttributes"][ERROR_MESSAGE_ATTRIBUTE]["StringValue"]
                 .as_str()
                 .unwrap_or_default();

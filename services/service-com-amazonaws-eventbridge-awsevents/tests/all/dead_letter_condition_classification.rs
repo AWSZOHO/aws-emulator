@@ -276,7 +276,9 @@ async fn the_dead_letter_condition_classifies_why_the_delivery_failed() {
         Row {
             case: "a queue whose policy grants this service nothing",
             target: Target::QueueGrantingNothing,
-            condition: Some(NO_RESOURCE),
+            // The queue carries no document at all, so that service answers the send under
+            // its authorization code: what the delivery lacks is a permission.
+            condition: Some(NO_PERMISSIONS),
         },
         Row {
             case: "a queue whose policy is scoped by aws:SourceArn to another rule",
@@ -402,16 +404,17 @@ async fn the_dead_letter_condition_classifies_why_the_delivery_failed() {
 /// service does not disclose the queue, so the answer is its not-found code at HTTP
 /// 400 under the fixed sentence that states the absence and the want of access
 /// without saying which holds — which names neither the principal, nor the action,
-/// nor the queue, and is why the condition beside it is the resource one. The
+/// nor the queue. The
 /// sentence a queue that is simply not there earns is that service's OTHER sentence
 /// for the same code, so the two are told apart by the answer and not by the class.
 #[tokio::test]
 async fn a_queue_refusing_the_send_reports_the_answer_that_service_gives() {
-    let case = "a queue granting this service nothing";
+    let case = "a queue whose grant reaches only another rule's deliveries";
     let emulator = emulator();
     let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "worded-dlq").await;
+    let scoped = |queue_arn: &str| granting_one_rule(queue_arn, OTHER_RULE);
     let (_target_url, target_arn) =
-        given_queue_with_policy(&emulator, "worded-target", None).await;
+        given_queue_with_policy(&emulator, "worded-target", Some(&scoped)).await;
     given_rule(
         &emulator,
         RULE,

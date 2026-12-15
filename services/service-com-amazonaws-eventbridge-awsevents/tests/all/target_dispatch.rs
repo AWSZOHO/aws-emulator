@@ -666,6 +666,34 @@ pub(crate) const QUEUE_NOT_DISCLOSED_SENTENCE: &str =
 /// is simply not there — which no withheld send may read.
 pub(crate) const QUEUE_ABSENT_SENTENCE: &str = "The specified queue does not exist.";
 
+/// The error code and the status Amazon SQS answers a send on a queue that carries NO
+/// resource policy AT ALL: its authorization class, which is the one answer that names
+/// the caller and the call instead of withholding the queue. RECORDED behaviour, stated
+/// here rather than read from the implementation's own constants.
+pub(crate) const QUEUE_UNAUTHORIZED_CODE: &str = "AccessDenied";
+pub(crate) const QUEUE_UNAUTHORIZED_STATUS: u16 = 403;
+
+/// The sentence that answer carries: the principal the delivery was made as, the call it
+/// made and the queue it made it on — with the action spelled the way that answer words
+/// it. The only variable part is the queue's own ARN.
+pub(crate) fn queue_unauthorized_sentence(queue_arn: &str) -> String {
+    format!(
+        "User: events.amazonaws.com is not authorized to perform: sqs:sendmessage on \
+         resource: {queue_arn} because no resource-based policy allows the sqs:sendmessage \
+         action"
+    )
+}
+
+/// The whole answer such a send reads back, up to the id of that one refused call: the
+/// sentence above inside the metadata block an AWS error carries.
+pub(crate) fn unauthorized_answer_head(queue_arn: &str) -> String {
+    format!(
+        "{} (Service: {SQS_SERVICE_NAME}; Status Code: {QUEUE_UNAUTHORIZED_STATUS}; Error \
+         Code: {QUEUE_UNAUTHORIZED_CODE}; Request ID: ",
+        queue_unauthorized_sentence(queue_arn)
+    )
+}
+
 /// The name Amazon SQS's own error metadata carries.
 pub(crate) const SQS_SERVICE_NAME: &str = "AmazonSQS";
 

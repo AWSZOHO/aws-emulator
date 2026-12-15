@@ -3690,7 +3690,19 @@ const STRING_ATTRIBUTE_TYPE: &str = "String";
 /// caller, so the delivery is reported as the RESOURCE class
 /// ([`crate::state::NO_RESOURCE`]) that answer names, while one that GRANTS that
 /// send and withheld only this delivery through a condition on the grant is the
-/// PERMISSION class ([`scoped_grant_refusal`]).
+/// PERMISSION class ([`scoped_grant_refusal`]). A queue carrying NO document at
+/// all is the third case: there is no document whose existence an undisclosed
+/// answer could protect, so Amazon SQS answers that send as the permission it
+/// lacks — `AccessDenied` under HTTP 403, naming the principal, the call and the
+/// queue ([`crate::state::queue_send_unauthorized_message`]) — which is the
+/// PERMISSION class that code belongs to. Which of the two answers a withheld send
+/// reads is RECORDED behaviour on both sides: a bare queue reads the
+/// authorization one, and a queue whose document denies the send or admits it
+/// nowhere reads the undisclosed one (the recorded dead letters of the
+/// `queue-policy-deny-and-missing-allow` control, which this service answers under
+/// its not-found code for that reason alone) — so a later recording that shows
+/// one of those two differently restates this rule rather than adding a branch to
+/// it.
 ///
 /// The attributes are read through the queue's own `GetQueueAttributes`, so what
 /// decides a delivery is what a client's last write left on the queue — a policy
@@ -3730,18 +3742,28 @@ fn queue_delivery_refusal(
             "an EventBridge delivery was withheld: the queue's own policy does not allow this \
              service to send it a message"
         );
-        // The sentence is the ONE answer Amazon SQS gave the send, which discloses
-        // nothing about the queue. The class is read off what the queue's document
-        // said about this call: a document that grants this send and scoped the
-        // grant past this delivery established the queue and the caller, so the
-        // class names the permission; one that admits the send nowhere establishes
-        // neither, and the class is the one that answer's own code belongs to.
+        // The sentence is the ONE answer Amazon SQS gave the send. Which answer
+        // that is follows what the queue's own document said about this call: a
+        // document that grants this send and scoped the grant past this delivery
+        // established the queue and the caller, so the class names the permission
+        // under the answer that service gives without disclosing the queue; one
+        // that admits the send nowhere establishes neither, and the class is the
+        // one that answer's own code belongs to; and a queue carrying NO document
+        // at all has nothing whose existence an undisclosed answer could protect,
+        // so that send is refused as the permission it lacks, named in full.
         let (code, message) = if withheld_by_a_scoped_grant(&attributes.policy, &attempt, handover) {
             scoped_grant_refusal(
                 crate::state::SQS_QUEUE_UNDISCLOSED_MESSAGE,
                 crate::state::SQS_SERVICE_NAME,
                 crate::state::SQS_QUEUE_UNDISCLOSED_STATUS,
                 crate::state::SQS_QUEUE_UNDISCLOSED_CODE,
+            )
+        } else if attributes.policy.is_none() {
+            answered_refusal(
+                &crate::state::queue_send_unauthorized_message(action, resource),
+                crate::state::SQS_SERVICE_NAME,
+                crate::state::SQS_ACCESS_DENIED_STATUS,
+                crate::state::SQS_ACCESS_DENIED_CODE,
             )
         } else {
             answered_refusal(
