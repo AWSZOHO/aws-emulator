@@ -357,6 +357,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default(),
             created_at: crate::state::creation_instant(),
             last_uplink_received_at: None,
+            // Nothing has located the device yet, so `GetResourcePosition` reports no
+            // position for it until `UpdateResourcePosition` records one.
+            position: None,
         };
         let output = CreateWirelessDeviceOutput {
             arn: Some(device.arn.clone()),

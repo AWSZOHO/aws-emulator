@@ -35,6 +35,12 @@ mod firmware_image;
 /// concern, and the only other part of this store that asks another service anything.
 mod things;
 pub use things::*;
+/// The position a wireless device or a wireless gateway carries: the payload an update
+/// records on the resource it addresses, and the refusal of a pair the store does not hold.
+/// One concern, so the records below hold the resource and that module holds what locating
+/// one is.
+mod positions;
+pub use positions::*;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
 /// The form an identifier this service mints has, and the refusal of a request that
@@ -1130,6 +1136,11 @@ pub struct WirelessDevice {
     /// Set when an uplink is received; the uplink path is not emulated, so this stays
     /// `None` rather than reporting traffic that never happened.
     pub last_uplink_received_at: Option<String>,
+    /// The position payload `UpdateResourcePosition` last recorded for this device,
+    /// reported by `GetResourcePosition`. A device nothing has located carries none; this
+    /// is the device's WHERE, not [`Self::positioning`], which is whether the Device
+    /// Location feature is integrated for it.
+    pub position: Option<Vec<u8>>,
 }
 
 /// A wireless gateway: the LoRaWAN radio configuration of one provisioned gateway.
@@ -1154,6 +1165,10 @@ pub struct WirelessGateway {
     /// `GetResourceEventConfiguration`, like a device's.
     pub event_configuration: ResourceEventConfiguration,
     pub tags: Vec<Tag>,
+    /// The position payload `UpdateResourcePosition` last recorded for this gateway,
+    /// reported by `GetResourcePosition`, like a device's. A gateway nothing has located
+    /// carries none.
+    pub position: Option<Vec<u8>>,
 }
 
 /// The LoRaWAN configuration a stored gateway carries: the members the request named,

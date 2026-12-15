@@ -265,6 +265,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so, so a created gateway publishes to none.
             event_configuration: crate::state::ResourceEventConfiguration::default(),
             tags: input.tags.clone().unwrap_or_default(),
+            // Nothing has located the gateway yet, so `GetResourcePosition` reports no
+            // position for it until `UpdateResourcePosition` records one.
+            position: None,
         };
         let output = CreateWirelessGatewayOutput {
             arn: Some(gateway.arn.clone()),
