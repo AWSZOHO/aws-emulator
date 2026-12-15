@@ -132,6 +132,10 @@ pub mod context_window;
 /// the settle that delivers it.
 pub mod async_invoke_output;
 
+/// The clock that advances an accepted asynchronous invocation out of `InProgress` — and
+/// delivers what that transition owes — with no further call behind it.
+pub mod async_invoke_clock;
+
 /// The generated media object a finished video invocation delivers: the frames this
 /// emulator renders, encoded as the video file a client reads out of its own bucket.
 pub mod async_invoke_video;
@@ -276,6 +280,10 @@ pub struct ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// Monotonic counter mixed into every id this service mints (an async
     /// invocation's, a tool request's).
     pub next_id: u64,
+    /// The claim of the one in-process clock pump that advances this store's
+    /// accepted asynchronous invocations as the clock makes their transitions
+    /// due, with no further call behind them ([`async_invoke_clock`]).
+    async_invoke_clock: async_invoke_clock::ClockPump,
 }
 
 impl Default for ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
@@ -296,6 +304,7 @@ impl Default for ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
             application_inference_profiles: BTreeMap::new(),
             invocation_log_delivery: None,
             next_id: 0,
+            async_invoke_clock: async_invoke_clock::ClockPump::default(),
         }
     }
 }

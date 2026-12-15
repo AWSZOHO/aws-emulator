@@ -12,6 +12,35 @@ Issue-Commit: 5ca2aadffc6962f684448388cd41cc4fb67a01a8
 
 > _Note: this issue was identified against the code base at commit `5ca2aadffc6962f684448388cd41cc4fb67a01a8`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+Cause 1 is FIXED: an accepted invocation now RUNS with nothing reading it. The transition out of
+`InProgress` and the delivery it owes were materialised only inside `GetAsyncInvoke` /
+`ListAsyncInvokes`, so an invocation nobody polled never ran and its output never reached the
+caller's bucket. `src/state/async_invoke_clock.rs` adds the driver the job state machine lacked: one
+in-process clock pump per store, started by `StartAsyncInvoke` once the record is persisted, which
+waits for the earliest due instant and materialises what is then due through the same settle both
+reads take (`src/state/async_invoke_output.rs`). Nothing about WHEN a transition happens changed — the
+settle applies only what the stored due instant already made due — so a caller reading before that
+instant still sees `InProgress` and the record still states the instant the transition was due at.
+`tests/all/async_invoke_runs_without_a_poll.rs` pins it across three payload/location rows and a
+three-invocation batch, asserting the artifact through Amazon S3's own `ListObjectsV2` with no read
+of the invocation behind it.
+
+The rest of the cause's rule — `Completed` is reachable, the reported `s3Uri` is byte-identical
+across reads, and the artifact outlives completion — was already implemented and stays pinned by
+`tests/all/async_invoke_output_artifact.rs` and
+`core/router/tests/all/bedrock_runtime_async_invoke_settles_on_the_assembled_router.rs`.
+
+The check's replay key still reports `Check timed out after 60.0s`, and the verdict line is
+byte-identical before and after this change: with the clock the invocation is terminal half a second
+after the submitting call with no poll at all, so the check is not blocked on the status transition.
+What is left is the check's own shape — it observes the post-completion retention window for ~60 s in
+`time.sleep(2)` steps, which is the harness's whole 60 s per-check budget, so it is cut off in a
+sleep whatever the emulator answers. The same replay key carries that finding on the landed reports
+`20261114T192735Z-bedrock-runtime-async-invoke-writes-no-model-output.md` (Cause 2) and
+`20261117T152204Z-bedrock-runtime-async-invoke-an-accepted-job-never.md`.
+
 ## Operation
 GetAsyncInvoke
 

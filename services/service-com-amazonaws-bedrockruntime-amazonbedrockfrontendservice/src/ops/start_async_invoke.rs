@@ -31,7 +31,11 @@
 //! location the request configured and reaches the modelled `Completed` status,
 //! or ends in `Failed` carrying the reason when that location could not be
 //! written — see `due_async_invokes` and `settle_async_invoke` on the state
-//! struct and [`crate::state::async_invoke_output`].
+//! struct and [`crate::state::async_invoke_output`]. The accepted invocation RUNS
+//! with no further call behind it: an in-process clock
+//! ([`crate::state::async_invoke_clock`]) waits for that due instant and carries
+//! the work out, so a client that submits an invocation and then only collects
+//! its output out of its own bucket gets the output.
 //!
 //! ## Shape of an operation
 //!
@@ -369,6 +373,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             output_tokens: 0,
             at_millis: submit_time,
         });
+        drop(guard);
+
+        // The invocation now RUNS: the work it was accepted for is carried out as the clock
+        // makes it due, with no further call from anybody, so a client that submits an
+        // invocation and then only collects its output out of its own bucket gets the
+        // output (`crate::state::async_invoke_clock`). Started with this store's guard
+        // released, because the claim it takes is read and written under that guard.
+        crate::state::async_invoke_clock::drive_async_invoke_clock(&self.engine);
 
         Ok(StartAsyncInvokeOutput { invocation_arn })
     }
