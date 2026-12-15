@@ -197,8 +197,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
         // When a channel expires is part of the channel's own configuration, so it is a
-        // moderator's to set, exactly as `UpdateChannel`'s members are.
-        if !channel.is_moderator(bearer) {
+        // moderator's to set, exactly as `UpdateChannel`'s members are — and no caller the
+        // channel bans holds that capability
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
 

@@ -202,7 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
 
-        if !channel.is_moderator(&input.chime_bearer) {
+        // Deleting a ban is a MODERATOR's action, and a caller the channel itself bans
+        // holds none of a moderator's capabilities while that ban stands — least of all the
+        // one that would lift its own ban ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         let before = channel.bans.len();

@@ -214,8 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A member leaves on their own account; anyone else removing a member has to
-        // moderate the channel.
-        if input.member_arn != input.chime_bearer && !channel.is_moderator(&input.chime_bearer) {
+        // moderate the channel — which a caller the channel bans does not
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if input.member_arn != input.chime_bearer && !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         if !channel.remove_membership(&input.member_arn) {

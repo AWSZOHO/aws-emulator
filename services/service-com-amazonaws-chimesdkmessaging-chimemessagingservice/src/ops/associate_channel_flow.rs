@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let administers = directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);
-        if !administers && !channel.is_moderator(&input.chime_bearer) {
+        if !administers && !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         // The channel flow has to be one this service holds UNDER THE CHANNEL'S APP

@@ -219,7 +219,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
 
-        if !channel.is_moderator(&input.chime_bearer) {
+        // Granting moderation is a MODERATOR's action, and a caller the channel itself bans
+        // holds none of a moderator's capabilities while that ban stands
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         // A moderator that names no registered app instance identity is refused before the
@@ -232,6 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::unregistered_member_refusal(&names, &input.channel_moderator_arn)
         {
             return Err(membership_refused(refusal));
+        }
+
+        // An identity BANNED from the channel is out of it altogether until the ban is
+        // deleted, so it cannot be given a role in the channel either: the same refusal the
+        // writers of the membership set give a banned member
+        // ([`crate::state::MembershipRefusal::Banned`]), so a ban cannot be undone by
+        // promoting the banned identity instead of deleting the ban.
+        if channel.is_banned(&input.channel_moderator_arn) {
+            return Err(membership_refused(crate::state::MembershipRefusal::Banned));
         }
 
         // Moderation is a SET: adding a moderator the channel already has answers with

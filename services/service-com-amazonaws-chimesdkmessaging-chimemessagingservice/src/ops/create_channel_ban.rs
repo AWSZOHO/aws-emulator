@@ -6,10 +6,14 @@
 //! record, so `DescribeChannelBan`, `ListChannelBans` and `CreateChannelMembership` all
 //! read the same set. The model documents both consequences: a banned member cannot be
 //! added back until `DeleteChannelBan` removes the ban, and a member who is banned is
-//! removed from the channel — so the ban drops their membership here.
+//! kicked from the channel — so the ban drops every role the channel holds for them, their
+//! membership and their moderation alike
+//! ([`crate::state::ChannelRecord::ban_out`]): a ban the model calls permanent cannot leave
+//! the banned identity holding the moderator capability that lifts it.
 //!
 //! Banning is a moderator's action, one of the capabilities the model lists on
-//! `CreateChannelModerator`.
+//! `CreateChannelModerator` — and one no caller the channel bans holds while that ban
+//! stands ([`crate::state::ChannelRecord::moderates`]).
 //!
 //! A `MemberArn` that names no `AppInstanceUser` or `AppInstanceBot` this emulator holds is
 //! refused with the modelled 403 ([`crate::state::unregistered_member_refusal`]) rather than
@@ -220,7 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
 
-        if !channel.is_moderator(&input.chime_bearer) {
+        // Banning is a MODERATOR's action, and a caller the channel itself bans holds none
+        // of a moderator's capabilities while that ban stands
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         // A member that names no registered app instance identity is refused before the ban
@@ -253,8 +260,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_millis: now,
             });
         }
-        // A banned member is out of the channel, as the model documents.
-        channel.remove_membership(&input.member_arn);
+        // A banned member is out of the channel ALTOGETHER, as the model documents: the ban
+        // takes both of the roles the channel holds for it — its membership and its
+        // moderation — so nothing is left to carry the capabilities the ban withdraws
+        // ([`crate::state::ChannelRecord::ban_out`]).
+        channel.ban_out(&input.member_arn);
 
         Ok(CreateChannelBanOutput {
             channel_arn: Some(channel.arn.clone()),

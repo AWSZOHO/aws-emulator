@@ -1830,6 +1830,20 @@ impl ChannelRecord {
         self.moderator(moderator_arn).is_some()
     }
 
+    /// Drop `moderator_arn`'s moderation of this channel, answering whether this channel
+    /// held a record of it.
+    ///
+    /// ONE moderation write, reached by the withdrawal a moderator asks for
+    /// (`DeleteChannelModerator`) and by the BAN that takes an identity out of the channel
+    /// altogether ([`Self::ban_out`]), so the moderator set every reader of the channel is
+    /// computed from can never hold a record one of those two acts removed.
+    pub fn remove_moderator(&mut self, moderator_arn: &str) -> bool {
+        let before = self.moderators.len();
+        self.moderators
+            .retain(|m| m.moderator_arn != moderator_arn);
+        self.moderators.len() != before
+    }
+
     /// The ban on `member_arn`, if this channel holds one.
     pub fn ban(&self, member_arn: &str) -> Option<&ChannelBanRecord> {
         self.bans.iter().find(|b| b.member_arn == member_arn)
@@ -1838,6 +1852,25 @@ impl ChannelRecord {
     /// Whether `member_arn` is banned from this channel.
     pub fn is_banned(&self, member_arn: &str) -> bool {
         self.ban(member_arn).is_some()
+    }
+
+    /// Take `member_arn` OUT of this channel, which is what a ban on it does to the roles
+    /// the channel holds for it.
+    ///
+    /// The model states the consequence on `CreateChannelBan`: a ban is permanent, it is
+    /// undone only by `DeleteChannelBan` followed by `CreateChannelMembership`, and an
+    /// identity that is banned "is automatically kicked from the channel". Being out of the
+    /// channel is every role of it at once, so the ban takes the banned identity's
+    /// MEMBERSHIP and its MODERATION with it: a role left behind would hand the banned
+    /// identity the very capabilities a ban withdraws — deleting its own ban among them —
+    /// and the ban would not be permanent at all.
+    ///
+    /// One function, so the ban writes the same channel state wherever it is recorded, and
+    /// nothing the channel reports about its members or moderators can disagree with its
+    /// ban set.
+    pub fn ban_out(&mut self, member_arn: &str) {
+        self.remove_membership(member_arn);
+        self.remove_moderator(member_arn);
     }
 
     /// Whether `caller` may READ this channel's messages.
@@ -1879,6 +1912,25 @@ impl ChannelRecord {
         (!self.is_member(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 
+    /// Whether `caller` holds this channel's MODERATOR capabilities — the gate every action
+    /// the model reserves to a moderator is decided by.
+    ///
+    /// The model lists those capabilities on `CreateChannelModerator` (adding and removing
+    /// members, moderators and bans, redacting and listing messages) and states on
+    /// `CreateChannelBan` that a ban is permanent, that undoing one is `DeleteChannelBan`
+    /// followed by `CreateChannelMembership`, and that a banned identity is kicked from the
+    /// channel. A caller the channel BANS is therefore out of it for as long as the ban
+    /// stands and holds none of its capabilities, whatever record the channel once wrote for
+    /// it: were a ban to leave the banned identity moderating, that identity could lift its
+    /// own ban and the ban would not be permanent at all.
+    ///
+    /// [`Self::is_moderator`] stays the plain question of whether the channel holds a
+    /// moderator RECORD, which is what the operations that report the moderator set answer
+    /// from; this is the question of what a CALLER may do, so every role gate asks this one.
+    pub fn moderates(&self, caller: &str) -> bool {
+        !self.is_banned(caller) && self.is_moderator(caller)
+    }
+
     /// The `Message` a WRITE to this channel's MESSAGES by `caller` is refused with, or
     /// `None` when the caller may write them.
     ///
@@ -1915,12 +1967,19 @@ impl ChannelRecord {
     /// this record keeps no copy of it. One function, so every way a membership is added —
     /// one member at a time or a whole batch — admits exactly the same callers and words
     /// the refusal the one way this service words it.
+    ///
+    /// Neither of the two roles the CHANNEL confers is held by a caller the channel bans:
+    /// a ban takes both off the banned identity ([`Self::ban_out`]) and neither can be
+    /// written back while it stands, so an add by such a caller is refused for the same
+    /// reason as an add by one with no role at all.
     pub fn membership_write_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
         let admitted = administers
-            || self.is_moderator(caller)
+            // A caller the channel BANS holds neither of the two roles the channel itself
+            // confers, so neither of the branches below admits it ([`Self::moderates`]).
+            || self.moderates(caller)
             // A plain member adds members only where the mode lets it: RESTRICTED keeps
             // the action to the two privileged roles above.
-            || (self.mode != "RESTRICTED" && self.is_member(caller));
+            || (self.mode != "RESTRICTED" && !self.is_banned(caller) && self.is_member(caller));
         (!admitted).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
 

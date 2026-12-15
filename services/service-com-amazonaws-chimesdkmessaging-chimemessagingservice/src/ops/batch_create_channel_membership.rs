@@ -296,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // single-member add reaches too, and a property of the CALLER, so it fails the whole
         // request rather than one member. The promotion is read under this service's store,
         // keeping the lock order the handler's other shared read already follows.
-        let caller_moderates = channel.is_moderator(&input.chime_bearer);
+        let caller_moderates = channel.moderates(&input.chime_bearer);
         let administers = admin_directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);

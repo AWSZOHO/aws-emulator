@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
             return Err(forbidden(refusal));
         }
-        let caller_moderates = channel.is_moderator(&input.chime_bearer);
+        let caller_moderates = channel.moderates(&input.chime_bearer);
         let message = channel
             .messages
             .iter_mut()

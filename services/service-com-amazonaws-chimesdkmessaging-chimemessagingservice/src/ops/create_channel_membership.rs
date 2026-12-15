@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the rule the model states on `CreateChannelRequest`'s `Mode`, decided by the ONE
         // gate the batch add reaches too. The promotion is read under this service's store,
         // keeping the lock order the handler's other shared read already follows.
-        let caller_moderates = channel.is_moderator(&input.chime_bearer);
+        let caller_moderates = channel.moderates(&input.chime_bearer);
         let administers = admin_directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);

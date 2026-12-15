@@ -194,8 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(forbidden)?;
         // Editing the channel itself is a moderator's action, as creating a ban or
         // promoting a moderator is: the channel's own configuration is not a plain
-        // member's to rewrite.
-        if !channel.is_moderator(&input.chime_bearer) {
+        // member's to rewrite, nor a caller's the channel bans
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
 

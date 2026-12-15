@@ -201,14 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
 
-        if !channel.is_moderator(&input.chime_bearer) {
+        // Withdrawing moderation is a MODERATOR's action, and a caller the channel itself
+        // bans holds none of a moderator's capabilities while that ban stands
+        // ([`crate::state::ChannelRecord::moderates`]).
+        if !channel.moderates(&input.chime_bearer) {
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
-        let before = channel.moderators.len();
-        channel
-            .moderators
-            .retain(|m| m.moderator_arn != input.channel_moderator_arn);
-        if channel.moderators.len() == before {
+        if !channel.remove_moderator(&input.channel_moderator_arn) {
             // Nor is a moderator this channel does not hold a resource this operation can
             // report absent: it models no `NotFoundException` either.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
