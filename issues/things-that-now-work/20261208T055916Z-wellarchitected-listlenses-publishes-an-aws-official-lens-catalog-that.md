@@ -13,6 +13,31 @@ Issue-Commit: 684e249186027a58bdc07900eb4f7ecce5218923
 
 > _Note: this issue was identified against the code base at commit `684e249186027a58bdc07900eb4f7ecce5218923`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution and remaining residue (read this first)
+
+Both causes are closed as catalog DATA, in
+`services/service-com-amazonaws-wellarchitected-wellarchitectedapiservicelambda/src/state/official_lenses.rs`
+(plus the published alias set in `src/state.rs`):
+
+* Cause 1 (the Government Lens absent from the library): `OFFICIAL_LENS_CATALOG` now carries a
+  `government` row — named, typed and owned as AWS publishes the lens — between the Generative
+  AI and Games Industry rows, which is the offset AWS serves it at, and `government` is now one
+  of `AWS_OFFICIAL_LENS_ALIASES`, so the lens is applicable as well as listed. The handler and
+  the enumeration key page over the table's own order, so every lens behind it is served at the
+  offset AWS serves it at again and the last lens of the library no longer falls off the page.
+* Cause 2 (the Financial Services Industry row abridged): that row carries the paragraph AWS's
+  lens catalog publishes for the lens, to its last sentence. Replay confirms
+  `$.LensSummaries[5]` no longer diverges.
+
+RESIDUE, for whoever picks the key up next: `$.LensSummaries[7]`..`[15]` still differ — the new
+`government` row and the eight rows after it (`games`, `healthcareindustry`, `iot`,
+`machinelearning`, `migration`, `sap`, `serverless`, `softwareasaservice`). The published
+versions and instants of those lenses, and the description AWS's catalog publishes for the
+Government Lens, are quoted neither by this report nor by the replay, which withholds recorded
+values for a wire step, so those rows keep the day-start fallback the module documents and the
+Government Lens row carries the catalog's short form over the subject its `LensName` names
+rather than prose written here — the same residue the two earlier reports on this key recorded.
+
 ## Operation
 ListLenses
 

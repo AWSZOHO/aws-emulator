@@ -29,6 +29,10 @@
 //! per page to the whole library in one; rule 3 over every consecutive pair of catalog rows
 //! plus the two lenses that sit outside the carried rows.
 //!
+//! The published library itself — which lens AWS publishes at which offset, and the identity
+//! each row carries there — is [`PUBLISHED_CATALOG_ORDER`], which
+//! `super::published_lens_library` reads for the rule it pins over the same table.
+//!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
 //! production. The HTTP client is the shared `super::workload_harness`.
@@ -147,7 +151,14 @@ const PUBLISHED_LENSES: &[PublishedLens] = &[
         updated_at: 1_719_497_854.0,
         description: "The Financial Services Industry Lens identifies best practices for \
                       security, data privacy, and resiliency that are intended to address \
-                      the requirements of financial institutions and their regulators.",
+                      the requirements of financial institutions based on our experience \
+                      working with financial institutions worldwide. It provides guidance on \
+                      guardrails for technology teams to implement and confidently use AWS \
+                      to build and deploy applications. This Lens describes the process of \
+                      building transparency and auditability into your AWS environment. It \
+                      also offers suggestions for controls to help you expedite adoption of \
+                      new services into your environment while managing the cost of your IT \
+                      services.",
         short_form: false,
     },
     // A lens whose published instant falls BEFORE the day its version names, and whose
@@ -164,36 +175,40 @@ const PUBLISHED_LENSES: &[PublishedLens] = &[
     },
 ];
 
-/// The order AWS's lens catalog publishes the library in — the order `ListLenses` serves
-/// its AWS-official summaries in.
+/// The library AWS's lens catalog publishes, in the order `ListLenses` serves its
+/// AWS-official summaries in: the `LensAlias` each lens is named by and the `LensName` AWS
+/// publishes for it, the row's offset in the library being its index here.
 ///
 /// SOURCE: the AWS-official library as AWS serves it, which leads with the framework lens
-/// and places the Generative AI lens ahead of the Games Industry lens (so the order is not
-/// the aliases' own). The rows AWS's position for is not disclosed follow the last one it
-/// is, in alias order; a lens this emulator carries no content for is not published at all,
-/// so it is absent here as it is from the library.
-pub(crate) const PUBLISHED_CATALOG_ORDER: &[&str] = &[
-    "wellarchitected",
-    "connectedmobility",
-    "containerbuild",
-    "dataanalytics",
-    "devops",
-    "financialservices",
-    "genai",
-    "games",
-    "healthcareindustry",
-    "iot",
-    "machinelearning",
-    "migration",
-    "sap",
-    "serverless",
-    "softwareasaservice",
+/// and places the Generative AI lens ahead of the Games Industry lens, with the Government
+/// Lens between the two (so the order is not the aliases' own). The rows AWS's position for
+/// is not disclosed follow the last one it is, in alias order; a lens this emulator carries
+/// no content for is not published at all, so it is absent here as it is from the library.
+///
+/// (LensAlias, LensName)
+pub(crate) const PUBLISHED_CATALOG_ORDER: &[(&str, &str)] = &[
+    ("wellarchitected", "AWS Well-Architected Framework"),
+    ("connectedmobility", "Connected Mobility Lens"),
+    ("containerbuild", "Container Build Lens"),
+    ("dataanalytics", "Data Analytics Lens"),
+    ("devops", "DevOps Lens"),
+    ("financialservices", "Financial Services Industry Lens"),
+    ("genai", "Generative AI Lens"),
+    ("government", "Government Lens"),
+    ("games", "Games Industry Lens"),
+    ("healthcareindustry", "Healthcare Industry Lens"),
+    ("iot", "IoT Lens"),
+    ("machinelearning", "Machine Learning Lens"),
+    ("migration", "Migration Lens"),
+    ("sap", "SAP Lens"),
+    ("serverless", "Serverless Lens"),
+    ("softwareasaservice", "SaaS Lens"),
 ];
 
 /// The page sizes rule 2 walks the library at: one lens per page, two, a page shorter than
 /// the library, exactly as long as it, and `MaxResults`'s modelled ceiling
 /// (`@range(min: 1, max: 50)`).
-const PAGE_SIZES: [usize; 5] = [1, 2, 7, 15, 50];
+const PAGE_SIZES: [usize; 5] = [1, 2, 7, 16, 50];
 
 /// One member of a JSON object as a string, empty when the object carries none.
 fn text(value: &Value, name: &str) -> String {
@@ -393,7 +408,7 @@ async fn the_library_is_served_in_the_published_catalog_order_at_every_page_size
             .collect();
         let expected: Vec<String> = PUBLISHED_CATALOG_ORDER
             .iter()
-            .map(|alias| (*alias).to_string())
+            .map(|(alias, _)| (*alias).to_string())
             .collect();
         assert_eq!(
             served, expected,
@@ -404,7 +419,11 @@ async fn the_library_is_served_in_the_published_catalog_order_at_every_page_size
 
     // The ordering is AWS's published one rather than the aliases' own, which is what the
     // two lenses whose alias order and published order disagree show.
-    let position = |alias: &str| PUBLISHED_CATALOG_ORDER.iter().position(|row| *row == alias);
+    let position = |alias: &str| {
+        PUBLISHED_CATALOG_ORDER
+            .iter()
+            .position(|(row, _)| *row == alias)
+    };
     let (genai, games) = (position("genai"), position("games"));
     assert!(
         genai.zip(games).is_some_and(|(before, after)| before < after),
@@ -427,7 +446,7 @@ fn the_catalog_key_orders_the_official_lenses_by_their_published_position() {
     );
     for (index, official) in state::OFFICIAL_LENS_CATALOG.iter().enumerate() {
         assert_eq!(
-            PUBLISHED_CATALOG_ORDER.get(index).copied(),
+            PUBLISHED_CATALOG_ORDER.get(index).map(|(alias, _)| *alias),
             Some(official.alias),
             "case {:?}: the row must sit where AWS publishes the lens, got position {index}",
             official.alias

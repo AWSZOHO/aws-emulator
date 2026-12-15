@@ -57,6 +57,7 @@ const PUBLISHED_OFFICIAL_LENSES: &[(&str, &str, usize)] = &[
     ("financialservices", "Financial Services Industry Lens", 7),
     ("games", "Games Industry Lens", 8),
     ("genai", "Generative AI Lens", 8),
+    ("government", "Government Lens", 8),
     ("healthcareindustry", "Healthcare Industry Lens", 7),
     ("iot", "IoT Lens", 8),
     ("machinelearning", "Machine Learning Lens", 7),

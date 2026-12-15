@@ -26,7 +26,7 @@
 //!    question content is not published serves neither.
 //!
 //! The rows of each table differ along what its rule generalises over: rule 1 over the form
-//! a row's description takes (two published paragraphs and one short form) and rule 3 over
+//! a row's description takes (four published paragraphs and one short form) and rule 3 over
 //! the pillars a question belongs to, both including entries no issue cited; rule 2 over
 //! every choice of one question crossed with all four projections of it.
 //!
@@ -223,7 +223,21 @@ fn choices_of(projection: &Value) -> BTreeMap<String, Option<String>> {
 async fn a_catalog_rows_description_is_its_whole_published_text() {
     // (case, LensAlias, the text AWS's lens catalog publishes for the lens, whether that
     // text is a paragraph of more than one sentence)
-    let rows: [(&str, &str, &str, bool); 4] = [
+    let rows: [(&str, &str, &str, bool); 5] = [
+        (
+            "paragraph-of-four-sentences",
+            "financialservices",
+            "The Financial Services Industry Lens identifies best practices for security, \
+             data privacy, and resiliency that are intended to address the requirements of \
+             financial institutions based on our experience working with financial \
+             institutions worldwide. It provides guidance on guardrails for technology teams \
+             to implement and confidently use AWS to build and deploy applications. This Lens \
+             describes the process of building transparency and auditability into your AWS \
+             environment. It also offers suggestions for controls to help you expedite \
+             adoption of new services into your environment while managing the cost of your \
+             IT services.",
+            true,
+        ),
         (
             "published-paragraph",
             "containerbuild",
@@ -292,6 +306,17 @@ async fn a_catalog_rows_description_is_its_whole_published_text() {
             description.ends_with('.'),
             paragraph,
             "case {case:?}: a paragraph ends in its last sentence, got {description:?}"
+        );
+        // ...and it is MORE than the sentence it opens with, which is what a description
+        // abridged to its first sentence would be cut back to.
+        let opening = description
+            .split_once(". ")
+            .map_or_else(|| description.clone(), |(first, _)| format!("{first}."));
+        assert_eq!(
+            description != opening,
+            paragraph,
+            "case {case:?}: a paragraph carries the sentences after the one it opens with, \
+             got {opening:?} of {description:?}"
         );
     }
 }

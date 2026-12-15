@@ -633,8 +633,10 @@ pub fn official_lens_position(lens: &str) -> Option<usize> {
 /// the order `ListLenses` serves it in ([`super::lens_catalog_key`]): the framework lens
 /// leads it — it is the lens every workload is reviewed against by default — and the
 /// specialised lenses follow as AWS serves them, which is not the order their aliases sort
-/// in (the Generative AI lens precedes the Games Industry lens). A row whose place in
-/// AWS's library this catalog does not know follows the last row it does, in alias order.
+/// in (the Generative AI lens precedes the Government Lens, which precedes the Games
+/// Industry lens). A row's PLACE in the library is published data of its own, independent of
+/// whether this catalog holds that lens's published version or instants; a row whose place
+/// this catalog does not know follows the last row it does, in alias order.
 pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     FRAMEWORK_LENS,
     OfficialLens {
@@ -725,11 +727,14 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // of the day the version names.
         published_at: Some("2024-06-27T14:17:34Z"),
         revised_at: Some("2024-06-27T14:17:34Z"),
-        // The sentence AWS's lens catalog publishes about this lens — the LONG form, what
-        // the lens identifies and whose requirements it addresses — rather than the short
-        // form [`CATALOG_DESCRIPTION_PREFIX`] spells over the lens's name.
+        // The WHOLE paragraph AWS's lens catalog publishes about this lens — the LONG form,
+        // what the lens identifies, the experience it is based on, the guidance it provides
+        // and what it offers suggestions for — rather than the short form
+        // [`CATALOG_DESCRIPTION_PREFIX`] spells over the lens's name, and carried to its
+        // last sentence, because a paragraph cut back to its opening sentence reads as the
+        // lens's whole description.
         description:
-            "The Financial Services Industry Lens identifies best practices for security, data privacy, and resiliency that are intended to address the requirements of financial institutions and their regulators.",
+            "The Financial Services Industry Lens identifies best practices for security, data privacy, and resiliency that are intended to address the requirements of financial institutions based on our experience working with financial institutions worldwide. It provides guidance on guardrails for technology teams to implement and confidently use AWS to build and deploy applications. This Lens describes the process of building transparency and auditability into your AWS environment. It also offers suggestions for controls to help you expedite adoption of new services into your environment while managing the cost of your IT services.",
         content_release: None,
         questions: FINANCIAL_SERVICES_LENS_QUESTIONS,
     },
@@ -750,6 +755,25 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         description: "Best practices for developing generative AI workloads on AWS",
         content_release: None,
         questions: GENERATIVE_AI_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "government",
+        name: "Government Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        // NO published description is held for this lens: the paragraph its own
+        // documentation opens with is not among the data this catalog carries, so the row
+        // stands in the catalog's short form over the subject its name names
+        // ([`CATALOG_DESCRIPTION_PREFIX`]) rather than prose written here, which would be
+        // text nobody publishes for the lens. A PLACEHOLDER, not AWS's text — replace it
+        // with the published paragraph when that text is available.
+        description: "Best practices for Government workload",
+        content_release: None,
+        questions: GOVERNMENT_LENS_QUESTIONS,
     },
     OfficialLens {
         alias: "games",
@@ -1502,6 +1526,60 @@ const GAMES_LENS_QUESTIONS: &[FrameworkQuestion] = &[
         "Raise the utilization of session capacity",
         "Ship smaller updates to players",
         "Expire telemetry and replays nobody uses",
+    ]),
+];
+
+/// The Government Lens's question set: the lens's published focus areas — the outcomes a
+/// public service is accountable for, the data citizens entrust to it, the obligations of
+/// the jurisdiction it serves and the funds it spends — as this emulator's content (see
+/// this module's docs), in pillar order.
+const GOVERNMENT_LENS_QUESTIONS: &[FrameworkQuestion] = &[
+    authored_question!("operationalExcellence", "government-ops-01", "How do you align your workload with the mission outcomes it serves?", &[
+        "State the public outcome the workload exists to deliver",
+        "Agree the measures that show the outcome was delivered",
+        "Review the workload against those measures with its stakeholders",
+        "Publish the service's performance to the people it serves",
+    ]),
+    authored_question!("operationalExcellence", "government-ops-02", "How do you operate a public service through change?", &[
+        "Plan change around the service's statutory obligations",
+        "Rehearse the response to an incident with the organizations involved",
+        "Record decisions so they can be audited later",
+        "Keep the service operable by the workforce that runs it",
+    ]),
+    authored_question!("security", "government-sec-01", "How do you protect the data citizens entrust to the service?", &[
+        "Classify data by the sensitivity its handling policy assigns it",
+        "Restrict access to personal data to the duty that requires it",
+        "Encrypt data in transit and at rest with keys you control",
+        "Audit every access to personal data",
+    ]),
+    authored_question!("security", "government-sec-02", "How do you meet the policy and regulatory obligations of the jurisdiction?", &[
+        "Map each obligation to a control the workload implements",
+        "Keep data in the locations the obligation allows",
+        "Evidence compliance continuously rather than at audit time",
+        "Review the obligations when the service or the policy changes",
+    ]),
+    authored_question!("reliability", "government-rel-01", "How do you keep a public service available to everyone who depends on it?", &[
+        "Size the service for the demand a statutory deadline creates",
+        "Degrade to a reduced service rather than refusing users",
+        "Recover the service within the time its users are promised",
+        "Offer a route to the service for users the digital channel excludes",
+    ]),
+    authored_question!("performance", "government-perf-01", "How do you make the service usable by the whole public?", &[
+        "Meet the accessibility standard the service is held to",
+        "Measure the experience on the devices and networks its users have",
+        "Serve the languages the service is obliged to offer",
+        "Test the service with the people who will use it",
+    ]),
+    authored_question!("costOptimization", "government-cost-01", "How do you account for the public funds the workload spends?", &[
+        "Attribute cost to the program that is accountable for it",
+        "Forecast spend against the budget the program was granted",
+        "Report cost in the terms the funding body reviews",
+        "Retire capacity a program no longer needs",
+    ]),
+    authored_question!("sustainability", "government-sus-01", "How do you meet the sustainability commitments the service is held to?", &[
+        "Measure the footprint of the service against its commitment",
+        "Choose Regions and capacity with that commitment in mind",
+        "Retire data and systems the service no longer has to keep",
     ]),
 ];
 

@@ -281,7 +281,7 @@ async fn list_lenses_publishes_every_catalog_row_with_its_own_metadata() {
     // serves them.
     let carried: Vec<String> = super::official_lens_published_catalog::PUBLISHED_CATALOG_ORDER
         .iter()
-        .map(|alias| (*alias).to_string())
+        .map(|(alias, _)| (*alias).to_string())
         .collect();
     assert_eq!(
         listed.first().map(String::as_str),
