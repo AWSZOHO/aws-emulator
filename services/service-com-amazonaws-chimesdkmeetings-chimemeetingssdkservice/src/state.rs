@@ -77,6 +77,12 @@ pub use meeting_creation::*;
 mod media_region;
 pub use media_region::*;
 
+/// WHEN a meeting must name its own `MeetingFeatures.Attendee.MaxCount` — the
+/// co-requirement the model documents on the top value of each maximum-resolution axis,
+/// which the two operations that create a meeting share.
+mod attendee_max_count;
+pub use attendee_max_count::*;
+
 /// WHICH refusal a request pairing one `AttendeeId` with one `MeetingId` earns, and in
 /// which order the two facts behind it are read, for the three operations that address a
 /// single attendee inside a meeting.
@@ -119,10 +125,13 @@ pub const DEFAULT_VIDEO_MAX_RESOLUTION: &str = "HD";
 /// From the model: `ContentFeatures$MaxResolution` documents "Defaults to `FHD`."
 pub const DEFAULT_CONTENT_MAX_RESOLUTION: &str = "FHD";
 
-/// The `VideoResolution` value that reduces a meeting's attendee ceiling.
+/// The TOP `VideoResolution` value: the one a request may ask for only when it also names
+/// its own `MeetingFeatures.Attendee.MaxCount` ([`attendee_max_count_refusal`]), and the one
+/// that reduces the attendee count the documentation gives a meeting.
 pub const VIDEO_RESOLUTION_FHD: &str = "FHD";
 
-/// The `ContentResolution` value that reduces a meeting's attendee ceiling.
+/// The TOP `ContentResolution` value, under the same co-requirement and with the same
+/// effect on the documented attendee count as [`VIDEO_RESOLUTION_FHD`].
 pub const CONTENT_RESOLUTION_UHD: &str = "UHD";
 
 /// How many attendees a meeting admits when it names no `MeetingFeatures.Attendee.MaxCount`
@@ -133,9 +142,12 @@ pub const CONTENT_RESOLUTION_UHD: &str = "UHD";
 /// `@range(1..250)`.
 pub const DEFAULT_MAX_ATTENDEES: usize = 250;
 
-/// How many attendees a meeting admits when it asks for `Video.MaxResolution: FHD` or
-/// `Content.MaxResolution: UHD` without naming its own `Attendee.MaxCount`
-/// (`AttendeeFeatures`, same sentence as [`DEFAULT_MAX_ATTENDEES`]).
+/// How many attendees the documentation gives a meeting that asks for
+/// `Video.MaxResolution: FHD` or `Content.MaxResolution: UHD` and names no
+/// `Attendee.MaxCount` of its own (`AttendeeFeatures`, same sentence as
+/// [`DEFAULT_MAX_ATTENDEES`]) — a combination neither create stores, because the top value
+/// of either axis may be asked for only beside that count
+/// ([`attendee_max_count_refusal`]).
 pub const REDUCED_MAX_ATTENDEES: usize = 25;
 
 /// The page size `ListAttendees` serves when the request names no `MaxResults`: the
@@ -956,6 +968,13 @@ pub fn content_max_resolution(features: Option<&MeetingFeaturesConfiguration>) -
 /// `MeetingFeatures.Attendee.MaxCount` when it names one, else "the maximum number of
 /// attendees changes from the default of `250` to `25`" if the meeting asked for
 /// `Video.MaxResolution: FHD` or `Content.MaxResolution: UHD`, else 250.
+///
+/// A STORED meeting that asked for the top value of either axis always names its own count:
+/// a create that asks for one without it is refused ([`attendee_max_count_refusal`]), which
+/// is the co-requirement the two `$MaxResolution` members document. The reduced default
+/// below therefore states what the documentation gives such a configuration, for whatever
+/// features are handed to this function, rather than standing in for a count a create was
+/// allowed to omit.
 pub fn attendee_ceiling(features: Option<&MeetingFeaturesConfiguration>) -> usize {
     let max_count = features
         .and_then(|config| config.attendee.as_ref())

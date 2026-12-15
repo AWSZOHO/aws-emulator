@@ -9,7 +9,10 @@
 //! pattern and reserved prefix of `ExternalMeetingId`, and the closed list of Regions a
 //! meeting is available in for `MediaRegion`
 //! ([`crate::state::media_region_refusal`]), each refused with the modelled
-//! `BadRequestException`. A replayed `ClientRequestToken` of THIS operation returns the
+//! `BadRequestException` — as is the co-requirement the model documents on the top value of
+//! each `MeetingFeatures` maximum-resolution axis, which may be asked for only beside the
+//! request's own `Attendee.MaxCount` ([`crate::state::attendee_max_count_refusal`]). A
+//! replayed `ClientRequestToken` of THIS operation returns the
 //! meeting the first call created rather than minting a second one.
 //!
 //! ## Shape of an operation
@@ -227,6 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::media_region_refusal(
             crate::state::MEDIA_REGION_MEMBER,
             &input.media_region,
+        ) {
+            return Err(CreateMeetingErrorModeled::BadRequestException(refusal).into());
+        }
+        // And the co-requirement the model documents on the TOP value of each
+        // maximum-resolution axis of `MeetingFeatures` — asking for one is legal only in a
+        // request that also names its own `Attendee.MaxCount` — from the one place it is
+        // stated for both creates, before the features are stored.
+        if let Some(refusal) = crate::state::attendee_max_count_refusal(
+            input.meeting_features.as_ref(),
         ) {
             return Err(CreateMeetingErrorModeled::BadRequestException(refusal).into());
         }

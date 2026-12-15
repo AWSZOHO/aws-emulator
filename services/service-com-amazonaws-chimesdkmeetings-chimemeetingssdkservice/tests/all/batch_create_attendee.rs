@@ -984,7 +984,10 @@ async fn every_item_of_a_batch_is_judged_against_the_meetings_features() {
 const DEFAULT_ATTENDEE_CEILING: usize = 250;
 
 /// The ceiling the same documentation gives a meeting that asked for `FHD` video or `UHD`
-/// content.
+/// content — which such a meeting also has to NAME, since `VideoFeatures$MaxResolution`
+/// ("To use `FHD`, you must also provide a `MeetingFeatures:Attendee:MaxCount` value") and
+/// `ContentFeatures$MaxResolution` (the same for `UHD`) admit the top value of an axis only
+/// beside that count (`tests/all/attendee_max_count_co_requirement.rs`).
 const REDUCED_ATTENDEE_CEILING: usize = 25;
 
 /// The published bounds of `MeetingFeatures.Attendee.MaxCount`, which is what a meeting
@@ -1017,7 +1020,7 @@ struct CapacityCase {
 ///
 /// The rows span what the rule generalises over: where the ceiling comes from (the
 /// meeting's own `Attendee.MaxCount`, including both published bounds of `AttendeeMax`, and
-/// the reduced ceiling the documentation gives an `FHD` video meeting), how many places are
+/// the reduced count the documentation gives an `FHD` video meeting), how many places are
 /// left (all of them, some, none), how many items the batch carries (one, several, the
 /// modelled maximum of 100), and whether the batch fits exactly, overshoots by one or
 /// overshoots by many.
@@ -1073,9 +1076,12 @@ async fn a_batch_past_the_attendee_ceiling_is_refused_as_a_whole() {
             items: MAX_ITEMS_PER_REQUEST,
         },
         CapacityCase {
-            name: "the reduced ceiling an FHD video meeting carries, a hundred items",
+            name: "the reduced count an FHD video meeting names, a hundred items",
             token: "tok-cap-reduced",
-            features: Some(json!({ "Video": { "MaxResolution": "FHD" } })),
+            features: Some(json!({
+                "Video": { "MaxResolution": "FHD" },
+                "Attendee": { "MaxCount": REDUCED_ATTENDEE_CEILING },
+            })),
             ceiling: REDUCED_ATTENDEE_CEILING,
             held: 0,
             items: MAX_ITEMS_PER_REQUEST,

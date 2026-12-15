@@ -10,7 +10,8 @@
 //! rather than failing the whole call, while anything the REQUEST itself gets wrong (a
 //! documented rule on an item's `ExternalUserId`, a documented rule on the meeting's own
 //! `ExternalMeetingId`, a `MediaRegion` outside the documented list of Regions a meeting
-//! is available in, a list naming one attendee twice, more
+//! is available in, a top `MeetingFeatures` maximum resolution asked for without the
+//! request's own `Attendee.MaxCount`, a list naming one attendee twice, more
 //! attendees than the meeting it creates would admit) refuses the whole call and stores
 //! neither the meeting nor an attendee. The response is projected from the STORED record,
 //! so `GetMeeting` / `ListAttendees` read back exactly what it returned. A replayed `ClientRequestToken` of THIS operation
@@ -237,6 +238,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MEDIA_REGION_MEMBER,
             &input.media_region,
         ) {
+            return Err(
+                CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
+            );
+        }
+        // And the co-requirement the model documents on the TOP value of each
+        // maximum-resolution axis of `MeetingFeatures` — asking for one is legal only in a
+        // request that also names its own `Attendee.MaxCount` — from the one place it is
+        // stated for both creates, before the features are stored or any attendee is judged
+        // against the ceiling they give the meeting.
+        if let Some(refusal) =
+            crate::state::attendee_max_count_refusal(input.meeting_features.as_ref())
+        {
             return Err(
                 CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
             );
