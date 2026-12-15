@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held to the same contract as a client on the wire.
         for invalid in [
             crate::state::REVERSE_GEOCODE_MAX_RESULTS.check(input.max_results),
-            crate::state::check_query_radius(input.query_radius),
+            crate::state::QUERY_RADIUS.check(input.query_radius),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
         ] {

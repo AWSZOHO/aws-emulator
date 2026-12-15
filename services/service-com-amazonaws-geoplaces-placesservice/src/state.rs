@@ -345,6 +345,70 @@ pub const AUTOCOMPLETE_DEFAULT_MAX_RESULTS: i32 = 5;
 /// `AutocompleteResultItemList` output (`len 0..20`).
 pub const AUTOCOMPLETE_MAX_RESULTS_CEILING: i32 = 20;
 
+/// One bounded numeric member's modeled `range`: the member a refusal names and
+/// the inclusive floor and ceiling a value it carries has to lie between.
+///
+/// This is the service's ONE statement of how a bounded numeric request member is
+/// refused — which bound is reported first, the wording of each, the member the
+/// refusal names and the reason it carries — so every such member is refused the
+/// same way and a change to that refusal is made once. The bounds are held as the
+/// widest modeled integer width, so a member modeled as an `integer`
+/// ([`LimitMemberRule`]) and one modeled as a `long` ([`QUERY_RADIUS`]) are both
+/// held to this one rule rather than each to a copy of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeMemberRule {
+    /// The input member the value is read from, which is also the field a refusal
+    /// of an out-of-range value names.
+    member: &'static str,
+    /// The inclusive minimum of the member's modeled `range`.
+    floor: i64,
+    /// The inclusive maximum of the member's modeled `range`.
+    ceiling: i64,
+}
+
+impl RangeMemberRule {
+    /// The rule of a member named `member` modeling `floor..=ceiling`.
+    pub const fn new(member: &'static str, floor: i64, ceiling: i64) -> Self {
+        Self {
+            member,
+            floor,
+            ceiling,
+        }
+    }
+
+    /// Refuse a value outside `floor..=ceiling`, the modeled `range` of the member
+    /// being read, naming that member and the bound it broke — whether or not the
+    /// boundary validator caught it first, so an in-process caller gets the same
+    /// answer as a client. A member the caller left unset breaks neither bound.
+    pub fn check(self, requested: Option<i64>) -> Result<(), ValidationException> {
+        let Some(requested) = requested else {
+            return Ok(());
+        };
+        let broken = if requested < self.floor {
+            Some(must_not_be_less_than(self.member, &self.floor.to_string()))
+        } else if requested > self.ceiling {
+            Some(must_not_be_greater_than(
+                self.member,
+                &self.ceiling.to_string(),
+            ))
+        } else {
+            None
+        };
+        match broken {
+            Some(message) => Err(validation_exception(
+                REASON_FIELD_VALIDATION_FAILED,
+                self.member,
+                message,
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The inclusive floor every limit member in this service models (`range 1..n`):
+/// an answer cannot be sized smaller than one entry.
+pub const LIMIT_MEMBER_FLOOR: i32 = 1;
+
 /// One limit member's contract: the member a refusal names, the default its
 /// request shape documents and the inclusive maximum its modeled `range`
 /// declares.
@@ -384,33 +448,20 @@ impl LimitMemberRule {
         Self::new("MaxResults", default, ceiling)
     }
 
+    /// This limit member as a bounded numeric member: its own name, floor and
+    /// ceiling, held to the one [`RangeMemberRule`] every such member is refused
+    /// by.
+    pub const fn range(self) -> RangeMemberRule {
+        RangeMemberRule::new(self.member, LIMIT_MEMBER_FLOOR as i64, self.ceiling as i64)
+    }
+
     /// Refuse a limit outside `1..=ceiling`, the modeled `range` of the member
     /// being read: a member's own ceiling is part of its contract (Autocomplete's
     /// `MaxResults` is 20 where its siblings' is 100), so each one is held to the
-    /// range its own model declares — whether or not the boundary validator
-    /// caught it first, so an in-process caller gets the same answer as a client.
+    /// range its own model declares — by the one rule above, which every bounded
+    /// numeric member of this service is refused by.
     pub fn check(self, requested: Option<i32>) -> Result<(), ValidationException> {
-        let Some(requested) = requested else {
-            return Ok(());
-        };
-        let broken = if requested < 1 {
-            Some(must_not_be_less_than(self.member, "1"))
-        } else if requested > self.ceiling {
-            Some(must_not_be_greater_than(
-                self.member,
-                &self.ceiling.to_string(),
-            ))
-        } else {
-            None
-        };
-        match broken {
-            Some(message) => Err(validation_exception(
-                REASON_FIELD_VALIDATION_FAILED,
-                self.member,
-                message,
-            )),
-            None => Ok(()),
-        }
+        self.range().check(requested.map(i64::from))
     }
 
     /// How many items one request is served: the limit the caller named, this
@@ -419,7 +470,9 @@ impl LimitMemberRule {
     /// [`check`](LimitMemberRule::check) refuses outside of, for a caller that
     /// reached a handler without passing it.
     pub fn page_size(self, requested: Option<i32>) -> usize {
-        requested.unwrap_or(self.default).clamp(1, self.ceiling) as usize
+        requested
+            .unwrap_or(self.default)
+            .clamp(LIMIT_MEMBER_FLOOR, self.ceiling) as usize
     }
 }
 
@@ -455,6 +508,12 @@ pub const SUGGEST_MAX_RESULTS: LimitMemberRule =
 pub const QUERY_RADIUS_MIN: i64 = 1;
 /// See [`QUERY_RADIUS_MIN`].
 pub const QUERY_RADIUS_MAX: i64 = 21_000_000;
+
+/// ReverseGeocode's and SearchNearby's `QueryRadius` rule (`DistanceMeters`,
+/// `range 1..21000000`): a bounded numeric member like a limit member, refused by
+/// the same [`RangeMemberRule`] over the `long` this one targets.
+pub const QUERY_RADIUS: RangeMemberRule =
+    RangeMemberRule::new("QueryRadius", QUERY_RADIUS_MIN, QUERY_RADIUS_MAX);
 
 /// The inclusive maximum of Suggest's modeled `MaxQueryRefinements` range
 /// (`range 1..10`), which is also the maximum length of the `QueryRefinementList`
@@ -3141,35 +3200,6 @@ pub fn violation_reason(violation: &::smithy_server_runtime::Violation) -> &'sta
 /// every operation that declares a filter.
 pub fn non_empty(values: Option<&[String]>) -> Option<&[String]> {
     values.filter(|values| !values.is_empty())
-}
-
-/// Refuse a `QueryRadius` outside the modeled `DistanceMeters` range
-/// (`range 1..21000000`).
-pub fn check_query_radius(radius: Option<i64>) -> Result<(), ValidationException> {
-    let Some(requested) = radius else {
-        return Ok(());
-    };
-    let broken = if requested < QUERY_RADIUS_MIN {
-        Some(must_not_be_less_than(
-            "QueryRadius",
-            &QUERY_RADIUS_MIN.to_string(),
-        ))
-    } else if requested > QUERY_RADIUS_MAX {
-        Some(must_not_be_greater_than(
-            "QueryRadius",
-            &QUERY_RADIUS_MAX.to_string(),
-        ))
-    } else {
-        None
-    };
-    match broken {
-        Some(message) => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            "QueryRadius",
-            message,
-        )),
-        None => Ok(()),
-    }
 }
 
 /// The inclusive maximum number of characters a free-form query may carry.
