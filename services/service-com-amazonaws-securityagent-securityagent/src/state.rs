@@ -2669,6 +2669,23 @@ impl ComAmazonawsSecurityagentSecurityagentState {
             .filter(|model| model.agent_space_id == agent_space_id)
     }
 
+    /// Drop the threat model `threat_model_id` names IN the agent space `agent_space_id`,
+    /// handing back the record that was removed, or `None` when that space holds no such
+    /// threat model.
+    ///
+    /// The counterpart of [`Self::threat_model_in`], resolving the same PAIR, so a removal
+    /// and a read can never disagree about which record an id names: an id that names a
+    /// threat model of ANOTHER agent space removes nothing here, and after this returns
+    /// `Some` every later read of that id resolves nothing.
+    pub fn remove_threat_model_in(
+        &mut self,
+        agent_space_id: &str,
+        threat_model_id: &str,
+    ) -> Option<ThreatModelRecord> {
+        self.threat_model_in(agent_space_id, threat_model_id)?;
+        self.threat_models.remove(threat_model_id)
+    }
+
     /// Settle every pentest job transition the clock has made due by `now`.
     ///
     /// Called by each handler that projects a stored pentest job, so the outcome of a

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeleteThreatModels
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeleteThreatModels`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeleteThreatModels::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Drops the threat models an agent space holds: every id the space resolves is removed
+//! from the store this service's threat model operations share, so a later read of that id
+//! finds nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -76,12 +70,27 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `BatchDeleteThreatModelsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#BatchDeleteThreatModels")]
+// here — hence the `BatchDeleteThreatModelsError` alias below.
+//
+// `BatchDeleteThreatModels` lists no errors of its own, and an id the space does not hold
+// is reported in `failed` rather than as a failure of the call, so the only shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400) for a
+// member whose value names nothing and never could, `ResourceNotFoundException` (HTTP 404)
+// for an `agentSpaceId` that resolves to no agent space — the same shape every operation
+// OF an agent space answers for one — and `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#BatchDeleteThreatModels",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum BatchDeleteThreatModelsErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -135,18 +144,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeleteThreatModels` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeleteThreatModelsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeleteThreatModels"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchDeleteThreatModelsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the threat model store is unavailable".to_string(),
+                },
+            )
+        })?;
+
+        // `agentSpaceId` is `@required` but carries no `@length` in the model, so an empty
+        // one reaches the handler. It names no agent space and never could, so it is a bad
+        // request rather than a missing resource — the same split every operation of this
+        // service that looks an agent space up applies.
+        if input.agent_space_id.is_empty() {
+            let violation = "member must not be empty";
+            return Err(BatchDeleteThreatModelsErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "1 validation error detected: value for 'agentSpaceId' failed to \
+                         satisfy constraint: {violation}"
+                    ),
+                    field_list: Some(vec![ValidationExceptionField {
+                        path: "agentSpaceId".to_string(),
+                        message: violation.to_string(),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        let mut state = state.lock();
+
+        // Threat models are deleted FROM an agent space, so a space the account does not
+        // hold has nothing to delete from: the whole call is refused with the service's
+        // sentence for an `agentSpaceId` that resolves to nothing, exactly as the batch
+        // delete of a pack's requirements refuses a pack the account does not hold, and
+        // nothing is removed from the store.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(
+                BatchDeleteThreatModelsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let mut deleted = Vec::new();
+        let mut failed = Vec::new();
+        // Each requested id is answered once, in the order it was asked for: an id the
+        // request repeats names ONE record, so it is resolved once and adds no second entry
+        // to either list — the second mention cannot be reported as a deletion the first
+        // already performed, nor as a failure of a record that is gone.
+        let mut answered = ::std::collections::BTreeSet::new();
+        for threat_model_id in &input.threat_model_ids {
+            if !answered.insert(threat_model_id.clone()) {
+                continue;
+            }
+            // A threat model is reachable only through the agent space that holds it, so an
+            // id of ANOTHER space resolves to nothing here and is answered exactly as an id
+            // nothing created is. Removing it drops the one record every threat model
+            // operation shares, so the batch read of that id reports it unresolved after
+            // this call.
+            match state.remove_threat_model_in(&input.agent_space_id, threat_model_id) {
+                Some(record) => deleted.push(record.threat_model_id),
+                // An id that resolves to no threat model is a per-id outcome rather than a
+                // failure of the call: the operation models no error for it and reports it
+                // under `failed`, with the service's own sentence for a threat model it
+                // cannot resolve as the reason, so the ids beside it are still deleted.
+                None => failed.push(DeleteThreatModelFailure {
+                    threat_model_id: Some(threat_model_id.clone()),
+                    reason: Some(crate::state::THREAT_MODEL_NOT_FOUND.to_string()),
+                }),
+            }
+        }
+
+        // Both lists always, even when empty: every requested id lands in exactly one of
+        // them, so a caller iterates both unconditionally instead of distinguishing an
+        // absent member from an empty one.
+        Ok(BatchDeleteThreatModelsOutput {
+            deleted: Some(deleted),
+            failed: Some(failed),
+        })
     }
 }
