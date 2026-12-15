@@ -7,19 +7,22 @@
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! RULE: `UpdateAnycastIpList` resolves its TARGET before it judges the precondition and before
-//! it reads the body — an `If-Match` states which version the addressed list stands at, and a
-//! list that does not exist stands at none — so an `Id` written in a form an identifier of this
-//! kind could have been issued in that no stored list answers to is the list reported ABSENT
-//! (HTTP 404, `EntityNotFound`, this resource's fixed not-found sentence) under EVERY
-//! `If-Match` a request can carry and every body it can submit. Only for a list that EXISTS is
-//! the header judged: a value that is no version token at all is "the If-Match version is
-//! missing or not valid" (HTTP 400, `InvalidIfMatchVersion`), a well-formed token that is not
-//! the stored one is a failed precondition (HTTP 412), and the stored one lands the update.
+//! RULE: `UpdateAnycastIpList` resolves its TARGET before it judges the PRECONDITION and
+//! before it reads the body — a precondition states which version the addressed list stands at,
+//! and a list that does not exist stands at none — so an `Id` written in a form an identifier of
+//! this kind could have been issued in that no stored list answers to is the list reported
+//! ABSENT (HTTP 404, `EntityNotFound`, this resource's fixed not-found sentence) under every
+//! header that CAN name a version and every body the update can submit. What comes AHEAD of the
+//! lookup is the FORM of the header, which is a fact of the request alone: no version of any
+//! list could make a value that is no version token valid, so such a header is "the If-Match
+//! version is missing or not valid" (HTTP 400, `InvalidIfMatchVersion`) whatever the store holds
+//! for that identifier. For a list that EXISTS the same two answers hold and the comparison
+//! follows: a well-formed token that is not the stored one is a failed precondition (HTTP 412),
+//! and the stored one lands the update.
 //!
 //! Which is what a caller needs the refusals to tell apart: a 404 says "this list is gone,
-//! reconcile and stop polling", while the 400 says "re-read the ETag and retry" — a caller told
-//! the second about a list that does not exist re-reads an ETag forever.
+//! reconcile and stop polling", while the 400 says "this header can never be a version — send
+//! the ETag you read".
 //!
 //! The rows differ along what the rule generalises over: the identifier (the namespace-labelled
 //! form this kind is minted in, a label of another width, and the entity-identifier alphabet at
@@ -186,11 +189,12 @@ async fn live_list(router: &MultiServiceRouter) -> (String, String) {
     )
 }
 
-/// RULE: an identifier this route can read that no list answers to is the ABSENT list, whatever
-/// the `If-Match` carries and whatever the body submits — the target is resolved before either
-/// is read.
+/// RULE: an identifier this route can read that no list answers to is the ABSENT list under
+/// every header that CAN name a version and whatever the body submits — the target is resolved
+/// before the precondition and before the body is read — while a header that is no version
+/// token at all is refused on the header itself, ahead of the lookup.
 #[tokio::test]
-async fn an_identifier_no_list_answers_to_is_absent_under_every_if_match() {
+async fn an_identifier_no_list_answers_to_is_absent_under_every_readable_if_match() {
     let router = emulator();
     let (live_id, live_etag) = live_list(&router).await;
     let absent = (
@@ -198,9 +202,21 @@ async fn an_identifier_no_list_answers_to_is_absent_under_every_if_match() {
         "EntityNotFound".to_string(),
         ANYCAST_IP_LIST_NOT_FOUND_MESSAGE.to_string(),
     );
+    let unreadable_header = (
+        400,
+        "InvalidIfMatchVersion".to_string(),
+        INVALID_IF_MATCH_VERSION_MESSAGE.to_string(),
+    );
 
     for (id_case, id) in never_issued_ids() {
-        for (header_case, if_match, ..) in if_match_forms(&live_etag) {
+        for (header_case, if_match, header_status, ..) in if_match_forms(&live_etag) {
+            // A header the service can read no version out of is answered on the header; every
+            // other form leaves the answer to the identifier, which no list answers to.
+            let expected = if header_status == 400 {
+                unreadable_header.clone()
+            } else {
+                absent.clone()
+            };
             for (body_case, ip_address_type, ipam_cidr_configs) in bodies() {
                 let answer = update_anycast_ip_list(
                     &router,
@@ -212,9 +228,9 @@ async fn an_identifier_no_list_answers_to_is_absent_under_every_if_match() {
                 .await;
                 assert_eq!(
                     stated(&answer),
-                    absent,
+                    expected,
                     "case {id_case} ({id:?}) under {header_case} with {body_case}: expected \
-                     {absent:?}, got {:?} in {}",
+                     {expected:?}, got {:?} in {}",
                     stated(&answer),
                     answer.raw
                 );

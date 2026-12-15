@@ -3459,8 +3459,9 @@ const OUTRANKING_ENUM_MEMBERS: &[&str] = &["conditionalOperator"];
 /// the caller back for the other. It holds for the member that NAMES the table a request
 /// addresses, whose clauses are substituted for the walk's by
 /// [`stating_the_table_name_form`], for the resume token of the table listing, which
-/// carries such a name too, and for the member that names a secondary INDEX
-/// ([`NAME_FORM_MEMBERS`]).
+/// carries such a name too ([`NAME_FORM_MEMBERS`]), and for the member that NAMES a secondary
+/// index being declared ([`DECLARED_INDEX_NAME_MEMBER`]) — but NOT for the member a read
+/// addresses an index by, which is reported by the first bound broken like any other.
 fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
     let mut kept: Vec<Violation> = Vec::with_capacity(violations.len());
     for violation in violations {
@@ -3487,10 +3488,13 @@ fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
 /// rule holds for every member whose value is held to that form and for none whose bounds
 /// merely happen to be reported together — AND off the MEMBER, so a bound some other member
 /// declares with the same figure is not read as a rule of this form
-/// ([`NAME_FORM_MEMBERS`] is the members that carry such a value).
+/// ([`NAME_FORM_MEMBERS`] is the members that carry such a value, and
+/// [`DECLARED_INDEX_NAME_MEMBER`] the one held to it only where an index is DECLARED).
 fn states_a_name_form_rule(violation: &Violation) -> bool {
     let leaf = leaf_member(&violation.path);
-    if !NAME_FORM_MEMBERS.contains(&leaf) {
+    let held_to_the_form = NAME_FORM_MEMBERS.contains(&leaf)
+        || (leaf == DECLARED_INDEX_NAME_MEMBER && violation.path.contains('.'));
+    if !held_to_the_form {
         return false;
     }
     match &violation.kind {
@@ -3511,17 +3515,32 @@ fn states_a_name_form_rule(violation: &Violation) -> bool {
 /// shape with it) — a name is a name wherever a request states one, so a refusal of one
 /// states every rule of the form the value broke.
 ///
-/// The member that names a secondary INDEX is one of them too: the shape it targets
+/// The member a request ADDRESSES an index by is NOT one of them, though the shape it targets
 /// declares the same two bounds (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#IndexName")` gives the same 3..255 and the same expression as
-/// `TableName`), and a name is a name wherever a request states one — a refusal of an index
-/// name that breaks both the floor and the expression is recorded stating BOTH, as the
-/// table-naming member's is.
+/// `TableName`): a value a READ narrows itself by is reported by the FIRST bound the walk
+/// found broken, so a name under the floor whose characters the expression excludes too is
+/// recorded stating the floor's clause ALONE, counted as the one violated member it is
+/// (`tests/all/member_with_two_broken_bounds.rs` reads that back over the reads that carry
+/// the member). Where the same name DECLARES an index — nested under a create's or an
+/// update's index list — it is held to the whole form ([`DECLARED_INDEX_NAME_MEMBER`]).
 const NAME_FORM_MEMBERS: &[&str] = &[
     crate::state::TABLE_NAME_MEMBER_PATH,
     "exclusiveStartTableName",
-    "indexName",
 ];
+
+/// The member an index DECLARATION names the index it creates by, as the validating walk
+/// spells its leaf — held to the whole form a name takes wherever it stands NESTED under the
+/// list that declares it (`globalSecondaryIndexes.<n>.member.indexName` and the local list's
+/// own path), and to the first broken bound alone where it stands at the TOP level of a
+/// request, which is how a read addresses the index it narrows itself to.
+///
+/// One member name, one shape, two surfaces: a declaration states every rule of the form its
+/// value broke (`tests/all/index_name_form_clauses.rs`), while the refusal of a read's own
+/// index name is recorded counting the member once
+/// (`tests/all/member_with_two_broken_bounds.rs`). Nothing in the model tells them apart, so
+/// the POSITION the walk reports the value at is what the difference is read off here.
+const DECLARED_INDEX_NAME_MEMBER: &str = "indexName";
 
 /// The member of [`SERVICE_REQUIRED_MEMBERS`] this refusal found absent, named as the
 /// model spells it on the wire, or `None` when the refusal is about anything else.

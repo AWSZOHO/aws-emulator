@@ -17,9 +17,11 @@
 //!   [`id_format_invalid_message`] naming the member it arrived in — whatever the header
 //!   carries. A value of either form is then resolved against the store, and one the store
 //!   holds nothing for is the absent list (404 `EntityNotFound`,
-//!   [`ANYCAST_IP_LIST_NOT_FOUND_MESSAGE`]) under every header too, because an `If-Match`
+//!   [`ANYCAST_IP_LIST_NOT_FOUND_MESSAGE`]) under every header that CAN name a version,
+//!   because an `If-Match`
 //!   states which version the addressed list stands at and a list that does not exist stands at
-//!   none;
+//!   none; a header that is no version token at all is answered on the header itself, which is
+//!   `crate::if_match_form_precedes_the_lookup`'s rule;
 //! * the resource-policy surface decides the resource TYPE from the parsed `ResourceArn`
 //!   before it resolves it: an ARN naming any type other than the one the surface attaches
 //!   policies to is refused on that TYPE (400 `InvalidArgument`, each operation's own
@@ -169,23 +171,30 @@ fn readable_but_absent() -> Vec<(String, String)> {
     ]
 }
 
-/// Every `If-Match` the update can run under for a row about the IDENTIFIER: the list's
-/// current version, a value that is no version token at all, and a well-formed token this
-/// service never minted. `IfMatch` is a required member, so there is no row without one. None
-/// of them changes what a row about the identifier is answered with, which is what makes the
-/// identifier the thing being read.
-fn if_match_forms(current: &str) -> Vec<(String, String)> {
+/// Every `If-Match` the update can run under that leaves the answer to the IDENTIFIER: the
+/// list's current version and a well-formed token this service never minted. `IfMatch` is a
+/// required member, so there is no row without one. Neither row changes what a row about the
+/// identifier is answered with, which is what makes the identifier the thing being read.
+fn readable_if_match_forms(current: &str) -> Vec<(String, String)> {
     vec![
         ("the list's current version".to_string(), current.to_string()),
-        (
-            "a value that is no version token".to_string(),
-            "not-a-version".to_string(),
-        ),
         (
             "a well-formed token never minted".to_string(),
             "E1PDK09ESLDGHD".to_string(),
         ),
     ]
+}
+
+/// Those, plus the header that is NO version token at all — for the rows whose identifier the
+/// operation cannot read, which is decided ahead of the header's own form
+/// (`crate::if_match_form_precedes_the_lookup` holds that form against the lookup).
+fn if_match_forms(current: &str) -> Vec<(String, String)> {
+    let mut rows = readable_if_match_forms(current);
+    rows.push((
+        "a value that is no version token".to_string(),
+        "not-a-version".to_string(),
+    ));
+    rows
 }
 
 #[tokio::test]
@@ -248,11 +257,12 @@ async fn the_anycast_update_reads_its_identifier_before_the_store_and_the_precon
     }
 
     // An identifier the operation CAN read that no list carries is the ABSENT list — under
-    // every header the mutation can carry, since the list is resolved before the precondition
+    // every header that CAN name a version, since the list is resolved before the precondition
     // it would be checked against and a list that does not exist stands at no version for a
-    // header to be judged against.
+    // header to be judged against. A header that is no version token at all is answered on the
+    // header, ahead of the lookup (`crate::if_match_form_precedes_the_lookup`).
     for (case, candidate) in readable_but_absent() {
-        for (header_case, if_match) in if_match_forms(&etag) {
+        for (header_case, if_match) in readable_if_match_forms(&etag) {
             let (expected_status, expected_code, expected_message) =
                 (404, "EntityNotFound", ANYCAST_IP_LIST_NOT_FOUND_MESSAGE);
             let answer = update_anycast_ip_list(

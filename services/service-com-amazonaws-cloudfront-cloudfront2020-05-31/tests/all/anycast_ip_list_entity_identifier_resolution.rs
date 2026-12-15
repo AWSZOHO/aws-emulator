@@ -78,17 +78,16 @@ fn never_issued_entity_identifiers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Every `If-Match` the update can run under: the live list's current version, a value that is
-/// no version token at all, and a well-formed token this service never minted. `IfMatch` is a
-/// required member, so there is no row without one. None of them changes the answer for an
-/// identifier no list answers to, which is what the lookup coming first means.
+/// Every `If-Match` the update can run under that leaves the answer to the IDENTIFIER: the
+/// live list's current version and a well-formed token this service never minted. `IfMatch` is
+/// a required member, so there is no row without one, and a value that is no version token at
+/// all is not a row here — such a header is answered on the header itself, ahead of the lookup
+/// (`crate::if_match_form_precedes_the_lookup`), so it says nothing about how an identifier
+/// resolves. Neither row below changes the answer for an identifier no list answers to, which
+/// is what the lookup coming first means.
 fn if_match_forms(current: &str) -> Vec<(&'static str, String)> {
     vec![
         ("the live list's current version", current.to_string()),
-        (
-            "a value that is no version token",
-            "not-a-version".to_string(),
-        ),
         (
             "a well-formed token never minted",
             "E1PDK09ESLDGHD".to_string(),

@@ -22,11 +22,11 @@
 //! could make usable has to be told about the header.
 //!
 //! WHERE each ordering holds is each operation's own recorded contract, and this suite states
-//! it per route rather than assuming one ordering for the service: the Anycast static IP list
-//! update resolves its TARGET first, so an identifier it can read that no list answers to is
-//! the absent list under every header form — a version token states which version THAT list
-//! stands at, and a list that does not exist stands at none — while the two routes beside it
-//! answer a header that names no version on the header itself.
+//! it per route rather than assuming one ordering for the service: all three routes answer a
+//! header that names no version on the HEADER, and they differ on a header that CAN name one —
+//! the two updates resolve the identifier and report the resource absent, while the connection
+//! function publish states the version of the function it addresses as part of naming it, so an
+//! identifier nothing answers to stands at no version its header could carry.
 //!
 //! The rows span what the rule generalises over: three operations of three different resource
 //! kinds (an Anycast static IP list, a connection function and a distribution tenant), two
@@ -61,10 +61,6 @@ use crate::distribution_tenant_update::{update_tenant, update_xml};
 /// crate, so a reworded refusal fails this suite.
 const INVALID_IF_MATCH_SENTENCE: &str = "The If-Match version is missing or not valid for the resource.";
 
-/// The sentence an absent Anycast static IP list is reported with, spelled out here for the
-/// same reason.
-const ANYCAST_IP_LIST_ABSENT_SENTENCE: &str = "The specified Anycast IP list does not exist";
-
 /// The code every one of these operations models for an entity it cannot find
 /// (`smithy_query(query="operation",operation="UpdateAnycastIpList,PublishConnectionFunction,\
 /// UpdateDistributionTenant")` — `EntityNotFound`, HTTP 404).
@@ -95,23 +91,6 @@ impl Route {
             Route::AnycastIpListUpdate => "ipl-7f3c1a9b2d4e6f80",
             Route::ConnectionFunctionPublish => "cf-probe-if-match-order",
             Route::DistributionTenantUpdate => "dt_probeIfMatchOrder",
-        }
-    }
-
-    /// What this route answers an identifier it can read that the store holds nothing under,
-    /// when the header carries NO version at all: `(status, code, message)`.
-    ///
-    /// The two routes that judge the header first answer on the header. The Anycast static IP
-    /// list update does not: its recorded contract resolves the target first, so the absent
-    /// list is the answer under every header form.
-    fn under_a_header_naming_no_version(self) -> (u16, &'static str, &'static str) {
-        match self {
-            Route::AnycastIpListUpdate => {
-                (404, NOT_FOUND_CODE, ANYCAST_IP_LIST_ABSENT_SENTENCE)
-            }
-            Route::ConnectionFunctionPublish | Route::DistributionTenantUpdate => {
-                (400, "InvalidIfMatchVersion", INVALID_IF_MATCH_SENTENCE)
-            }
         }
     }
 
@@ -185,17 +164,17 @@ fn headers_naming_no_version() -> Vec<(&'static str, String)> {
 
 /// RULE: a header that names no version at all is refused on the HEADER — 400
 /// `InvalidIfMatchVersion` with the one sentence this service states for it — even though the
-/// identifier the request addresses names no stored resource, on the routes whose recorded
-/// contract judges the header before the lookup; on the route that resolves its target first
-/// the same rows are the absent resource (404), because no stored version exists for the
-/// header to be judged against.
+/// identifier the request addresses names no stored resource: the form of the value is decided
+/// against the value itself, so no lookup precedes it.
 #[tokio::test]
 async fn a_header_naming_no_version_is_answered_by_the_routes_own_ordering() {
     let router = emulator();
 
+    // Every route answers it the same way, because the form of the header is a fact of the
+    // request alone: no store is consulted to decide it.
+    let (expected_status, expected_code, expected_message) =
+        (400, "InvalidIfMatchVersion", INVALID_IF_MATCH_SENTENCE);
     for route in routes() {
-        let (expected_status, expected_code, expected_message) =
-            route.under_a_header_naming_no_version();
         for (header_case, header) in headers_naming_no_version() {
             let case = format!("{route:?} under {header_case}");
             let answer = route.call(&router, &header).await;

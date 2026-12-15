@@ -10,9 +10,11 @@
 //! `NON_COMPLIANT`, where a pack's own roll-up is the roll-up of the Config rules it
 //! deployed (noncompliant if any of them is, compliant if at least one is and none is
 //! not, and neither count when no rule places it either way), and echoes the key it
-//! grouped by. A source the aggregator does not aggregate, a source the request's
-//! `Filters` exclude and a source holding no conformance pack contribute no group at
-//! all, and the request is refused for an aggregator that does not exist, for a
+//! grouped by. A source the aggregator does not aggregate and a source the request's
+//! `Filters` exclude contribute no group at all, while a source the aggregator DOES take in
+//! is a group whether or not it holds a conformance pack — the summary is a count roll-up over
+//! the aggregated scope, so a scope holding none is a group with both counts at zero — and the
+//! request is refused for an aggregator that does not exist, for a
 //! `GroupByKey` no published value names, for a `NextToken` this operation did not issue
 //! and for a `Limit` outside the published range.
 //!
@@ -584,7 +586,7 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
 }
 
 #[tokio::test]
-async fn reports_no_row_for_an_aggregated_account_with_no_conformance_packs() {
+async fn reports_a_zero_count_row_for_an_aggregated_account_with_no_conformance_packs() {
     let emulator = Emulator::in_region(HOME_REGION);
     put_whole_account_aggregator(&emulator).await;
 
@@ -594,14 +596,16 @@ async fn reports_no_row_for_an_aggregated_account_with_no_conformance_packs() {
             &summary_request(),
         )
         .await;
-    // "The count of compliant and noncompliant conformance packs" is a summary OF
-    // conformance packs, so an aggregated source holding none has nothing to summarise and
-    // contributes no group at all — the same empty result page a source the aggregator does
-    // not take in earns.
-    let groups = reported("no packs to summarise", &body);
-    assert!(
-        groups.is_empty(),
-        "no packs to summarise: expected no group, got {groups:?}"
+    // "The count of compliant and noncompliant conformance packs" is a COUNT ROLL-UP over the
+    // scope the aggregator takes in, so an aggregated source holding no pack is that scope's
+    // row with both counts at zero rather than no row at all: that is what tells a caller the
+    // scope is covered and has nothing to report apart from a scope the aggregator does not
+    // take in, which is the empty result page.
+    let group = only_group("no packs to summarise", &body, None);
+    assert_eq!(
+        (group.compliant, group.non_compliant),
+        (0, 0),
+        "no packs to summarise: expected both counts at zero, got {group:?}"
     );
     assert_eq!(
         body["GroupByKey"].as_str(),

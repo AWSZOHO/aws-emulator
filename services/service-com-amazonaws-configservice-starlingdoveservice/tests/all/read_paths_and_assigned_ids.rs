@@ -343,11 +343,12 @@ fn groups(
 }
 
 #[tokio::test]
-async fn a_conformance_pack_summary_reports_only_a_source_that_holds_a_pack() {
+async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits() {
     // Rows differ along what the aggregated account holds and along the request's own
     // Filters: the counts are over the conformance packs of the sources the aggregator takes
-    // in and the filters admit, so a source holding no pack has nothing to summarise and is
-    // no row at all, exactly as a source the filters exclude is none.
+    // in and the filters admit, so an admitted source is a row whether it holds a pack or not
+    // — a scope holding none is that row with both counts at zero — while a source the filters
+    // exclude is no row at all.
     struct Case {
         case: &'static str,
         /// Whether the account holds one conformance pack — the resource the summary is
@@ -404,14 +405,14 @@ async fn a_conformance_pack_summary_reports_only_a_source_that_holds_a_pack() {
             holds_a_pack: false,
             holds_a_rule: true,
             filters: None,
-            reported: false,
+            reported: true,
         },
         Case {
             case: "nothing in the account",
             holds_a_pack: false,
             holds_a_rule: false,
             filters: None,
-            reported: false,
+            reported: true,
         },
     ];
 
