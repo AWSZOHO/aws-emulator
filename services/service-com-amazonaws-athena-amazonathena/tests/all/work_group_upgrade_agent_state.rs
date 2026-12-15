@@ -45,6 +45,10 @@ struct Row {
     description: Option<&'static str>,
     /// The `SelectedEngineVersion` the create carried, if any.
     selected: Option<&'static str>,
+    /// The `Configuration` members the create carried beside the engine version, if any —
+    /// the switches and the limits a create configures the workgroup with. None of them is
+    /// an upgrade-agent setting, since the model declares no such member anywhere.
+    configuration: Option<Value>,
     /// The `State` a later `UpdateWorkGroup` moved the workgroup to, if any.
     updated_state: Option<&'static str>,
     /// The Region the workgroup is created in and listed from.
@@ -62,6 +66,7 @@ fn rows() -> Vec<Row> {
             name: DEFAULT_WORK_GROUP,
             description: None,
             selected: None,
+            configuration: None,
             updated_state: None,
             region: SIGNING_REGION,
             created: false,
@@ -71,6 +76,7 @@ fn rows() -> Vec<Row> {
             name: "upgrade-agent-bare",
             description: None,
             selected: None,
+            configuration: None,
             updated_state: None,
             region: SIGNING_REGION,
             created: true,
@@ -80,6 +86,7 @@ fn rows() -> Vec<Row> {
             name: "upgrade-agent-described",
             description: Some("where the nightly rollups run"),
             selected: Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
+            configuration: None,
             updated_state: None,
             region: SIGNING_REGION,
             created: true,
@@ -89,6 +96,7 @@ fn rows() -> Vec<Row> {
             name: "upgrade-agent-spark",
             description: Some("notebook sessions live here"),
             selected: Some(PYSPARK_ENGINE_VERSION),
+            configuration: None,
             updated_state: None,
             region: SIGNING_REGION,
             created: true,
@@ -98,6 +106,7 @@ fn rows() -> Vec<Row> {
             name: "upgrade-agent-disabled",
             description: None,
             selected: None,
+            configuration: None,
             updated_state: Some(WORK_GROUP_STATE_DISABLED),
             region: SIGNING_REGION,
             created: true,
@@ -107,8 +116,28 @@ fn rows() -> Vec<Row> {
             name: "upgrade-agent-other-region",
             description: Some("the other coast"),
             selected: None,
+            configuration: None,
             updated_state: None,
             region: "eu-west-1",
+            created: true,
+        },
+        Row {
+            case: "a create carrying a configuration of its own",
+            name: "upgrade-agent-configured",
+            description: None,
+            selected: None,
+            // Switches and a scan limit the model DOES declare on
+            // `WorkGroupConfiguration`, the cutoff at the smallest value
+            // `BytesScannedCutoffPerQuery` admits (`@range min 10000000`): what the create
+            // configured is not what decides the upgrade-agent status.
+            configuration: Some(json!({
+                "EnforceWorkGroupConfiguration": false,
+                "PublishCloudWatchMetricsEnabled": true,
+                "RequesterPaysEnabled": true,
+                "BytesScannedCutoffPerQuery": 10_000_000,
+            })),
+            updated_state: None,
+            region: SIGNING_REGION,
             created: true,
         },
     ]
@@ -121,9 +150,15 @@ async fn given_rows(router: &MultiServiceRouter, rows: &[Row]) {
         if let Some(description) = row.description {
             request["Description"] = json!(description);
         }
+        let mut configuration = row.configuration.clone().unwrap_or_else(|| json!({}));
         if let Some(selected) = row.selected {
-            request["Configuration"] =
-                json!({ "EngineVersion": { "SelectedEngineVersion": selected } });
+            configuration["EngineVersion"] = json!({ "SelectedEngineVersion": selected });
+        }
+        if configuration
+            .as_object()
+            .is_some_and(|members| !members.is_empty())
+        {
+            request["Configuration"] = configuration;
         }
         let (status, created) = call_in(router, row.region, "CreateWorkGroup", &request).await;
         assert_eq!(
