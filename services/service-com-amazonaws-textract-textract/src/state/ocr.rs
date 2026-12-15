@@ -4381,6 +4381,17 @@ mod one_stroke_letterforms_of_a_small_page;
 #[path = "ocr/zzprobe9.rs"]
 mod merged_strokes;
 
+/// Reading a page set small and enlarged by REPEATING its pixels, with nothing smoothed.
+///
+/// TODO: this file belongs at `src/state/ocr/enlarged_without_smoothing.rs`; see the note in it.
+#[cfg(test)]
+#[path = "ocr/zzbowlsweep.rs"]
+mod enlarged_without_smoothing;
+
+/// Reading a page whose own rendering dropped one row of a stroke.
+#[cfg(test)]
+mod dropped_strokes;
+
 #[cfg(test)]
 mod tests {
     use super::*;

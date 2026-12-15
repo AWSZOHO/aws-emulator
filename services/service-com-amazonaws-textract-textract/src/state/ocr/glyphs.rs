@@ -125,6 +125,22 @@ mod letterform_pairs;
 #[cfg(test)]
 mod figures_cut_from_letters;
 
+/// Which ground a mark's strokes ENCLOSE: ground open to the edge through a notch against ground
+/// the character is drawn open.
+#[cfg(test)]
+mod notched_counters;
+
+/// Which of two characters the blurred grids left tied a mark is read as.
+#[cfg(test)]
+mod tied_readings;
+
+/// What a mark's ink is made of, counted at every SIZE the same letterform is drawn at.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/counted_at_every_size.rs`; see the note in it.
+#[cfg(test)]
+#[path = "glyphs/zztiedsweep.rs"]
+mod counted_at_every_size;
+
 /// The side of the grid a mark and a template are compared on.
 const FINE: usize = 16;
 
@@ -223,6 +239,35 @@ const SIDE_INK: f32 = 0.5;
 /// own bowl, a waist a resampling pinched shut — is not a counter of the character, and counting
 /// it reads the page's rendering of a character as another character.
 const HOLE_INK: f32 = 0.25;
+
+/// How much of a mark's shorter side the GAP a ground region reaches the edge of that mark's box
+/// through may cover for that ground to still be ground the mark's strokes ENCLOSE
+/// ([`regions_of`]): about a sixth of it.
+///
+/// What it is FOR: a page's own rendering draws a stroke thinner than one pixel of its raster as
+/// a row of nothing, so the stroke that closes a counter — the waist of a `B`, the bar of an `A`,
+/// the spine of an `8` — comes out of a small raster with a gap in it, and the counter it closes
+/// then opens onto the ground around the mark. That gap is no opening of the character: read as
+/// one, a mark drawn around two counters is named the character drawn around one, which is the `D`
+/// a `B` comes back as.
+///
+/// Where the line between the two sits: a character drawn legibly stands six or more pixels of its
+/// raster to a side, so ONE row of it dropped covers no more than this — while the opening a
+/// letterform is really drawn with reaches further even at the smallest raster a face is cut at,
+/// where the mouth of a `c` is one pixel of a letter five tall. An opening of an ordinary
+/// rendering — the mouth of a `C`, the top of a `U`, the foot of an `A` between its legs — is as
+/// wide as the counter behind it and reaches far past this.
+const EDGE_NOTCH: f32 = 0.15;
+
+/// How many cells a mark's shorter side must be measured over for a notch to be told from an
+/// opening the character is really drawn with at all ([`EDGE_NOTCH`]): enough that a notch covers
+/// more than one cell of that side.
+///
+/// At a raster whose whole letter is a handful of pixels a face draws the mouth of a `C`, the
+/// opening of a `G` and the gap a dropped stroke leaves as the same one pixel, and nothing about
+/// the ink tells the two apart; a mark measured over fewer cells than this is therefore read as it
+/// stands, with ground that reaches its edge at all taken for the ground around it.
+const NOTCH_MEASURED: usize = 10;
 
 /// How far a SIDE is measured as straying at all ([`sides_of`]): half a capital height, which is
 /// as far from a stem as the side of a letter can turn. Ink that strays further than that across
@@ -942,10 +987,12 @@ fn stroke(ink: f32) -> f32 {
 /// mark and of the template, over the eight neighbours of an inked pixel so a stroke drawn
 /// at a diagonal counts once, and over the four of a blank one so two counters that touch at
 /// a corner stay two. A hole is ground the mark encloses, so ground that reaches the edge of
-/// the mark's own box is not one. What a page's own ink gives is evidence rather than a rule:
-/// a stroke that merged with its neighbour at the size the page was drawn at, a counter that
-/// filled in, or a stroke that broke, costs its character a little ([`SHAPE_APART`]) instead
-/// of ruling it out.
+/// the mark's own box is not one — unless it reaches it through a notch narrower than a stroke
+/// ([`EDGE_NOTCH`]), which is the row a rendering drops out of the stroke that closes a counter
+/// rather than an opening the character is drawn with. What a page's own ink gives is evidence
+/// rather than a rule: a stroke that merged with its neighbour at the size the page was drawn at,
+/// a counter that filled in, or a stroke that broke, costs its character a little
+/// ([`SHAPE_APART`]) instead of ruling it out.
 ///
 /// The counters are counted TWICE: once wherever ink tells from ground, which is every counter
 /// the ink encloses, and once over the ink that is a STROKE rather than the halo one leaves
@@ -1009,8 +1056,22 @@ fn shape_of(
 /// Both counted over the eight neighbours of an inked cell so a stroke drawn at a diagonal
 /// counts once, and over the four of a blank one so two counters that touch at a corner stay
 /// two. A hole is ground the mark encloses, so ground that reaches the edge of the mark's own
-/// box is not one.
+/// box is not one — unless it reaches it through a NOTCH ([`EDGE_NOTCH`]): a page's own
+/// rendering draws a stroke thinner than one pixel of its raster as a row or two of nothing, so
+/// the stroke that closes a counter is left with a gap in it, and reading that gap as an opening
+/// of the character names a mark drawn around two counters as the character drawn around one.
+/// Ground open to the edge over a gap that narrow, and mostly standing INSIDE the box rather
+/// than along its edge, is ground the strokes enclose; a dent in the mark's own outline, which
+/// is all edge and nothing behind it, is not.
 fn regions_of(inked: &[bool], (wide, deep): (usize, usize)) -> (usize, usize) {
+    // How many cells of an edge a gap may cover and still be a stroke the rendering dropped rather
+    // than an opening the character is drawn with — none at all, where the mark is measured over
+    // too few cells for the two to be told apart ([`NOTCH_MEASURED`]).
+    let notch = if wide.min(deep) >= NOTCH_MEASURED {
+        (EDGE_NOTCH * wide.min(deep) as f32) as usize
+    } else {
+        0
+    };
     let mut taken = vec![false; inked.len()];
     let mut strokes = 0usize;
     let mut holes = 0usize;
@@ -1021,9 +1082,11 @@ fn regions_of(inked: &[bool], (wide, deep): (usize, usize)) -> (usize, usize) {
                 continue;
             }
             // A region of ink is a stroke; a region of ground is a hole, unless it reaches
-            // the edge of the mark's box, where it is the ground around the mark instead.
+            // the edge of the mark's box over more than a notch of it, where it is the ground
+            // around the mark instead.
             let ink = inked[row * wide + column];
-            let mut edge = false;
+            let mut edge = 0usize;
+            let mut size = 0usize;
             taken[row * wide + column] = true;
             reached.push((column, row));
             let steps: &[(i32, i32)] = if ink {
@@ -1041,11 +1104,14 @@ fn regions_of(inked: &[bool], (wide, deep): (usize, usize)) -> (usize, usize) {
                 &[(-1, 0), (0, -1), (0, 1), (1, 0)]
             };
             while let Some((at_column, at_row)) = reached.pop() {
-                edge = edge
-                    || at_column == 0
+                size += 1;
+                if at_column == 0
                     || at_row == 0
                     || at_column + 1 == wide
-                    || at_row + 1 == deep;
+                    || at_row + 1 == deep
+                {
+                    edge += 1;
+                }
                 for (step_row, step_column) in steps {
                     let next_column = at_column as i32 + step_column;
                     let next_row = at_row as i32 + step_row;
@@ -1063,10 +1129,11 @@ fn regions_of(inked: &[bool], (wide, deep): (usize, usize)) -> (usize, usize) {
                     }
                 }
             }
-            match (ink, edge) {
+            let enclosed = edge == 0 || (edge <= notch && 2 * edge <= size);
+            match (ink, enclosed) {
                 (true, _) => strokes += 1,
-                (false, false) => holes += 1,
-                (false, true) => {}
+                (false, true) => holes += 1,
+                (false, false) => {}
             }
         }
     }
@@ -1807,6 +1874,14 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 /// most of either grid, and no evidence at all about which of them was drawn. A reading taken
 /// on such a hair is a reading taken on a rounding: it names one character for another over the
 /// fraction of a cell by which two cuts of ONE letterform never land exactly together.
+///
+/// What DOES unseat it on such a hair is a character standing ahead of it on BOTH measures: the
+/// agreement the naming is scored by, and the ink as each character is really drawn. Nothing
+/// measured here then puts the held character ahead, and what held it there is the place a
+/// narrowing step that is not the measure the answer is scored by happened to give it — the
+/// shortlist is ranked on a coarse measure of the grids as they stand, so reading it as evidence
+/// names one character for another over the order that step happened to leave them in, which is
+/// how a mark drawn around two counters comes back as the character drawn around one.
 fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Option<Candidate> {
     let best = candidates
         .iter()
@@ -1836,14 +1911,20 @@ fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Opt
             // What the two characters are drawn APART by decides between them where it is ink
             // enough to decide anything; where it is not, the ink as each of them draws it does
             // — and then only where it puts the other character ahead by more than the fraction
-            // of a cell two renderings of ONE letterform differ by ([`ALIKE_SHARP`]). A hair
-            // either way is where the page's own rendering laid the strokes the two characters
-            // SHARE, which is most of either grid and says nothing about which of them the page
-            // drew; reading it as evidence hands the answer to a rounding.
+            // of a cell two renderings of ONE letterform differ by ([`ALIKE_SHARP`]), or where
+            // that character stands ahead on the agreement the naming is scored by and is no
+            // further from the ink as drawn either. A hair either way is where the page's own
+            // rendering laid the strokes the two characters SHARE, which is most of either grid
+            // and says nothing about which of them the page drew; reading it as evidence hands
+            // the answer to a rounding — and so does leaving a character ahead on both measures
+            // behind the one the narrowing happened to hold first.
             Some(held) => match told_apart(mark, candidate, held) {
                 Some(Ordering::Greater) => true,
                 Some(_) => false,
-                None => sharp > sharpest + ALIKE_SHARP,
+                None => {
+                    sharp > sharpest + ALIKE_SHARP
+                        || (candidate.score > held.score && sharp >= sharpest)
+                }
             },
         };
         if nearer {
