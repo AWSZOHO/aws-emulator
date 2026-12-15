@@ -9,10 +9,14 @@
 //! names no resource of that kind rather than naming one that happens to be absent, so the
 //! answer is the bad value (400) and never the not-found (404) a well-formed ARN earns.
 //!
-//! Each operation words that refusal for ITSELF: `TagResource` and `UntagResource` state fixed
-//! text of their own ([`ARN_IS_INVALID`], [`RESOURCE_ARN_IS_INVALID`] — they are not the same
-//! sentence), and `ListTagsForResource`, whose refusal is recorded nowhere, states the
-//! requirement the member carries and quotes the value ([`requirement`]).
+//! WHICH SENTENCE it carries follows from WHICH of the two questions asked of the value it
+//! failed. A value that is not this service's ARN at all — no ARN, or an ARN of another
+//! service — belongs to no CloudWatch resource whatever its resource part says, and every one
+//! of the three operations states the requirement the member carries and quotes the value
+//! ([`requirement`]). A value that IS a CloudWatch ARN whose resource part addresses no
+//! taggable resource is answered by each WRITE in fixed text of its own ([`ARN_IS_INVALID`],
+//! [`RESOURCE_ARN_IS_INVALID`] — they are not the same sentence), where the READ, whose
+//! refusal is recorded nowhere, states the requirement for that too.
 //!
 //! The rows differ along what the rule generalises over: HOW the value misses being such an ARN
 //! (text that is no ARN at all, an ARN of another vendor's service, an ARN of this service
@@ -35,25 +39,28 @@ const NOT_FOUND_SHAPE: &str = "ResourceNotFoundException";
 /// The three operations that take a `ResourceARN`, with the rest of the request each needs.
 const RESOURCE_ARN_OPERATIONS: [&str; 3] = ["TagResource", "UntagResource", "ListTagsForResource"];
 
-/// How `TagResource` states an ARN that names no CloudWatch resource: fixed text, naming
-/// neither the member nor the value.
+/// How `TagResource` states a CloudWatch ARN that addresses no resource it tags: fixed text,
+/// naming neither the member nor the value.
 const ARN_IS_INVALID: &str = "ARN is invalid.";
 
 /// How `UntagResource` states the same condition — its own fixed text, naming the member in
 /// lower camel case, which is NOT the sentence `TagResource` states.
 const RESOURCE_ARN_IS_INVALID: &str = "resourceARN is invalid.";
 
-/// The sentence `ListTagsForResource` states for one: the requirement the member carries, with
-/// the value the request supplied as its only variable part.
+/// The sentence stating the requirement the member carries, with the value the request
+/// supplied as its only variable part: what every one of the three operations answers a value
+/// that is not this service's ARN at all with, and what the READ answers both faults with.
 fn requirement(arn: &str) -> String {
     format!("ResourceARN must be valid and belong to a CloudWatch resource: {arn}")
 }
 
-/// The sentence `operation` refuses an ARN that names no CloudWatch resource with.
-fn sentence(operation: &str, arn: &str) -> String {
-    match operation {
-        "TagResource" => ARN_IS_INVALID.to_string(),
-        "UntagResource" => RESOURCE_ARN_IS_INVALID.to_string(),
+/// The sentence `operation` refuses `arn` with, where `this_services_arn` says whether the
+/// value is a well-formed ARN of CloudWatch (so the resource part is what is wrong with it).
+fn sentence(operation: &str, arn: &str, this_services_arn: bool) -> String {
+    match (operation, this_services_arn) {
+        (_, false) => requirement(arn),
+        ("TagResource", true) => ARN_IS_INVALID.to_string(),
+        ("UntagResource", true) => RESOURCE_ARN_IS_INVALID.to_string(),
         _ => requirement(arn),
     }
 }
@@ -122,55 +129,65 @@ fn kinds() -> Vec<Kind> {
 
 #[tokio::test]
 async fn an_arn_naming_no_cloudwatch_resource_is_refused_as_a_bad_value() {
-    // (case, the value the request carries). The last rows are the recorded class: a value
-    // INSIDE the member's own 1..1024 whose resource name is not a name of its kind.
+    // (case, the value the request carries, whether the value is a well-formed CloudWatch
+    // ARN). The last rows are the recorded class: a value INSIDE the member's own 1..1024
+    // whose resource name is not a name of its kind.
     let long_dashboard = {
         let prefix = format!("arn:aws:cloudwatch::{ACCOUNT}:dashboard/");
         let name = "d".repeat(RESOURCE_ARN_MAX - prefix.chars().count());
         format!("{prefix}{name}")
     };
-    let rows: Vec<(&str, String)> = vec![
-        ("text that is no ARN at all", "not-an-arn".to_string()),
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("text that is no ARN at all", "not-an-arn".to_string(), false),
         (
             "an ARN of another vendor's service",
             "arn:aws:logs:us-east-1:000000000000:log-group:/app".to_string(),
+            false,
         ),
         (
             "an ARN of this service naming a kind it does not tag",
             "arn:aws:cloudwatch:us-east-1:000000000000:anomaly-detector/one".to_string(),
+            true,
         ),
         (
             "an ARN of this service whose resource part is empty",
             "arn:aws:cloudwatch:us-east-1:000000000000:alarm:".to_string(),
+            true,
         ),
         (
             "an ARN truncated before the resource part",
             "arn:aws:cloudwatch:us-east-1:000000000000".to_string(),
+            false,
         ),
         (
             "an ARN of another partition's other service",
             "arn:aws-cn:sns:cn-north-1:000000000000:topic".to_string(),
+            false,
         ),
         (
             "a dashboard name padded to the member's own maximum",
             long_dashboard,
+            true,
         ),
         (
             "a dashboard name holding a character no dashboard name admits",
             format!("arn:aws:cloudwatch::{ACCOUNT}:dashboard/sales dash"),
+            true,
         ),
         (
             "a metric-stream name holding a character no stream name admits",
             format!("arn:aws:cloudwatch:us-east-1:{ACCOUNT}:metric-stream/exports/live"),
+            true,
         ),
         (
             "a Contributor Insights rule name of a single character",
             format!("arn:aws:cloudwatch:us-east-1:{ACCOUNT}:insight-rule/r"),
+            true,
         ),
     ];
 
     let router = build_router();
-    for (case, arn) in rows {
+    for (case, arn, this_services_arn) in rows {
         assert!(
             arn.chars().count() <= RESOURCE_ARN_MAX,
             "case {case:?}: the row must stay inside the member's own maximum, got {} characters",
@@ -184,7 +201,7 @@ async fn an_arn_naming_no_cloudwatch_resource_is_refused_as_a_bad_value() {
                 "case {case:?} ({operation}): expected HTTP 400 {PARAMETER_VALUE_SHAPE}, got \
                  {status} with {body}"
             );
-            let expected = sentence(operation, &arn);
+            let expected = sentence(operation, &arn, this_services_arn);
             let stated = error_message(&body);
             assert_eq!(
                 stated, expected,
@@ -235,7 +252,7 @@ async fn a_name_at_its_kinds_bound_makes_a_well_formed_arn_and_one_past_it_does_
                  {PARAMETER_VALUE_SHAPE}, got {status} with {body}",
                 max_name + 1
             );
-            let expected = sentence(operation, &past_the_bound);
+            let expected = sentence(operation, &past_the_bound, true);
             let stated = error_message(&body);
             assert_eq!(
                 stated, expected,

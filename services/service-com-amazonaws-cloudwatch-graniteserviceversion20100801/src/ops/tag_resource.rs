@@ -226,21 +226,31 @@ fn invalid_parameter_value(message: String) -> TagResourceError {
     .into()
 }
 
-/// How `TagResource` states a `ResourceARN` that is not the ARN of a CloudWatch resource.
+/// How `TagResource` states a `ResourceARN` that IS a CloudWatch ARN but addresses no
+/// resource this service tags.
 ///
 /// Fixed text with NO variable part: the refusal names neither the member nor the value, and
 /// this operation's wording is its own — `UntagResource` states the same condition in a
 /// sentence of its own (`crate::ops::untag_resource::RESOURCE_ARN_IS_INVALID`), so the two
-/// cannot be served from one shared sentence.
+/// cannot be served from one shared sentence. A value that is not this service's ARN at all is
+/// answered one question earlier, by the requirement the member carries
+/// (`crate::state::resource_arn_requirement`).
 pub const ARN_IS_INVALID: &str = "ARN is invalid.";
 
 /// The resource `arn` names, refused as a bad parameter value when it is not the ARN of a
 /// resource this service tags. The resolution lives in `crate::state`, so this operation,
-/// `ListTagsForResource` and `UntagResource` read an ARN by one rule; the SENTENCE is this
-/// operation's own ([`ARN_IS_INVALID`]).
+/// `ListTagsForResource` and `UntagResource` read an ARN by one rule, and so does the sentence
+/// for a value that is not this service's ARN; the sentence for a CloudWatch ARN that
+/// addresses no taggable resource is this operation's own ([`ARN_IS_INVALID`]).
 fn taggable_resource(arn: &str) -> Result<crate::state::TaggableResource<'_>, TagResourceError> {
-    crate::state::parse_taggable_arn(arn)
-        .ok_or_else(|| invalid_parameter_value(ARN_IS_INVALID.to_string()))
+    crate::state::resolve_taggable_arn(arn).map_err(|fault| match fault {
+        crate::state::TaggableArnFault::NotThisServicesArn => {
+            invalid_parameter_value(crate::state::resource_arn_requirement(arn))
+        }
+        crate::state::TaggableArnFault::NoTaggableResource => {
+            invalid_parameter_value(ARN_IS_INVALID.to_string())
+        }
+    })
 }
 
 /// Refuse a request naming more tags than one resource may carry: "You can associate as many

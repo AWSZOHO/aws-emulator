@@ -185,17 +185,16 @@ pub(super) fn function_call_failure(
         }
         // A PERIOD is the span of time a call buckets or truncates to, written as a number and a
         // unit (`1m`, `1h`): text that is no span of time is no period, so the call is short of
-        // an argument it is defined over, which is the same fault — and carries the same refusal
-        // — as handing it a count its signature does not admit. The text at fault is the CALL,
-        // which is where the compiler read the period (recorded: the pair spans the call and not
-        // the command that writes it).
+        // an argument it is defined over, which is the same fault — and is stated at the same
+        // clause — as handing it a count its signature does not admit: the offending COMMAND,
+        // which is what this service points every argument-count failure at.
         if let Some(period) = period_argument(&characters, &call) {
             if !is_written_as_a_period(&period.text) {
                 return Some(argument_count_failure(
                     &call.name,
                     true,
                     format!("The function {} takes a period, such as 1m.", call.name),
-                    (arguments_offset + call.at, arguments_offset + call.end),
+                    operand,
                 ));
             }
         }
@@ -1051,7 +1050,7 @@ mod tests {
     fn a_calls_argument_count_is_judged_against_its_signature() {
         // (case, command, arguments, the sentence the failure states — `None` for a count the
         // signature admits)
-        let cases: [(&str, &str, &str, Option<&str>); 17] = [
+        let cases: [(&str, &str, &str, Option<&str>); 19] = [
             ("a one-operand call given its operand", "fields", " isempty(v)", None),
             (
                 "the same call given two",
@@ -1132,6 +1131,20 @@ mod tests {
                 "the same call given a list of operands",
                 "fields",
                 " greatest(a, b, c)",
+                None,
+            ),
+            (
+                // A PERIOD that is no span of time leaves the call short of an argument it is
+                // defined over, which is the same fault stated at the same clause: the command.
+                "a truncation whose period is no span of time",
+                "fields",
+                " datefloor(@timestamp, 1x)",
+                Some("Too Few Arguments ([0,26])"),
+            ),
+            (
+                "the same call given a period",
+                "fields",
+                " datefloor(@timestamp, 1h)",
                 None,
             ),
         ];

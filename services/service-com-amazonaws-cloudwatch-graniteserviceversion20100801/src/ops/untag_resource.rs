@@ -174,22 +174,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How `UntagResource` states a `ResourceARN` that is not the ARN of a CloudWatch resource.
+/// How `UntagResource` states a `ResourceARN` that IS a CloudWatch ARN but addresses no
+/// resource this service tags.
 ///
 /// Fixed text with NO variable part, naming the member in the spelling this operation's
 /// refusal names it by. It is NOT the sentence `TagResource` states for the same condition
 /// (`crate::ops::tag_resource::ARN_IS_INVALID`): each operation words it for itself, so one
-/// shared sentence would reproduce only one of them.
+/// shared sentence would reproduce only one of them. A value that is not this service's ARN at
+/// all is answered one question earlier, by the requirement the member carries
+/// (`crate::state::resource_arn_requirement`).
 pub const RESOURCE_ARN_IS_INVALID: &str = "resourceARN is invalid.";
 
 /// The resource `arn` names, refused as a bad parameter value when it is not the ARN of a
 /// resource this service tags. The resolution lives in `crate::state`, so this operation,
-/// `TagResource` and `ListTagsForResource` read an ARN by one rule; the SENTENCE is this
-/// operation's own ([`RESOURCE_ARN_IS_INVALID`]).
+/// `TagResource` and `ListTagsForResource` read an ARN by one rule, and so does the sentence
+/// for a value that is not this service's ARN; the sentence for a CloudWatch ARN that
+/// addresses no taggable resource is this operation's own ([`RESOURCE_ARN_IS_INVALID`]).
 fn taggable_resource(arn: &str) -> Result<crate::state::TaggableResource<'_>, UntagResourceError> {
-    crate::state::parse_taggable_arn(arn).ok_or_else(|| {
+    crate::state::resolve_taggable_arn(arn).map_err(|fault| {
+        let message = match fault {
+            crate::state::TaggableArnFault::NotThisServicesArn => {
+                crate::state::resource_arn_requirement(arn)
+            }
+            crate::state::TaggableArnFault::NoTaggableResource => {
+                RESOURCE_ARN_IS_INVALID.to_string()
+            }
+        };
         UntagResourceErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
-            message: Some(RESOURCE_ARN_IS_INVALID.to_string()),
+            message: Some(message),
         })
         .into()
     })

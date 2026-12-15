@@ -1157,15 +1157,6 @@ pub struct PlanExecution {
     /// The instant the plan was executed, which is the instant the plan record was last
     /// written.
     pub executed_at: SystemTime,
-    /// The `RecordType` that request's own response reported for the record it created.
-    ///
-    /// Executing a plan answers the PLAN's provisioning, while the record it creates is
-    /// stored as the update of the provisioned product it is
-    /// (`crate::ops::execute_provisioned_product_plan`), so the type the response carried
-    /// is kept here: `IdempotencyToken` is `@idempotencyToken`, and a repeat of that
-    /// request answers the same response as the request it repeats rather than a second,
-    /// differently-typed one.
-    pub answered_record_type: String,
 }
 
 /// What CloudFormation answered when it was asked to compute the change set a plan is.

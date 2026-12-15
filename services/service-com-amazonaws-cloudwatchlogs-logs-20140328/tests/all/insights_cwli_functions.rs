@@ -926,34 +926,34 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         );
     }
 
-    // A period that is no span of time is the same fault, and the clause it is stated at is the
-    // CALL the compiler read the period in rather than the whole command: the period stands
-    // inside that call and nowhere else.
-    for (case, query_string, call) in [
+    // A period that is no span of time is the same fault, stated at the same clause as every
+    // other argument-count refusal of this service: the whole command, and inside a `stats` the
+    // list of expressions it folds.
+    for (case, query_string, clause) in [
         (
             "a date truncation whose period is no span of time",
             "fields datefloor(@timestamp, 1x) as floored",
-            "datefloor(@timestamp, 1x)",
+            "fields datefloor(@timestamp, 1x) as floored",
         ),
         (
             "a bucket whose period names no unit",
             "stats count(*) as n by bin(5)",
-            "bin(5)",
+            "count(*) as n by bin(5)",
         ),
         (
             "a bucket whose period is separated from its unit",
             "stats count(*) as n by bin(5 m)",
-            "bin(5 m)",
+            "count(*) as n by bin(5 m)",
         ),
     ] {
         let said = refused(&logs, case, GROUP, window, query_string).await;
         let at = compiled_offset(&[GROUP], window.0, window.1, query_string)
             + query_string
-                .find(call)
-                .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {call:?}"));
+                .find(clause)
+                .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
         let expected = format!(
             "{TOO_FEW_ARGUMENTS} ([{at},{}])",
-            at + call.chars().count() - 1
+            at + clause.chars().count() - 1
         );
         assert_eq!(
             said, expected,

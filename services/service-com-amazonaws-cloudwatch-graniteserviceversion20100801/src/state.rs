@@ -3575,31 +3575,70 @@ const TAGGABLE_ARN_PREFIXES: [(&str, TaggableKind); 4] = [
 const ARN_NAMESPACE: &str = "cloudwatch";
 
 /// The CloudWatch resource `arn` names, or `None` when `arn` is not the ARN of a resource
-/// this service can tag.
+/// this service can tag — [`resolve_taggable_arn`] for a caller that words the two ways a
+/// value fails differently.
+pub fn parse_taggable_arn(arn: &str) -> Option<TaggableResource<'_>> {
+    resolve_taggable_arn(arn).ok()
+}
+
+/// Why a `ResourceARN` names no resource this service tags — the two questions asked of it,
+/// in the order they are asked, because an operation words the answer to each of them
+/// differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaggableArnFault {
+    /// The value is not a well-formed ARN of THIS SERVICE: it is not an ARN at all, or its
+    /// vendor field names another service, so it belongs to no CloudWatch resource whatever
+    /// its resource part says.
+    NotThisServicesArn,
+    /// It IS this service's ARN, and its resource part addresses no resource this service
+    /// tags: a resource type it does not tag, or a name no resource of that type can carry.
+    NoTaggableResource,
+}
+
+/// The CloudWatch resource `arn` names, or [`TaggableArnFault`] saying which of the two
+/// questions asked of a `ResourceARN` it failed.
 ///
 /// The ARN itself is read by the one shared parse, so this service cannot disagree with
-/// another about what an ARN is; only the resource-part prefixes above are this service's.
-/// The resource is resolved from its KIND, its NAME and — for the kinds this store keys by
-/// Region — the ARN's own Region field; the partition and account fields are not part of that
-/// key.
+/// another about what an ARN is, and the vendor field it is read against is this service's
+/// own: a value that is no ARN, or one of another service, is [`TaggableArnFault::
+/// NotThisServicesArn`]. Only the resource-part prefixes below are this service's. The
+/// resource is resolved from its KIND, its NAME and — for the kinds this store keys by Region
+/// — the ARN's own Region field; the partition and account fields are not part of that key.
 ///
 /// The NAME is read against the rule the kind it belongs to names a resource by
 /// ([`TaggableKind::names_a_resource`]): a value no resource of that kind could be called is
 /// the name of none, however long the ARN carrying it is, so such an ARN addresses no resource
 /// rather than addressing one that happens to be absent.
-pub fn parse_taggable_arn(arn: &str) -> Option<TaggableResource<'_>> {
-    let parsed = ::service_common::arn::parse_of(arn, ARN_NAMESPACE)?;
+pub fn resolve_taggable_arn(arn: &str) -> Result<TaggableResource<'_>, TaggableArnFault> {
+    let parsed = ::service_common::arn::parse_of(arn, ARN_NAMESPACE)
+        .ok_or(TaggableArnFault::NotThisServicesArn)?;
     let resource = parsed.resource;
-    TAGGABLE_ARN_PREFIXES.iter().find_map(|(prefix, kind)| {
-        resource
-            .strip_prefix(prefix)
-            .filter(|name| kind.names_a_resource(name))
-            .map(|name| TaggableResource {
-                kind: *kind,
-                name,
-                region: parsed.region,
-            })
-    })
+    TAGGABLE_ARN_PREFIXES
+        .iter()
+        .find_map(|(prefix, kind)| {
+            resource
+                .strip_prefix(prefix)
+                .filter(|name| kind.names_a_resource(name))
+                .map(|name| TaggableResource {
+                    kind: *kind,
+                    name,
+                    region: parsed.region,
+                })
+        })
+        .ok_or(TaggableArnFault::NoTaggableResource)
+}
+
+/// The sentence that states the REQUIREMENT a `ResourceARN` carries — that its value be an
+/// ARN of a resource of this service — and quotes the value the request supplied, which is
+/// its only variable part.
+///
+/// It enumerates no resource KIND: which kinds are taggable is the member's own documentation
+/// (`TagResourceInput$ResourceARN`), and a refusal that lists them states more than the
+/// requirement a caller has to satisfy. Every operation that takes a `ResourceARN` states it
+/// for a value that is not this service's ARN at all ([`TaggableArnFault::NotThisServicesArn`]),
+/// so the sentence lives here rather than in any one of them.
+pub fn resource_arn_requirement(arn: &str) -> String {
+    format!("ResourceARN must be valid and belong to a CloudWatch resource: {arn}")
 }
 
 /// The CloudWatch resource `arn` names, or the sentence saying why it names none.
@@ -3610,15 +3649,16 @@ pub fn parse_taggable_arn(arn: &str) -> Option<TaggableResource<'_>> {
 /// own documentation (`TagResourceInput$ResourceARN`), and a refusal that lists them states
 /// more than the requirement a caller has to satisfy.
 ///
-/// The RESOLUTION is [`parse_taggable_arn`]'s and is shared by every operation that takes a
-/// `ResourceARN`; this SENTENCE is the one `ListTagsForResource` states. The two tagging
-/// WRITES each answer such an ARN in fixed text of their own
-/// (`crate::ops::tag_resource::ARN_IS_INVALID`,
+/// The RESOLUTION is [`resolve_taggable_arn`]'s and is shared by every operation that takes a
+/// `ResourceARN`, and so is the sentence for a value that is not this service's ARN
+/// ([`resource_arn_requirement`]). `ListTagsForResource` states that same sentence for BOTH
+/// faults — no refusal of this read is recorded, so it has no second wording to reproduce —
+/// where the two tagging WRITES answer a CloudWatch ARN that addresses no taggable resource in
+/// fixed text of their own (`crate::ops::tag_resource::ARN_IS_INVALID`,
 /// `crate::ops::untag_resource::RESOURCE_ARN_IS_INVALID`), which is what their recorded
 /// refusals carry.
 pub fn taggable_resource(arn: &str) -> Result<TaggableResource<'_>, String> {
-    parse_taggable_arn(arn)
-        .ok_or_else(|| format!("ResourceARN must be valid and belong to a CloudWatch resource: {arn}"))
+    parse_taggable_arn(arn).ok_or_else(|| resource_arn_requirement(arn))
 }
 
 /// The `ResourceNotFoundException` body ("The named resource does not exist") an operation
@@ -4244,32 +4284,44 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// name is visited at most once, so a rule that references a composite alarm in a circle is
     /// left after its first visit.
     ///
+    /// The walk is BUDGETED the way every other walk of caller-built rule structure in this
+    /// store is: a name is held once, in a set, and is enqueued only when it has not been
+    /// reached yet, so the queue can never grow past the distinct names the graph holds; and the
+    /// number of names one call expands is capped at [`MAX_COMPOSITE_EVALUATION_NODES`]. A graph
+    /// larger than the cap answers the longest span found so far rather than a wrong one — the
+    /// same "settled later, not wrongly" contract the evaluation passes carry.
+    ///
     /// Read by a component of another service that has to WAIT for one of these alarms to speak
     /// about a change it is watching.
     #[must_use]
     pub fn alarms_verdict_span_secs(&self, names: &[String]) -> Option<f64> {
-        let mut pending: Vec<String> = names
-            .iter()
-            .map(|reference| alarm_rule_reference_name(reference).to_string())
-            .collect();
-        let mut visited: Vec<String> = Vec::with_capacity(pending.len());
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut pending: Vec<String> = Vec::new();
+        let enqueue = |name: &str, visited: &mut HashSet<String>, pending: &mut Vec<String>| {
+            let name = alarm_rule_reference_name(name);
+            if visited.insert(name.to_string()) {
+                pending.push(name.to_string());
+            }
+        };
+        for reference in names {
+            enqueue(reference, &mut visited, &mut pending);
+        }
+        let mut budget = MAX_COMPOSITE_EVALUATION_NODES;
         let mut longest: Option<f64> = None;
         while let Some(name) = pending.pop() {
-            if visited.contains(&name) {
-                continue;
+            if budget == 0 {
+                break;
             }
-            visited.push(name.clone());
+            budget -= 1;
             if let Some(stored) = self.alarms.get(&name) {
                 if let Some(span) = alarm_evaluation::verdict_span_secs(&stored.alarm) {
                     longest = Some(longest.map_or(span, |held: f64| held.max(span)));
                 }
                 continue;
             }
-            pending.extend(
-                self.composite_alarm_children(&name)
-                    .iter()
-                    .map(|reference| alarm_rule_reference_name(reference).to_string()),
-            );
+            for child in self.composite_alarm_children(&name) {
+                enqueue(&child, &mut visited, &mut pending);
+            }
         }
         longest
     }

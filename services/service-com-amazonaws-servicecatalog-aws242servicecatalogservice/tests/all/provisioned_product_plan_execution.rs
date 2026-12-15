@@ -15,8 +15,8 @@
 //!   record of that operation — `PROVISION_PRODUCT` for a provisioned product the plan
 //!   itself brought into existence, `UPDATE_PROVISIONED_PRODUCT` for one this account
 //!   already held — answered in the non-terminal status the clock owes the completion of,
-//!   and every member of that record comes from the plan and the provisioned product it
-//!   names;
+//!   reported under that one type by every read of the record, and every member of that
+//!   record comes from the plan and the provisioned product it names;
 //! * a plan is executed ONCE: a repeat of the request that executed it replays that
 //!   execution's record, and any other execution of it is refused on the status the plan
 //!   is now in, as is a plan whose change set was never computed;
@@ -152,12 +152,10 @@ struct ExecutionCase {
     /// holds MODIFIES it.
     provisioned_first: bool,
     tags: &'static [(&'static str, &'static str)],
-    /// The `RecordType` the execution's own RESPONSE must carry: executing a plan
-    /// answers the provisioning the plan planned, so a plan that registered the
-    /// provisioned product itself is answered as a provisioning of it. The record it
-    /// creates is STORED as the update of the provisioned product it is, which is what
-    /// every read of that record reports ([`UPDATE_PROVISIONED_PRODUCT`]).
-    answered_record_type: &'static str,
+    /// The `RecordType` of the record this execution mints: the type of the request
+    /// OPERATION the execution performs on the provisioned product, which is what the
+    /// execution's own response and every later read of that record report.
+    record_type: &'static str,
 }
 
 /// The launch one row plans a provisioning of.
@@ -413,7 +411,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: false,
             tags: &[],
-            answered_record_type: PROVISION_PRODUCT,
+            record_type: PROVISION_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a new provisioned product, two declared buckets, two tags",
@@ -422,7 +420,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: false,
             tags: &[("env", "prod"), ("owner", "platform")],
-            answered_record_type: PROVISION_PRODUCT,
+            record_type: PROVISION_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a provisioned product this account already holds",
@@ -431,7 +429,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: true,
             tags: &[("env", "stage")],
-            answered_record_type: UPDATE_PROVISIONED_PRODUCT,
+            record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         ExecutionCase {
             case: "a Marketplace product's plan for a new provisioned product",
@@ -440,7 +438,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "MARKETPLACE",
             provisioned_first: false,
             tags: &[("tier", "2")],
-            answered_record_type: PROVISION_PRODUCT,
+            record_type: PROVISION_PRODUCT,
         },
     ];
 
@@ -551,7 +549,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         );
         assert_eq!(
             detail["RecordType"].as_str(),
-            Some(case.answered_record_type),
+            Some(case.record_type),
             "case {:?}: expected the record type of the operation the execution is, got \
              {executed}",
             case.case
@@ -609,9 +607,10 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         let settled = record_settles_to(&router, case.case, &record_id, SUCCEEDED).await;
         assert_eq!(
             settled["RecordType"].as_str(),
-            Some(UPDATE_PROVISIONED_PRODUCT),
-            "case {:?}: a plan's execution is recorded as the change it makes to the \
-             provisioned product it was planned against, got {settled}",
+            Some(case.record_type),
+            "case {:?}: a plan's execution is recorded as the operation it performs on the \
+             provisioned product, and every read of that record reports the one type, got \
+             {settled}",
             case.case
         );
         // Service Catalog records what it provisioned once it HAS provisioned it, so the
@@ -641,6 +640,47 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         for (_, bucket) in &planned {
             bucket_appears(&router, case.case, bucket).await;
         }
+
+        // ...and the product's own record HISTORY reports that record under the same type:
+        // every reader of a record reports the one type the operation it records had.
+        let (status, listed) = call(
+            &router,
+            "ListRecordHistory",
+            &json!({
+                "AccessLevelFilter": {"Key": "Account", "Value": "self"},
+                "SearchFilter": {"Key": "provisionedproduct", "Value": provision_product_id},
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the product's record history to be listed, got {status} with \
+             {listed}",
+            case.case
+        );
+        let history: Vec<(String, String)> = listed["RecordDetails"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: expected a RecordDetails list, got {listed}",
+                    case.case
+                )
+            })
+            .iter()
+            .map(|detail| {
+                (
+                    detail["RecordId"].as_str().unwrap_or_default().to_string(),
+                    detail["RecordType"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            history.contains(&(record_id.clone(), case.record_type.to_string())),
+            "case {:?}: expected the history to carry the execution's own record as a \
+             {} record, got {history:?}",
+            case.case,
+            case.record_type
+        );
 
         // The provisioned product the execution provisioned or modified: settled, carrying
         // this execution's record as its last and its last successful provisioning, and
