@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+
 /// The `X-Amz-Target` prefix this service routes on (`OPERATIONS.md`, "Wire
 /// protocol").
 const TARGET_PREFIX: &str = "Lightsail_20161128";

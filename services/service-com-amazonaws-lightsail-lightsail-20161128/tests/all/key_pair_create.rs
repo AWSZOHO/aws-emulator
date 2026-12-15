@@ -42,8 +42,9 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{self, DEFAULT_RE
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
-/// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
-/// support code carries.
+/// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
+/// carries — and which a support code, naming an account of the service's own,
+/// must not carry.
 const ACCOUNT: &str = "000000000000";
 
 /// One `CreateKeyPair` request, and the Region its call is made in.

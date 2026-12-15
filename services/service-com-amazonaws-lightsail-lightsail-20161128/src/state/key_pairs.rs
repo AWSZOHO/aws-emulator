@@ -105,7 +105,9 @@ pub struct MintedKeyPairMaterial {
     /// Computed from the PUBLIC half alone, because that is all this service
     /// holds once the call returns: the fingerprint of a stored key pair has to
     /// be derivable from the record, whether the pair was minted here or
-    /// imported with its public half alone.
+    /// imported with its public half alone — which is also what lets a caller
+    /// that re-imports a reported public key be answered the same fingerprint
+    /// for it.
     pub fingerprint: String,
 }
 
@@ -239,7 +241,7 @@ const SSH_RSA_ALGORITHM: &str = "ssh-rsa";
 
 /// The DER-encoded public half of the RSA public key `public` — the
 /// `SubjectPublicKeyInfo` that `openssl rsa -pubout -outform DER` writes, which
-/// an AWS RSA key pair fingerprint is the MD5 digest of
+/// an AWS RSA key pair fingerprint is the digest of
 /// ([`MintedKeyPairMaterial::fingerprint`]).
 ///
 /// Built from the key's modulus and public exponent by the crates that implement

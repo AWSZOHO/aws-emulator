@@ -249,14 +249,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                         crate::state::DISK_SNAPSHOT_STATE_COMPLETED,
                     );
+                    // A disk snapshot is held by its Region and not by one zone
+                    // of it, whichever Region the copy was made in
+                    // (`crate::state::snapshot_location`).
+                    let snapshot_location =
+                        crate::state::snapshot_location(&location.region_name);
                     store.insert_disk_snapshot(crate::state::StoredDiskSnapshot {
                         name: target_name.clone(),
-                        arn: crate::state::disk_snapshot_arn(&location.region_name, &id),
+                        arn: crate::state::disk_snapshot_arn(
+                            &snapshot_location.region_name,
+                            &id,
+                        ),
                         support_code: crate::state::support_code(
                             &crate::state::backing_snapshot_id(&id),
                         ),
                         created_at_ms: now,
-                        location: location.clone(),
+                        location: snapshot_location.clone(),
                         // This input models no tags: a copy is a new manual
                         // snapshot, and `TagResource` is what tags one.
                         tags: Vec::new(),
@@ -273,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     (
                         crate::state::RESOURCE_TYPE_DISK_SNAPSHOT,
                         due.at_ms,
-                        location.clone(),
+                        snapshot_location,
                     )
                 }
                 Content::InstanceSnapshot {
