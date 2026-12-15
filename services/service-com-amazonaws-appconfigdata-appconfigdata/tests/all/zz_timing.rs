@@ -20,7 +20,7 @@
 //!
 //! The second test here is the other transition the clock owes the data plane: the refusal
 //! a withdrawn triple owes a session, which a client converges on by looking again rather
-//! than by following the token rotation.
+//! than by anything it does.
 
 use std::time::{Duration, Instant};
 
@@ -143,13 +143,13 @@ const CONVERGENCE_DEADLINE: Duration = Duration::from_secs(120);
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
 
 /// RULE: the refusal a withdrawn triple owes a session falls due on the CLOCK, and it is
-/// owed by the whole poll chain — so a client that keeps re-presenting the token it minted
-/// before the deletion, without ever following the rotation, converges on the modelled
-/// `ResourceNotFoundException` naming the resource that is gone. Nothing is written into
-/// either store here: the deletion goes through AppConfig's own operation and the deadline
-/// is reached by waiting for it.
+/// owed by the whole poll chain — so a client that keeps polling the session it opened
+/// before the deletion, following the rotation its polls hand back, converges on the
+/// modelled `ResourceNotFoundException` naming the resource that is gone. Nothing is written
+/// into either store here: the deletion goes through AppConfig's own operation and the
+/// deadline is reached by waiting for it.
 #[tokio::test]
-async fn a_token_minted_before_a_deletion_converges_on_the_refusal() {
+async fn a_session_opened_before_a_deletion_converges_on_the_refusal() {
     let emulator = Emulator::new();
     let hierarchy = emulator
         .create_hierarchy("withdrawn-app", "production", "flags")
@@ -206,18 +206,21 @@ async fn a_token_minted_before_a_deletion_converges_on_the_refusal() {
         deleted.text()
     );
 
-    // The client re-presents the SAME token, looking again until the refusal has fallen
-    // due rather than waiting a fixed time for it.
+    // The client keeps polling the session, presenting the token its last poll handed back
+    // — a token answers one call — and looking again until the refusal has fallen due
+    // rather than waiting a fixed time for it.
+    let mut holding = served.next_token();
     let give_up_at = Instant::now() + CONVERGENCE_DEADLINE;
     let refusal = loop {
-        let poll = emulator.get_latest_configuration(&token).await;
+        let poll = emulator.get_latest_configuration(&holding).await;
         if poll.status != 200 {
             break poll;
         }
+        holding = poll.next_token();
         assert!(
             Instant::now() < give_up_at,
-            "a configuration token minted before its environment was deleted must stop \
-             serving: the re-presented token was still answered 200 with {:?} for the whole \
+            "a configuration session opened before its environment was deleted must stop \
+             being served: its polls were still answered 200 with {:?} for the whole \
              poll window",
             String::from_utf8_lossy(&poll.body)
         );
@@ -227,7 +230,7 @@ async fn a_token_minted_before_a_deletion_converges_on_the_refusal() {
     assert_eq!(
         refusal.status,
         404,
-        "the re-presented token expected 404 once the withdrawal had fallen due, got {} \
+        "the poll expected 404 once the withdrawal had fallen due, got {} \
          body {}",
         refusal.status,
         refusal.text()

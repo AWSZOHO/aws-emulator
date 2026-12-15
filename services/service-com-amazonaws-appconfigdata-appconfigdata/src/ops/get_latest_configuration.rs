@@ -24,14 +24,18 @@
 //! was bound to no configuration at all, which has nothing to serve either way. That
 //! deadline belongs to the poll CHAIN and not to one of its tokens — it is recorded on, and
 //! cleared from, every token entry the chain has minted
-//! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`]) — so a
-//! client re-presenting a token it still holds converges on the refusal exactly like one
-//! following the rotation. The floor `RequiredMinimumPollIntervalInSeconds` sets is NOT
-//! recorded that way: it is realised on the token a served poll MINTS
-//! ([`crate::state::Session::minted_by_poll_at`]), which is the token a client honouring
-//! `NextPollIntervalInSeconds` presents next, so presenting that successor before the
-//! interval has passed is refused while a token the client has already polled stays
-//! serveable for the rest of its own lifetime. Every
+//! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`]) — so the
+//! token the client is holding when the triple goes carries the deadline the chain already
+//! owes, however far the rotation had been walked. A configuration token answers ONE poll: the call it authorises
+//! spends it
+//! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::spend_token`]), so the
+//! successor the response hands back is the token the next poll presents, and a token
+//! presented a second time is refused exactly like one past its lifetime. That is what makes
+//! the floor `RequiredMinimumPollIntervalInSeconds` sets bound the RATE a session is polled
+//! at: the only token of a chain a client can still present is the one its last served poll
+//! minted, so refusing that token until the interval has passed since the poll that minted
+//! it ([`crate::state::Session::minted_by_poll_at`]) holds the session to the cadence it
+//! negotiated however deep the chain has been walked. Every
 //! answer — the content, the content
 //! type, the version label, the rotated token and the poll interval — is read out of
 //! persisted state: the session out of this service's own store, the configuration out
@@ -401,8 +405,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so this lookup and the one STEP 4 makes under the next guard cannot
             // disagree about the same token: the token is opaque, so a value the store
             // cannot recognise carries no session and cannot be understood
-            // (`Corrupted`), and a token it DID mint whose lifetime has run out can no
-            // longer be used (`Expired`) — the latter even once the entry it resolved to
+            // (`Corrupted`), and a token it DID mint that can no longer be used — because
+            // the one call it authorises has been served, or because its lifetime has run
+            // out — earns `Expired`; the latter even once the entry it resolved to
             // has been reclaimed, because which problem a refusal names is a property of
             // the token and not of what the store still happens to hold.
             let session = match state.lookup_token(&token, now) {
@@ -415,21 +420,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-            // Honour the floor the session asked for: the token a served poll MINTED may
-            // not be presented before the interval the session negotiated has passed, and
-            // the refusal serves nothing and rotates nothing, so the same token answers
-            // once the interval has.
+            // Honour the floor the session asked for: a session may not be polled more
+            // frequently than the interval it negotiated, and the refusal serves nothing
+            // and rotates nothing, so the same token answers once the interval has passed.
             //
-            // The floor bounds the RATE a session is polled at, and it is realised on the
-            // token the rotation handed back (`crate::state::Session::minted_by_poll_at`,
-            // written on the successor this handler stores below): that successor is the
-            // token a client honouring `NextPollIntervalInSeconds` presents next, so
-            // holding IT to the interval is what holds the client to the cadence it
-            // negotiated. The token a session was STARTED with was minted by no poll and
-            // carries no such instant, and a token that has already served a poll keeps the
-            // instant it was minted at — so re-presenting a token the client still holds,
-            // the documented recovery after a poll whose response it failed to persist, is
-            // served for the rest of that token's lifetime.
+            // The floor bounds the RATE a session is polled at, and it is measured from the
+            // poll that minted the token presented
+            // (`crate::state::Session::minted_by_poll_at`, written on the successor this
+            // handler stores below). That is the session's own last poll: a token answers
+            // ONE call, so the only token of a poll chain a client can still present is the
+            // one the chain's last served poll handed back, and every other token of the
+            // chain is refused before this check is reached. The token a session was
+            // STARTED with carries no such instant because the session has not polled yet,
+            // so its first poll waits for nothing.
             //
             // ONE value feeds both the floor enforced here and the interval reported
             // below, so the response never advertises a cadence other than the one
@@ -564,11 +567,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The token is re-checked under the lock the poll is recorded under: the control
         // plane was read with no guard held, so the entry could have reached its expiry —
-        // and been reclaimed by any other caller that stored a session — in between. It is
+        // and been reclaimed by any other caller that stored a session — or had the one call
+        // it authorises served by a poll of the same token that overlapped this one, in
+        // between. It is
         // re-checked the SAME way, through the store's own verdict, so a token swept
         // inside that window is answered as the token it is rather than as a value this
         // service never minted
-        // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`).
+        // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`), and
+        // two polls presenting one token cannot both be served: the first to reach this
+        // guard spends it and the other is refused.
         //
         // That re-check — and every instant this rotation records — is asked of the clock
         // as it stands when the rotation is TAKEN, read under the guard the rotation is
@@ -593,7 +600,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(bad_configuration_token("Corrupted"))
                 }
             }
-            state.record_token_use(&token, rotation_at);
+            // The presented token has now served the one call it authorises, so it is spent:
+            // the successor minted below is the token the next poll of this session
+            // presents.
+            state.spend_token(&token, rotation_at);
             let mut next_session = session.clone();
             next_session.last_served = Some(std::sync::Arc::clone(&deployed));
             // The successor carries the configuration this poll served, so the next poll
@@ -615,9 +625,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //
             // What was withdrawn is the TRIPLE, which every token of this poll chain
             // resolves to, so the deadline is recorded on — and cleared from — every entry
-            // of the chain and not only the successor this poll mints: a token is bounded by
-            // time and by nothing else, so the client may re-present one it still holds, and
-            // that poll has to converge on the refusal too.
+            // of the chain and not only the successor this poll mints: the deadline is owed
+            // whichever token of the chain the client was holding when the triple went, and
+            // the poll it makes with it has to carry the one the chain already owes.
             next_session.withdrawal_due_at = match resolution {
                 Resolution::Live(_) => {
                     state.restore_chain(&session.chain);
@@ -625,13 +635,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Resolution::FromBinding(_) => Some(state.withdraw_chain(&token, rotation_at)),
             };
-            // The successor this poll MINTS carries the instant it was minted at: the
-            // floor `RequiredMinimumPollIntervalInSeconds` sets is realised by refusing
-            // that token until the interval has passed, which is what holds a client
-            // following the rotation to the cadence it negotiated. Nothing is written onto
-            // the token that was PRESENTED — a token is bounded by TIME and by nothing
-            // else, so a client may re-present one it still holds and be served for the
-            // rest of that token's lifetime.
+            // The successor this poll MINTS carries the instant of the poll that minted it,
+            // which is the instant this SESSION last polled: the successor is the only token
+            // of the chain a client can still present, so refusing it until the interval
+            // `RequiredMinimumPollIntervalInSeconds` set has passed is what bounds the rate
+            // the session is polled at.
             next_session.minted_by_poll_at = Some(rotation_at);
             state.store_session(next_session, rotation_at)
         };

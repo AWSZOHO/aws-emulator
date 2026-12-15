@@ -15,19 +15,22 @@
 //!   `Details.InvalidParameters[…].Problem`) is reserved for a value that WAS supplied,
 //!   which is what keeps "I sent no token" distinguishable from "the token I sent means
 //!   nothing here";
-//! * a configuration token is bounded by TIME and by nothing else. The model documents
-//!   the bound on the member itself — "To support long poll use cases, the token is valid
-//!   for up to 24 hours. If a `GetLatestConfiguration` call uses an expired token, the
-//!   system returns `BadRequestException`" — so a token inside its lifetime is served
-//!   however many polls it has already served, and only a token past its lifetime is
-//!   refused `Expired`. "This token should only be used once" is guidance about which
-//!   token a client should present NEXT, not a second expiry. What a session's negotiated
-//!   poll floor bounds is the RATE the session may poll at, not how many times one of its
-//!   tokens may be presented ([`super::next_poll_token_poll_rate`]), so the presentations
-//!   below are made at the cadence the session asked for;
+//! * a configuration token answers ONE poll, and only inside its lifetime. The model states
+//!   both bounds on the member itself — "This token should only be used once. To support
+//!   long poll use cases, the token is valid for up to 24 hours. If a
+//!   `GetLatestConfiguration` call uses an expired token, the system returns
+//!   `BadRequestException`" — and the operation's own doc states the first of them as the
+//!   service's rule ("Each configuration token is only valid for one call to
+//!   GetLatestConfiguration"). So a session is polled by presenting the successor each poll
+//!   hands back, each token serving exactly one call, and a token is refused once it has
+//!   served that call or once its lifetime has run out — the same modelled `Expired`
+//!   problem either way, a parameter that can no longer be used. What a session's negotiated
+//!   poll floor bounds is the RATE the session may poll at
+//!   ([`super::next_poll_token_poll_rate`]), so the polls below are made at the cadence the
+//!   session asked for;
 //! * WHICH modelled problem a refused token is given is a property of the TOKEN, not of
-//!   what the session store still happens to hold: a token this service minted whose
-//!   lifetime has run out is `Expired` whether or not the entry it resolved to has since
+//!   what the session store still happens to hold: a token this service minted that can no
+//!   longer be used is `Expired` whether or not the entry it resolved to has since
 //!   been reclaimed, and `Corrupted` stays reserved for a value the service cannot
 //!   recognise at all. So no amount of unrelated traffic — another client minting a
 //!   session, another session polling — changes the answer a given token earns, and that
@@ -240,10 +243,10 @@ async fn a_request_that_supplies_no_usable_token_is_refused_as_a_missing_paramet
     }
 }
 
-/// One session, polled with a token it keeps re-presenting. The rows differ along the
+/// One session, polled by following the rotation. The rows differ along the
 /// poll floor the session negotiated (none, and each end of the modelled
 /// `range 15..86400`) and along the form, size and content type of the configuration,
-/// because none of that changes how long a token lasts.
+/// because none of that changes how long a token lasts or how many calls it answers.
 struct LifetimeCase {
     name: &'static str,
     /// `RequiredMinimumPollIntervalInSeconds` the session asks for; `None` for a session
@@ -291,13 +294,14 @@ const LIFETIME_CASES: &[LifetimeCase] = &[
     },
 ];
 
-/// A token inside its lifetime is served however many polls it has already served: the
-/// initial token of a session still answers 200 with the deployed configuration and a
-/// freshly rotated successor after the poll that first used it, and again after that.
-/// Only the lifetime ends it — one margin short of the expiry the token is still served,
-/// and at it the poll is refused `Expired`.
+/// A configuration token answers ONE poll and only inside its lifetime. Following the
+/// rotation, each poll of a session is served — the first with the deployed configuration,
+/// the ones after it with the modelled no-change answer, each rotating a fresh successor —
+/// and each token the chain has spent is refused `Expired` from then on, whatever is left
+/// of its own lifetime. The token the client is still holding is ended by that lifetime
+/// alone: one margin short of its expiry the poll is served, and at it refused `Expired`.
 #[tokio::test]
-async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_presented() {
+async fn a_token_answers_one_poll_and_only_inside_its_lifetime() {
     for case in LIFETIME_CASES {
         let name = case.name;
         let emulator = Emulator::new();
@@ -315,96 +319,87 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
             .await;
         let initial = start_session(&emulator, &hierarchy, case.requested).await;
 
-        // Three presentations of the SAME token: the first poll, then two
-        // re-presentations of a token the client still holds — the documented recovery
-        // after a poll whose response it failed to persist. Each is served, each rotates
-        // a fresh successor, and each reports the obligation the session negotiated.
-        //
-        // What ends a token is its LIFETIME, and that is the rule under test here, so each
-        // re-presentation is made at the cadence the session negotiated: the floor a
-        // session asks for binds the SESSION, so it binds every token of its poll chain
-        // (`super::next_poll_token_poll_rate`), and a client that polls faster is refused
-        // whichever of them it presents. A session that asked for no floor has nothing to
-        // honour and polls at once.
+        // Three polls of the session, each presenting the token the one before it handed
+        // back — the one token of the chain that has not served its call — and each made at
+        // the cadence the session negotiated, because the floor a session asks for bounds
+        // the rate it may poll at (`super::next_poll_token_poll_rate`). A session that asked
+        // for no floor has nothing to honour and polls at once.
+        let mut holding = initial.clone();
         let mut rotated: Vec<String> = Vec::new();
-        for (index, presentation) in [
-            "the first poll",
-            "the first re-presentation",
-            "the second re-presentation",
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, poll) in ["the first poll", "the second poll", "the third poll"]
+            .into_iter()
+            .enumerate()
         {
             if index > 0 {
-                honour_the_negotiated_cadence(&emulator, &initial, case);
+                honour_the_negotiated_cadence(&emulator, &holding, case);
             }
-            let reply = emulator.get_latest_configuration(&initial).await;
+            let reply = emulator.get_latest_configuration(&holding).await;
             assert_eq!(
                 reply.status,
                 200,
-                "case {name}: {presentation} expected 200, got {} body {}",
+                "case {name}: {poll} expected 200, got {} body {}",
                 reply.status,
                 reply.text()
             );
+            // The first poll of a session has served it nothing yet, so it carries the
+            // configuration and its label; the polls after it already hold that version and
+            // are answered the modelled no-change form, whose content type is reported
+            // either way because the format is known either way.
+            let expected_body: &[u8] = if index == 0 { case.content } else { &[] };
+            let expected_label = if index == 0 { case.version_label } else { None };
             assert_eq!(
                 reply.body.as_ref(),
-                case.content,
-                "case {name}: {presentation} must serve the deployed bytes, got {:?}",
+                expected_body,
+                "case {name}: {poll} expected the payload {expected_body:?}, got {:?}",
                 reply.body.as_ref()
             );
             assert_eq!(
                 reply.header("content-type"),
                 Some(case.content_type),
-                "case {name}: {presentation} must report the deployed content type, got {:?}",
+                "case {name}: {poll} must report the deployed content type, got {:?}",
                 reply.header("content-type")
             );
             assert_eq!(
                 reply.header("version-label"),
-                case.version_label,
-                "case {name}: {presentation} must report the deployed version label, got {:?}",
+                expected_label,
+                "case {name}: {poll} expected the version label {expected_label:?}, got {:?}",
                 reply.header("version-label")
             );
             let reported = case.reported.to_string();
             assert_eq!(
                 reply.header("next-poll-interval-in-seconds"),
                 Some(reported.as_str()),
-                "case {name}: {presentation} must report the negotiated interval, got {:?}",
+                "case {name}: {poll} must report the negotiated interval, got {:?}",
                 reply.header("next-poll-interval-in-seconds")
             );
             let next = reply.next_token();
             assert!(
                 is_modelled_token(&next) && next != initial && !rotated.contains(&next),
-                "case {name}: {presentation} must rotate a fresh, well-formed token, got \
-                 {next:?}"
+                "case {name}: {poll} must rotate a fresh, well-formed token, got {next:?}"
             );
-            rotated.push(next);
+            rotated.push(next.clone());
+
+            // The token that poll presented has now served the one call it authorises, so
+            // it is refused from here on — and refused the same way however often it is
+            // presented, a refusal serving nothing.
+            for presentation in ["once", "twice"] {
+                let spent = emulator.get_latest_configuration(&holding).await;
+                assert_expired(
+                    &spent,
+                    &format!(
+                        "{name}: the token {poll} presented, {presentation} after it had \
+                         served its call"
+                    ),
+                );
+            }
+            holding = next;
         }
 
-        // The successor the FIRST poll handed back is untouched by the re-presentations:
-        // a session with no floor may present it at once, and it answers with an empty
-        // payload because that token already holds the deployed version.
-        if case.requested.is_none() {
-            let successor = emulator.get_latest_configuration(&rotated[0]).await;
-            assert_eq!(
-                successor.status,
-                200,
-                "case {name}: the first successor must still be usable, got {} body {}",
-                successor.status,
-                successor.text()
-            );
-            assert!(
-                successor.body.is_empty(),
-                "case {name}: the first successor already holds the deployed version, so its \
-                 payload is empty, got {:?}",
-                successor.body.as_ref()
-            );
-        }
-
-        // One margin short of its expiry the token is still inside its lifetime, so it is
-        // still served.
-        set_expiry(&emulator, &initial, SystemTime::now() + MARGIN);
-        honour_the_negotiated_cadence(&emulator, &initial, case);
-        let inside = emulator.get_latest_configuration(&initial).await;
+        // What ends the token the client is still HOLDING is its lifetime: one margin short
+        // of its expiry it is still inside it, so the poll is served.
+        set_expiry(&emulator, &holding, SystemTime::now() + MARGIN);
+        honour_the_negotiated_cadence(&emulator, &holding, case);
+        let inside = emulator.get_latest_configuration(&holding).await;
         assert_eq!(
             inside.status,
             200,
@@ -414,19 +409,20 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
             inside.text()
         );
 
-        // At its expiry it is refused, with the modelled verdict for a token past its
-        // lifetime — and nothing is served.
-        set_expiry(&emulator, &initial, SystemTime::now());
-        let expired = emulator.get_latest_configuration(&initial).await;
+        // And the successor that poll minted, at its expiry, is refused with the modelled
+        // verdict for a token past its lifetime — nothing is served.
+        let holding = inside.next_token();
+        set_expiry(&emulator, &holding, SystemTime::now());
+        let expired = emulator.get_latest_configuration(&holding).await;
         assert_expired(&expired, name);
     }
 }
 
-/// Put the instant the token `token` was minted by a poll one whole negotiated interval
+/// Put the instant the poll that minted `token` was served one whole negotiated interval
 /// into the past, so the poll that follows is the poll of a client honouring the cadence it
 /// was told to poll at — which is what a test about the token's LIFETIME has to be, since a
-/// session's floor refuses a poll of the token a served poll minted until the interval has
-/// passed. A session that negotiated no floor has nothing to honour, so nothing is moved.
+/// session's floor refuses a poll made before that interval has elapsed since its last one.
+/// A session that negotiated no floor has nothing to honour, so nothing is moved.
 ///
 /// The interval is up to a day long and the passage of time is the one input no operation
 /// takes, so the stored instant is moved instead of waited for.
@@ -922,16 +918,24 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
 /// housekeeping can leave one in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
-    /// The entry is held and the token's own lifetime is still running.
+    /// The entry is held, the one call its token authorises is unserved and the token's own
+    /// lifetime is still running.
     Held,
     /// The entry is held and the token's lifetime has run out.
     HeldPastItsLifetime,
+    /// The entry is held and its token has served the one call it authorises, while that
+    /// token's own lifetime is still running.
+    HeldAndSpent,
     /// The entry was swept because the token's lifetime had run out, so all the store
     /// keeps of it is the expiry that entry carried.
     ReclaimedPastItsLifetime,
     /// The entry was given up at the store's cap while the token's own lifetime was still
     /// running.
     GivenUpAtTheCap,
+    /// Its token had served the one call it authorises and the entry was then given up at
+    /// the store's cap — the entries the store gives up first — while that token's own
+    /// lifetime was still running.
+    SpentAndGivenUpAtTheCap,
     /// A value the store never minted at all.
     NeverMinted,
 }
@@ -941,16 +945,17 @@ enum Standing {
 enum Verdict {
     /// The token resolves to a session and may be used.
     Usable,
-    /// A token this store minted whose lifetime has run out: the modelled `Expired`.
+    /// A token this store minted that can no longer be used, because its lifetime has run
+    /// out or because it has served the one call it authorises: the modelled `Expired`.
     Expired,
     /// A value this store cannot recognise: the modelled `Corrupted`.
     Unrecognised,
 }
 
 /// The rows differ along what the rule generalises over: what the store still holds for
-/// the token (the entry, only the expiry that entry carried, or nothing at all), how it
-/// came to hold that, and whether the token's own lifetime has run out — each asked both
-/// while a lifetime may still be running and once every lifetime has run out.
+/// the token (the entry, only the instant that entry stopped being usable, or nothing at
+/// all), how it came to hold that, and whether the token can still be used — each asked
+/// both while a lifetime may still be running and once every lifetime has run out.
 const STANDINGS: &[(Standing, Verdict, Verdict)] = &[
     (Standing::Held, Verdict::Usable, Verdict::Expired),
     (
@@ -958,6 +963,7 @@ const STANDINGS: &[(Standing, Verdict, Verdict)] = &[
         Verdict::Expired,
         Verdict::Expired,
     ),
+    (Standing::HeldAndSpent, Verdict::Expired, Verdict::Expired),
     (
         Standing::ReclaimedPastItsLifetime,
         Verdict::Expired,
@@ -966,6 +972,11 @@ const STANDINGS: &[(Standing, Verdict, Verdict)] = &[
     (
         Standing::GivenUpAtTheCap,
         Verdict::Unrecognised,
+        Verdict::Expired,
+    ),
+    (
+        Standing::SpentAndGivenUpAtTheCap,
+        Verdict::Expired,
         Verdict::Expired,
     ),
     (
@@ -1043,6 +1054,7 @@ fn store_in(
     match standing {
         Standing::Held | Standing::NeverMinted => {}
         Standing::HeldPastItsLifetime => expire_in_store(&mut store, &token, now),
+        Standing::HeldAndSpent => store.spend_token(&token, earlier),
         Standing::ReclaimedPastItsLifetime => {
             expire_in_store(&mut store, &token, now);
             // Another caller's mint is what sweeps an entry whose lifetime has run out.
@@ -1058,6 +1070,18 @@ fn store_in(
             assert!(
                 store.session(&token).is_none(),
                 "case {standing:?}: the entry touched longest ago must be the one given up"
+            );
+        }
+        Standing::SpentAndGivenUpAtTheCap => {
+            // An entry whose token has served its one call is the first the store gives up
+            // at its cap: it can serve no other.
+            store.spend_token(&token, earlier);
+            for _ in 1..=MAX_SESSIONS {
+                mint_session(&mut store, now);
+            }
+            assert!(
+                store.session(&token).is_none(),
+                "case {standing:?}: a spent entry must be the one given up at the cap"
             );
         }
     }

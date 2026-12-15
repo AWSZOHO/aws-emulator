@@ -23,16 +23,16 @@
 //! recording a later one, which is what makes the refusal arrive however often the client
 //! polls; a poll whose own resolution held owes no refusal at all.
 //!
-//! That deadline is the POLL CHAIN's: a token is bounded by time and by nothing else, so
-//! every token the chain has minted and not outlived is one the client may present again,
-//! and all of them carry the one deadline the first withdrawn poll recorded (and are
-//! cleared together by a poll that resolves the triple live). The two tests at the end of
-//! this suite are about that half of the rule — re-presenting an older token of the chain
-//! can neither renew the refusal nor escape it — and the last one is about the same
+//! That deadline is the POLL CHAIN's: it is written onto every token entry the chain has
+//! minted (and cleared from all of them by a poll that resolves the triple live), so the
+//! token the client is holding when the triple goes carries the one deadline the first
+//! withdrawn poll recorded, however deep the rotation had been walked. The two tests at the
+//! end of this suite are about that half of the rule — polling on can neither renew the
+//! refusal nor escape it — and the last one is about the same
 //! deadline under polls that OVERLAP: a poll reads the control plane with no guard of the
 //! session store held, so it decides what to record from the store under the guard it
-//! records it under, and two polls of one chain in flight at once converge on the refusal
-//! exactly like two that follow one another.
+//! records it under, and a poll in flight while another of its chain records the deadline
+//! converges on the refusal exactly like two that follow one another.
 //!
 //! The rows differ along what the rule generalises over: WHICH level the control plane
 //! removes (and how many at once), whether the session had already polled when the
@@ -818,15 +818,17 @@ async fn assert_after_removal(emulator: &Emulator, victim: &Hierarchy, case: &Ca
 // The withdrawal is the POLL CHAIN's, not one token's
 // =============================================================================
 
-/// One chain whose triple is withdrawn, and which of the tokens the chain minted the
-/// client re-presents afterwards.
+/// One chain whose triple is withdrawn, and how far the client had walked the rotation
+/// when it happened.
 ///
-/// A token is bounded by TIME and by nothing else ("to support long poll use cases, the
-/// tokens are valid for up to 24 hours"), so every token a chain has minted and not yet
-/// outlived is one the client may present again — the documented recovery after a poll
-/// whose response it failed to persist. The rows differ along what the rule generalises
+/// A configuration token answers ONE call, so the client holds exactly one presentable
+/// token of the chain at a time — the one its last poll handed back — while the entries of
+/// every token the chain has spent are still held for the rest of their 24-hour lifetimes.
+/// The deadline the first withdrawn poll records is the CHAIN's and is written onto all of
+/// them, so a poll of the chain carries the instant the chain already owes however deep the
+/// rotation had been walked. The rows differ along what the rule generalises
 /// over: which level the control plane removes, how many tokens the chain had minted
-/// before the removal, WHICH of them is re-presented, how the session spelled its triple
+/// before the removal, how the session spelled its triple
 /// and the form and content type of the configuration it was serving.
 struct ChainCase {
     name: &'static str,
@@ -835,9 +837,6 @@ struct ChainCase {
     /// How many polls the chain makes before the removal, so it holds this many tokens
     /// beyond the one `StartConfigurationSession` minted.
     polls_before: usize,
-    /// Which of the chain's tokens the client re-presents after the removal, counted from
-    /// the one the session was started with.
-    re_presented: usize,
     by_id: bool,
     content: &'static [u8],
     content_type: &'static str,
@@ -846,10 +845,9 @@ struct ChainCase {
 
 const CHAIN_CASES: &[ChainCase] = &[
     ChainCase {
-        name: "the environment is deleted and the session's own initial token is re-presented",
+        name: "the environment is deleted before the session has polled at all",
         removed: &[Removal::Environment],
         polls_before: 0,
-        re_presented: 0,
         by_id: true,
         content: br#"{"flag":"on"}"#,
         content_type: "application/json",
@@ -859,11 +857,9 @@ const CHAIN_CASES: &[ChainCase] = &[
         },
     },
     ChainCase {
-        name: "the environment is deleted after one poll and the token that poll used is \
-               re-presented",
+        name: "the environment is deleted after one poll of the chain",
         removed: &[Removal::Environment],
         polls_before: 1,
-        re_presented: 0,
         by_id: false,
         content: b"flag: on\n",
         content_type: "application/x-yaml",
@@ -873,11 +869,9 @@ const CHAIN_CASES: &[ChainCase] = &[
         },
     },
     ChainCase {
-        name: "the configuration profile is deleted after three polls and the chain's first \
-               token is re-presented",
+        name: "the configuration profile is deleted after three polls of the chain",
         removed: &[Removal::HostedVersions, Removal::ConfigurationProfile],
         polls_before: 3,
-        re_presented: 0,
         by_id: false,
         content: &[0x00, 0x9f, 0x92, 0x96, 0xff],
         content_type: "application/octet-stream",
@@ -887,8 +881,7 @@ const CHAIN_CASES: &[ChainCase] = &[
         },
     },
     ChainCase {
-        name: "the whole hierarchy is deleted after three polls and a middle token of the \
-               chain is re-presented",
+        name: "the whole hierarchy is deleted after three polls of the chain",
         removed: &[
             Removal::HostedVersions,
             Removal::ConfigurationProfile,
@@ -896,7 +889,6 @@ const CHAIN_CASES: &[ChainCase] = &[
             Removal::Application,
         ],
         polls_before: 3,
-        re_presented: 2,
         by_id: true,
         content: b"on",
         content_type: "text/plain",
@@ -907,11 +899,9 @@ const CHAIN_CASES: &[ChainCase] = &[
         },
     },
     ChainCase {
-        name: "the hosted configuration versions are deleted after two polls and the token \
-               the first poll used is re-presented",
+        name: "the hosted configuration versions are deleted after two polls of the chain",
         removed: &[Removal::HostedVersions],
         polls_before: 2,
-        re_presented: 1,
         by_id: false,
         content: br#"{"feature":"off"}"#,
         content_type: "application/json",
@@ -923,12 +913,13 @@ const CHAIN_CASES: &[ChainCase] = &[
 ];
 
 /// RULE: what a control-plane removal withdraws is the session's TRIPLE, so the refusal it
-/// owes is owed by the whole poll chain — every token of the chain carries the one deadline
-/// the first poll to find the triple withdrawn recorded, so whichever still-live token the
-/// client presents is served from the binding until that instant and refused with the
-/// modelled `ResourceNotFoundException` from it on. Re-presenting a token the client
-/// already holds is a supported client behaviour, not a way to keep a withdrawn
-/// configuration alive: it can neither renew the deadline nor escape it.
+/// owes is owed by the whole poll chain — every token entry of the chain carries the one
+/// deadline the first poll to find the triple withdrawn recorded, so the session is served
+/// from the binding until that instant and refused with the
+/// modelled `ResourceNotFoundException` from it on, however deep the rotation had been
+/// walked when the triple went. Polling on cannot keep a withdrawn configuration alive: a
+/// poll can neither renew the deadline nor escape it, and a token the chain has already
+/// spent is no way back to the withdrawn configuration either.
 #[tokio::test]
 async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
     for case in CHAIN_CASES {
@@ -948,9 +939,10 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
             .await;
         let (application, environment, profile) = spelled(&victim, case.by_id);
 
-        // The chain as the client holds it: the token the session was started with, plus
-        // one for each poll it has made. The client keeps them all, which the token
-        // lifetime invites it to do.
+        // The chain as the store holds it: the token the session was started with, plus
+        // one for each poll it has made. Each poll presents the token the one before it
+        // handed back, a token answering one call, so the client ends up holding the last
+        // of them while the entries of the others stay in the store for their lifetimes.
         let mut chain = vec![emulator.session_token(application, environment, profile).await];
         for poll in 0..case.polls_before {
             let holding = chain
@@ -981,16 +973,19 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
             );
         }
 
-        // The client re-presents the token the row names — one minted BEFORE the removal —
+        // The client polls with the token it is holding — one minted BEFORE the removal —
         // after being idle for twice the cadence the service told it to poll at.
-        let presented = chain[case.re_presented].clone();
+        let presented = chain
+            .last()
+            .expect("the chain always holds the token it was started with")
+            .clone();
         emulator.backdate_token_mint(&presented, IDLE_FOR);
         let served = emulator.get_latest_configuration(&presented).await;
         assert_eq!(
             served.status,
             200,
-            "case {name}: the re-presented token expected the no-change 200 of its binding, \
-             got {} body {}",
+            "case {name}: the poll after the removal expected the no-change 200 of its \
+             binding, got {} body {}",
             served.status,
             served.text()
         );
@@ -1017,17 +1012,21 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
             );
         }
 
-        // Re-presenting the same token again cannot renew that deadline: the poll carries
+        // Polling the chain again cannot renew that deadline: the poll carries
         // the instant it found. The window is pushed well out first, so the verdict never
         // turns on how fast the host ran the poll before it.
-        emulator.postpone_withdrawal_deadline(&presented);
-        let postponed = emulator.withdrawal_deadline(&presented);
-        let served = emulator.get_latest_configuration(&presented).await;
+        let holding = chain
+            .last()
+            .expect("the poll above pushed the successor it minted")
+            .clone();
+        emulator.postpone_withdrawal_deadline(&holding);
+        let postponed = emulator.withdrawal_deadline(&holding);
+        emulator.backdate_token_mint(&holding, IDLE_FOR);
+        let served = emulator.get_latest_configuration(&holding).await;
         assert_eq!(
             served.status,
             200,
-            "case {name}: the same token presented again inside the span expected 200, got {} \
-             body {}",
+            "case {name}: the next poll inside the span expected 200, got {} body {}",
             served.status,
             served.text()
         );
@@ -1041,29 +1040,53 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
             );
         }
 
-        // THE RULE, second half: once the withdrawal has fallen due, EVERY token of the
-        // chain is refused — an older token is no way back to the withdrawn configuration.
+        // THE RULE, second half: once the withdrawal has fallen due the chain is refused
+        // with the modelled `ResourceNotFoundException` naming the resource that is gone.
         for token in &chain {
             emulator.expire_withdrawal_deadline(token);
         }
-        for (index, token) in chain.iter().enumerate() {
-            let withdrawn = Withdrawal::read(&emulator, token).await;
-            withdrawn.assert_is(
-                name,
-                &format!("the poll presenting token {index} once the withdrawal had fallen due"),
-                case.withdrawn,
-                application,
-                environment,
-                profile,
+        let holding = chain
+            .last()
+            .expect("the poll above pushed the successor it minted")
+            .clone();
+        let withdrawn = Withdrawal::read(&emulator, &holding).await;
+        withdrawn.assert_is(
+            name,
+            "the poll made once the withdrawal had fallen due",
+            case.withdrawn,
+            application,
+            environment,
+            profile,
+        );
+
+        // And a token the chain has already SPENT is no way back to the withdrawn
+        // configuration: it answers no poll at all, whatever the chain's deadline says.
+        for (index, token) in chain.iter().take(chain.len() - 1).enumerate() {
+            let spent = emulator.get_latest_configuration(token).await;
+            assert_eq!(
+                spent.status,
+                400,
+                "case {name}: token {index}, which has served its one call, expected 400, got \
+                 {} body {}",
+                spent.status,
+                spent.text()
+            );
+            assert_eq!(
+                spent.json()["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"]
+                    .as_str(),
+                Some("Expired"),
+                "case {name}: token {index} expected the modelled problem for a token that can \
+                 no longer be used, got {}",
+                spent.text()
             );
         }
     }
 }
 
 /// RULE, the other way round: the deadline a withdrawn poll recorded is the chain's, so a
-/// poll whose OWN resolution of the triple holds clears it from every token of the chain —
-/// a configuration the control plane has in force again is withdrawn from nobody, whichever
-/// of its tokens the client goes on with.
+/// poll whose OWN resolution of the triple holds clears it from every token entry of the
+/// chain — a configuration the control plane has in force again is withdrawn from nobody,
+/// so the session goes on polling.
 #[tokio::test]
 async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of_the_chain() {
     const WITHDRAWN: &[u8] = br#"{"release":"first"}"#;
@@ -1126,7 +1149,8 @@ async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of
 
     // A fresh deployment puts a configuration in force again, so the next poll's own
     // resolution holds — and it holds for the chain, not for the token that happened to
-    // make it: the poll presents the chain's FIRST token, and every token is cleared.
+    // make it: the poll presents the token the client is holding, and every token entry of
+    // the chain is cleared.
     emulator
         .deploy(
             &hierarchy,
@@ -1136,7 +1160,8 @@ async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of
             None,
         )
         .await;
-    let served = emulator.get_latest_configuration(&chain[0]).await;
+    let holding = chain.last().expect("the chain holds a token").clone();
+    let served = emulator.get_latest_configuration(&holding).await;
     assert_eq!(
         served.status,
         200,
@@ -1160,17 +1185,19 @@ async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of
         );
     }
 
-    // So the tokens an earlier withdrawn poll put a deadline on keep polling: the chain owes
-    // no refusal at all.
-    for (index, token) in chain.clone().iter().enumerate() {
-        let served = emulator.get_latest_configuration(token).await;
+    // So the chain an earlier withdrawn poll put a deadline on keeps polling: it owes no
+    // refusal at all, and each poll hands back the token the next one presents.
+    let mut holding = chain.last().expect("the chain holds a token").clone();
+    for poll in 0..3 {
+        let served = emulator.get_latest_configuration(&holding).await;
         assert_eq!(
             served.status,
             200,
-            "token {index} of a restored chain expected 200, got {} body {}",
+            "poll {poll} of a restored chain expected 200, got {} body {}",
             served.status,
             served.text()
         );
+        holding = served.next_token();
     }
 }
 
@@ -1181,19 +1208,14 @@ async fn a_poll_whose_resolution_holds_clears_the_withdrawal_from_every_token_of
 /// One poll of a withdrawn chain parked mid-flight, and where the chain's deadline stood
 /// when that poll got to record its own.
 ///
-/// A poll reads the AppConfig control plane with NO guard of the session store held, so two
-/// polls of one chain can be inside that window at the same time — every token a chain has
-/// minted stays usable for its whole lifetime, which is what invites a client to keep more
-/// than one poll in flight. The rows differ along what the rule generalises over: WHICH
-/// token of the chain the parked poll presents, and whether the deadline the other poll
-/// recorded while it was parked has already fallen due when it resumes.
+/// A poll reads the AppConfig control plane with NO guard of the session store held, so
+/// another poll of the same chain can record the chain's deadline while this one is inside
+/// that window — the long-poll use case the token's 24-hour lifetime is for. The rows differ
+/// along what the rule generalises over: whether the deadline the other poll recorded while
+/// it was parked has already fallen due when it resumes.
 #[derive(Debug, Clone, Copy)]
 struct OverlapCase {
     name: &'static str,
-    /// Which token of the chain the parked poll presents, counted from the one the session
-    /// was started with; the other live token of the chain is the one the overlapping poll
-    /// answers.
-    presented: usize,
     /// Whether the deadline recorded while the poll was parked has already fallen due by
     /// the time it resumes.
     already_due: bool,
@@ -1201,27 +1223,11 @@ struct OverlapCase {
 
 const OVERLAP_CASES: &[OverlapCase] = &[
     OverlapCase {
-        name: "the parked poll presents the token the session was started with, and the \
-               deadline recorded while it was parked has not fallen due",
-        presented: 0,
+        name: "the deadline recorded while the poll was parked has not fallen due",
         already_due: false,
     },
     OverlapCase {
-        name: "the parked poll presents the successor its first poll minted, and the \
-               deadline recorded while it was parked has not fallen due",
-        presented: 1,
-        already_due: false,
-    },
-    OverlapCase {
-        name: "the parked poll presents the token the session was started with, and the \
-               deadline recorded while it was parked has fallen due",
-        presented: 0,
-        already_due: true,
-    },
-    OverlapCase {
-        name: "the parked poll presents the successor its first poll minted, and the \
-               deadline recorded while it was parked has fallen due",
-        presented: 1,
+        name: "the deadline recorded while the poll was parked has fallen due",
         already_due: true,
     },
 ];
@@ -1282,9 +1288,9 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
             )
             .await;
 
-        // The chain as the client holds it: the token the session was started with and the
-        // successor its first poll minted, both still live, so either can be presented and
-        // the other is the one an overlapping poll answers.
+        // The chain as the store holds it: the token the session was started with, spent by
+        // its first poll, and the successor that poll minted — the one token the client can
+        // still present.
         let initial = emulator
             .session_token(
                 &victim.application_id,
@@ -1310,7 +1316,10 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
         // dispatched, so the poll has read the session it answers — finding the chain owing
         // no refusal yet — and cannot get as far as recording its rotation until this row
         // lets go of it.
-        let presented = chain[case.presented].clone();
+        let presented = chain
+            .last()
+            .expect("the chain holds the successor its first poll minted")
+            .clone();
         let control_plane = emulator.control_plane();
         let parked = control_plane.lock();
         let dispatched = Arc::new(AtomicBool::new(false));
@@ -1347,11 +1356,12 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
 
         // The overlap itself: ANOTHER poll of the same chain, which found the triple
         // withdrawn while this one was parked, records when the refusal falls due. It is the
-        // store's own call for it, made on another live token of the chain, exactly as that
+        // store's own call for it, made on an earlier token entry of the chain, exactly as
+        // that
         // poll's own rotation makes it — from an instant a whole span in the past for a row
         // whose refusal has already fallen due, and one well short of the span for a row
         // whose has not.
-        let other = chain[1 - case.presented].clone();
+        let other = chain[0].clone();
         let recorded = {
             let state = emulator.state();
             let mut store = state.lock();
@@ -1375,19 +1385,11 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
             answered.status,
             answered.text()
         );
-        // The token the session was STARTED with has been served nothing yet, so its poll
-        // carries the content; the successor already holds that version, so its poll is the
-        // no-change answer.
-        let expected_payload: &[u8] = if case.presented == 0 {
-            OVERLAP_CONTENT
-        } else {
-            b""
-        };
-        assert_eq!(
-            answered.body.as_ref(),
-            expected_payload,
-            "case {name}: the parked poll expected the payload {:?}, got {:?}",
-            String::from_utf8_lossy(expected_payload),
+        // The token the parked poll presented is the successor of a poll that was already
+        // served this version, so its answer is the modelled no-change one.
+        assert!(
+            answered.body.is_empty(),
+            "case {name}: the parked poll expected the no-change payload, got {:?}",
             answered.body.as_ref()
         );
         chain.push(answered.next_token());
@@ -1406,40 +1408,42 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
             );
         }
 
-        // And what the deadline is FOR: once it has fallen due every token of the chain is
-        // refused with the modelled `ResourceNotFoundException` naming the resource that is
-        // gone, and until then every token is still served from the binding — on the instant
-        // the first withdrawn poll recorded, never on one the overlap pushed out.
-        for (index, token) in chain.clone().iter().enumerate() {
-            if case.already_due {
-                let withdrawn = Withdrawal::read(&emulator, token).await;
-                withdrawn.assert_is(
-                    name,
-                    &format!("the poll presenting token {index} after the overlap"),
-                    WITHDRAWN,
-                    &victim.application_id,
-                    &victim.environment_id,
-                    &victim.profile_id,
-                );
-            } else {
-                let still_served = emulator.get_latest_configuration(token).await;
-                assert_eq!(
-                    still_served.status,
-                    200,
-                    "case {name}: token {index} expected 200 while the chain's deadline has \
-                     not fallen due, got {} body {}",
-                    still_served.status,
-                    still_served.text()
-                );
-                let rotated = still_served.next_token();
-                let deadline = emulator.withdrawal_deadline(&rotated);
-                assert_eq!(
-                    deadline,
-                    Some(recorded),
-                    "case {name}: the successor rotated by the poll of token {index} expected \
-                     the chain's deadline {recorded:?}, got {deadline:?}"
-                );
-            }
+        // And what the deadline is FOR: once it has fallen due the chain is refused with the
+        // modelled `ResourceNotFoundException` naming the resource that is gone, and until
+        // then its poll is still served from the binding — on the instant the first withdrawn
+        // poll recorded, never on one the overlap pushed out.
+        let holding = chain
+            .last()
+            .expect("the parked poll's successor is the token the client now holds")
+            .clone();
+        if case.already_due {
+            let withdrawn = Withdrawal::read(&emulator, &holding).await;
+            withdrawn.assert_is(
+                name,
+                "the poll made after the overlap",
+                WITHDRAWN,
+                &victim.application_id,
+                &victim.environment_id,
+                &victim.profile_id,
+            );
+        } else {
+            let still_served = emulator.get_latest_configuration(&holding).await;
+            assert_eq!(
+                still_served.status,
+                200,
+                "case {name}: the poll after the overlap expected 200 while the chain's \
+                 deadline has not fallen due, got {} body {}",
+                still_served.status,
+                still_served.text()
+            );
+            let rotated = still_served.next_token();
+            let deadline = emulator.withdrawal_deadline(&rotated);
+            assert_eq!(
+                deadline,
+                Some(recorded),
+                "case {name}: the successor that poll rotated expected the chain's deadline \
+                 {recorded:?}, got {deadline:?}"
+            );
         }
     }
 }
