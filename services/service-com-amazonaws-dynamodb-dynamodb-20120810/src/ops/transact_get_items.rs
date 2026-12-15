@@ -3,13 +3,13 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` as its
-//! `Item` member — a member a slot carries wherever its key RETRIEVED an item, holding the map
-//! that get's projection came to (the map with nothing in it included, for a projection that
-//! named no location of the item it found), and leaves out only where the key retrieved no item
-//! at all: "if a requested item could not be retrieved, the corresponding
+//! `Item` member — a member a slot carries wherever its get came to at least one name-value pair,
+//! holding the map that get's projection came to, and leaves out wherever it came to none, a key
+//! that retrieved no item and an item whose projection named no location of it alike: "if a
+//! requested item could not be retrieved, the corresponding
 //! ItemResponse object is Null, or if the requested item has no projected attributes, the
 //! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — which is
-//! what a client indexing `Responses` reads a get that retrieved nothing by
+//! what a client indexing `Responses` reads a get that reported nothing by
 //! ([`crate::state::item_response_item`], over the map every
 //! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
@@ -376,9 +376,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item its key RETRIEVED, which is its `Item` member —
-                // carried wherever the key retrieved one, holding the map the projection came to
-                // (the map with nothing in it for a projection that named no location of it), and
-                // left out for a key that retrieved none ("If a requested item could not be
+                // carried wherever the get came to at least one name-value pair, holding the map
+                // the projection came to, and left out wherever it came to none, a key that
+                // retrieved no item and an item whose projection named no location of it alike
+                // ("If a requested item could not be
                 // retrieved, the corresponding ItemResponse object is Null, or if the requested
                 // item has no projected attributes, the corresponding ItemResponse object is an
                 // empty Map", `TransactGetItems$Responses`), which is the rule

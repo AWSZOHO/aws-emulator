@@ -14,7 +14,9 @@
 //! generated-looking name carrying a hexadecimal suffix, a name of letters, digits and
 //! underscores, and a name whose initial is a non-ASCII upper-case letter), the PAGE the
 //! entity lands on (the walk is driven past the service's page bound, so rows land on the
-//! first page and on a later one), and whether the form still carries the name it was
+//! first page and on a later one), where that page BEGINS in the collection (a page the
+//! export resumes from a token `ListForms` issued starts at an offset the export's own walk
+//! never starts at), and whether the form still carries the name it was
 //! created under. `form_stamps.rs` pins the stamps each READER of a form reports on a single
 //! page; this suite pins that the page walk never drops them and that nothing about them is
 //! keyed to a form's name.
@@ -102,6 +104,14 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
 
 fn forms_uri() -> String {
     format!("/app/{APP_ID}/environment/{ENVIRONMENT}/forms")
+}
+
+/// Where `ListForms` pages this app environment's forms, under the page bound the request
+/// names: `maxResults` targets `ListEntityLimit`, modelled `@range(min: 1, max: 100)`
+/// (`smithy_query(query="shape", shape="ListEntityLimit")`), so a bound in that range has the
+/// list issue the token that resumes after exactly that many records.
+fn list_uri(max_results: usize) -> String {
+    format!("{}?maxResults={max_results}", forms_uri())
 }
 
 /// The `@http` URI `ExportForms` binds
@@ -362,4 +372,99 @@ async fn every_entity_of_every_export_page_carries_both_stamps() {
          before it ({:?})",
         before.1["modifiedAt"]
     );
+}
+
+/// An export page RESUMED from a token the list of the same collection issued carries both
+/// stamps on every entity too.
+///
+/// The export walks its own pages at multiples of its page bound, so a page that begins
+/// anywhere else is reached only through a token another pager of this collection handed out
+/// (`ListForms` under a `maxResults` of its own — see `page_token_collection_scope.rs` for
+/// which tokens this export honours). The rows differ in how far into the collection the
+/// resumed page begins, which is the one thing about a page the export's own walk cannot
+/// vary: an entity's stamps are read off its stored record, so no offset of the page
+/// reporting it can drop them.
+#[tokio::test]
+async fn an_export_page_resumed_from_a_list_token_carries_both_stamps_on_every_entity() {
+    const FORMS: usize = 4;
+
+    for offset in 1..FORMS {
+        let case = format!("an export resumed after the first {offset} forms of {FORMS}");
+        let router = emulator();
+
+        let mut ids: Vec<String> = Vec::new();
+        for index in 0..FORMS {
+            ids.push(create(&router, &format!("Resumed{offset}_{index}")).await.id());
+        }
+
+        let listed = call(&router, "GET", &list_uri(offset), None).await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: ListForms expected HTTP 200, got {} with {:?}",
+            listed.status, listed.body
+        );
+        let token = listed.body["nextToken"].as_str().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a list of {offset} of {FORMS} forms must issue the token that \
+                 resumes after them, got {:?}",
+                listed.body
+            )
+        });
+
+        let resumed = call(
+            &router,
+            "GET",
+            &format!("{}?nextToken={token}", export_uri()),
+            None,
+        )
+        .await;
+        assert_eq!(
+            resumed.status, 200,
+            "case {case:?}: ExportForms expected HTTP 200, got {} with {:?}",
+            resumed.status, resumed.body
+        );
+        let entities = resumed.body["entities"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: an export must carry an entities list, got {:?}",
+                    resumed.body
+                )
+            })
+            .clone();
+        let expected: Vec<&String> = ids.iter().skip(offset).collect();
+        let reported: Vec<String> = entities
+            .iter()
+            .map(|entity| entity["id"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            reported.len(),
+            expected.len(),
+            "case {case:?}: the resumed page must report the {} forms after the token's \
+             cursor, got {reported:?}",
+            expected.len()
+        );
+        for (position, (entity, id)) in entities.iter().zip(expected).enumerate() {
+            assert_eq!(
+                entity["id"],
+                json!(id),
+                "case {case:?}: the entity at position {position} of the resumed page must be \
+                 the form stored at position {}, got {:?}",
+                offset + position,
+                entity["id"]
+            );
+            // The page begins where no export page of its own walk does, and each entity on
+            // it still carries both stamps, parsed here as the date-times they must be.
+            let created_at = stamp(&case, 1, entity, "createdAt");
+            let modified_at = stamp(&case, 1, entity, "modifiedAt");
+            assert_eq!(
+                (created_at.secs(), created_at.subsec_nanos()),
+                (modified_at.secs(), modified_at.subsec_nanos()),
+                "case {case:?}: nothing has updated the form at position {position} of the \
+                 resumed page, so its modifiedAt must be its createdAt ({:?}), got {:?}",
+                entity["createdAt"],
+                entity["modifiedAt"]
+            );
+        }
+    }
 }
