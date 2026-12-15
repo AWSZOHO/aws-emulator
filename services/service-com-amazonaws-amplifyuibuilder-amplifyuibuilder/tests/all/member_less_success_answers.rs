@@ -31,7 +31,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
-    METADATA_FEATURES, METADATA_FEATURE_DEFAULT,
+    metadata_feature_starting_value, METADATA_FEATURES,
 };
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -390,10 +390,11 @@ async fn a_metadata_write_answers_no_content_and_still_stores_its_value() {
 
     // The catalogue is the service's own (`crate::state::METADATA_FEATURES`), imported
     // rather than written out here, so a feature added to it is driven too; the values span
-    // the written value and the catalogue's starting value, which a write must also be able
-    // to set.
+    // the two flag spellings, so every feature is driven both off its own starting value
+    // and onto it (what that starting value is belongs to
+    // `tests/all/metadata_feature_starting_value.rs`).
     for feature in METADATA_FEATURES {
-        for value in ["true", METADATA_FEATURE_DEFAULT] {
+        for value in ["true", "false"] {
             let case = format!("{feature}={value}");
             let answered = put_flag(&router, APP_ID, feature, value).await;
             assert_no_content(&case, &answered);
@@ -411,11 +412,11 @@ async fn a_metadata_write_answers_no_content_and_still_stores_its_value() {
     // for exactly the app environment the request addressed.
     let elsewhere = reported_features(&router, "another app", "d9999zzzz").await;
     for feature in METADATA_FEATURES {
+        let starting = metadata_feature_starting_value(feature);
         assert_eq!(
             elsewhere[feature],
-            json!(METADATA_FEATURE_DEFAULT),
-            "case \"another app\": {feature:?} must still report \
-             {METADATA_FEATURE_DEFAULT:?}, got {elsewhere:?}"
+            json!(starting),
+            "case \"another app\": {feature:?} must still report {starting:?}, got {elsewhere:?}"
         );
     }
 }

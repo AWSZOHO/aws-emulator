@@ -188,31 +188,79 @@ pub const EXPORT_PAGE_LIMIT: usize = LIST_ENTITY_PAGE_LIMIT as usize;
 /// tokens, so the token map can never outgrow this bound either.
 pub const COMPONENT_QUOTA: usize = 1_000;
 
-/// The feature names this service's metadata holds — the catalogue
-/// `PutMetadataFlag` accepts and `GetMetadata` reports.
+/// How a UI-builder feature flag reads when the service reports it ON.
 ///
-/// `FeaturesMap` is modelled as an open `String -> String` map and names no
-/// feature (`smithy_query(query="shape",shape="FeaturesMap")`), so the catalogue
-/// cannot be read off the model: it is the fixed set of UI-builder feature flags
-/// `GetMetadata` reports for an app environment, which is what `PutMetadataFlag`
-/// validates `featureName` against — any other name is refused rather than
-/// stored.
-pub const METADATA_FEATURES: [&str; 5] = [
-    "autoGenerateForms",
-    "autoGenerateViews",
-    "isRelationshipSupported",
-    "isNonModelSupported",
-    "isGraphQLEnabled",
+/// `FeaturesMap` carries `String` values (`smithy_query(query="shape",
+/// shape="FeaturesMap")`) rather than booleans, and `PutMetadataFlagBody$newValue`
+/// is the free-form string a caller sets one to, so a flag the service itself
+/// reports is spelled as the flag word a client parses.
+pub const METADATA_FLAG_ON: &str = "true";
+
+/// How a UI-builder feature flag reads when the service reports it OFF. See
+/// [`METADATA_FLAG_ON`].
+pub const METADATA_FLAG_OFF: &str = "false";
+
+/// The UI-builder feature flags this service's metadata holds — the catalogue
+/// `PutMetadataFlag` accepts and `GetMetadata` reports — each with the value an
+/// app environment reports for it until a `PutMetadataFlag` writes one.
+///
+/// `FeaturesMap` is modelled as an open `String -> String` map naming no feature
+/// and `GetMetadataResponse$features` is `@required`, so neither the catalogue nor
+/// a default can be read off the model: both are facts about the service. A flag's
+/// STARTING value is the flag's own rather than one the catalogue shares, because
+/// each flag reports a different capability of the app environment:
+///
+/// * form generation (`autoGenerateForms`) and the GraphQL data source
+///   (`isGraphQLEnabled`) are what an app environment offers out of the box, so
+///   they are reported on — this is what Amplify Studio and the Amplify CLI read
+///   to decide that forms may be generated against that data source;
+/// * view generation (`autoGenerateViews`) is the legacy counterpart of form
+///   generation and is not offered, so it is reported off;
+/// * data relationships (`isRelationshipSupported`) and non-model types
+///   (`isNonModelSupported`) are the pair a code generation job DECLARES per
+///   request (`CodegenFeatureFlags`, `smithy_query(query="shape",
+///   shape="CodegenFeatureFlags")`), so the app environment's metadata claims
+///   neither until something writes it, and they are reported off.
+///
+/// A flag moves only where a `PutMetadataFlag` wrote it, to whatever string that
+/// write carried.
+pub const METADATA_FEATURE_CATALOGUE: [(&str, &str); 5] = [
+    ("autoGenerateForms", METADATA_FLAG_ON),
+    ("autoGenerateViews", METADATA_FLAG_OFF),
+    ("isRelationshipSupported", METADATA_FLAG_OFF),
+    ("isNonModelSupported", METADATA_FLAG_OFF),
+    ("isGraphQLEnabled", METADATA_FLAG_ON),
 ];
 
-/// What `GetMetadata` reports for a feature no `PutMetadataFlag` has set.
+/// The feature names of [`METADATA_FEATURE_CATALOGUE`], in catalogue order: what
+/// `PutMetadataFlag` validates `featureName` against — any other name is refused
+/// rather than stored — and the keys `GetMetadata` reports. Derived from the
+/// catalogue, so the names and their starting values cannot drift apart.
+pub const METADATA_FEATURES: [&str; METADATA_FEATURE_CATALOGUE.len()] = metadata_feature_names();
+
+/// Reads the names out of [`METADATA_FEATURE_CATALOGUE`] at compile time.
+const fn metadata_feature_names() -> [&'static str; METADATA_FEATURE_CATALOGUE.len()] {
+    let mut names = [""; METADATA_FEATURE_CATALOGUE.len()];
+    let mut index = 0;
+    while index < METADATA_FEATURE_CATALOGUE.len() {
+        names[index] = METADATA_FEATURE_CATALOGUE[index].0;
+        index += 1;
+    }
+    names
+}
+
+/// What `GetMetadata` reports for `feature` when no `PutMetadataFlag` has written
+/// it: the flag's own starting value from [`METADATA_FEATURE_CATALOGUE`].
 ///
-/// Every feature in [`METADATA_FEATURES`] is a flag, and `PutMetadataFlagBody$newValue`
-/// is the free-form string a caller sets it to, so an app environment nothing has
-/// written reports every one of them off. This is the emulator's OWN starting
-/// value — AWS publishes no default for these flags — and it moves only when a
-/// `PutMetadataFlag` writes one.
-pub const METADATA_FEATURE_DEFAULT: &str = "false";
+/// A name outside the catalogue has no starting value to report — `PutMetadataFlag`
+/// refuses it ([`is_known_metadata_feature`]) and `GetMetadata` reports only the
+/// catalogue — so it is answered off.
+pub fn metadata_feature_starting_value(feature: &str) -> &'static str {
+    METADATA_FEATURE_CATALOGUE
+        .iter()
+        .find(|(name, _)| *name == feature)
+        .map_or(METADATA_FLAG_OFF, |(_, starting_value)| *starting_value)
+}
 
 /// How many app environments the metadata store holds flags for before
 /// `PutMetadataFlag` refuses to start another one.
@@ -892,7 +940,8 @@ pub struct ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// The UI-builder metadata flags written for one app environment, keyed by
     /// the (appId, environmentName) the `PutMetadataFlag` addressed: the feature
     /// name to the value it was last set to. A feature nothing has written is
-    /// absent here and reported as [`METADATA_FEATURE_DEFAULT`], so the map holds
+    /// absent here and reported at that flag's starting value from
+    /// [`METADATA_FEATURE_CATALOGUE`], so the map holds
     /// only what a caller actually stored, and how many app environments it holds
     /// at all is bounded by [`METADATA_ENVIRONMENT_QUOTA`].
     pub metadata_flags: HashMap<EnvironmentKey, HashMap<String, String>>,
@@ -1062,9 +1111,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         self.component_tokens.remember(key, token, id);
     }
 
-    /// The metadata features of one app environment: every feature in
-    /// [`METADATA_FEATURES`] with the value a `PutMetadataFlag` last wrote for it,
-    /// or [`METADATA_FEATURE_DEFAULT`] for one nothing has written.
+    /// The metadata features of one app environment: every feature of
+    /// [`METADATA_FEATURE_CATALOGUE`] with the value a `PutMetadataFlag` last wrote
+    /// for it, or that flag's own starting value for one nothing has written.
     pub fn metadata_features(
         &self,
         app_id: &str,
@@ -1073,13 +1122,13 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         let written = self
             .metadata_flags
             .get(&(app_id.to_string(), environment_name.to_string()));
-        METADATA_FEATURES
+        METADATA_FEATURE_CATALOGUE
             .iter()
-            .map(|feature| {
+            .map(|(feature, starting_value)| {
                 let value = written
                     .and_then(|flags| flags.get(*feature))
                     .cloned()
-                    .unwrap_or_else(|| METADATA_FEATURE_DEFAULT.to_string());
+                    .unwrap_or_else(|| (*starting_value).to_string());
                 ((*feature).to_string(), value)
             })
             .collect()

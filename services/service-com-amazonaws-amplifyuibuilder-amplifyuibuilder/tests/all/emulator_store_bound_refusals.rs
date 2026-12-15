@@ -39,8 +39,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
-    CODEGEN_JOB_QUOTA, COMPONENT_QUOTA, FORM_QUOTA, METADATA_ENVIRONMENT_QUOTA, METADATA_FEATURES,
-    METADATA_FEATURE_DEFAULT, PROVIDER_TOKEN_SESSION_QUOTA, THEME_QUOTA,
+    metadata_feature_starting_value, CODEGEN_JOB_QUOTA, COMPONENT_QUOTA, FORM_QUOTA,
+    METADATA_ENVIRONMENT_QUOTA, METADATA_FEATURES, PROVIDER_TOKEN_SESSION_QUOTA, THEME_QUOTA,
 };
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -869,11 +869,11 @@ async fn a_metadata_write_refused_for_the_bound_stores_nothing() {
             reported.status, reported.body
         );
         for feature in METADATA_FEATURES {
+            let starting = metadata_feature_starting_value(feature);
             assert_eq!(
                 reported.body["features"][feature],
-                json!(METADATA_FEATURE_DEFAULT),
-                "case {case:?}: {feature:?} must still report {METADATA_FEATURE_DEFAULT:?}, got \
-                 {:?}",
+                json!(starting),
+                "case {case:?}: {feature:?} must still report {starting:?}, got {:?}",
                 reported.body["features"]
             );
         }

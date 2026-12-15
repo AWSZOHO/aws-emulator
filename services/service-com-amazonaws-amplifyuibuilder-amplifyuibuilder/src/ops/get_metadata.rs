@@ -3,12 +3,12 @@
 //! @op GetMetadata
 //! Reports the UI-builder metadata of an app environment from [`crate::state`]: every
 //! feature in the catalogue the service holds
-//! ([`crate::state::METADATA_FEATURES`]), each with the value a `PutMetadataFlag` last
-//! wrote for it, or [`crate::state::METADATA_FEATURE_DEFAULT`] for a feature nothing has
-//! written. The service models no create-metadata call, so an app environment no flag
-//! has ever been written on is answered with the whole catalogue at that starting value
-//! rather than refused, and the map is never empty nor absent. Reporting only — it
-//! writes nothing.
+//! ([`crate::state::METADATA_FEATURE_CATALOGUE`]), each with the value a
+//! `PutMetadataFlag` last wrote for it, or that flag's own starting value for a feature
+//! nothing has written. The service models no create-metadata call, so an app
+//! environment no flag has ever been written on is answered with the whole catalogue at
+//! those starting values rather than refused, and the map is never empty nor absent.
+//! Reporting only — it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -170,8 +170,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `GetMetadataResponse$features` is `@required`, so the map is always
         // reported: every feature of the catalogue, carrying what a
-        // `PutMetadataFlag` wrote for this app environment or the default for one
-        // nothing has written. An app environment nobody has touched is not an
+        // `PutMetadataFlag` wrote for this app environment or that flag's own
+        // starting value for one nothing has written. An app environment nobody has touched is not an
         // error — the metadata of an Amplify app exists before anything sets a
         // flag on it.
         let features = state

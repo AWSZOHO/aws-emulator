@@ -15,15 +15,20 @@
 //!    stores nothing.
 //! 3. One `GetMetadata` answer carries EXACTLY the feature catalogue the service holds,
 //!    whatever part of it has been written: each feature at the value a `PutMetadataFlag`
-//!    last wrote for it, and at the starting value for one nothing has written — so an
+//!    last wrote for it, and at ITS OWN starting value for one nothing has written — so an
 //!    app environment only partly written reports both branches at once.
+//!
+//! What those starting values are is `tests/all/metadata_feature_starting_value.rs`'s rule;
+//! this suite takes them from the service's projection
+//! (`crate::state::metadata_feature_starting_value`) so that every row below is about the
+//! write/read pair rather than about the values.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
-    METADATA_ENVIRONMENT_QUOTA, METADATA_FEATURES, METADATA_FEATURE_DEFAULT,
+    metadata_feature_starting_value, METADATA_ENVIRONMENT_QUOTA, METADATA_FEATURES,
 };
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -144,11 +149,11 @@ async fn metadata_reports_every_feature_before_anything_is_written() {
         );
         let features = answer.features();
         for feature in METADATA_FEATURES {
+            let starting = metadata_feature_starting_value(feature);
             assert_eq!(
                 features[feature],
-                json!(METADATA_FEATURE_DEFAULT),
-                "case {case:?}: feature {feature:?} must start at {METADATA_FEATURE_DEFAULT:?}, \
-                 got {features:?}"
+                json!(starting),
+                "case {case:?}: feature {feature:?} must start at {starting:?}, got {features:?}"
             );
         }
         assert_eq!(
@@ -175,7 +180,7 @@ async fn a_written_feature_is_read_back_through_get_metadata() {
     // fails here.
     let mut expected: std::collections::BTreeMap<&str, String> = METADATA_FEATURES
         .iter()
-        .map(|feature| (*feature, METADATA_FEATURE_DEFAULT.to_string()))
+        .map(|feature| (*feature, metadata_feature_starting_value(feature).to_string()))
         .collect();
 
     for feature in METADATA_FEATURES {
@@ -210,7 +215,7 @@ async fn a_written_feature_is_read_back_through_get_metadata() {
         for feature in METADATA_FEATURES {
             assert_eq!(
                 features[feature],
-                json!(METADATA_FEATURE_DEFAULT),
+                json!(metadata_feature_starting_value(feature)),
                 "case {case:?}: {feature:?} must still be at its starting value, got \
                  {features:?}"
             );
@@ -226,7 +231,7 @@ async fn a_written_feature_is_read_back_through_get_metadata() {
     );
     assert_eq!(
         get_metadata(&router, APP_ID, "production").await.features()[METADATA_FEATURES[0]],
-        json!(METADATA_FEATURE_DEFAULT),
+        json!(metadata_feature_starting_value(METADATA_FEATURES[0])),
         "a write must not reach another app environment"
     );
 }
@@ -330,7 +335,7 @@ async fn the_metadata_store_is_bounded_by_its_quota() {
         let features = get_metadata(&router, app_id, environment).await.features();
         assert_eq!(
             features[feature],
-            json!(METADATA_FEATURE_DEFAULT),
+            json!(metadata_feature_starting_value(feature)),
             "case {case:?}: a refused write must store nothing, got {features:?}"
         );
     }
@@ -377,7 +382,7 @@ async fn one_answer_mixes_written_values_with_the_starting_value() {
         // features this row writes overwritten.
         let mut expected: std::collections::BTreeMap<&str, String> = METADATA_FEATURES
             .iter()
-            .map(|feature| (*feature, METADATA_FEATURE_DEFAULT.to_string()))
+            .map(|feature| (*feature, metadata_feature_starting_value(feature).to_string()))
             .collect();
 
         for (index, feature) in METADATA_FEATURES.iter().take(written_count).enumerate() {
