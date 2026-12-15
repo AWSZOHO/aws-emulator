@@ -13,9 +13,9 @@
 //!    `ValidationException` with nothing persisted either; the deprecation refusal is
 //!    built from the request, naming the command the `commandArn` named;
 //! 3. a `targetArn` the service cannot target is refused 400 with the value READ
-//!    BACK out of the request — the resource type when it names an IoT resource,
-//!    the value itself when it does not — so two rejections of two targets are
-//!    distinguishable;
+//!    BACK out of the request — the resource type when it names an IoT resource of
+//!    another type, the value itself when no thing this plane can address can be
+//!    read out of it — so two rejections of two targets are distinguishable;
 //! 4. a per-execution read or write for a job the thing has no execution of is
 //!    404, reporting the job and the thing the request named — one form, from
 //!    both operations that address a single execution.
@@ -395,6 +395,100 @@ async fn an_unsupported_target_is_read_back_in_the_refusal() {
         status, 200,
         "case \"a thing\": expected 200 for the supported target type, got {status} {body}"
     );
+}
+
+/// RULE: a `targetArn` of the one SUPPORTED type that still names no addressable
+/// thing is refused exactly as every other value no target can be read out of — 400
+/// `ValidationException` reading the supplied value back ("Invalid target arn
+/// <value> not supported as a target") — so no refusal of this member carries a
+/// fixed template, restates the name shape's own length bound, or quotes its
+/// `@pattern` in a form of this plane's own.
+///
+/// Addressable is the modelled `ThingName`: 1..128 characters of `[a-zA-Z0-9:_-]`
+/// (source: `smithy_query(query="operation",operation="DescribeJobExecution")` for
+/// `ThingName`, the grammar `service_common::iot_job_executions` holds the whole IoT
+/// family to), since an execution stored under any other name could never be
+/// addressed through this plane's `/things/{thingName}` operations.
+///
+/// The refused rows differ in WHICH part of that grammar the name breaks — an
+/// excluded punctuation mark, a space, a dot, a second separator inside the resource
+/// field, a non-ASCII letter — and in LENGTH: one character past the published
+/// maximum. The accepted rows are that grammar's own boundaries: the shortest name,
+/// a name of exactly the maximum length, and one carrying every character class it
+/// admits.
+#[tokio::test]
+async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
+    const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+    const MAX_LEN: usize = ::service_common::iot_job_executions::MAX_THING_NAME_LEN;
+    let emulator = Emulator::with_commands(&[(COMMAND_ARN, CommandFacts::default())]);
+
+    let too_long = "x".repeat(MAX_LEN + 1);
+    // (case, the thing name the ARN's resource field carries)
+    let refused: [(&str, &str); 6] = [
+        ("an excluded punctuation mark", "bad!name"),
+        ("a space", "laser 1"),
+        ("a dot", "laser.1"),
+        ("a second separator inside the resource field", "bay/laser-1"),
+        ("a non-ASCII letter", "lasér-1"),
+        ("one character past the maximum length", too_long.as_str()),
+    ];
+
+    let mut reported: Vec<String> = Vec::new();
+    for (case, thing_name) in refused {
+        let target_arn = thing_arn(thing_name);
+        let (status, body) = emulator.start_command(&target_arn, COMMAND_ARN).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400 for an unaddressable thing, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("Invalid target arn {target_arn} not supported as a target"),
+            "case {case:?}: the refusal must read the supplied target back, got {body}"
+        );
+        reported.push(message(&body).to_string());
+    }
+
+    // Each rejection reads its OWN value back, so the six are distinguishable — a
+    // fixed sentence about the name shape would report one message six times.
+    let distinct: std::collections::BTreeSet<&String> = reported.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        reported.len(),
+        "expected one message per rejected target, got {reported:?}"
+    );
+
+    // (case, a name the modelled shape admits)
+    let accepted: [(&str, String); 3] = [
+        ("the shortest admissible name", "x".to_string()),
+        ("a name of exactly the maximum length", "x".repeat(MAX_LEN)),
+        ("every character class the name admits", "Laser:bay_9-a".to_string()),
+    ];
+    for (case, thing_name) in accepted {
+        let (status, body) = emulator
+            .start_command(&thing_arn(&thing_name), COMMAND_ARN)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 for an addressable thing, got {status} {body}"
+        );
+        // The accepted start is REAL: the named device's queue holds the execution.
+        let (status, pending) = emulator.pending(&thing_name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from the queue read, got {status} {pending}"
+        );
+        assert_eq!(
+            pending["queuedJobs"].as_array().map(Vec::len),
+            Some(1),
+            "case {case:?}: the started execution must be queued for the target, got {pending}"
+        );
+    }
 }
 
 /// RULE: an operation that addresses ONE job execution takes the job and the

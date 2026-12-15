@@ -179,10 +179,11 @@ fn unsupported_target_type_message(resource_type: &str) -> String {
     unsupported_target_message(&format!("Resource type {resource_type}"))
 }
 
-/// [`unsupported_target_message`] for a value no IoT resource type can be read out
-/// of — not an ARN, an ARN of another service, or an ARN with an empty resource
-/// field: the value itself (`not-an-arn` -> "Invalid target arn not-an-arn …"). The
-/// echoed value is bounded by `TargetArn`'s own modeled maximum (len 0..2048).
+/// [`unsupported_target_message`] for a value out of which no thing this operation
+/// could target can be read — not an ARN, an ARN of another service, an ARN with an
+/// empty resource field, or a `thing` ARN naming no addressable thing: the value
+/// itself (`not-an-arn` -> "Invalid target arn not-an-arn …"). The echoed value is
+/// bounded by `TargetArn`'s own modeled maximum (len 0..2048).
 fn invalid_target_arn_message(target_arn: &str) -> String {
     unsupported_target_message(&format!("Invalid target arn {target_arn}"))
 }
@@ -227,10 +228,6 @@ fn invalid_request(message: String) -> StartCommandExecutionError {
 /// anything else is refused with the modeled `ValidationException`, whose message
 /// reads the supplied value back ([`unsupported_target_message`]).
 fn thing_name_from_target_arn(target_arn: &str) -> Result<String, StartCommandExecutionError> {
-    let invalid = |why: &str| -> StartCommandExecutionError {
-        invalid_request(format!("targetArn {why}"))
-    };
-
     // A target is a resource of THIS service: another vendor's ARN, or a value that
     // is not a resource ARN at all, names no IoT resource type, so it is read back as
     // the value it is — saying "Resource type thing not supported" for
@@ -239,31 +236,31 @@ fn thing_name_from_target_arn(target_arn: &str) -> Result<String, StartCommandEx
         return Err(invalid_request(invalid_target_arn_message(target_arn)));
     };
     // An IoT THING is the only resource type an execution can target, so every other
-    // type of this service is refused with the type the request named. A `thing` ARN
-    // that carries no name after the type — neither `thing` nor `thing/` names a
-    // thing — is read back as the value it is rather than as an unsupported type.
-    let Some(thing_name) =
-        ::service_common::arn::resource_id_of_type(target_arn, THING_RESOURCE_TYPE)
-            .filter(|thing_name| !thing_name.is_empty())
-    else {
-        return Err(invalid_request(if resource_type == THING_RESOURCE_TYPE {
-            invalid_target_arn_message(target_arn)
-        } else {
-            unsupported_target_type_message(resource_type)
-        }));
-    };
-    // The ARN's resource segment has to satisfy `ThingName` for the execution to be
-    // reachable through the `/things/{thingName}` operations. The rule is the shared
-    // one every service of the IoT family parses a thing ARN with
-    // (`service_common::iot_job_executions::is_modeled_thing_name`), so the two
-    // planes cannot disagree about which names are addressable.
-    if !::service_common::iot_job_executions::is_modeled_thing_name(thing_name) {
-        return Err(invalid(&format!(
-            "names a thing whose name is not 1..{} characters matching ^[a-zA-Z0-9:_-]+$",
-            ::service_common::iot_job_executions::MAX_THING_NAME_LEN
+    // type of this service is refused with the type the request named.
+    if resource_type != THING_RESOURCE_TYPE {
+        return Err(invalid_request(unsupported_target_type_message(
+            resource_type,
         )));
     }
-    Ok(thing_name.to_string())
+    // The ARN's resource segment has to NAME a thing, and satisfy `ThingName` for the
+    // execution to be reachable through the `/things/{thingName}` operations. The rule
+    // is the shared one every service of the IoT family parses a thing ARN with
+    // (`service_common::iot_job_executions::is_modeled_thing_name`), so the two planes
+    // cannot disagree about which names are addressable; it also excludes the empty
+    // name, so neither `thing` nor `thing/` names a thing.
+    //
+    // A value of the supported type that still names no addressable thing is read back
+    // as the VALUE it is, like every other target no thing can be read out of: saying
+    // "Resource type thing not supported" would deny the one type that IS supported,
+    // and restating `ThingName`'s own bound and expression in a sentence of this plane's
+    // own would both carry nothing of the request and publish that shape's `@pattern` in
+    // a second form (`crate::service` states the one this plane publishes).
+    ::service_common::arn::resource_id_of_type(target_arn, THING_RESOURCE_TYPE)
+        .filter(|thing_name| {
+            ::service_common::iot_job_executions::is_modeled_thing_name(thing_name)
+        })
+        .map(str::to_string)
+        .ok_or_else(|| invalid_request(invalid_target_arn_message(target_arn)))
 }
 
 /// The command name `command_arn` names. `commandArn` is documented as
