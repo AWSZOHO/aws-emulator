@@ -184,7 +184,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the ECS store is unavailable".to_string()),
             })
         })?;
-        let _ = ctx;
 
         // "This value can be between 1 and 100."
         if let Some(message) = input.max_results.and_then(|max_results| {
@@ -233,10 +232,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint's Region ([`crate::state::request_region`]).
         let region = crate::state::request_region(ctx);
 
-        // Nothing this listing reports moves on the clock — an attribute is written by
-        // the call that reports the resource carrying it — so this read takes the store
-        // as it stands.
-        let guard = state.lock();
+        // The capacity the account's Amazon EC2 instances owe this cluster: an instance
+        // launched into it was registered by the agent on it at the instant that fell due,
+        // whether or not anybody called, and a registration carries the attributes of the
+        // machine it was made for — so this listing reports it
+        // ([`crate::state::settle_ec2_capacity`]), exactly as the listing of the same
+        // resources beside it does. Taken with NO guard of this store held, since it reads
+        // the Amazon EC2 store under that store's own lock.
+        let now = ::std::time::SystemTime::now();
+        crate::state::settle_ec2_capacity(&*self.engine, now);
+
+        let mut guard = state.lock();
+        // And the moves the clock owes the registrations themselves — a machine that is gone
+        // leaves a deregistered instance, which carries no attribute any longer — so the
+        // resources this listing reports are the ones every other reader of them reports at
+        // this instant.
+        guard.advance_clock(now);
 
         if !guard.has_active_cluster(&region, &cluster_name) {
             return Err(crate::refuse_cluster_scope!(
@@ -373,6 +384,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         });
+
+        // The capacity this listing has just settled changed state — an instance joined, or an
+        // agent's connection timed out behind a machine that stopped — and each such change is
+        // an `ECS Container Instance State Change` on the account's default event bus, owed by
+        // the clock and not by any call ([`crate::state::drive_capacity_clock`]). The guard is
+        // dropped first, so no lock of this store is held across the hop.
+        drop(guard);
+        crate::state::drive_capacity_clock(ctx, &self.engine, &region);
 
         Ok(ListAttributesOutput {
             attributes: Some(attributes),
