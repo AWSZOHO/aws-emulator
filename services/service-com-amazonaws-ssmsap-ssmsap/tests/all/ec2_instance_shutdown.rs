@@ -114,6 +114,17 @@ impl Emulator {
         self.sap.send(path, body).await
     }
 
+    /// The context a handler of Systems Manager for SAP is called with on THIS harness,
+    /// with the owner of the instances mounted beside it.
+    ///
+    /// `pub(crate)` for the suite whose rule is about what the hop into that owner lets a
+    /// discovery conclude (`tests/all/discovery_hop_answers.rs`): the three answers that hop
+    /// can give are told apart at the hop itself, so it drives the hop the way a handler
+    /// makes it, over this harness's own callback.
+    pub(crate) fn sap_context(&self) -> ::smithy_server_runtime::OperationContext<'_> {
+        self.sap.context()
+    }
+
     /// An EC2 client for [`REGION`] over the in-process callback — the same seam the
     /// handler's own shutdown reaches EC2 through.
     pub(crate) fn ec2(&self) -> ::aws_sdk_ec2::Client {

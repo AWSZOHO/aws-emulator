@@ -164,9 +164,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is held across the hop; the read mints nothing and the hop reads and refuses
         // nothing, so a refresh refused below is refused on exactly the grounds it always
         // was, and an id this Region holds no application under is asked nothing about.
+        // What that owner ANSWERED is what the refresh reports, exactly as a registration
+        // reports it: the refusal it answered with where it answered that no document could
+        // be run on the instance, and nothing where no service able to answer for an
+        // instance was reached at all
+        // ([`crate::state::discovery::DocumentRun::refusal`]).
         let instances = registered_instances(&state, &region, &input.application_id);
-        let discovery_refusal =
-            crate::state::discovery::run_document(ctx, &region, &instances).await;
+        let discovery_refusal = crate::state::discovery::run_document(ctx, &region, &instances)
+            .await
+            .refusal();
 
         let mut state = state.lock();
         // The clock is read HERE, under the guard and after the hop, not before it: every

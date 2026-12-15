@@ -191,9 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the registration settles as. The owner of those instances is asked here, before
         // this service's own store is touched, so no lock is held across the hop; the hop
         // reads and refuses nothing, so a registration refused below is refused on exactly
-        // the grounds it always was.
-        let discovery_refusal =
-            crate::state::discovery::run_document(ctx, &region, &input.instances).await;
+        // the grounds it always was. What that owner ANSWERED is what the registration
+        // reports: the refusal it answered with where it answered that no document could be
+        // run on the instance, and nothing where no service able to answer for an instance
+        // was reached at all ([`crate::state::discovery::DocumentRun::refusal`]).
+        let discovery_refusal = crate::state::discovery::run_document(ctx, &region, &input.instances)
+            .await
+            .refusal();
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterApplicationErrorModeled::InternalServerException(
