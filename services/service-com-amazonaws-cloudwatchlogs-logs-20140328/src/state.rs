@@ -4292,9 +4292,11 @@ pub fn with_sdk_error_envelope(body: &str, facts: SdkEnvelopeFacts) -> String {
 /// operation, so a paginating reader that keys on it restarts from the head of the stream.
 ///
 /// A read whose own surface words that condition another way states ITS sentence instead:
-/// the delivery enumerations state theirs ([`deliveries::INVALID_DELIVERY_NEXT_TOKEN_MESSAGE`])
-/// and the log-stream listing states the one a LIST CALL's token is refused with
-/// ([`PAGINATION_TOKEN_INVALID_MESSAGE`]).
+/// the delivery enumerations state theirs ([`deliveries::INVALID_DELIVERY_NEXT_TOKEN_MESSAGE`]),
+/// the log-stream listing states the one a LIST CALL's token is refused with
+/// ([`PAGINATION_TOKEN_INVALID_MESSAGE`]), and the reads of this service's newest generation
+/// state the pagination machinery's own decoding exception
+/// ([`pagination_token_decode_failure_message`]).
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The specified nextToken is invalid.";
 
 /// The refusal the log-stream LISTING answers for a `nextToken` it cannot resume from.
@@ -4308,6 +4310,35 @@ pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The specified nextToken is invalid
 /// the log group, nor anything else of the request.
 pub const PAGINATION_TOKEN_INVALID_MESSAGE: &str =
     "Pagination token in request is invalid. Only token from previous list call or null is valid.";
+
+/// The refusal the reads of this service's NEWEST generation answer a `nextToken` they cannot
+/// resume the enumeration from with — one they never minted, one whose payload does not decode,
+/// one minted by another operation, and one minted for a different enumeration than the request
+/// carrying it describes.
+///
+/// Those reads are the ones the model gives the AWS-standard error set to — `AccessDeniedException`,
+/// `InternalServerException`, `ThrottlingException` and `ValidationException`
+/// (`smithy_query(query="operation",operation="ListScheduledQueries,GetScheduledQueryHistory,ListSourcesForS3TableIntegration")`)
+/// — rather than this service's older parameter-error set, and their page token is minted and
+/// read back by the pagination machinery of that generation rather than by the read itself. That
+/// machinery reports a token it cannot read as exactly that: the failure is a DECODING failure of
+/// an opaque value the caller was handed, which a value altered since it was handed out is
+/// indistinguishable from, so the sentence states the decoding error and that tampering is
+/// possible. The rest of this service's paginated reads word the class their own way
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`], [`PAGINATION_TOKEN_INVALID_MESSAGE`],
+/// [`deliveries::INVALID_DELIVERY_NEXT_TOKEN_MESSAGE`]).
+///
+/// `operation` is the enumeration the token was presented to, named by the operation's own
+/// modelled name (`smithy_server_runtime::Operation::NAME`) — a constant of the handler, so
+/// nothing of the request decides it. Everything around it is fixed text, carrying neither the
+/// token nor any other value of the request.
+#[must_use]
+pub fn pagination_token_decode_failure_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': \
+         decoding error; possible tampering detected"
+    )
+}
 
 /// The refusal `CreateExportTask` answers when the S3 bucket its `destination` names is one
 /// the object store does not hold: an export that could never write anything mints no task.

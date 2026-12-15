@@ -911,10 +911,13 @@ async fn a_read_of_the_history_refuses_what_it_cannot_answer() {
             code, VALIDATION,
             "case {case:?}: expected {VALIDATION}, got {code} saying {message:?}"
         );
+        let expected =
+            service_com_amazonaws_cloudwatchlogs_logs_20140328::state::pagination_token_decode_failure_message(
+                HISTORY,
+            );
         assert_eq!(
-            message,
-            service_com_amazonaws_cloudwatchlogs_logs_20140328::state::INVALID_NEXT_TOKEN_MESSAGE,
-            "case {case:?}: the refusal states the one sentence of the class"
+            message, expected,
+            "case {case:?}: expected the one sentence of the class, {expected:?}, got {message:?}"
         );
     }
 }

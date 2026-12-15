@@ -251,16 +251,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // something listed.
         store.materialize_due_s3_table_integration_source_removals(crate::state::now_ms());
 
+        // "The token for the next set of items to return": an opaque value this enumeration
+        // handed out. One it cannot read into a position in the associations of the
+        // integration the request names — never minted here, not decodable, another
+        // operation's, or minted for another integration — is reported as the decoding failure
+        // it is, naming this operation
+        // ([`crate::state::pagination_token_decode_failure_message`]).
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
-                let Some(cursor) = Cursor::decode(token) else {
-                    return Err(invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()));
-                };
-                if cursor.integration_arn != input.integration_arn {
+                let cursor = Cursor::decode(token)
+                    .filter(|cursor| cursor.integration_arn == input.integration_arn);
+                let Some(cursor) = cursor else {
                     return Err(invalid(
-                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        crate::state::pagination_token_decode_failure_message(Self::NAME),
                     ));
-                }
+                };
                 Some(cursor)
             }
             None => None,

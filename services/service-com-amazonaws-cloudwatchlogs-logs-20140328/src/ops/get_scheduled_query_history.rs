@@ -263,14 +263,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The token for the next set of items to return": a position inside THIS filtered
         // enumeration, so a token of another one — or of another operation — is refused rather
-        // than misread.
+        // than misread, as the decoding failure the pagination machinery of this generation
+        // reports ([`crate::state::pagination_token_decode_failure_message`]).
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let cursor = Cursor::decode(token)
                     .filter(|cursor| cursor.filters == filters_of(&input));
                 let Some(cursor) = cursor else {
                     return Err(invalid(
-                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        crate::state::pagination_token_decode_failure_message(Self::NAME),
                     ));
                 };
                 Some(cursor)

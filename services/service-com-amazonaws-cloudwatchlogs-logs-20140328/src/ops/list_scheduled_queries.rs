@@ -253,16 +253,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(&message));
         }
 
+        // "The token for the next set of items to return": an opaque value this enumeration
+        // handed out, read back by the pagination machinery of the generation this operation
+        // belongs to. A value it cannot read into a position in the enumeration the request
+        // describes — never minted here, not decodable, another operation's, or minted for
+        // another filtering — is reported as the decoding failure it is, naming this operation
+        // ([`crate::state::pagination_token_decode_failure_message`]).
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
-                let Some(cursor) = Cursor::decode(token) else {
-                    return Err(invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE));
-                };
-                if cursor.filters != filters_of(&input) {
+                let cursor =
+                    Cursor::decode(token).filter(|cursor| cursor.filters == filters_of(&input));
+                let Some(cursor) = cursor else {
                     return Err(invalid(
-                        crate::state::INVALID_NEXT_TOKEN_MESSAGE,
+                        &crate::state::pagination_token_decode_failure_message(Self::NAME),
                     ));
-                }
+                };
                 Some(cursor)
             }
             None => None,
