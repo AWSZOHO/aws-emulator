@@ -7,9 +7,11 @@
 //! The benefit catalog is service-owned — the API models no `CreateBenefit` — so the
 //! benefit this reports is one [`crate::state`] seeds at state init, exactly as
 //! `ListBenefits` reports them. `Identifier` accepts either form the modelled pattern
-//! admits (`^(arn:.+|ben-[0-9a-z]{14})$`), and an identifier that names no benefit OF THE
-//! CATALOG the request named — like a catalog the service does not serve — is a modelled
-//! `ResourceNotFoundException`.
+//! admits (`^(arn:.+|ben-[0-9a-z]{14})$`, which the model writes on the MEMBER — the
+//! member's target is the prelude `String`, which constrains nothing, so the generated
+//! contract below prints it as a bare `(String)`), and an identifier that names no benefit
+//! OF THE CATALOG the request named — like a catalog the service does not serve — is a
+//! modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -178,7 +180,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Catalog`'s and `Identifier`'s own patterns are refused by the centralized walk
-        // before this body runs.
+        // before this body runs: a constraint trait is enforced wherever the model writes
+        // it, so `Identifier`'s pattern, written on the member rather than on its target
+        // shape, is checked exactly like the sibling reads' shape-written ones.
         let region = crate::state::request_region(ctx);
 
         let store = state.lock();

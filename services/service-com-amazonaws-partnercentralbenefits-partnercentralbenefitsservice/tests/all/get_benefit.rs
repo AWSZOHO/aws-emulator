@@ -35,6 +35,16 @@
 //! 6. **The read changes nothing a later caller sees**: two reads of any benefit are
 //!    identical, and `ListBenefits` reports exactly the same catalog after the reads as
 //!    before them.
+//! 7. **The identifier grammar is enforced before any lookup**: an `Identifier` outside
+//!    the `@pattern` the model declares for it is refused 400 `ValidationException`
+//!    naming the member and that pattern, and an `Identifier` the pattern ADMITS and no
+//!    record carries reaches the lookup and is its 404. Rows: the three reads that bind
+//!    an identifier member — `GetBenefit`, whose pattern the model writes on the MEMBER
+//!    (`GetBenefitInput$Identifier`, which targets the bare prelude `String`), and
+//!    `GetBenefitAllocation` / `GetBenefitApplication`, whose patterns it writes on the
+//!    TARGET SHAPE — crossed with the forms the grammar turns on (the prefix, the body's
+//!    length and character class, padding, the ARN form's tail) and with a catalog the
+//!    service serves and one it does not.
 
 use std::collections::BTreeSet;
 
@@ -43,12 +53,17 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
     BENEFIT_STATUS_VALUES, FULFILLMENT_TYPE_VALUES,
 };
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
-    not_found_message, service_state, Benefit, ALLOCATION_RESOURCE, APPLICATION_RESOURCE,
-    BENEFIT_KIND, BENEFIT_RESOURCE, CATALOG_KIND, SEEDED_CATALOGS,
+    not_found_message, service_state, Benefit, ALLOCATION_ID_PREFIX, ALLOCATION_KIND,
+    ALLOCATION_RESOURCE, APPLICATION_ID_PREFIX, APPLICATION_KIND, APPLICATION_RESOURCE,
+    BENEFIT_ID_PREFIX, BENEFIT_KIND, BENEFIT_RESOURCE, CATALOG_KIND, ID_BODY_LEN, SEEDED_CATALOGS,
 };
 
 use crate::benefit_application_lifecycle::{error_code, Harness, CATALOG};
 use crate::resource_tagging::{error_message, expected_arn};
+use crate::service_error_rules::{
+    assert_validation_invariants, one, pattern_clause, ALLOCATION_IDENTIFIER_PATTERN,
+    APPLICATION_IDENTIFIER_PATTERN, BENEFIT_IDENTIFIER_PATTERN,
+};
 
 /// The other catalog the service serves, so a row can name an ARN of a catalog that is not
 /// the one the request asked about.
@@ -441,5 +456,207 @@ async fn reading_a_benefit_changes_nothing_a_later_caller_sees() {
             before, after,
             "case {catalog:?}: the reads must not change what ListBenefits reports"
         );
+    }
+}
+
+/// An id body spanning the character class every one of those patterns admits (`[0-9a-z]`,
+/// from the same patterns `ID_BODY_LEN` comes from), as many characters long as the
+/// patterns require — so a row proves the grammar rather than one body the suite happens to
+/// spell, and stays well formed if that length ever changes.
+fn spanning_body() -> String {
+    "0123456789abcdefghijklmnopqrstuvwxyz"
+        .chars()
+        .cycle()
+        .take(ID_BODY_LEN)
+        .collect()
+}
+
+/// One read whose `Identifier` the model gives an identifier grammar, with the prefix that
+/// grammar admits, the pattern a refusal must quote (unanchored, as this service reports
+/// one) and the resource kind the lookup names when it finds nothing.
+///
+/// What differs across the rows and leaves the rule alone is WHERE the model writes the
+/// `@pattern`: `GetBenefitInput$Identifier` carries it on the MEMBER — its target is the
+/// prelude `String`, which constrains nothing — while
+/// `GetBenefitAllocationInput$Identifier` and `GetBenefitApplicationInput$Identifier`
+/// target shapes that carry it. From `smithy_query(query="shape",
+/// shape="GetBenefitInput,GetBenefitAllocationInput,GetBenefitApplicationInput")`.
+struct IdentifiedRead {
+    operation: &'static str,
+    prefix: &'static str,
+    pattern: &'static str,
+    kind: &'static str,
+    resource: &'static str,
+}
+
+/// The three reads above, each binding an identifier of its own resource kind.
+fn identified_reads() -> [IdentifiedRead; 3] {
+    [
+        IdentifiedRead {
+            operation: "GetBenefit",
+            prefix: BENEFIT_ID_PREFIX,
+            pattern: BENEFIT_IDENTIFIER_PATTERN,
+            kind: BENEFIT_KIND,
+            resource: BENEFIT_RESOURCE,
+        },
+        IdentifiedRead {
+            operation: "GetBenefitAllocation",
+            prefix: ALLOCATION_ID_PREFIX,
+            pattern: ALLOCATION_IDENTIFIER_PATTERN,
+            kind: ALLOCATION_KIND,
+            resource: ALLOCATION_RESOURCE,
+        },
+        IdentifiedRead {
+            operation: "GetBenefitApplication",
+            prefix: APPLICATION_ID_PREFIX,
+            pattern: APPLICATION_IDENTIFIER_PATTERN,
+            kind: APPLICATION_KIND,
+            resource: APPLICATION_RESOURCE,
+        },
+    ]
+}
+
+/// Rule 7, the refused half: an `Identifier` outside the grammar its member is modelled
+/// with never reaches a lookup. Each read answers 400 `ValidationException` naming the
+/// member and the pattern it failed — the same answer whether the model writes that
+/// pattern on the member or on the member's target shape, and whether or not the catalog
+/// the request names is one the service serves, since the walk runs before any resolution.
+#[tokio::test]
+async fn an_identifier_outside_the_modelled_pattern_is_refused_before_any_lookup() {
+    let harness = Harness::new();
+
+    for read in identified_reads() {
+        // The rows differ along what the grammar turns on: the prefix, the body's length,
+        // its character class, padding around it, and the ARN form's own tail.
+        let mut rows: Vec<(String, String)> = vec![
+            ("an empty identifier".to_string(), String::new()),
+            (
+                "the bare prefix with no body".to_string(),
+                read.prefix.to_string(),
+            ),
+            (
+                "a body one character short".to_string(),
+                format!("{}{}", read.prefix, "0".repeat(ID_BODY_LEN - 1)),
+            ),
+            (
+                "a body one character long".to_string(),
+                format!("{}{}", read.prefix, "0".repeat(ID_BODY_LEN + 1)),
+            ),
+            (
+                "an upper-case body".to_string(),
+                format!("{}{}", read.prefix, "A".repeat(ID_BODY_LEN)),
+            ),
+            (
+                "a body carrying a character the class excludes".to_string(),
+                format!("{}{}!", read.prefix, "0".repeat(ID_BODY_LEN - 1)),
+            ),
+            (
+                "a body padded with a space".to_string(),
+                format!(" {}{}", read.prefix, "0".repeat(ID_BODY_LEN)),
+            ),
+            (
+                "an ARN with nothing after the scheme".to_string(),
+                "arn:".to_string(),
+            ),
+            (
+                "text that is no identifier at all".to_string(),
+                "not-an-identifier".to_string(),
+            ),
+        ];
+        // Another resource kind's well-formed id is outside THIS member's grammar.
+        for other in identified_reads()
+            .iter()
+            .filter(|other| other.prefix != read.prefix)
+        {
+            rows.push((
+                format!("{}'s own identifier form", other.operation),
+                format!("{}{}", other.prefix, spanning_body()),
+            ));
+        }
+
+        for (form, identifier) in &rows {
+            // Both a catalog the service serves and one it does not: the grammar is
+            // checked before either is resolved, so the answer is the same.
+            for catalog in [CATALOG, "NotACatalog"] {
+                let case = format!("{} with {form}, catalog {catalog}", read.operation);
+                let (status, out) = harness
+                    .call(
+                        read.operation,
+                        &json!({ "Catalog": catalog, "Identifier": identifier }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the walk's 400, got {status} with {out:?}"
+                );
+                assert_eq!(
+                    error_code(&out),
+                    "ValidationException",
+                    "case {case:?}: expected ValidationException, got {out:?}"
+                );
+                let message = error_message(&out);
+                assert_validation_invariants(&case, &message);
+                assert_eq!(
+                    message,
+                    one(&pattern_clause("identifier", read.pattern)),
+                    "case {case:?}: expected the pattern clause for this member, \
+                     got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Rule 7, the admitted half: an `Identifier` the grammar DOES admit and no record of the
+/// catalog carries reaches the lookup and is answered its 404, naming the resource kind
+/// and the identifier the request spelled — both forms the grammar admits (the bare id and
+/// an ARN), for each of the three reads.
+#[tokio::test]
+async fn an_identifier_the_modelled_pattern_admits_reaches_the_lookup() {
+    let harness = Harness::new();
+
+    for read in identified_reads() {
+        let unknown = format!("{}{}", read.prefix, spanning_body());
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "a bare id spanning the body's character class",
+                unknown.clone(),
+            ),
+            (
+                "a bare id of digits only",
+                format!("{}{}", read.prefix, "0".repeat(ID_BODY_LEN)),
+            ),
+            (
+                "an ARN of this catalog naming no record",
+                expected_arn(CATALOG, read.resource, &unknown),
+            ),
+            // `arn:.+` is the shortest ARN form the grammar admits.
+            ("the shortest ARN the grammar admits", "arn:x".to_string()),
+        ];
+
+        for (form, identifier) in &rows {
+            let case = format!("{} with {form}", read.operation);
+            let (status, out) = harness
+                .call(
+                    read.operation,
+                    &json!({ "Catalog": CATALOG, "Identifier": identifier }),
+                )
+                .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the lookup's own 404, got {status} with {out:?}"
+            );
+            assert_eq!(
+                error_code(&out),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {out:?}"
+            );
+            assert_eq!(
+                error_message(&out),
+                not_found_message(read.kind, identifier),
+                "case {case:?}: expected the lookup message for {}, got {out:?}",
+                read.kind
+            );
+        }
     }
 }
