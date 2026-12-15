@@ -55,6 +55,13 @@ async fn create_agent_space(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// One stored threat model in `agent_space_id`, as the id the create minted.
+///
+/// The configuration names material the analysis READS — a source code repository — beside
+/// the endpoint it is reached at: a threat model that names none of `scopeDocs`,
+/// `assets.sourceCode` or `assets.integratedRepositories` has nothing to analyse and is
+/// refused rather than stored (`tests/all/threat_model_analysable_inputs.rs` owns that
+/// rule). This suite is about what a delete REMOVES, so its fixtures are configurations the
+/// service stores.
 async fn create_threat_model(
     router: &MultiServiceRouter,
     agent_space_id: &str,
@@ -67,7 +74,10 @@ async fn create_threat_model(
             "agentSpaceId": agent_space_id,
             "title": title,
             "serviceRole": LISTED_ROLE,
-            "assets": {"endpoints": [{"uri": format!("https://{title}.example.com")}]},
+            "assets": {
+                "endpoints": [{"uri": format!("https://{title}.example.com")}],
+                "sourceCode": [{"s3Location": format!("s3://sec-agent/{title}.zip")}],
+            },
         }),
         title,
     )

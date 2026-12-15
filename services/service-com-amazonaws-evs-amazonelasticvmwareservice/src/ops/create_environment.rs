@@ -652,11 +652,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that named it is refused. Asked only where the hosts ARE added, because a mode
         // that adds none takes no name.
         //
-        // Both readings compare the name as a DNS name ([`crate::state::same_dns_name`]):
-        // two entries whose hostnames differ only in case name one host, exactly as an
-        // entry colliding with a stored host does.
+        // Both readings decide whether two names are one DNS name with the ONE comparison
+        // this crate makes ([`crate::state::same_dns_name`]): the stored half through
+        // [`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::host_name_is_taken`],
+        // the within-request half by comparing each entry against the entries already
+        // seen. So two entries whose hostnames differ only in case name one host, exactly
+        // as an entry colliding with a stored host does.
         if installs_vcf {
-            let mut named: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            // The names the earlier entries of this same request took, in the order they
+            // took them, so the FIRST entry to carry a name keeps it and the ones that
+            // repeat it are refused.
+            let mut named: Vec<&str> = Vec::new();
             for (host, member_prefix) in input
                 .hosts
                 .as_deref()
@@ -668,10 +674,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let clause = if state.host_name_is_taken(host_name) {
                     "is already used by a host of an Amazon EVS environment; host DNS \
                      hostnames must be unique across environments"
-                } else if !named.insert(host_name.to_ascii_lowercase()) {
+                } else if named
+                    .iter()
+                    .any(|earlier| crate::state::same_dns_name(earlier, host_name))
+                {
                     "is used by another host of this request; host DNS hostnames must be \
                      unique across environments"
                 } else {
+                    named.push(host_name);
                     continue;
                 };
                 failures.push(crate::state::field_failure(

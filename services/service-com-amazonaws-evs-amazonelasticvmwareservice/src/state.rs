@@ -841,7 +841,8 @@ impl PendingConnectorState {
 ///   ([`StoredEnvironment::entitlements_sharing_vcenter`]);
 /// * a host's DNS hostname, where it is matched against the hosts this service already
 ///   holds ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::host_name_is_taken`],
-///   [`StoredEnvironment::host`], [`StoredEnvironment::host_mut`]);
+///   [`StoredEnvironment::host`], [`StoredEnvironment::host_mut`]) and against the other
+///   hosts one `CreateEnvironment` request names;
 /// * a `vcfHostnames` member, against the other members of the same object.
 ///
 /// So no two of them can disagree about which requests name one DNS name. ASCII is the
