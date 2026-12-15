@@ -258,19 +258,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lens's catalog entry or a custom lens's imported document — which is what
         // `crate::state::...::lens_review_questions` resolves, for the lens VERSION this
         // review is against. `PillarId` was resolved against that content above, so what it
-        // does here is SELECT the pillar's questions; `QuestionPriority` filters rather than
-        // resolving anything, so a priority no question carries is an empty page.
+        // does here is SELECT the pillar's questions.
         //
-        // The `QuestionType` the questions of THIS review carry: a profile associated with
-        // the workload prioritises the review, so the filter selects by that association
-        // through the one place that rule lives (`crate::state::question_type_of`), the
-        // same value `ListAnswers` reports each question's priority as.
-        let priority_selects = input.question_priority.as_deref().is_none_or(|priority| {
-            priority
-                == crate::state::question_priority_of(crate::state::question_type_of(
-                    workload.reviewed_against_a_profile(),
-                ))
-        });
+        // `QuestionPriority` narrows the plan to what the associated profile PRIORITIZES —
+        // the questions of the pillars that profile's selections name, the same value
+        // `ListAnswers` reports each question's priority as — so, exactly as there, the
+        // member is answerable only for a review a profile is associated with and is refused
+        // for a workload that holds none
+        // (`crate::state::question_priority_without_profile_exception`).
+        if input.question_priority.is_some() && !workload.reviewed_against_a_profile() {
+            return Err(ListLensReviewImprovementsErrorModeled::ValidationException(
+                crate::state::question_priority_without_profile_exception(),
+            )
+            .into());
+        }
         let mut questions = store.lens_review_questions(
             &input.lens_alias,
             workload.lens_review_version(&input.lens_alias),
@@ -287,11 +288,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::question_page(
             &questions,
             |question| {
-                priority_selects
-                    && input
-                        .pillar_id
-                        .as_deref()
-                        .is_none_or(|pillar| pillar == question.pillar_id)
+                input.question_priority.as_deref().is_none_or(|priority| {
+                    crate::state::question_priority_selects(
+                        priority,
+                        crate::state::question_type_of(
+                            workload.prioritizes_pillar(&question.pillar_id),
+                        ),
+                    )
+                }) && input
+                    .pillar_id
+                    .as_deref()
+                    .is_none_or(|pillar| pillar == question.pillar_id)
                     && crate::state::identified_risk(
                         question,
                         workload.answer(&input.lens_alias, &question.question_id),

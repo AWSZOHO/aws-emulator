@@ -251,18 +251,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lens's imported document — which is what
         // `crate::state::...::lens_review_questions` resolves, for the lens VERSION this
         // review is against. `PillarId` was resolved against that content above, so what it
-        // does here is SELECT the pillar's questions; `QuestionPriority` filters rather than
-        // resolving anything, so a priority no question carries is an empty page.
+        // does here is SELECT the pillar's questions.
         //
-        // The `QuestionType` the questions of THIS review carry: a profile associated with
-        // the workload prioritises the review, so the type follows that association through
-        // the one place that rule lives (`crate::state::question_type_of`), and the
-        // `QuestionPriority` filter selects by the very same value.
-        let question_type =
-            crate::state::question_type_of(workload.reviewed_against_a_profile());
-        let priority_selects = input.question_priority.as_deref().is_none_or(|priority| {
-            priority == crate::state::question_priority_of(question_type)
-        });
+        // `QuestionPriority` narrows the read to what the associated profile PRIORITIZES,
+        // so it is answerable only for a review a profile is associated with: a workload
+        // holding none has no prioritized review, and the member is refused rather than
+        // selecting nothing, which a caller could not tell from "nothing is prioritized"
+        // (`crate::state::question_priority_without_profile_exception`). The same read
+        // without the member still reports the whole answer set.
+        if input.question_priority.is_some() && !workload.reviewed_against_a_profile() {
+            return Err(ListAnswersErrorModeled::ValidationException(
+                crate::state::question_priority_without_profile_exception(),
+            )
+            .into());
+        }
+
         let questions = store.lens_review_questions(
             &input.lens_alias,
             workload.lens_review_version(&input.lens_alias),
@@ -270,11 +273,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::question_page(
             &questions,
             |question| {
-                priority_selects
-                    && input
-                        .pillar_id
-                        .as_deref()
-                        .is_none_or(|pillar| pillar == question.pillar_id)
+                // The `QuestionType` THIS question carries: the associated profile
+                // prioritizes the questions of the pillars its selections name, through the
+                // one place that rule lives (`crate::state::question_type_of` over
+                // `prioritizes_pillar`), and the `QuestionPriority` filter selects by the
+                // very same value (`crate::state::question_priority_selects`).
+                input.question_priority.as_deref().is_none_or(|priority| {
+                    crate::state::question_priority_selects(
+                        priority,
+                        question_type_of(workload, question),
+                    )
+                }) && input
+                    .pillar_id
+                    .as_deref()
+                    .is_none_or(|pillar| pillar == question.pillar_id)
             },
             resume_after.as_deref(),
             page_size,
@@ -290,7 +302,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     workload.answer(&input.lens_alias, &question.question_id),
                     workload
                         .question_jira_configuration(&input.lens_alias, &question.question_id),
-                    question_type,
+                    question_type_of(workload, question),
                 )
             })
             .collect();
@@ -311,14 +323,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The `QuestionType` one question of this review carries: the associated profile
+/// prioritizes the questions of the pillars its own selections name, through the one place
+/// that rule lives (`crate::state::question_type_of` over
+/// `crate::state::WorkloadRecord::prioritizes_pillar`), so what this reports, what the
+/// `QuestionPriority` filter selects and what the prioritized risk roll-up counts cannot
+/// disagree.
+fn question_type_of(
+    workload: &crate::state::WorkloadRecord,
+    question: &crate::state::ReviewQuestion,
+) -> &'static str {
+    crate::state::question_type_of(workload.prioritizes_pillar(&question.pillar_id))
+}
+
 /// The `AnswerSummary` for one question of a lens review: the question as the lens
 /// defines it, plus the answer the workload records for it.
 ///
 /// A question with NO stored answer is `UNANSWERED` and applicable, with nothing
 /// selected — that is what an unanswered question of an attached lens means, and it is
-/// also what the workload's risk roll-up counts it as. `question_type` is the priority the
-/// review's questions carry (`crate::state::question_type_of`), decided once for the whole
-/// review because it follows the workload's profile association rather than the question.
+/// also what the workload's risk roll-up counts it as. `question_type` is the priority THIS
+/// question carries ([`question_type_of`]), which follows the pillars the workload's profile
+/// association prioritizes rather than the question's own content.
 fn answer_summary(
     question: &crate::state::ReviewQuestion,
     answer: Option<&crate::state::AnswerRecord>,

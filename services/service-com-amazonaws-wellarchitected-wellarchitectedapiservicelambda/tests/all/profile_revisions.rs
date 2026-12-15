@@ -42,8 +42,8 @@ use super::profile_lifecycle::{
     absent_profile_arn, created, minimal_profile, profile_of, reported_question,
 };
 use super::workload_harness::{
-    age_profile, assert_not_found, assert_not_found_by_id, created_id, minimal_create,
-    pinned_profile, template_choice, template_question, Client,
+    age_profile, assert_not_found_by_id, created_id, minimal_create,
+    multi_choice_question_index, pinned_profile, template_choice, template_question, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -220,6 +220,9 @@ fn next_version(current: &str, case: &str) -> String {
 /// projected from its own state rather than from one recorded request.
 #[tokio::test]
 async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
+    // The question a case varies the SIZE of a selection on: one the published template lets
+    // an answer select several choices of.
+    let multi = multi_choice_question_index();
     let cases: Vec<(&str, Value)> = vec![
         // Rule 2: a request that records nothing new.
         ("nothing-asked-for", json!({})),
@@ -293,8 +296,10 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
                     },
                     { "QuestionId": template_question(1), "SelectedChoiceIds": [] },
                     {
-                        "QuestionId": template_question(0),
-                        "SelectedChoiceIds": [template_choice(0, 1), template_choice(0, 0)],
+                        "QuestionId": template_question(multi),
+                        "SelectedChoiceIds": [
+                            template_choice(multi, 1), template_choice(multi, 0),
+                        ],
                     },
                 ]
             }),
@@ -303,10 +308,10 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
             "choices-out-of-order-and-repeated",
             json!({
                 "ProfileQuestions": [{
-                    "QuestionId": template_question(0),
+                    "QuestionId": template_question(multi),
                     "SelectedChoiceIds": [
-                        template_choice(0, 1), template_choice(0, 0),
-                        template_choice(0, 1), template_choice(0, 0),
+                        template_choice(multi, 1), template_choice(multi, 0),
+                        template_choice(multi, 1), template_choice(multi, 0),
                     ],
                 }]
             }),
@@ -584,20 +589,31 @@ async fn a_revision_moves_the_version_a_read_and_an_upgrade_resolve_at() {
         "case {case:?}: the revision must move the profile to {latest:?}, got {answer:?}"
     );
 
-    // A profile is read AT a version: the one it is now at resolves, the one it moved off
-    // names no readable revision.
+    // A profile is read AT a version: the one it is now at resolves, and so does the one the
+    // revision moved it off — with the selections THAT version was published with, because a
+    // revision publishes a new version rather than replacing the one before it.
     let at_latest = client.get_profile(&arn, Some(&latest)).await;
     assert_eq!(
         at_latest.status, 200,
         "case {case:?}: the version the profile is at must resolve, got {at_latest:?}"
     );
     let at_pinned = client.get_profile(&arn, Some(&pinned)).await;
-    assert_not_found(
-        case,
-        &at_pinned,
-        "PROFILE",
-        &format!("{arn}.{pinned}"),
-        &format!("version {pinned} of a profile with ARN {arn}"),
+    assert_eq!(
+        at_pinned.status, 200,
+        "case {case:?}: the version the revision moved off must still resolve, got {at_pinned:?}"
+    );
+    let earlier = profile_of(&at_pinned);
+    assert_eq!(
+        earlier.get("ProfileVersion").and_then(Value::as_str),
+        Some(pinned.as_str()),
+        "case {case:?}: the read must report the version it was asked for, got {earlier:?}"
+    );
+    let published_with = reported_questions(&starting_questions());
+    assert_eq!(
+        earlier.get("ProfileQuestions"),
+        Some(&published_with),
+        "case {case:?}: the earlier version keeps its own selections {published_with:?}, got \
+         {earlier:?}"
     );
 
     // The association is a member of the WORKLOAD, so revising the profile leaves it where

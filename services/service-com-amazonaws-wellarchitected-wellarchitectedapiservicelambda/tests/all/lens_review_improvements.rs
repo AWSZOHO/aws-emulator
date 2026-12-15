@@ -601,10 +601,11 @@ async fn the_plan_selects_the_answers_rated_at_an_identified_risk() {
     }
 }
 
-/// `PillarId` SELECTS the plan of one pillar of the lens and `QuestionPriority` filters by
-/// the `QuestionType` the questions carry: each pillar reports its own risk-bearing
-/// questions, and a `PillarId` the lens does not define is refused rather than selecting
-/// nothing — the pillars are the lens's own content.
+/// `PillarId` SELECTS the plan of one pillar of the lens: each pillar reports its own
+/// risk-bearing questions, and a `PillarId` the lens does not define is refused rather than
+/// selecting nothing — the pillars are the lens's own content. `QuestionPriority` is refused
+/// outright here, because this workload is reviewed against no profile and so has no
+/// prioritized review to narrow to.
 #[tokio::test]
 async fn the_filters_narrow_the_improvement_plan() {
     let client = Client::new();
@@ -627,35 +628,12 @@ async fn the_filters_narrow_the_improvement_plan() {
             at_risk(Some(pillar)),
         ));
     }
-    // `QuestionPriority` publishes PRIORITIZED | NONE (`smithy_query(query="shape",
-    // shape="QuestionPriority")`). Every question here is NON_PRIORITIZED, so NONE selects
-    // them all and PRIORITIZED none of them.
+    // With no profile associated, `PillarId` is the only filter this plan takes: a
+    // `QuestionPriority` of either published value is refused below rather than narrowing it.
     cases.push((
-        "priority-none".to_string(),
-        vec!["QuestionPriority=NONE".to_string()],
+        "every-pillar".to_string(),
+        Vec::new(),
         at_risk(None),
-    ));
-    cases.push((
-        "priority-prioritized".to_string(),
-        vec!["QuestionPriority=PRIORITIZED".to_string()],
-        0,
-    ));
-    // Filters combine.
-    cases.push((
-        "pillar-and-priority".to_string(),
-        vec![
-            "PillarId=sustainability".to_string(),
-            "QuestionPriority=NONE".to_string(),
-        ],
-        at_risk(Some("sustainability")),
-    ));
-    cases.push((
-        "pillar-and-prioritized".to_string(),
-        vec![
-            "PillarId=reliability".to_string(),
-            "QuestionPriority=PRIORITIZED".to_string(),
-        ],
-        0,
     ));
 
     for (case, filters, expected) in cases {
@@ -729,6 +707,37 @@ async fn the_filters_narrow_the_improvement_plan() {
                 .and_then(Value::as_str),
             Some("PillarId"),
             "case {case:?}: the finding must name PillarId, got {answer:?}"
+        );
+    }
+
+    // `QuestionPriority` publishes PRIORITIZED | NONE (`smithy_query(query="shape",
+    // shape="QuestionPriority")`), and a question is prioritized because the associated
+    // PROFILE prioritizes it: this workload holds none, so either value is refused — the same
+    // rule `ListAnswers` applies to the same member.
+    for priority in ["NONE", "PRIORITIZED"] {
+        let case = format!("priority-{priority}-without-a-profile");
+        let answer = list_improvements(
+            &client,
+            &workload_id,
+            FRAMEWORK_LENS,
+            &[format!("QuestionPriority={priority}")],
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {answer:?}"
+        );
+        assert_eq!(
+            answer.error_code, "ValidationException",
+            "case {case:?}: expected ValidationException, got {answer:?}"
+        );
+        assert_eq!(
+            answer.body.get("Message").and_then(Value::as_str),
+            Some(
+                "[Validation] Cannot set QuestionPriority if workload is not associated with a \
+                 profile"
+            ),
+            "case {case:?}: unexpected Message, got {answer:?}"
         );
     }
 }

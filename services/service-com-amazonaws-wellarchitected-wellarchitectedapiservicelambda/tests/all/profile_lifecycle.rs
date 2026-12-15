@@ -34,8 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    completed_answers, every_required_answer, is_profile_version, template_choice,
-    template_question, Answer, Client, PROFILE_DESCRIPTION,
+    completed_answers, every_required_answer, is_profile_version, multi_choice_question_index,
+    template_choice, template_question, Answer, Client, PROFILE_DESCRIPTION,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -235,6 +235,10 @@ pub(crate) fn reported_question(question_id: &str, selected: BTreeSet<String>) -
 /// profile is projected from its own state, not from one recorded request.
 #[tokio::test]
 async fn a_created_profile_round_trips_through_get() {
+    // The question a case varies the SIZE of a selection on: one the published template lets
+    // an answer select several choices of, because a question that asks for exactly one
+    // refuses a larger selection.
+    let multi = multi_choice_question_index();
     let cases: Vec<(&str, Value)> = vec![
         ("minimal", json!({})),
         ("no-answers-of-its-own", json!({ "ProfileQuestions": [] })),
@@ -255,9 +259,11 @@ async fn a_created_profile_round_trips_through_get() {
             "several-choices-selected",
             json!({
                 "ProfileQuestions": [{
-                    "QuestionId": template_question(0),
+                    "QuestionId": template_question(multi),
                     "SelectedChoiceIds": [
-                        template_choice(0, 0), template_choice(0, 4), template_choice(0, 1),
+                        template_choice(multi, 0),
+                        template_choice(multi, 4),
+                        template_choice(multi, 1),
                     ],
                 }]
             }),
@@ -285,10 +291,10 @@ async fn a_created_profile_round_trips_through_get() {
             "choices-out-of-order-and-repeated",
             json!({
                 "ProfileQuestions": [{
-                    "QuestionId": template_question(0),
+                    "QuestionId": template_question(multi),
                     "SelectedChoiceIds": [
-                        template_choice(0, 1), template_choice(0, 0),
-                        template_choice(0, 1), template_choice(0, 0),
+                        template_choice(multi, 1), template_choice(multi, 0),
+                        template_choice(multi, 1), template_choice(multi, 0),
                     ],
                 }]
             }),

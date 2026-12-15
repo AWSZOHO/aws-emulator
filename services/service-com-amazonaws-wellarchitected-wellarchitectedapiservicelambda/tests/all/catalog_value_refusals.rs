@@ -395,11 +395,12 @@ async fn a_choice_the_profile_question_does_not_offer_names_that_choice() {
         }
     }
 
-    // Every choice the question DOES offer is recorded, so the refusals above are about the
-    // value: each one reads back out of the stored profile.
+    // A choice the question DOES offer is recorded, so the refusals above are about the
+    // value: it reads back out of the stored profile. The question asks for exactly one of
+    // its choices (`MaxSelectedChoices`), so one is what the update selects.
     let offered = json!([{
         "QuestionId": question_id,
-        "SelectedChoiceIds": [template_choice(0, 0), template_choice(0, 1)],
+        "SelectedChoiceIds": [template_choice(0, 1)],
     }]);
     let accepted = client
         .update_profile(&profile_arn, json!({ "ProfileQuestions": offered }))

@@ -7,8 +7,10 @@
 //! operation="DisassociateProfiles")`) removes from the workload the request names exactly
 //! the profile associations its `ProfileArns` name — the member the workload reports them
 //! by is `Workload$Profiles` — and resolves BOTH identifiers before writing anything, so a
-//! workload that is not stored and an ARN that names no profile associated with it are each
-//! a modelled 404 `ResourceNotFoundException` that leaves every association as it stood.
+//! workload that is not stored and an ARN that names no stored profile are each a modelled
+//! 404 `ResourceNotFoundException`, while a profile that exists and is not associated with
+//! the workload named is the modelled 400 `ValidationException` stating that — every one of
+//! them leaving every association as it stood.
 //!
 //! The profiles here are minted over HTTP by `CreateProfile`, so every ARN a row sends is
 //! one the service handed out, and the association each row starts from is made over HTTP by
@@ -28,8 +30,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    age_workload, assert_not_found, created_id, created_profile, lens_review_profiles,
-    minimal_create, pinned_profile, profiles_of, updated_at_of, Answer, Client,
+    age_workload, assert_not_found, assert_not_found_by_id, created_id, created_profile,
+    lens_review_profiles, member, minimal_create, pinned_profile, profiles_of, updated_at_of,
+    Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state as state_crate;
@@ -238,7 +241,7 @@ async fn disassociate_profiles_removes_every_named_association() {
 }
 
 /// One row of the refusal table: whether the request names the stored workload, which ARNs
-/// it names, and the resource the 404 must report as missing.
+/// it names, and the refusal it owes.
 struct RefusalCase {
     case: &'static str,
     /// `None` names the stored workload under test; `Some(id)` a `WorkloadId` of the right
@@ -246,13 +249,28 @@ struct RefusalCase {
     workload: Option<&'static str>,
     /// Which of the fixture's ARNs the row sends, by key.
     arns: &'static [&'static str],
-    resource_type: &'static str,
-    /// The fixture key, or the literal id, the 404's `ResourceId` must carry.
-    resource_id: &'static str,
+    refusal: Refusal,
 }
 
-/// A request naming a workload that is not stored, or an ARN that names no profile
-/// associated with it, is a modelled 404 and changes NOTHING — including when the same list
+/// What a refused disassociation answers: the modelled 404 of a lookup that resolved
+/// nothing, or the modelled 400 of a profile the workload does not hold.
+///
+/// The two are different failures: an identifier that names no resource at all is a
+/// not-found, while a profile that EXISTS and is simply not associated here is a bad
+/// request about the workload named.
+enum Refusal {
+    /// 404 `ResourceNotFoundException` of `resource_type`, reporting the fixture key (or the
+    /// literal id) as `ResourceId`.
+    NotFound {
+        resource_type: &'static str,
+        resource_id: &'static str,
+    },
+    /// 400 `ValidationException`: the profile is stored, the workload just does not hold it.
+    NotAssociated,
+}
+
+/// A request naming a workload that is not stored, or a profile that cannot be
+/// disassociated from it, is refused and changes NOTHING — including when the same list
 /// also names an association the workload does hold.
 #[tokio::test]
 async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing() {
@@ -261,9 +279,8 @@ async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing
         workload_with_profile(&client, "profile-refusal-a", None).await;
     let (other_id, other, other_version) =
         workload_with_profile(&client, "profile-refusal-b", None).await;
-    // A profile that EXISTS and is associated with no workload: an association is what
-    // this operation resolves, so a stored profile nobody associated is as absent here as
-    // an ARN naming no profile at all.
+    // A profile that EXISTS and is associated with no workload: the profile resolves, so
+    // what the request gets wrong is the workload it asks the disassociation of.
     let (unassociated, _) = created_profile(&client, "profile-refusal-loose").await;
 
     // A `WorkloadId` is `^[0-9a-f]{32}$` and a `ProfileArn` carries the pattern above
@@ -277,7 +294,7 @@ async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing
     );
     // The association's ARN in ANOTHER account: a `ProfileArn` identifies the profile on
     // its own, so an ARN agreeing on the resource part and disagreeing on the account names
-    // a different profile.
+    // a different profile — one no store here holds.
     let another_account = own.replace(engine::emulator_account_id(), "210987654321");
     assert_ne!(
         another_account, own,
@@ -298,43 +315,49 @@ async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing
             case: "a workload that is not stored",
             workload: Some(ABSENT_WORKLOAD_ID),
             arns: &["own"],
-            resource_type: "WORKLOAD",
-            resource_id: ABSENT_WORKLOAD_ID,
+            refusal: Refusal::NotFound {
+                resource_type: "WORKLOAD",
+                resource_id: ABSENT_WORKLOAD_ID,
+            },
         },
         RefusalCase {
             case: "a stored profile that is associated with no workload",
             workload: None,
             arns: &["unassociated"],
-            resource_type: "PROFILE",
-            resource_id: "unassociated",
+            refusal: Refusal::NotAssociated,
         },
         RefusalCase {
             case: "an ARN naming no stored profile at all",
             workload: None,
             arns: &["absent"],
-            resource_type: "PROFILE",
-            resource_id: "absent",
+            refusal: Refusal::NotFound {
+                resource_type: "PROFILE",
+                resource_id: "absent",
+            },
         },
         RefusalCase {
             case: "a profile associated with another workload",
             workload: None,
             arns: &["other"],
-            resource_type: "PROFILE",
-            resource_id: "other",
+            refusal: Refusal::NotAssociated,
         },
         RefusalCase {
             case: "an ARN differing from the association only in the account",
             workload: None,
             arns: &["another-account"],
-            resource_type: "PROFILE",
-            resource_id: "another-account",
+            refusal: Refusal::NotFound {
+                resource_type: "PROFILE",
+                resource_id: "another-account",
+            },
         },
         RefusalCase {
             case: "one association the workload holds beside one it does not",
             workload: None,
             arns: &["own", "absent"],
-            resource_type: "PROFILE",
-            resource_id: "absent",
+            refusal: Refusal::NotFound {
+                resource_type: "PROFILE",
+                resource_id: "absent",
+            },
         },
     ];
 
@@ -348,19 +371,23 @@ async fn disassociate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing
         let answer =
             disassociate_profiles(&client, &target, json!({ "ProfileArns": sent })).await;
 
-        let (resource_id, subject) = if row.resource_type == "WORKLOAD" {
-            (
-                row.resource_id.to_string(),
-                format!("workload with ID {}", row.resource_id),
-            )
-        } else {
-            let arn = arn_of(row.resource_id);
-            (
-                arn.clone(),
-                format!("profile with ARN {arn} associated with a workload with ID {target}"),
-            )
-        };
-        assert_not_found(row.case, &answer, row.resource_type, &resource_id, &subject);
+        match row.refusal {
+            Refusal::NotFound {
+                resource_type: "WORKLOAD",
+                resource_id,
+            } => assert_not_found(
+                row.case,
+                &answer,
+                "WORKLOAD",
+                resource_id,
+                &format!("workload with ID {resource_id}"),
+            ),
+            Refusal::NotFound {
+                resource_type,
+                resource_id,
+            } => assert_not_found_by_id(row.case, &answer, resource_type, &arn_of(resource_id)),
+            Refusal::NotAssociated => assert_not_associated(row.case, &answer, &target),
+        }
 
         // Nothing the refused request named was removed: both workloads still report the
         // association they held, so the walk resolved every ARN before writing any.
@@ -412,12 +439,32 @@ async fn disassociating_the_same_profile_twice_is_not_found_the_second_time() {
         json!({ "ProfileArns": [arn.clone()] }),
     )
     .await;
-    assert_not_found(
-        case,
-        &second,
-        "PROFILE",
-        &arn,
-        &format!("profile with ARN {arn} associated with a workload with ID {workload_id}"),
+    assert_not_associated(case, &second, &workload_id);
+}
+
+/// The refusal a profile the workload does not hold gets: 400 `ValidationException` stating
+/// that rule and naming the workload the association was looked for in — the one variable
+/// part of the sentence.
+///
+/// The profile itself resolves in these cases, so this is NOT the lookup's 404
+/// (`super::workload_harness::assert_not_found_by_id`, which an ARN naming no stored profile
+/// still gets): the two are asserted apart because they are different failures.
+fn assert_not_associated(case: &str, answer: &Answer, workload_id: &str) {
+    assert_eq!(
+        answer.status, 400,
+        "case {case:?}: expected HTTP 400, got {answer:?}"
+    );
+    assert_eq!(
+        answer.error_code, "ValidationException",
+        "case {case:?}: expected ValidationException, got {answer:?}"
+    );
+    assert_eq!(
+        member(answer, "Message"),
+        format!(
+            "[Validation] Cannot disassociate profile which is not currently associated on \
+             workload {workload_id}."
+        ),
+        "case {case:?}: unexpected Message, got {answer:?}"
     );
 }
 

@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// Which questions of a review a risk roll-up counts: every question the review asks, or
+/// only the ones the associated profile PRIORITIZES.
+///
+/// The two roll-ups a read reports side by side (`RiskCounts` and `PrioritizedRiskCounts`)
+/// are the same count over two question sets, so the set is a parameter of the one counting
+/// routine rather than a second routine: a question cannot be counted as one risk by one
+/// roll-up and another by the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RiskScope {
+    /// Every question of the review.
+    EveryQuestion,
+    /// The questions of the pillars the associated profile prioritizes
+    /// ([`WorkloadRecord::prioritizes_pillar`]).
+    Prioritized,
+}
+
+impl RiskScope {
+    /// Whether this scope counts `question` of `workload`'s review.
+    fn counts(self, workload: &WorkloadRecord, question: &ReviewQuestion) -> bool {
+        match self {
+            Self::EveryQuestion => true,
+            Self::Prioritized => workload.prioritizes_pillar(&question.pillar_id),
+        }
+    }
+}
+
 /// One stored workload. Every member of the modelled `Workload` output that a request
 /// can set is persisted here, and the members the SERVICE computes — the risk roll-up
 /// and the defaulted discovery configuration — are derived from this record by the two
@@ -191,6 +217,20 @@ impl WorkloadRecord {
         !self.profiles.is_empty()
     }
 
+    /// Whether the profile this workload is reviewed against PRIORITIZES the pillar
+    /// `pillar_id` names — which is what makes a question of that pillar a prioritized
+    /// question ([`question_type_of`]) and puts it in the prioritized roll-up.
+    ///
+    /// Read off the pillars the association PINNED
+    /// ([`WorkloadProfileRecord::prioritized_pillars`]), so a review is prioritized the way
+    /// the profile version it is against says. A workload with no association prioritizes
+    /// nothing, so every question of its review is non-prioritized.
+    pub fn prioritizes_pillar(&self, pillar_id: &str) -> bool {
+        self.profiles
+            .iter()
+            .any(|associated| associated.prioritized_pillars.contains(pillar_id))
+    }
+
     /// `counted` as the PRIORITIZED risk roll-up beside it: the same buckets for a workload
     /// reviewed against a profile, and `None` for one that is not.
     ///
@@ -198,12 +238,10 @@ impl WorkloadRecord {
     /// associated profile prioritizes — a profile is what "records your business
     /// priorities" so that a review can be weighed against them — so it exists exactly
     /// while a profile is associated: a workload with none has no prioritized review, and
-    /// reports no counts for one. Which questions of a lens a profile's own answered
-    /// profile questions prioritize is a mapping nothing this service publishes carries
-    /// (the profile template publishes its questions and choices, and no lens content
-    /// refers to them), so no question of a reviewed lens falls outside the prioritized
-    /// review and the counts are those of the review itself — the counts the recorded
-    /// service answers here too.
+    /// reports no counts for one. WHICH questions those are is the pillars the association
+    /// pinned ([`Self::prioritizes_pillar`]), which is what the callers below count
+    /// `counted` over ([`RiskScope::Prioritized`]), so the roll-up totals exactly the
+    /// prioritized questions of the review it sits in.
     ///
     /// Every prioritized member of this service is projected through this one place
     /// ([`Self::to_workload`], [`Self::to_summary`], [`Self::to_lens_review`] and the
@@ -255,12 +293,30 @@ impl WorkloadRecord {
     /// what a lens asks is that lens's own content, whichever half of the catalog holds
     /// it.
     pub fn risk_counts(&self, content: &ReviewedLensContent) -> BTreeMap<String, i32> {
+        self.scoped_risk_counts(content, RiskScope::EveryQuestion)
+    }
+
+    /// [`Self::risk_counts`] over the PRIORITIZED questions of this workload's reviews
+    /// alone: what the workload's `PrioritizedRiskCounts` is the roll-up of.
+    pub fn prioritized_review_risk_counts(
+        &self,
+        content: &ReviewedLensContent,
+    ) -> BTreeMap<String, i32> {
+        self.scoped_risk_counts(content, RiskScope::Prioritized)
+    }
+
+    /// The roll-up over every attached lens's questions that `scope` counts.
+    fn scoped_risk_counts(
+        &self,
+        content: &ReviewedLensContent,
+        scope: RiskScope,
+    ) -> BTreeMap<String, i32> {
         let mut counts = empty_risk_counts();
         // A lens is attached once however many ways the request named it, so count the
         // questions of each lens the workload reviews once ([`Self::lens_reviews`] is the
         // one place that identity rule lives).
         for (lens, _) in self.lens_reviews() {
-            for (risk, count) in self.lens_risk_counts(lens, content) {
+            for (risk, count) in self.scoped_lens_risk_counts(lens, content, scope) {
                 counts
                     .entry(risk)
                     .and_modify(|total| *total = total.saturating_add(count))
@@ -282,7 +338,17 @@ impl WorkloadRecord {
         lens: &str,
         content: &ReviewedLensContent,
     ) -> BTreeMap<String, i32> {
-        self.risk_counts_over(lens, content.of(lens).questions().iter())
+        self.scoped_lens_risk_counts(lens, content, RiskScope::EveryQuestion)
+    }
+
+    /// [`Self::lens_risk_counts`] over the PRIORITIZED questions of that one lens review
+    /// alone: what a lens review's `PrioritizedRiskCounts` is the roll-up of.
+    pub fn prioritized_lens_risk_counts(
+        &self,
+        lens: &str,
+        content: &ReviewedLensContent,
+    ) -> BTreeMap<String, i32> {
+        self.scoped_lens_risk_counts(lens, content, RiskScope::Prioritized)
     }
 
     /// The risk roll-up of ONE pillar of one lens review: [`Self::lens_risk_counts`]
@@ -294,7 +360,53 @@ impl WorkloadRecord {
         pillar_id: &str,
         content: &ReviewedLensContent,
     ) -> BTreeMap<String, i32> {
-        self.risk_counts_over(lens, content.of(lens).pillar_questions(pillar_id))
+        self.scoped_pillar_risk_counts(lens, pillar_id, content, RiskScope::EveryQuestion)
+    }
+
+    /// [`Self::pillar_risk_counts`] over the PRIORITIZED questions of that pillar alone:
+    /// every bucket is 0 for a pillar the associated profile does not prioritize, because
+    /// none of its questions is in the prioritized review.
+    pub fn prioritized_pillar_risk_counts(
+        &self,
+        lens: &str,
+        pillar_id: &str,
+        content: &ReviewedLensContent,
+    ) -> BTreeMap<String, i32> {
+        self.scoped_pillar_risk_counts(lens, pillar_id, content, RiskScope::Prioritized)
+    }
+
+    /// The roll-up over the questions of one lens that `scope` counts.
+    fn scoped_lens_risk_counts(
+        &self,
+        lens: &str,
+        content: &ReviewedLensContent,
+        scope: RiskScope,
+    ) -> BTreeMap<String, i32> {
+        self.risk_counts_over(
+            lens,
+            content
+                .of(lens)
+                .questions()
+                .iter()
+                .filter(|question| scope.counts(self, question)),
+        )
+    }
+
+    /// The roll-up over the questions of one pillar of one lens that `scope` counts.
+    fn scoped_pillar_risk_counts(
+        &self,
+        lens: &str,
+        pillar_id: &str,
+        content: &ReviewedLensContent,
+        scope: RiskScope,
+    ) -> BTreeMap<String, i32> {
+        self.risk_counts_over(
+            lens,
+            content
+                .of(lens)
+                .pillar_questions(pillar_id)
+                .filter(|question| scope.counts(self, question)),
+        )
     }
 
     /// The risk roll-up over an arbitrary set of ONE lens's questions — the one place a
@@ -467,7 +579,7 @@ impl WorkloadRecord {
                         // profile prioritizes, through the one place that rule lives
                         // ([`Self::prioritized_risk_counts`]).
                         prioritized_risk_counts: self.prioritized_risk_counts(|| {
-                            self.pillar_risk_counts(lens, &pillar_id, content)
+                            self.prioritized_pillar_risk_counts(lens, &pillar_id, content)
                         }),
                         pillar_id: Some(pillar_id),
                         pillar_name,
@@ -499,7 +611,7 @@ impl WorkloadRecord {
             // The roll-up over this lens's questions restricted to the ones the associated
             // profile prioritizes, through the one place that rule lives.
             prioritized_risk_counts: self
-                .prioritized_risk_counts(|| self.lens_risk_counts(lens, content)),
+                .prioritized_risk_counts(|| self.prioritized_lens_risk_counts(lens, content)),
         }
     }
 
@@ -622,7 +734,8 @@ impl WorkloadRecord {
             // projected from the one place each rule lives
             // ([`Self::profiles_projection`], [`Self::prioritized_risk_counts`]).
             profiles: self.profiles_projection(),
-            prioritized_risk_counts: self.prioritized_risk_counts(|| self.risk_counts(content)),
+            prioritized_risk_counts: self
+                .prioritized_risk_counts(|| self.prioritized_review_risk_counts(content)),
             jira_configuration: self.jira_configuration.as_ref().map(|input| {
                 WorkloadJiraConfigurationOutput {
                     issue_management_status: input.issue_management_status.clone(),
@@ -649,7 +762,8 @@ impl WorkloadRecord {
             // As in [`Self::to_workload`]: both are projected from the one place each of
             // the two rules lives.
             profiles: self.profiles_projection(),
-            prioritized_risk_counts: self.prioritized_risk_counts(|| self.risk_counts(content)),
+            prioritized_risk_counts: self
+                .prioritized_risk_counts(|| self.prioritized_review_risk_counts(content)),
         }
     }
 

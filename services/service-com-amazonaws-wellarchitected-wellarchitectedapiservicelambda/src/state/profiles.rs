@@ -74,9 +74,44 @@ pub fn recorded_profile_questions(
                 "Invalid {SELECTED_CHOICE_ID_SUBJECT} '{undefined}' provided."
             )));
         }
-        questions.insert(question_id.to_string(), selected.into_iter().collect());
+        let in_force: BTreeSet<String> = selected.into_iter().collect();
+        // The published question states the most of its choices one answer selects
+        // (`ProfileTemplateQuestion$MaxSelectedChoices`), so a selection past that bound
+        // answers no question this template asks and is refused naming the question and the
+        // bound it broke. Counted over the choices IN FORCE, because the selection is a set:
+        // naming one choice twice selects it once.
+        if let Some(exception) = selection_above_maximum(question_id, published, in_force.len()) {
+            return Err(exception);
+        }
+        questions.insert(question_id.to_string(), in_force);
     }
     Ok(questions)
+}
+
+/// The modelled `ValidationException` (HTTP 400) a selection of more than
+/// `MaxSelectedChoices` choices of ONE profile-template question is refused with, or `None`
+/// when `selected` is within that question's published bound.
+///
+/// The sentence names the question whose selection broke the bound and the bound itself —
+/// the two values the caller needs to fix the request — and nothing else; the envelope is
+/// [`unstated_reason_exception`]'s, because the finding is about one value inside the member
+/// rather than a per-field rule over the member.
+///
+/// Shared by both operations that record a profile's answers
+/// ([`recorded_profile_questions`] is the one place either resolves them), so a create and
+/// an update cannot bound a selection differently.
+fn selection_above_maximum(
+    question_id: &str,
+    published: &ProfileTemplateQuestionEntry,
+    selected: usize,
+) -> Option<crate::ops::types::ValidationException> {
+    let maximum = usize::try_from(published.max_selected_choices).unwrap_or(0);
+    (selected > maximum).then(|| {
+        unstated_reason_exception(format!(
+            "SelectedChoiceIds for '{question_id}' exceeded maximum size of {}.",
+            published.max_selected_choices
+        ))
+    })
 }
 
 /// The subject a refused profile-question choice is reported as: ONE entry of the member
@@ -218,6 +253,56 @@ pub struct ProfileRecord {
     /// The profile's tags, by key — a `BTreeMap` so they are reported in one stable
     /// order, as a workload's and a review template's tags are held.
     pub tags: BTreeMap<String, String>,
+    /// The revisions this profile was PUBLISHED AT BEFORE the one it is at now, oldest
+    /// first.
+    ///
+    /// A profile is versioned and read AT a version (`GetProfileInput$ProfileVersion`), and
+    /// a revision publishes a NEW version rather than replacing the one before it — a
+    /// workload is reviewed against the version its association pinned
+    /// ([`WorkloadProfileRecord::profile_version`]) and `UpgradeProfileVersion` is what
+    /// moves it to a later one — so a version a revision moved the profile off stays
+    /// readable, with the answers it was published with, until the profile itself is
+    /// deleted. The version the profile is AT is the record's own members, so it is not
+    /// among these: one place holds each version's content.
+    ///
+    /// A queue in PUBLICATION order, held at [`MAX_RETAINED_PROFILE_VERSIONS`] by the one
+    /// place that writes it ([`ProfileRecord::publish_revision`]): a caller can revise a
+    /// profile as often as it likes, so the history a profile carries is bounded and the
+    /// OLDEST revision is what a further one displaces. The order is the publication order
+    /// rather than the version's own text, because the version is a dotted number and its
+    /// text does not sort by when it was published.
+    pub prior_versions: VecDeque<ProfileRevision>,
+}
+
+/// The most PRIOR revisions of one profile this emulator keeps.
+///
+/// Every version a profile has been published at is readable (`GetProfile` takes a
+/// `ProfileVersion`), and nothing in the model bounds how many a caller may publish —
+/// `UpdateProfile` publishes one per revision — so this is this emulator's own ceiling on
+/// the history one profile carries, the same reading as [`MAX_PROFILES`] for the profiles
+/// themselves. It sits far above any realistic client workflow, so a caller never meets it
+/// by accident, and it is what keeps a profile's own growth bounded however often it is
+/// revised.
+pub const MAX_RETAINED_PROFILE_VERSIONS: usize = 100;
+
+/// One PUBLISHED revision of a profile: what the profile said at the version it was
+/// published as.
+///
+/// It carries the version it was published as, the members a revision moves — the answers a
+/// `ProfileQuestionUpdate` records and the description an update writes — and the instant
+/// that revision was published at, which is the `UpdatedAt` a read of that version reports.
+/// The members no revision can move (the ARN, the owner and the instant the profile was
+/// created) are the profile's own and are read off the record itself, so a version read
+/// cannot disagree with the profile it is a version of.
+#[derive(Debug, Clone)]
+pub struct ProfileRevision {
+    pub profile_version: String,
+    pub profile_name: String,
+    pub profile_description: String,
+    /// The answers this revision was published with, held exactly as
+    /// [`ProfileRecord::questions`] holds the current ones.
+    pub questions: BTreeMap<String, BTreeSet<String>>,
+    pub updated_at: SystemTime,
 }
 
 impl ProfileRecord {
@@ -245,6 +330,52 @@ impl ProfileRecord {
             // `@length(min: 1)` on `TagMap` constrains the tags a REQUEST supplies, not
             // what a projection of the stored profile reports.
             tags: Some(self.tags.clone().into_iter().collect()),
+        }
+    }
+
+    /// The `Profile` a read of this profile AT `profile_version` reports, or `None` for a
+    /// version it was never published at.
+    ///
+    /// The version the profile is at reports the profile itself; an earlier one reports the
+    /// revision that version was published with ([`Self::prior_versions`]) — its own
+    /// answers, its own text and the instant it was published at — beside the members no
+    /// revision moves. The one place a version is resolved, so `GetProfile` cannot answer a
+    /// version the store does not hold, or refuse one it does.
+    pub fn to_profile_at(&self, profile_version: &str) -> Option<Profile> {
+        if profile_version == self.profile_version {
+            return Some(self.to_profile());
+        }
+        let revision = self
+            .prior_versions
+            .iter()
+            .find(|revision| revision.profile_version == profile_version)?;
+        Some(Profile {
+            profile_version: Some(profile_version.to_string()),
+            profile_name: Some(revision.profile_name.clone()),
+            profile_description: Some(revision.profile_description.clone()),
+            profile_questions: Some(profile_questions_of(&revision.questions)),
+            updated_at: Some(whole_second_timestamp(revision.updated_at)),
+            ..self.to_profile()
+        })
+    }
+
+    /// Record the revision this profile is at now, so the version it was published as stays
+    /// readable once the profile moves on from it.
+    ///
+    /// Called by the one operation that revises a profile (`UpdateProfile`) BEFORE it
+    /// writes the new content, so what is kept is the revision the profile is moving off.
+    /// The history is held at [`MAX_RETAINED_PROFILE_VERSIONS`] by dropping the OLDEST
+    /// revision, so a profile revised without end carries a bounded history.
+    pub fn publish_revision(&mut self) {
+        self.prior_versions.push_back(ProfileRevision {
+            profile_version: self.profile_version.clone(),
+            profile_name: self.profile_name.clone(),
+            profile_description: self.profile_description.clone(),
+            questions: self.questions.clone(),
+            updated_at: self.updated_at,
+        });
+        while self.prior_versions.len() > MAX_RETAINED_PROFILE_VERSIONS {
+            self.prior_versions.pop_front();
         }
     }
 
@@ -303,32 +434,7 @@ impl ProfileRecord {
     /// report; a stored answer the template no longer asks has no position in it and
     /// follows after, in key order, rather than being dropped.
     pub fn profile_questions(&self) -> Vec<ProfileQuestion> {
-        let asked = PROFILE_TEMPLATE_QUESTIONS.iter().filter_map(|question| {
-            self.questions
-                .get_key_value(question.question_id)
-                .map(|(question_id, selected)| (question_id, selected, Some(question)))
-        });
-        let unasked = self
-            .questions
-            .iter()
-            .filter(|(question_id, _)| profile_template_question(question_id).is_none())
-            .map(|(question_id, selected)| (question_id, selected, None));
-        asked
-            .chain(unasked)
-            .map(|(question_id, selected, published)| {
-                ProfileQuestion {
-                    question_id: Some(question_id.clone()),
-                    selected_choice_ids: Some(selected.iter().cloned().collect()),
-                    question_title: published.map(|question| question.title.to_string()),
-                    question_description: published
-                        .map(|question| question.description.to_string()),
-                    question_choices: published
-                        .map(ProfileTemplateQuestionEntry::choice_catalog),
-                    min_selected_choices: published.map(|question| question.min_selected_choices),
-                    max_selected_choices: published.map(|question| question.max_selected_choices),
-                }
-            })
-            .collect()
+        profile_questions_of(&self.questions)
     }
 
     /// The questions as [`parameter_fingerprint`] input: the NORMALIZED question map, so
@@ -345,4 +451,32 @@ impl ProfileRecord {
             ))
             .collect::<BTreeMap<String, Vec<String>>>())
     }
+}
+
+/// `answered` as the modelled `Profile$ProfileQuestions` carries it — the projection
+/// [`ProfileRecord::profile_questions`] documents, written over a question map rather than
+/// over a record so a read of the version a profile is AT and a read of an earlier one
+/// ([`ProfileRecord::to_profile_at`]) report their answers the same way.
+pub fn profile_questions_of(answered: &BTreeMap<String, BTreeSet<String>>) -> Vec<ProfileQuestion> {
+    let asked = PROFILE_TEMPLATE_QUESTIONS.iter().filter_map(|question| {
+        answered
+            .get_key_value(question.question_id)
+            .map(|(question_id, selected)| (question_id, selected, Some(question)))
+    });
+    let unasked = answered
+        .iter()
+        .filter(|(question_id, _)| profile_template_question(question_id).is_none())
+        .map(|(question_id, selected)| (question_id, selected, None));
+    asked
+        .chain(unasked)
+        .map(|(question_id, selected, published)| ProfileQuestion {
+            question_id: Some(question_id.clone()),
+            selected_choice_ids: Some(selected.iter().cloned().collect()),
+            question_title: published.map(|question| question.title.to_string()),
+            question_description: published.map(|question| question.description.to_string()),
+            question_choices: published.map(ProfileTemplateQuestionEntry::choice_catalog),
+            min_selected_choices: published.map(|question| question.min_selected_choices),
+            max_selected_choices: published.map(|question| question.max_selected_choices),
+        })
+        .collect()
 }

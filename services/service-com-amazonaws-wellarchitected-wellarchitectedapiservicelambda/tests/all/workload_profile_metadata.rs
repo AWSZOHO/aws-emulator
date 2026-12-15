@@ -15,11 +15,12 @@
 //! 2. A workload reviewed against a profile reports `PrioritizedRiskCounts` — the risk
 //!    roll-up over the questions that profile prioritizes, with one bucket for every `Risk`
 //!    the enum publishes — beside every `RiskCounts` of that workload's reads, and it moves
-//!    with the answers recorded against the review. The per-question view agrees with it:
-//!    `ListAnswers` reports those questions' `QuestionType` as `PRIORITIZED` and its
-//!    `QuestionPriority` filter selects them. A workload no profile is associated
-//!    with has no prioritized review and reports no such map at all, before the association
-//!    and again after it is removed.
+//!    with the answers recorded against THOSE questions. The per-question view agrees with
+//!    it: `ListAnswers` reports those questions' `QuestionType` as `PRIORITIZED` and its
+//!    `QuestionPriority=PRIORITIZED` filter selects exactly them, while `NONE` narrows
+//!    nothing. A workload no profile is associated with has no prioritized review: it
+//!    reports no such map at all, before the association and again after it is removed, and
+//!    the `QuestionPriority` filter is refused for it.
 //!
 //! The rows of rule 1 differ along the profile's own text, which is what the association
 //! carries: each published bound of `ProfileName`/`ProfileDescription` (`@length(3, 100)`,
@@ -235,18 +236,7 @@ async fn listed_answers(
     query: &str,
     case: &str,
 ) -> Vec<Value> {
-    let suffix = if query.is_empty() {
-        String::new()
-    } else {
-        format!("?{query}")
-    };
-    let answer = client
-        .send(
-            "GET",
-            &format!("/workloads/{workload_id}/lensReviews/{lens}/answers{suffix}"),
-            None,
-        )
-        .await;
+    let answer = answers_answer(client, workload_id, lens, query).await;
     assert_eq!(
         answer.status, 200,
         "case {case:?}: expected ListAnswers 200, got {answer:?}"
@@ -257,6 +247,418 @@ async fn listed_answers(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// The raw `ListAnswers` answer, for a case that asserts a REFUSAL rather than a page.
+async fn answers_answer(client: &Client, workload_id: &str, lens: &str, query: &str) -> Answer {
+    let suffix = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{query}")
+    };
+    client
+        .send(
+            "GET",
+            &format!("/workloads/{workload_id}/lensReviews/{lens}/answers{suffix}"),
+            None,
+        )
+        .await
+}
+
+/// The `QuestionId` of every summary of `summaries`, in the order the page reported them.
+fn question_ids(summaries: &[Value]) -> Vec<String> {
+    summaries
+        .iter()
+        .map(|summary| {
+            summary
+                .get("QuestionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The questions of the framework lens the profile `profile_arn` PRIORITIZES: the questions
+/// of the pillars that profile's own selections name.
+///
+/// The profile is read back over HTTP and its selections run through the published mapping
+/// (`state::prioritized_pillars_of`) rather than restated here, so the expectation follows
+/// the profile template and the mapping instead of pinning one profile's answers.
+async fn prioritized_question_ids(client: &Client, profile_arn: &str, case: &str) -> Vec<String> {
+    let answer = client.get_profile(profile_arn, None).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected GetProfile 200, got {answer:?}"
+    );
+    let selections: BTreeMap<String, std::collections::BTreeSet<String>> = answer
+        .body
+        .get("Profile")
+        .and_then(|profile| profile.get("ProfileQuestions"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|question| {
+            (
+                question
+                    .get("QuestionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                question
+                    .get("SelectedChoiceIds")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|choice| choice.as_str().map(str::to_string))
+                    .collect(),
+            )
+        })
+        .collect();
+    let pillars = state::prioritized_pillars_of(&selections);
+    state::FRAMEWORK_LENS_QUESTIONS
+        .iter()
+        .filter(|question| pillars.contains(question.pillar_id))
+        .map(|question| question.question_id.to_string())
+        .collect()
+}
+
+/// Record an answer selecting every best practice of one question of the framework lens, so
+/// the question leaves the `UNANSWERED` bucket for `NONE`.
+async fn answer_question(client: &Client, workload_id: &str, question_id: &str, case: &str) {
+    let answered = client
+        .send(
+            "PATCH",
+            &format!(
+                "/workloads/{workload_id}/lensReviews/{FRAMEWORK_LENS}/answers/{}",
+                encode_path_segment(question_id)
+            ),
+            Some(json!({ "SelectedChoices": framework_choice_ids(question_id) })),
+        )
+        .await;
+    assert_eq!(
+        answered.status, 200,
+        "case {case:?}: expected UpdateAnswer 200 for {question_id}, got {answered:?}"
+    );
+}
+
+/// Rule 2: the prioritized roll-up exists exactly while a profile is associated, covers the
+/// questions that profile prioritizes — a non-empty part of the review rather than all of it
+/// — and moves with the answers recorded against those questions.
+#[tokio::test]
+async fn the_prioritized_roll_up_follows_the_association_and_the_recorded_answers() {
+    let client = Client::new();
+    let case = "the prioritized roll-up";
+    let workload_name = "prioritized-rollup";
+    let workload_id = created_workload(&client, workload_name, &[FRAMEWORK_LENS]).await;
+    let (arn, _) = created_profile_with_text(
+        &client,
+        "prioritized-rollup",
+        "prioritized rollup profile",
+        "a profile whose review is prioritized",
+    )
+    .await;
+
+    // Before the association there is no prioritized review to report, on any of the reads.
+    let before = workload(&client, &workload_id, case).await;
+    assert_eq!(
+        counts(&before, "PrioritizedRiskCounts"),
+        None,
+        "case {case:?}: a workload with no profile reports no prioritized roll-up, got \
+         {before:?}"
+    );
+    let review_before = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
+    assert_eq!(
+        counts(&review_before, "PrioritizedRiskCounts"),
+        None,
+        "case {case:?}: its lens review reports none either, got {review_before:?}"
+    );
+    // …and the per-question view agrees: nothing prioritizes a question of a review no
+    // profile is associated with, so every question is reported non-prioritized…
+    let unprofiled = listed_answers(&client, &workload_id, FRAMEWORK_LENS, "", case).await;
+    assert_eq!(
+        question_types(&unprofiled),
+        vec!["NON_PRIORITIZED".to_string()],
+        "case {case:?}: a review with no profile carries no prioritized question, got \
+         {unprofiled:?}"
+    );
+    // …while the filter itself cannot be answered at all: a workload with no profile has no
+    // prioritized review to narrow to, whichever value the filter carries.
+    for priority in ["PRIORITIZED", "NONE"] {
+        let refused = answers_answer(
+            &client,
+            &workload_id,
+            FRAMEWORK_LENS,
+            &format!("QuestionPriority={priority}"),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}/{priority}: expected HTTP 400, got {refused:?}"
+        );
+        assert_eq!(
+            refused.error_code, "ValidationException",
+            "case {case:?}/{priority}: expected ValidationException, got {refused:?}"
+        );
+        assert_eq!(
+            member(&refused, "Message"),
+            "[Validation] Cannot set QuestionPriority if workload is not associated with a \
+             profile",
+            "case {case:?}/{priority}: unexpected Message, got {refused:?}"
+        );
+    }
+
+    let associated = associate(&client, &workload_id, &arn).await;
+    assert_eq!(
+        associated.status, 200,
+        "case {case:?}: expected AssociateProfiles 200, got {associated:?}"
+    );
+
+    // What the association prioritizes: the questions of the pillars the profile's own
+    // selections name — some of the review's questions, not all of them.
+    let prioritized_ids = prioritized_question_ids(&client, &arn, case).await;
+    let reviewed_questions = i64::try_from(state::FRAMEWORK_LENS_QUESTIONS.len()).unwrap_or(0);
+    assert!(
+        !prioritized_ids.is_empty()
+            && i64::try_from(prioritized_ids.len()).unwrap_or(0) < reviewed_questions,
+        "case {case:?}: a profile prioritizes a non-empty part of the review's \
+         {reviewed_questions} questions, got {prioritized_ids:?}"
+    );
+
+    // The per-question view: `PRIORITIZED` selects exactly those questions and reports them
+    // as prioritized, while `NONE` narrows nothing at all.
+    let prioritized_page = listed_answers(
+        &client,
+        &workload_id,
+        FRAMEWORK_LENS,
+        "QuestionPriority=PRIORITIZED&MaxResults=50",
+        case,
+    )
+    .await;
+    assert_eq!(
+        question_ids(&prioritized_page),
+        prioritized_ids,
+        "case {case:?}: the filter must select the questions the profile prioritizes, got \
+         {prioritized_page:?}"
+    );
+    assert_eq!(
+        question_types(&prioritized_page),
+        vec!["PRIORITIZED".to_string()],
+        "case {case:?}: each of them is reported prioritized, got {prioritized_page:?}"
+    );
+    assert_eq!(
+        question_ids(
+            &listed_answers(
+                &client,
+                &workload_id,
+                FRAMEWORK_LENS,
+                "QuestionPriority=NONE",
+                case,
+            )
+            .await
+        ),
+        question_ids(&listed_answers(&client, &workload_id, FRAMEWORK_LENS, "", case).await),
+        "case {case:?}: QuestionPriority=NONE narrows nothing"
+    );
+    let every_type = question_types(&listed_answers(
+        &client,
+        &workload_id,
+        FRAMEWORK_LENS,
+        "MaxResults=50",
+        case,
+    )
+    .await);
+    assert_eq!(
+        every_type,
+        vec!["NON_PRIORITIZED".to_string(), "PRIORITIZED".to_string()],
+        "case {case:?}: the review carries both priorities, got {every_type:?}"
+    );
+
+    // With a profile associated the roll-up is reported, over the questions that profile
+    // prioritizes, with one bucket for every published `Risk`.
+    let profiled = workload(&client, &workload_id, case).await;
+    let prioritized = counts(&profiled, "PrioritizedRiskCounts").unwrap_or_else(|| {
+        panic!("case {case:?}: a profiled workload must report a prioritized roll-up, got {profiled:?}")
+    });
+    assert_eq!(
+        prioritized.keys().cloned().collect::<Vec<String>>(),
+        RISKS
+            .iter()
+            .map(|risk| (*risk).to_string())
+            .collect::<Vec<String>>(),
+        "case {case:?}: the prioritized roll-up carries one bucket per published Risk, got \
+         {prioritized:?}"
+    );
+    let prioritized_count = i64::try_from(prioritized_ids.len()).unwrap_or(0);
+    assert_eq!(
+        prioritized.values().sum::<i64>(),
+        prioritized_count,
+        "case {case:?}: the roll-up counts the prioritized questions and no others, got \
+         {prioritized:?}"
+    );
+    assert_eq!(
+        counts(&profiled, "RiskCounts").unwrap_or_default().values().sum::<i64>(),
+        reviewed_questions,
+        "case {case:?}: the review's own roll-up still counts every question, got {profiled:?}"
+    );
+    assert_eq!(
+        prioritized.get("UNANSWERED").copied(),
+        Some(prioritized_count),
+        "case {case:?}: nothing has been answered yet, so every prioritized question is \
+         UNANSWERED, got {prioritized:?}"
+    );
+
+    // Answering a PRIORITIZED question moves the prioritized roll-up with it: the counts are
+    // derived from the stored answers, not fixed when the profile was associated.
+    let prioritized_question = prioritized_ids
+        .first()
+        .cloned()
+        .expect("the profile prioritizes at least one question");
+    answer_question(&client, &workload_id, &prioritized_question, case).await;
+
+    let moved = workload(&client, &workload_id, case).await;
+    let after = counts(&moved, "PrioritizedRiskCounts").unwrap_or_default();
+    assert_eq!(
+        after.get("UNANSWERED").copied(),
+        Some(prioritized_count - 1),
+        "case {case:?}: the answered question leaves the UNANSWERED bucket, got {after:?}"
+    );
+    assert_eq!(
+        after.get("NONE").copied(),
+        Some(1),
+        "case {case:?}: a question with every best practice in place is rated NONE, got {after:?}"
+    );
+
+    // Answering a question the profile does NOT prioritize moves the review's own roll-up
+    // and leaves the prioritized one exactly where it stood.
+    let other_question = state::FRAMEWORK_LENS_QUESTIONS
+        .iter()
+        .map(|question| question.question_id.to_string())
+        .find(|question_id| !prioritized_ids.contains(question_id))
+        .expect("the review asks a question the profile does not prioritize");
+    answer_question(&client, &workload_id, &other_question, case).await;
+    let unprioritized_answer = workload(&client, &workload_id, case).await;
+    assert_eq!(
+        counts(&unprioritized_answer, "PrioritizedRiskCounts"),
+        Some(after.clone()),
+        "case {case:?}: an answer outside the prioritized review must not move its roll-up, \
+         got {unprioritized_answer:?}"
+    );
+    assert_eq!(
+        counts(&unprioritized_answer, "RiskCounts")
+            .unwrap_or_default()
+            .get("NONE")
+            .copied(),
+        Some(2),
+        "case {case:?}: the review's own roll-up counts both answers, got \
+         {unprioritized_answer:?}"
+    );
+
+    // The review of the lens, each of its pillar summaries and the listing all report the
+    // prioritized roll-up of the question set they are about.
+    let review = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
+    assert_eq!(
+        counts(&review, "PrioritizedRiskCounts"),
+        Some(after.clone()),
+        "case {case:?}: the lens review reports its own prioritized roll-up, got {review:?}"
+    );
+    let pillars = review
+        .get("PillarReviewSummaries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !pillars.is_empty(),
+        "case {case:?}: the review must summarise its pillars, got {review:?}"
+    );
+    let mut pillar_total = 0;
+    for pillar in &pillars {
+        let pillar_counts = counts(pillar, "PrioritizedRiskCounts").unwrap_or_else(|| {
+            panic!("case {case:?}: a pillar of a profiled review reports one too, got {pillar:?}")
+        });
+        let pillar_id = pillar
+            .get("PillarId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let prioritizes_pillar = state::FRAMEWORK_LENS_QUESTIONS.iter().any(|question| {
+            question.pillar_id == pillar_id
+                && prioritized_ids.contains(&question.question_id.to_string())
+        });
+        if prioritizes_pillar {
+            assert_eq!(
+                Some(pillar_counts.clone()),
+                counts(pillar, "RiskCounts"),
+                "case {case:?}: a prioritized pillar's two roll-ups must agree, got {pillar:?}"
+            );
+        } else {
+            assert_eq!(
+                pillar_counts.values().sum::<i64>(),
+                0,
+                "case {case:?}: no question of pillar {pillar_id} is prioritized, so its \
+                 prioritized roll-up counts nothing, got {pillar:?}"
+            );
+        }
+        pillar_total += pillar_counts.values().sum::<i64>();
+    }
+    assert_eq!(
+        pillar_total, prioritized_count,
+        "case {case:?}: the pillars' prioritized roll-ups cover the prioritized questions, got \
+         {pillars:?}"
+    );
+    for listed in listed_lens_reviews(&client, &workload_id, case).await {
+        assert_eq!(
+            counts(&listed, "PrioritizedRiskCounts"),
+            Some(after.clone()),
+            "case {case:?}: a listed review reports the prioritized roll-up too, got {listed:?}"
+        );
+    }
+    let summary = listed_workload(&client, workload_name, case).await;
+    assert_eq!(
+        counts(&summary, "PrioritizedRiskCounts"),
+        Some(after),
+        "case {case:?}: a listed workload reports the prioritized roll-up too, got {summary:?}"
+    );
+
+    // Removing the association removes the prioritized review with it: there is no profile
+    // left to prioritize anything.
+    let removed = disassociate(&client, &workload_id, &arn).await;
+    assert_eq!(
+        removed.status, 200,
+        "case {case:?}: expected DisassociateProfiles 200, got {removed:?}"
+    );
+    let detached = workload(&client, &workload_id, case).await;
+    assert_eq!(
+        counts(&detached, "PrioritizedRiskCounts"),
+        None,
+        "case {case:?}: a workload whose profile was removed reports no prioritized roll-up, \
+         got {detached:?}"
+    );
+    let detached_review = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
+    assert_eq!(
+        counts(&detached_review, "PrioritizedRiskCounts"),
+        None,
+        "case {case:?}: its lens review reports none either, got {detached_review:?}"
+    );
+    let detached_page = listed_answers(&client, &workload_id, FRAMEWORK_LENS, "", case).await;
+    assert_eq!(
+        question_types(&detached_page),
+        vec!["NON_PRIORITIZED".to_string()],
+        "case {case:?}: its questions are no longer prioritized, got {detached_page:?}"
+    );
+    let refused = answers_answer(
+        &client,
+        &workload_id,
+        FRAMEWORK_LENS,
+        "QuestionPriority=PRIORITIZED",
+    )
+    .await;
+    assert_eq!(
+        refused.status, 400,
+        "case {case:?}: the filter is refused again once the profile is detached, got \
+         {refused:?}"
+    );
 }
 
 /// The `QuestionType` every summary of `summaries` carries, as a set, so a case asserts the
@@ -407,244 +809,3 @@ async fn an_association_reports_the_associated_profiles_own_name_and_description
     }
 }
 
-/// Rule 2: the prioritized roll-up exists exactly while a profile is associated, covers the
-/// buckets `Risk` publishes, and moves with the answers recorded against the review.
-#[tokio::test]
-async fn the_prioritized_roll_up_follows_the_association_and_the_recorded_answers() {
-    let client = Client::new();
-    let case = "the prioritized roll-up";
-    let workload_name = "prioritized-rollup";
-    let workload_id = created_workload(&client, workload_name, &[FRAMEWORK_LENS]).await;
-    let (arn, _) = created_profile_with_text(
-        &client,
-        "prioritized-rollup",
-        "prioritized rollup profile",
-        "a profile whose review is prioritized",
-    )
-    .await;
-
-    // Before the association there is no prioritized review to report, on any of the reads.
-    let before = workload(&client, &workload_id, case).await;
-    assert_eq!(
-        counts(&before, "PrioritizedRiskCounts"),
-        None,
-        "case {case:?}: a workload with no profile reports no prioritized roll-up, got \
-         {before:?}"
-    );
-    let review_before = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
-    assert_eq!(
-        counts(&review_before, "PrioritizedRiskCounts"),
-        None,
-        "case {case:?}: its lens review reports none either, got {review_before:?}"
-    );
-    // …and the per-question view agrees: nothing prioritizes a question of a review no
-    // profile is associated with, so `PRIORITIZED` selects nothing.
-    let unprofiled = listed_answers(&client, &workload_id, FRAMEWORK_LENS, "", case).await;
-    assert_eq!(
-        question_types(&unprofiled),
-        vec!["NON_PRIORITIZED".to_string()],
-        "case {case:?}: a review with no profile carries no prioritized question, got \
-         {unprofiled:?}"
-    );
-    assert!(
-        listed_answers(
-            &client,
-            &workload_id,
-            FRAMEWORK_LENS,
-            "QuestionPriority=PRIORITIZED",
-            case,
-        )
-        .await
-        .is_empty(),
-        "case {case:?}: the PRIORITIZED filter selects nothing without a profile"
-    );
-
-    let associated = associate(&client, &workload_id, &arn).await;
-    assert_eq!(
-        associated.status, 200,
-        "case {case:?}: expected AssociateProfiles 200, got {associated:?}"
-    );
-
-    // With a profile associated the roll-up is reported, over the questions that profile
-    // prioritizes, with one bucket for every published `Risk`.
-    let profiled = workload(&client, &workload_id, case).await;
-    let prioritized = counts(&profiled, "PrioritizedRiskCounts").unwrap_or_else(|| {
-        panic!("case {case:?}: a profiled workload must report a prioritized roll-up, got {profiled:?}")
-    });
-    let rolled_up = counts(&profiled, "RiskCounts").unwrap_or_default();
-    assert_eq!(
-        prioritized.keys().cloned().collect::<Vec<String>>(),
-        RISKS
-            .iter()
-            .map(|risk| (*risk).to_string())
-            .collect::<Vec<String>>(),
-        "case {case:?}: the prioritized roll-up carries one bucket per published Risk, got \
-         {prioritized:?}"
-    );
-    assert_eq!(
-        prioritized, rolled_up,
-        "case {case:?}: every question of the review is in the prioritized review, so the two \
-         roll-ups must agree, got {prioritized:?} against {rolled_up:?}"
-    );
-    // The questions of the reviewed lens, counted off the lens content itself rather than
-    // restated here, are what the roll-up is over.
-    let reviewed_questions = i64::try_from(state::FRAMEWORK_LENS_QUESTIONS.len()).unwrap_or(0);
-    assert_eq!(
-        prioritized.values().sum::<i64>(),
-        reviewed_questions,
-        "case {case:?}: the roll-up counts every question of the review, got {prioritized:?}"
-    );
-    assert_eq!(
-        prioritized.get("UNANSWERED").copied(),
-        Some(reviewed_questions),
-        "case {case:?}: nothing has been answered yet, so every question is UNANSWERED, got \
-         {prioritized:?}"
-    );
-
-    // Answering one question moves the prioritized roll-up with it: the counts are derived
-    // from the stored answers, not fixed when the profile was associated.
-    let question = state::FRAMEWORK_LENS_QUESTIONS
-        .first()
-        .expect("the framework lens asks questions");
-    let answered = client
-        .send(
-            "PATCH",
-            &format!(
-                "/workloads/{workload_id}/lensReviews/{FRAMEWORK_LENS}/answers/{}",
-                encode_path_segment(question.question_id)
-            ),
-            Some(json!({ "SelectedChoices": framework_choice_ids(question.question_id) })),
-        )
-        .await;
-    assert_eq!(
-        answered.status, 200,
-        "case {case:?}: expected UpdateAnswer 200, got {answered:?}"
-    );
-
-    let moved = workload(&client, &workload_id, case).await;
-    let after = counts(&moved, "PrioritizedRiskCounts").unwrap_or_default();
-    assert_eq!(
-        after.get("UNANSWERED").copied(),
-        Some(reviewed_questions - 1),
-        "case {case:?}: the answered question leaves the UNANSWERED bucket, got {after:?}"
-    );
-    assert_eq!(
-        after.get("NONE").copied(),
-        Some(1),
-        "case {case:?}: a question with every best practice in place is rated NONE, got {after:?}"
-    );
-    assert_eq!(
-        Some(after.clone()),
-        counts(&moved, "RiskCounts"),
-        "case {case:?}: the two roll-ups must still agree, got {moved:?}"
-    );
-
-    // The review of the lens, each of its pillar summaries and the listing all report the
-    // prioritized roll-up of the question set they are about.
-    let review = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
-    assert_eq!(
-        counts(&review, "PrioritizedRiskCounts"),
-        counts(&review, "RiskCounts"),
-        "case {case:?}: the lens review reports its own prioritized roll-up, got {review:?}"
-    );
-    let pillars = review
-        .get("PillarReviewSummaries")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        !pillars.is_empty(),
-        "case {case:?}: the review must summarise its pillars, got {review:?}"
-    );
-    let mut pillar_total = 0;
-    for pillar in &pillars {
-        let pillar_counts = counts(pillar, "PrioritizedRiskCounts").unwrap_or_else(|| {
-            panic!("case {case:?}: a pillar of a profiled review reports one too, got {pillar:?}")
-        });
-        assert_eq!(
-            Some(pillar_counts.clone()),
-            counts(pillar, "RiskCounts"),
-            "case {case:?}: a pillar's two roll-ups must agree, got {pillar:?}"
-        );
-        pillar_total += pillar_counts.values().sum::<i64>();
-    }
-    assert_eq!(
-        pillar_total, reviewed_questions,
-        "case {case:?}: the pillars' prioritized roll-ups cover the review's questions, got \
-         {pillars:?}"
-    );
-    for listed in listed_lens_reviews(&client, &workload_id, case).await {
-        assert_eq!(
-            counts(&listed, "PrioritizedRiskCounts"),
-            counts(&listed, "RiskCounts"),
-            "case {case:?}: a listed review reports the prioritized roll-up too, got {listed:?}"
-        );
-    }
-    let summary = listed_workload(&client, workload_name, case).await;
-    assert_eq!(
-        counts(&summary, "PrioritizedRiskCounts"),
-        counts(&summary, "RiskCounts"),
-        "case {case:?}: a listed workload reports the prioritized roll-up too, got {summary:?}"
-    );
-
-    // The per-question view agrees with the roll-up: the questions the roll-up counts are
-    // the ones the priority filter selects, and each reports that priority.
-    let prioritized_page = listed_answers(
-        &client,
-        &workload_id,
-        FRAMEWORK_LENS,
-        "QuestionPriority=PRIORITIZED&MaxResults=50",
-        case,
-    )
-    .await;
-    assert_eq!(
-        question_types(&prioritized_page),
-        vec!["PRIORITIZED".to_string()],
-        "case {case:?}: a profiled review's questions are prioritized, got {prioritized_page:?}"
-    );
-    assert!(
-        listed_answers(
-            &client,
-            &workload_id,
-            FRAMEWORK_LENS,
-            "QuestionPriority=NONE",
-            case,
-        )
-        .await
-        .is_empty(),
-        "case {case:?}: the complementary filter selects none of them"
-    );
-
-    // Removing the association removes the prioritized review with it: there is no profile
-    // left to prioritize anything.
-    let removed = disassociate(&client, &workload_id, &arn).await;
-    assert_eq!(
-        removed.status, 200,
-        "case {case:?}: expected DisassociateProfiles 200, got {removed:?}"
-    );
-    let detached = workload(&client, &workload_id, case).await;
-    assert_eq!(
-        counts(&detached, "PrioritizedRiskCounts"),
-        None,
-        "case {case:?}: a workload whose profile was removed reports no prioritized roll-up, \
-         got {detached:?}"
-    );
-    assert_eq!(
-        counts(&detached, "RiskCounts"),
-        Some(after),
-        "case {case:?}: removing the association leaves the review's own roll-up alone, got \
-         {detached:?}"
-    );
-    let detached_review = lens_review(&client, &workload_id, FRAMEWORK_LENS, case).await;
-    assert_eq!(
-        counts(&detached_review, "PrioritizedRiskCounts"),
-        None,
-        "case {case:?}: its lens review reports none either, got {detached_review:?}"
-    );
-    let detached_page = listed_answers(&client, &workload_id, FRAMEWORK_LENS, "", case).await;
-    assert_eq!(
-        question_types(&detached_page),
-        vec!["NON_PRIORITIZED".to_string()],
-        "case {case:?}: its questions are no longer prioritized, got {detached_page:?}"
-    );
-}

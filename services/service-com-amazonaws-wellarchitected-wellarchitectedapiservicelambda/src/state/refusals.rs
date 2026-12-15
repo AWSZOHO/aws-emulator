@@ -1408,8 +1408,8 @@ pub fn workload_profile_conflict(workload_id: &str, existing_arn: &str) -> Confl
     )
 }
 
-/// The refusal for a request that would leave one workload reviewed against more than
-/// [`MAX_PROFILES_PER_WORKLOAD`] profiles: the list the association is reported by is
+/// The refusal for a request that would leave `workload` reviewed against more profiles
+/// than [`MAX_PROFILES_PER_WORKLOAD`]: the list the association is reported by is
 /// modelled `@length(max: 1)`, so the request asks for a result the API cannot carry,
 /// whatever the store holds. `Fields` names the member that carried the ARNs.
 pub fn too_many_profiles_exception() -> crate::ops::types::ValidationException {
@@ -1420,6 +1420,49 @@ pub fn too_many_profiles_exception() -> crate::ops::types::ValidationException {
              request must not name more distinct profiles than that."
         ),
     )])
+}
+
+/// The refusal for associating a profile with a workload that ALREADY holds one: the
+/// one-profile-per-workload rule the modelled `WorkloadProfiles` `@length(max: 1)` states,
+/// broken by what the workload already holds rather than by the request's own shape.
+///
+/// A workload holds at most one profile, so the caller has to disassociate the one it holds
+/// before another can be associated: that is a bad request about the workload's state, not
+/// a conflict to retry, so the sentence states the rule and carries no variable part at all
+/// — neither the workload nor either profile, which the request and a read of the workload
+/// already name.
+pub fn already_associated_profile_exception() -> crate::ops::types::ValidationException {
+    unstated_reason_exception(
+        "Cannot associate profile to a workload that already has an associated profile"
+            .to_string(),
+    )
+}
+
+/// The refusal for disassociating a profile the workload does not currently hold.
+///
+/// The profile itself exists — an ARN that names no stored profile is answered by
+/// [`profile_not_found`] instead — so what the request gets wrong is the workload it asks
+/// the disassociation of: a bad request naming the workload the association was looked for
+/// in, which is the one variable part of the sentence.
+pub fn unassociated_profile_exception(workload_id: &str) -> crate::ops::types::ValidationException {
+    unstated_reason_exception(format!(
+        "Cannot disassociate profile which is not currently associated on workload \
+         {workload_id}."
+    ))
+}
+
+/// The refusal for a read of a lens review that filters by `QuestionPriority` when the
+/// workload under review holds NO profile.
+///
+/// A question is prioritized because the associated profile prioritizes it, so a workload
+/// with no profile has no prioritized review to filter: the filter cannot be answered rather
+/// than selecting nothing, which a caller could not tell from "nothing is prioritized". The
+/// same read without the member still reports the whole answer set, so the sentence is about
+/// the member the caller has to drop and carries no variable part.
+pub fn question_priority_without_profile_exception() -> crate::ops::types::ValidationException {
+    unstated_reason_exception(
+        "Cannot set QuestionPriority if workload is not associated with a profile".to_string(),
+    )
 }
 
 /// The refusal for a request whose `LensAliases` is longer than

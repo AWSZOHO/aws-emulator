@@ -13,11 +13,11 @@
 //! `WorkloadProfiles` is `@length(max: 1)` (`smithy_query(query="shape",
 //! shape="WorkloadProfiles")`), so a request that would leave the workload reviewed against
 //! more profiles than that is refused instead — before any ARN is resolved, since no such
-//! request can be served whatever the store holds: with the modelled 409 `ConflictException`
-//! when the workload already holds a different profile, and with the modelled 400
-//! `ValidationException` when one request names several. The list's own LENGTH is held at
-//! the service's per-request quota first of all, because `ProfileArns` publishes no
-//! modelled maximum.
+//! request can be served whatever the store holds: with the modelled 400
+//! `ValidationException`, stating the one-profile-per-workload rule when the workload
+//! already holds a profile and naming `ProfileArns` when one request names several. The
+//! list's own LENGTH is held at the service's per-request quota first of all, because
+//! `ProfileArns` publishes no modelled maximum.
 //!
 //! The same rule holds for a `CreateWorkload` that names a `ProfileArn`, so the created
 //! workload reports the association too — that is the last test here.
@@ -409,10 +409,10 @@ async fn associate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing() 
 
 /// A workload is reviewed against at most `MAX_PROFILES_PER_WORKLOAD` profiles, which is
 /// what the modelled `WorkloadProfiles` `@length(max: 1)` allows it to report: a request
-/// that would leave it holding more is refused — as a 409 `ConflictException` naming the
-/// association in the way when the workload already holds a different profile, and as a 400
-/// `ValidationException` naming `ProfileArns` when one request names several — and the
-/// workload keeps exactly what it held.
+/// that would leave it holding more is refused with a 400 `ValidationException` — stating
+/// the one-profile-per-workload rule when the workload already holds a profile, and naming
+/// `ProfileArns` when one request names several — and the workload keeps exactly what it
+/// held.
 #[tokio::test]
 async fn a_workload_is_associated_with_at_most_the_modelled_number_of_profiles() {
     // The service's own ceiling, so the test cannot drift from the handler.
@@ -507,8 +507,8 @@ async fn a_workload_is_associated_with_at_most_the_modelled_number_of_profiles()
         );
     }
 
-    // A workload already holding its one profile: associating a DIFFERENT one collides with
-    // the association it holds.
+    // A workload already holding its one profile: associating a DIFFERENT one breaks the
+    // one-profile-per-workload rule, whatever the request names.
     let client = Client::new();
     let case = "a second profile for a workload that holds one";
     let workload_id = created_workload(&client, "profile-bound-conflict", &["wellarchitected"]).await;
@@ -533,31 +533,25 @@ async fn a_workload_is_associated_with_at_most_the_modelled_number_of_profiles()
         let before = updated_at_of(&client, &workload_id, case).await;
         let answer = associate_profiles(&client, &workload_id, json!({ "ProfileArns": sent })).await;
         assert_eq!(
-            answer.status, 409,
-            "case {case:?} ({label}): expected HTTP 409, got {answer:?}"
+            answer.status, 400,
+            "case {case:?} ({label}): expected HTTP 400, got {answer:?}"
         );
         assert_eq!(
-            answer.error_code, "ConflictException",
-            "case {case:?} ({label}): expected ConflictException, got {answer:?}"
-        );
-        assert_eq!(
-            member(&answer, "ResourceType"),
-            WORKLOAD_TYPE,
-            "case {case:?} ({label}): the collision is inside the workload, got {answer:?}"
-        );
-        assert_eq!(
-            member(&answer, "ResourceId"),
-            workload_id,
-            "case {case:?} ({label}): ResourceId must name the workload, got {answer:?}"
+            answer.error_code, "ValidationException",
+            "case {case:?} ({label}): expected ValidationException, got {answer:?}"
         );
         assert_eq!(
             member(&answer, "Message"),
-            format!(
-                "[Conflict] The workload with ID {workload_id} is already associated with the \
-                 profile with ARN {held}."
-            ),
-            "case {case:?} ({label}): the Message must name the association in the way, got \
+            "[Validation] Cannot associate profile to a workload that already has an \
+             associated profile",
+            "case {case:?} ({label}): the Message must state the rule the request broke, got \
              {answer:?}"
+        );
+        assert_eq!(
+            answer.body.get("Fields"),
+            None,
+            "case {case:?} ({label}): the finding is about the workload's state rather than a \
+             member, got {answer:?}"
         );
         assert_eq!(
             profiles_of(&client, &workload_id, case).await,

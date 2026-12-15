@@ -220,6 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // updated when it was created.
             updated_at: now,
             tags,
+            // A profile that has just been created has been published at one version and
+            // revised off none, so it holds no earlier revision.
+            prior_versions: std::collections::VecDeque::new(),
         };
         let fingerprint = crate::state::parameter_fingerprint(&serde_json::json!({
             "ProfileDescription": &record.profile_description,

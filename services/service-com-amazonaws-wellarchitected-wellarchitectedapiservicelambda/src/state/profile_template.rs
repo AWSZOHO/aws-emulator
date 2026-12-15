@@ -368,9 +368,29 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 description: "The workload is part of a certified information-security \
                               management system.",
             },
+            ProfileTemplateChoiceEntry {
+                choice_id: "nist-800-53",
+                title: "NIST SP 800-53",
+                description: "The workload implements the security and privacy controls that \
+                              publication catalogs.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "hitrust",
+                title: "HITRUST Common Security Framework",
+                description: "The workload is certified against the HITRUST control framework.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "ccpa",
+                title: "California Consumer Privacy Act",
+                description: "The workload processes the personal information of California \
+                              residents.",
+            },
         ],
-        // A workload is subject to the requirements it is subject to: none of them, all of
-        // them, or anything between.
+        // A workload subject to no requirement at all answers by selecting none of them, and
+        // the question asks for the requirements that weigh on the review rather than for
+        // every one the workload is subject to — so it offers more requirements than the most
+        // it takes, and a request that selects more than that is refused naming this bound
+        // ([`super::recorded_profile_questions`]).
         min_selected_choices: 0,
         max_selected_choices: 6,
     },

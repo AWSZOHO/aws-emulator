@@ -7,7 +7,9 @@
 //! `DisassociateProfiles` removes from and every read of the workload and of its lens
 //! reviews reports — so this operation resolves the workload and every profile its
 //! `ProfileArns` names against the store, and records one association per named profile,
-//! pinned at the version that profile is at when it is associated.
+//! pinned at the version that profile is at when it is associated — a workload holds at
+//! most one, so associating a profile with a workload that already has one is refused as a
+//! bad request (`ValidationException`).
 //!
 //! ## Reaching this service's state
 //!
@@ -213,12 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `WorkloadProfiles` is `@length(max: 1)`, so a workload cannot report more
         // associations than that: a request that would leave it holding more asks for a
         // result the API cannot carry, and is refused before a single profile is resolved
-        // rather than applied in part. A workload already reviewed against a profile
-        // collides with the DIFFERENT profile this request names — the caller has to
+        // rather than applied in part. A workload already reviewed against a profile breaks
+        // the one-profile-per-workload rule whatever this request names — the caller has to
         // disassociate the one it holds first — while a request naming several profiles is
-        // refusable on its own terms, so the two are answered apart.
+        // refusable on its own terms, so the two are answered apart (`over_full`).
         if names_more_than_one_workload_holds {
-            return Err(over_full(&input.workload_id, workload));
+            return Err(over_full(workload));
         }
 
         // Every named profile is resolved against the stored profiles BEFORE the first
@@ -250,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same bound again, now against what the workload ALREADY holds: a request
         // naming one profile a workload with its slot filled by another is over full too.
         if workload.profiles.len() + pinned.len() > crate::state::MAX_PROFILES_PER_WORKLOAD {
-            return Err(over_full(&input.workload_id, workload));
+            return Err(over_full(workload));
         }
 
         // Nothing is written for a request that only re-associates what the workload
@@ -280,17 +282,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The refusal for a request that would leave `workload` reviewed against more profiles
 /// than `crate::state::MAX_PROFILES_PER_WORKLOAD`.
 ///
-/// A workload whose slot is already filled is a CONFLICT with the association it holds —
-/// which the message names, so the caller knows what to disassociate — while a workload
-/// holding none was simply asked for more than one profile, which is a bad request. One
-/// place decides which, so the two checks above cannot word it differently.
-fn over_full(
-    workload_id: &str,
-    workload: &crate::state::WorkloadRecord,
-) -> AssociateProfilesError {
+/// A workload is reviewed against at most one profile (`WorkloadProfiles` is
+/// `@length(max: 1)`), so a request naming a profile for a workload whose one slot is
+/// already filled breaks that rule and is refused as the bad request it is, naming the rule
+/// — the caller has to disassociate the profile the workload holds first, and no retry of
+/// this request can succeed. A workload holding none was simply asked for more than one
+/// profile at once, which is a finding about the member that carried them. One place
+/// decides which, so the two checks above cannot word it differently.
+fn over_full(workload: &crate::state::WorkloadRecord) -> AssociateProfilesError {
     match workload.profiles.first() {
-        Some(existing) => AssociateProfilesErrorModeled::ConflictException(
-            crate::state::workload_profile_conflict(workload_id, &existing.profile_arn),
+        Some(_) => AssociateProfilesErrorModeled::ValidationException(
+            crate::state::already_associated_profile_exception(),
         ),
         None => AssociateProfilesErrorModeled::ValidationException(
             crate::state::too_many_profiles_exception(),

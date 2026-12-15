@@ -576,6 +576,7 @@ impl Client {
                 created_at: now,
                 updated_at: now,
                 tags: std::collections::BTreeMap::new(),
+                prior_versions: std::collections::VecDeque::new(),
             },
         );
         profile_arn
@@ -1064,6 +1065,20 @@ pub(crate) fn template_choice(index: usize, choice: usize) -> &'static str {
     let published = state::PROFILE_TEMPLATE_QUESTIONS;
     let question = &published[index % published.len()];
     question.choices[choice % question.choices.len()].choice_id
+}
+
+/// The index, in the published table, of a question that accepts SEVERAL of its choices at
+/// once — one whose `MaxSelectedChoices` is above one.
+///
+/// A case that varies the SIZE of a selection has to answer such a question: a question that
+/// asks for exactly one of its choices refuses a larger selection, which is the published
+/// per-question bound both writers enforce. Read off `state::PROFILE_TEMPLATE_QUESTIONS`,
+/// so it follows a revision of the template.
+pub(crate) fn multi_choice_question_index() -> usize {
+    state::PROFILE_TEMPLATE_QUESTIONS
+        .iter()
+        .position(|question| question.max_selected_choices > 1)
+        .expect("the published template asks a question that accepts several choices")
 }
 
 /// Whether `version` is the form this service numbers a profile's revisions in: a dotted

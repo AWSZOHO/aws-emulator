@@ -196,7 +196,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // profile already holds — revises nothing, so it moves neither the version nor
         // `Profile$UpdatedAt` ("the date and time when the profile was last updated") and
         // reports the profile exactly as it stands.
+        //
+        // A revision PUBLISHES a new version rather than replacing the one before it, so the
+        // revision the profile is moving off is kept first
+        // (`crate::state::ProfileRecord::publish_revision`): a workload is reviewed against
+        // the version its association pinned, and `GetProfile` reads a profile at a version,
+        // so that version stays readable with the answers it was published with.
         if description != profile.profile_description || questions != profile.questions {
+            profile.publish_revision();
             profile.profile_description = description;
             profile.questions = questions;
             profile.profile_version = crate::state::next_profile_version(&profile.profile_version);

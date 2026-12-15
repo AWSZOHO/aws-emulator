@@ -35,7 +35,9 @@ use serde_json::{json, Value};
 use super::profile_lifecycle::{
     absent_profile_arn, created, expected_questions, member, minimal_profile, profile_of,
 };
-use super::workload_harness::{completed_answers, template_choice, template_question, Client};
+use super::workload_harness::{
+    completed_answers, multi_choice_question_index, template_choice, template_question, Client,
+};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
 
@@ -84,6 +86,9 @@ fn store_snapshot(client: &Client) -> String {
 /// lengths at their published `@length(3, 100)` bounds — so a read that reported a
 /// neighbour's state, or a projection that lost a member, cannot pass.
 fn rows() -> Vec<(&'static str, Value)> {
+    // The question a row varies the SIZE of a selection on: one the published template lets
+    // an answer select several choices of.
+    let multi = multi_choice_question_index();
     vec![
         ("no-answers-of-its-own", json!({ "ProfileQuestions": [] })),
         (
@@ -102,8 +107,10 @@ fn rows() -> Vec<(&'static str, Value)> {
             json!({
                 "ProfileQuestions": [
                     {
-                        "QuestionId": template_question(0),
-                        "SelectedChoiceIds": [template_choice(0, 1), template_choice(0, 0)],
+                        "QuestionId": template_question(multi),
+                        "SelectedChoiceIds": [
+                            template_choice(multi, 1), template_choice(multi, 0),
+                        ],
                     },
                     {
                         "QuestionId": template_question(3),

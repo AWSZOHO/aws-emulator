@@ -42,8 +42,8 @@ use serde_json::{json, Value};
 use super::profile_lifecycle::{absent_profile_arn, created};
 use super::workload_harness::{
     age_workload, assert_not_found_by_id, completed_answers, created_id, created_profile,
-    lens_review_profiles, minimal_create, profiles_of, template_choice, template_question,
-    updated_at_of, Answer, Client,
+    lens_review_profiles, minimal_create, multi_choice_question_index, profiles_of,
+    template_choice, template_question, updated_at_of, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -108,11 +108,17 @@ fn cases() -> Vec<Case> {
             profile_name: "many-question-profile".to_string(),
             profile_description: "answers three questions itself".to_string(),
             questions: vec![
+                // The two-choice answer is to a question the published template lets an
+                // answer select several choices of; a question that asks for exactly one
+                // refuses a larger selection.
                 (
-                    template_question(3),
-                    vec![template_choice(3, 0), template_choice(3, 1)],
+                    template_question(multi_choice_question_index()),
+                    vec![
+                        template_choice(multi_choice_question_index(), 0),
+                        template_choice(multi_choice_question_index(), 1),
+                    ],
                 ),
-                (template_question(4), vec![]),
+                (template_question(1), vec![]),
                 (template_question(0), vec![template_choice(0, 0)]),
             ],
             tags: vec![("owner", "platform"), ("tier", "gold")],

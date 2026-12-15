@@ -158,6 +158,9 @@ mod resource_policies;
 mod shares;
 mod agents;
 mod profiles;
+/// WHICH questions of a lens review the associated profile PRIORITIZES — the mapping from
+/// the profile template's choices onto the pillars a review is weighed by.
+mod profile_priorities;
 mod workload;
 /// The lens JSON document an import carries, read against the lens JSON format
 /// specification — and the rule of that format a document that is not a lens is refused by
@@ -167,6 +170,7 @@ pub use lens_json::*;
 pub use timestamps::*;
 pub use workload::*;
 pub use profiles::*;
+pub use profile_priorities::*;
 pub use agents::*;
 pub use shares::*;
 pub use refusals::*;
@@ -1059,32 +1063,28 @@ pub const MAX_SHARES_PER_REVIEW_TEMPLATE: usize = 1_000;
 /// with the workload.
 pub const LENS_REVIEW_RESOURCE_TYPE: &str = "LENS_REVIEW";
 
-/// `AnswerSummary$QuestionType` for every question of a lens review NO profile is
-/// associated with.
+/// `AnswerSummary$QuestionType` for a question of a lens review that nothing prioritizes.
 ///
 /// The enum publishes exactly `PRIORITIZED` and `NON_PRIORITIZED`
 /// (`smithy_query(query="shape", shape="QuestionType")`), and a question is prioritized
-/// because a PROFILE associated with the workload prioritises it — so a review with no
-/// profile prioritises nothing and reports this type for every question of it. A review
-/// that HAS one reports [`PRIORITIZED_QUESTION_TYPE`] instead
-/// ([`question_type_of`]). The same holds for a REVIEW TEMPLATE's answers, which no
-/// profile is ever associated with: a template records no association, so every question
-/// of one carries this type.
+/// because the PROFILE associated with the workload prioritizes it — so every question of a
+/// review no profile is associated with carries this type, as does a question of a profiled
+/// review that profile's selections do not single out ([`question_type_of`]). The same
+/// holds for a REVIEW TEMPLATE's answers, which no profile is ever associated with: a
+/// template records no association, so every question of one carries this type.
 pub const DEFAULT_QUESTION_TYPE: &str = "NON_PRIORITIZED";
 
-/// The `QuestionType` a question of a lens review carries, by whether a profile is
-/// associated with the workload under review
-/// ([`WorkloadRecord::reviewed_against_a_profile`]).
+/// The `QuestionType` ONE question of a lens review carries, by whether the associated
+/// profile prioritizes it ([`WorkloadRecord::prioritizes_pillar`], which reads the pillars
+/// the association pinned).
 ///
-/// A profile prioritises the review it is associated with, and WHICH question of a lens a
-/// profile's own answered profile questions single out is a mapping from the published
-/// profile template's choices onto a lens's questions that nothing this service publishes
-/// carries — so no question of a review a profile is associated with falls outside what
-/// that profile prioritises, which is the same rule the prioritized risk roll-up is
-/// counted by ([`WorkloadRecord::prioritized_risk_counts`]). One mapping, here, so the
-/// type a question reports and the roll-up over the prioritized review cannot disagree.
-pub fn question_type_of(reviewed_against_a_profile: bool) -> &'static str {
-    if reviewed_against_a_profile {
+/// A profile records business priorities and the review is weighed against them, so what it
+/// prioritizes is a PART of the review: the questions of the pillars its selections name
+/// ([`prioritized_pillars_of`]) and no others. The prioritized risk roll-up is counted over
+/// exactly those questions ([`WorkloadRecord::prioritized_risk_counts`]), so the type a
+/// question reports, the `QuestionPriority` filter and the roll-up cannot disagree.
+pub fn question_type_of(prioritized: bool) -> &'static str {
+    if prioritized {
         PRIORITIZED_QUESTION_TYPE
     } else {
         DEFAULT_QUESTION_TYPE
@@ -1095,17 +1095,19 @@ pub fn question_type_of(reviewed_against_a_profile: bool) -> &'static str {
 /// [`DEFAULT_QUESTION_TYPE`] (`smithy_query(query="shape", shape="QuestionType")`).
 pub const PRIORITIZED_QUESTION_TYPE: &str = "PRIORITIZED";
 
-/// The `QuestionPriority` that selects a question of the given `QuestionType`:
-/// `PRIORITIZED` selects the prioritized questions and `NONE` the rest. The two enums
-/// publish `PRIORITIZED | NONE` and `PRIORITIZED | NON_PRIORITIZED` respectively
-/// (`smithy_query(query="shape", shape="QuestionPriority,QuestionType")`). One mapping,
-/// here, so every operation that filters or reports a question's priority agrees.
-pub fn question_priority_of(question_type: &str) -> &'static str {
-    if question_type == PRIORITIZED_QUESTION_TYPE {
-        "PRIORITIZED"
-    } else {
-        "NONE"
-    }
+/// `QuestionPriority$PRIORITIZED`: the filter value that narrows a read of a review to the
+/// questions the associated profile prioritizes (`smithy_query(query="shape",
+/// shape="QuestionPriority")`, which publishes `PRIORITIZED` and `NONE`).
+pub const QUESTION_PRIORITY_PRIORITIZED: &str = "PRIORITIZED";
+
+/// Whether the `QuestionPriority` a request carries selects a question of `question_type`.
+///
+/// `PRIORITIZED` selects the prioritized questions of the review; `NONE` — no priority —
+/// narrows nothing and selects every question of it, which is what the recorded service
+/// answers for that value. One mapping, here, so every operation that filters by priority
+/// (`ListAnswers`, `ListLensReviewImprovements`) selects the same questions.
+pub fn question_priority_selects(priority: &str, question_type: &str) -> bool {
+    priority != QUESTION_PRIORITY_PRIORITIZED || question_type == PRIORITIZED_QUESTION_TYPE
 }
 
 /// The ARN service namespace (`OPERATIONS.md`: "ARN namespace: `wellarchitected`").
@@ -2238,6 +2240,15 @@ pub struct WorkloadProfileRecord {
     pub profile_name: String,
     /// `ProfileDescription`, pinned the same way.
     pub profile_description: String,
+    /// The pillars the pinned version's selections PRIORITIZE
+    /// ([`prioritized_pillars_of`]), pinned with the rest of that version.
+    ///
+    /// What a profile prioritizes follows the answers the version the review is against was
+    /// published with, so it is read when the association is pinned and moves only when
+    /// `UpgradeProfileVersion` re-pins it — the same reading as the name and the description
+    /// above, and what keeps a review prioritized the way the version it is against says
+    /// even after the profile itself is revised or deleted.
+    pub prioritized_pillars: BTreeSet<String>,
 }
 
 impl WorkloadProfileRecord {
@@ -2254,6 +2265,7 @@ impl WorkloadProfileRecord {
             profile_version: profile.profile_version.clone(),
             profile_name: profile.profile_name.clone(),
             profile_description: profile.profile_description.clone(),
+            prioritized_pillars: prioritized_pillars_of(&profile.questions),
         }
     }
 

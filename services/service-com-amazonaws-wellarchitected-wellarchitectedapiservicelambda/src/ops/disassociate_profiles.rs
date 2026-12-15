@@ -2,9 +2,10 @@
 
 //! @op DisassociateProfiles
 //! IMPLEMENTED: removes the profiles the request names from the stored workload's
-//! `Profiles`, or answers `ResourceNotFoundException` when the workload is not stored or
-//! an ARN names no profile associated with it. Mutating: the association list and the
-//! workload's `UpdatedAt` are what it writes.
+//! `Profiles`, answers `ResourceNotFoundException` when the workload is not stored or an
+//! ARN names no stored profile, and `ValidationException` when a profile that exists is not
+//! associated with the workload named. Mutating: the association list and the workload's
+//! `UpdatedAt` are what it writes.
 //!
 //! ## Shape of an operation
 //!
@@ -191,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // workload, so the workload has to exist to hold any — resolved here, before any
         // ARN the request named, so a caller whose workload is gone is not told its
         // profile is.
-        let workload = store.workloads.get_mut(&input.workload_id).ok_or_else(|| {
+        let workload = store.workloads.get(&input.workload_id).ok_or_else(|| {
             DisassociateProfilesErrorModeled::ResourceNotFoundException(
                 crate::state::workload_not_found(&input.workload_id),
             )
@@ -203,17 +204,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leave the caller unable to tell which half landed. The walk stops at the first
         // ARN it refuses and costs one scan of a list that is at most one entry long per
         // ARN, so nothing here grows with the request beyond its own length.
+        //
+        // WHICH refusal depends on what the ARN names: a profile that exists but is not
+        // associated here is a BAD REQUEST about the workload — the resource the request
+        // addressed is there, and what is absent is the association it asks the removal of
+        // — while an ARN that names no stored profile at all resolves to nothing, which is
+        // the profile lookup's own not-found refusal
+        // (`crate::state::profile_not_found`, the one place that surface words it).
         if let Some(unassociated) = input
             .profile_arns
             .iter()
             .find(|arn| !workload.associates_profile(arn))
         {
-            return Err(DisassociateProfilesErrorModeled::ResourceNotFoundException(
-                crate::state::workload_profile_not_found(&input.workload_id, unassociated),
+            if !store.profiles.contains_key(unassociated) {
+                return Err(DisassociateProfilesErrorModeled::ResourceNotFoundException(
+                    crate::state::profile_not_found(unassociated),
+                )
+                .into());
+            }
+            return Err(DisassociateProfilesErrorModeled::ValidationException(
+                crate::state::unassociated_profile_exception(&input.workload_id),
             )
             .into());
         }
 
+        let workload = store.workloads.get_mut(&input.workload_id).ok_or_else(|| {
+            DisassociateProfilesErrorModeled::ResourceNotFoundException(
+                crate::state::workload_not_found(&input.workload_id),
+            )
+        })?;
         // `ProfileArns` is `@length(min: 1)`, so the boundary validator has already
         // refused a request that names none and at least one association is dropped here.
         // A list naming the same ARN twice drops it once, because every entry was

@@ -305,7 +305,7 @@ fn lens_review_summary(
         // read of it cannot disagree about the prioritized review either.
         profiles: workload.profiles_projection(),
         prioritized_risk_counts: workload
-            .prioritized_risk_counts(|| workload.lens_risk_counts(lens, content)),
+            .prioritized_risk_counts(|| workload.prioritized_lens_risk_counts(lens, content)),
     }
 }
 

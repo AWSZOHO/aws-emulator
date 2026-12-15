@@ -158,22 +158,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The profile version" (`GetProfileInput$ProfileVersion`): a profile is read AT a
         // version, so a request that names one is asking for THAT revision of it, and a
-        // version the profile does not have resolves to nothing. A request that names none
-        // reads the version the profile is at. A profile holds the revision it is AT — the
-        // earlier revisions `UpdateProfile` moved it off are not kept — so the check
-        // compares against the stored version rather than searching a history this
-        // emulator does not keep.
-        if let Some(asked) = input.profile_version.as_deref() {
-            if asked != record.profile_version {
-                return Err(GetProfileErrorModeled::ResourceNotFoundException(
+        // version the profile was never published at resolves to nothing. A request that
+        // names none reads the version the profile is at. Every version a revision moved the
+        // profile off stays readable with the answers it was published with
+        // (`crate::state::ProfileRecord::to_profile_at`, the one place a version is
+        // resolved), so the earlier revisions of a profile are reported as they stood.
+        let profile = match input.profile_version.as_deref() {
+            None => record.to_profile(),
+            Some(asked) => record.to_profile_at(asked).ok_or_else(|| {
+                GetProfileErrorModeled::ResourceNotFoundException(
                     crate::state::profile_version_not_found(&input.profile_arn, asked),
                 )
-                .into());
-            }
-        }
+            })?,
+        };
 
         Ok(GetProfileOutput {
-            profile: Some(record.to_profile()),
+            profile: Some(profile),
         })
     }
 }

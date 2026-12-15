@@ -167,6 +167,21 @@ async fn a_create_answering_every_question_the_template_asks_is_listed() {
     let mut with_the_optional: Vec<&str> = required.clone();
     with_the_optional.extend(optional_question_ids());
 
+    // The question the published template lets an answer select several choices of, and a
+    // selection of exactly the most it accepts: the per-question `MaxSelectedChoices` bound
+    // is what a create is judged against, so the accepted row sits ON that bound rather than
+    // selecting every choice the question offers.
+    let multi = state::PROFILE_TEMPLATE_QUESTIONS
+        .iter()
+        .find(|question| question.max_selected_choices > 1)
+        .expect("the published template asks a question that accepts several choices");
+    let at_the_maximum: Vec<&str> = multi
+        .choices
+        .iter()
+        .take(usize::try_from(multi.max_selected_choices).unwrap_or(0))
+        .map(|choice| choice.choice_id)
+        .collect();
+
     let rows: Vec<(&str, Value)> = vec![
         ("the-questions-it-asks-a-choice-of", every_required_answer()),
         (
@@ -174,20 +189,10 @@ async fn a_create_answering_every_question_the_template_asks_is_listed() {
             Value::Array(with_the_optional.iter().map(|id| answer_to(id)).collect()),
         ),
         (
-            "every-choice-the-first-question-offers-selected",
+            "the-most-choices-a-question-accepts-selected",
             completed_answers(&json!([{
-                "QuestionId": required
-                    .first()
-                    .copied()
-                    .expect("the template asks at least one question"),
-                "SelectedChoiceIds": state::profile_template_question(
-                    required.first().copied().expect("as above"),
-                )
-                .expect("a published question")
-                .choices
-                .iter()
-                .map(|choice| choice.choice_id)
-                .collect::<Vec<&str>>(),
+                "QuestionId": multi.question_id,
+                "SelectedChoiceIds": at_the_maximum,
             }])),
         ),
     ];
