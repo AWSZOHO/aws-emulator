@@ -5,8 +5,12 @@
 //! Removes the tag keys the request names from the resource `resourceArn` names in
 //! this service's store ([`crate::state`]), leaving every other key it carries.
 //! `@idempotent` — a key the resource does not carry is nothing to remove, so the
-//! same request applied twice leaves the same tag set. A successful removal reports
-//! no content, so it answers 204 ([`crate::state::NO_CONTENT_SUCCESS_STATUS`]).
+//! same request applied twice leaves the same tag set. The tags live ON the stored
+//! record and are part of what a read of it reports, so a removal that leaves a
+//! different tag set behind changed the record and moves the record's "last
+//! modified" timestamp ([`crate::state::TaggedResource::edit`]). A successful
+//! removal reports no content, so it answers 204
+//! ([`crate::state::NO_CONTENT_SUCCESS_STATUS`]).
 //!
 //! ## Shape of an operation
 //!
@@ -153,14 +157,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let now = ::std::time::SystemTime::now();
+
         let mut state = state.lock();
-        state.settle(::std::time::SystemTime::now());
+        state.settle(now);
 
         // `resourceArn` is only constrained to be SOME ARN by the model, so whether
         // it names a resource of this service is this handler's to enforce, the same
         // way `TagResource` does: there are no tags to remove from a resource that
         // does not exist.
-        let Some(tags) = state.tags_by_arn_mut(&input.resource_arn) else {
+        let Some(mut tagged) = state.tagged_resource_mut(&input.resource_arn) else {
             return Err(UntagResourceErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::TAGGED_RESOURCE, &input.resource_arn),
             )
@@ -168,10 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A key the resource does not carry is not a failure: `@idempotent` means a
-        // replayed removal is the same removal, so the end state is what matters.
-        for key in &input.tag_keys {
-            tags.remove(key);
-        }
+        // replayed removal is the same removal, so the end state is what matters —
+        // and because the end state is the record a reader reports, the record's
+        // "last modified" timestamp moves for a removal that took a key away and
+        // stays put for one that found nothing to remove.
+        tagged.edit(now, |tags| {
+            for key in &input.tag_keys {
+                tags.remove(key);
+            }
+        });
 
         Ok(UntagResourceOutput {})
     }

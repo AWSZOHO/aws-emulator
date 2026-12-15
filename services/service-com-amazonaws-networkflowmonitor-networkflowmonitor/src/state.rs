@@ -285,6 +285,54 @@ pub enum ResourceRef {
     PerformanceMonitor(String),
 }
 
+/// The tag-writable view of one resource of this service: the `tags` the stored
+/// record carries and, for a record that reports when it was last modified, the
+/// field that says so.
+///
+/// `tags` is a member of the record every reader of such a resource reports
+/// (`GetMonitor`'s and `GetPerformanceMonitor`'s `tags`), so a tag write is a
+/// change to the record and not just to a side table — which is why the write goes
+/// through this view rather than through a bare `&mut` map: [`Self::edit`] is the
+/// one place that states what a tag write does to the record's timestamp. A
+/// scope's record reports no such timestamp (`GetScope`'s output declares no
+/// `modifiedAt` member), so its view carries none and a tag write there has
+/// nothing to move.
+#[derive(Debug)]
+pub struct TaggedResource<'a> {
+    /// The record's own tag map — the very field a read of this resource reports.
+    tags: &'a mut BTreeMap<String, String>,
+    /// The record's "last modified" instant, for a record that has one.
+    modified_at: Option<&'a mut SystemTime>,
+}
+
+impl TaggedResource<'_> {
+    /// The tags the record carries as it stands, for a writer that has to decide
+    /// what its request would leave behind before it applies it.
+    pub fn tags(&self) -> &BTreeMap<String, String> {
+        self.tags
+    }
+
+    /// Apply `edit` to the record's tags, moving the record's "last modified"
+    /// instant to `now` when the edit left a different tag set behind.
+    ///
+    /// This is the tag-writing side of the one rule this service's records follow
+    /// for that timestamp — the same one [`Monitor::settle`] applies to a status
+    /// transition and an update applies to a resource-list edit
+    /// ([`Monitor::apply_update`]): it names the instant of the last change to the
+    /// record a reader can see, so it moves exactly when a write changed the
+    /// record, and a write that leaves the tags as they were is a no-op.
+    pub fn edit(&mut self, now: SystemTime, edit: impl FnOnce(&mut BTreeMap<String, String>)) {
+        let before = self.tags.clone();
+        edit(&mut *self.tags);
+        if *self.tags == before {
+            return;
+        }
+        if let Some(modified_at) = self.modified_at.as_deref_mut() {
+            *modified_at = now;
+        }
+    }
+}
+
 /// A Network Flow Monitor scope, as this emulator holds it.
 #[derive(Debug, Clone)]
 pub struct Scope {
@@ -1251,21 +1299,33 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         }
     }
 
-    /// The same lookup for a writer. The reference is cloned out of the index
-    /// first, so the borrow of the index ends before the record is reached.
-    pub fn tags_by_arn_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
+    /// The same lookup for a WRITER, handing back the record's tags together with
+    /// the timestamp a change to them moves ([`TaggedResource`]) rather than the
+    /// map alone: the tags live ON the record, so whoever writes them writes the
+    /// record. The reference is cloned out of the index first, so the borrow of the
+    /// index ends before the record is reached.
+    pub fn tagged_resource_mut(&mut self, arn: &str) -> Option<TaggedResource<'_>> {
         match self.arn_index.get(arn)?.clone() {
             ResourceRef::Scope(scope_id) => {
-                self.scopes.get_mut(&scope_id).map(|scope| &mut scope.tags)
+                self.scopes.get_mut(&scope_id).map(|scope| TaggedResource {
+                    tags: &mut scope.tags,
+                    modified_at: None,
+                })
             }
-            ResourceRef::Monitor(name) => self
-                .monitors
-                .get_mut(&name)
-                .map(|monitor| &mut monitor.tags),
-            ResourceRef::PerformanceMonitor(name) => self
-                .performance_monitors
-                .get_mut(&name)
-                .map(|monitor| &mut monitor.tags),
+            ResourceRef::Monitor(name) => {
+                self.monitors.get_mut(&name).map(|monitor| TaggedResource {
+                    tags: &mut monitor.tags,
+                    modified_at: Some(&mut monitor.modified_at),
+                })
+            }
+            ResourceRef::PerformanceMonitor(name) => {
+                self.performance_monitors
+                    .get_mut(&name)
+                    .map(|monitor| TaggedResource {
+                        tags: &mut monitor.tags,
+                        modified_at: Some(&mut monitor.modified_at),
+                    })
+            }
         }
     }
 

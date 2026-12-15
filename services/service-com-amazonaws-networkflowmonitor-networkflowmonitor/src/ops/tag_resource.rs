@@ -6,8 +6,11 @@
 //! store ([`crate::state`]): a key the resource does not carry is added and a key
 //! it does carry takes the request's value, while every other key it carries is
 //! left alone. `@idempotent` — the same request applied twice leaves the same tag
-//! set, which [`crate::ops::list_tags_for_resource`] reports. A successful write
-//! reports no content, so it answers 204
+//! set, which [`crate::ops::list_tags_for_resource`] reports. The tags live ON the
+//! stored record and are part of what a read of it reports, so a request that
+//! leaves a different tag set behind changed the record and moves the record's
+//! "last modified" timestamp ([`crate::state::TaggedResource::edit`]). A successful
+//! write reports no content, so it answers 204
 //! ([`crate::state::NO_CONTENT_SUCCESS_STATUS`]).
 //!
 //! ## Shape of an operation
@@ -154,13 +157,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let now = ::std::time::SystemTime::now();
+
         let mut state = state.lock();
-        state.settle(::std::time::SystemTime::now());
+        state.settle(now);
 
         // `resourceArn` is only constrained to be SOME ARN by the model, so whether
         // it names a resource of this service is this handler's to enforce: tags
         // cannot be held for a resource that does not exist.
-        let Some(tags) = state.tags_by_arn_mut(&input.resource_arn) else {
+        let Some(mut tagged) = state.tagged_resource_mut(&input.resource_arn) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::TAGGED_RESOURCE, &input.resource_arn),
             )
@@ -174,9 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let merged = input
             .tags
             .keys()
-            .filter(|key| !tags.contains_key(key.as_str()))
+            .filter(|key| !tagged.tags().contains_key(key.as_str()))
             .count()
-            + tags.len();
+            + tagged.tags().len();
         if merged > crate::state::MAX_TAGS {
             return Err(TagResourceErrorModeled::ValidationException(
                 crate::state::field_validation(
@@ -190,9 +195,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        for (key, value) in input.tags {
-            tags.insert(key, value);
-        }
+        // The write itself, through the record's own view of its tags: a request
+        // that leaves a different tag set behind changed the record a reader
+        // reports, so the record's "last modified" timestamp names this instant,
+        // while a request that re-states the tags the resource already carries
+        // leaves it where it was.
+        tagged.edit(now, |tags| {
+            for (key, value) in input.tags {
+                tags.insert(key, value);
+            }
+        });
 
         Ok(TagResourceOutput {})
     }
