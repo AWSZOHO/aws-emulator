@@ -811,9 +811,9 @@ async fn suite() {
             published.push(issuer.clone());
 
             // And the pool's documents are served by this emulator: the discovery document
-            // fetched where the pool publishes it states the issuer the handler read and
-            // locates the key set beside itself, and that key set holds the key the
-            // presented token's `kid` names.
+            // fetched where the pool publishes it states the base it was fetched under as
+            // its own issuer and locates the key set beside itself, and that key set holds
+            // the key the presented token's `kid` names.
             let discovery_url = format!("{}{OPENID_CONFIGURATION}", pool.served_base);
             let discovered = fetch(&router, &what, &discovery_url).await;
             assert_eq!(
@@ -824,8 +824,10 @@ async fn suite() {
             );
             let stated = as_str(&what, &discovered.json(), "issuer");
             assert_eq!(
-                stated, issuer,
-                "{what}: the discovery document must state issuer {issuer:?}, got {stated:?}"
+                stated, pool.served_base,
+                "{what}: the discovery document must state the base it was fetched under ({}) \
+                 as its issuer, got {stated:?}",
+                pool.served_base
             );
             let jwks_uri = as_str(&what, &discovered.json(), "jwks_uri");
             assert_eq!(

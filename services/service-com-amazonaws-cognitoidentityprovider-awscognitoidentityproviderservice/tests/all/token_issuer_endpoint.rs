@@ -11,8 +11,10 @@
 //! > `https://cognito-idp.<region>.amazonaws.com/<UserPoolId>`, and
 //! > `https://issuer-cognito-idp.<region>.amazonaws.com/<UserPoolId>` for such a pool
 //! > configured with the `UPDATED` issuer type — rendered from what the pool STORED when it
-//! > was created, whatever address the minting request was sent to. The pool's discovery
-//! > document names that same issuer, and its key set is published under it.
+//! > was created, whatever address the minting request was sent to. The documents under it
+//! > are fetched on whatever endpoint their holder reaches this emulator at, and the
+//! > discovery document states the base it was fetched under as its own `issuer`, which
+//! > names that same pool.
 //!
 //! Which address a pool publishes on is `pool_issuer_address`'s rule: the issuer is a URL a
 //! relying party fetches, so a pool created through this emulator's own endpoint publishes
@@ -654,8 +656,9 @@ async fn the_issuer_is_the_pools_region_and_configured_issuer_type() {
 }
 
 /// The issuer a token announces is where the pool publishes what verifies it: the pool's
-/// discovery document names that same issuer, and the key set under it serves the key the
-/// token's `kid` names — fetched on whatever endpoint the holder reaches this emulator at.
+/// discovery document, fetched under that path on the endpoint the holder reached, states
+/// the base it was fetched under and names the same pool, and the key set beside it serves
+/// the key the token's `kid` names.
 #[tokio::test]
 async fn a_tokens_issuer_is_the_discovery_root_of_the_pools_key_set() {
     let (router, _engine) = router_and_engine();
@@ -727,19 +730,27 @@ async fn a_tokens_issuer_is_the_discovery_root_of_the_pools_key_set() {
                 )
             });
             match member {
-                // The discovery document names the issuer the token names, and the key set
-                // under it.
+                // The discovery document states the base it was FETCHED under as its own
+                // issuer, with the key set beside it — and that base names the pool the
+                // token's `iss` claim names, so a verifier that bootstrapped from the
+                // document accepts the token.
                 Some(member) => {
+                    let dereferenced = format!("https://{fetch_host}/{path}");
                     assert_eq!(
                         served[member].as_str(),
-                        Some(issuer.as_str()),
-                        "case {case:?}: the document's {member} must be the token's iss \
-                         ({issuer:?}), got {served}"
+                        Some(dereferenced.as_str()),
+                        "case {case:?}: the document's {member} must be the base it was \
+                         fetched under ({dereferenced:?}), got {served}"
                     );
                     assert_eq!(
                         served["jwks_uri"].as_str(),
-                        Some(format!("{issuer}/.well-known/jwks.json").as_str()),
+                        Some(format!("{dereferenced}/.well-known/jwks.json").as_str()),
                         "case {case:?}: the key set sits under the issuer, got {served}"
+                    );
+                    assert!(
+                        state::is_pool_issuer(REGION, &path, &dereferenced),
+                        "case {case:?}: the issuer the document states ({dereferenced:?}) \
+                         must name the pool the token's iss ({issuer:?}) does, got {served}"
                     );
                 }
                 // The key set holds the key the token was signed with.

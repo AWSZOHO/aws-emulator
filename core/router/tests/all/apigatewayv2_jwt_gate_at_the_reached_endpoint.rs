@@ -469,7 +469,6 @@ async fn assert_issuer_publishes_its_keys(
     router: &MultiServiceRouter,
     case: &str,
     host: &str,
-    issuer: &str,
     served_base: &str,
     token: &str,
 ) {
@@ -498,9 +497,9 @@ async fn assert_issuer_publishes_its_keys(
     );
     assert_eq!(
         discovery.body.get("issuer").and_then(Value::as_str),
-        Some(issuer),
-        "case {case:?}: the discovery document must name the issuer the authorizer records \
-         ({issuer:?}), got {}",
+        Some(served_base),
+        "case {case:?}: the discovery document must state the base it was fetched under \
+         ({served_base:?}) as its issuer, got {}",
         discovery.text
     );
     let key_set_uri = format!("{served_base}{KEY_SET_PATH}");
@@ -625,7 +624,6 @@ async fn the_gate_at(addressing: &Addressing) {
             &router,
             case,
             addressing.cognito_host,
-            &issuer,
             &served_base,
             &admitted_token,
         )

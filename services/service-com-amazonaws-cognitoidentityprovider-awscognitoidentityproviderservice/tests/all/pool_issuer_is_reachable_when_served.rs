@@ -12,7 +12,8 @@
 //! > request reached when that endpoint is the emulator's own, and otherwise of the address
 //! > this emulator is served at, with the pool's id as the path. The documented
 //! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` form stays the pool's provider
-//! > name, and a verifier holding it resolves the same pool.
+//! > name, and a verifier holding it resolves the same pool. The discovery document states as
+//! > its own `issuer` the base it was itself fetched under.
 //!
 //! The issuer is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -284,8 +285,8 @@ async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
             );
         }
 
-        // The discovery document, fetched where this emulator serves it, names that issuer
-        // and locates the key set on the address it was itself fetched from.
+        // The discovery document, fetched where this emulator serves it, states the base it
+        // was fetched under as its issuer and locates the key set beside itself.
         let discovery_url = format!("{served_base}{OPENID_CONFIGURATION}");
         let (status, document) = fetch(&router, case, &discovery_url).await;
         assert_eq!(
@@ -295,8 +296,9 @@ async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
         );
         let stated = member(case, &document, "issuer");
         assert_eq!(
-            stated, expected,
-            "case {case:?}: the discovery document must state issuer {expected:?}, got {stated:?}"
+            stated, served_base,
+            "case {case:?}: the discovery document must state the base it was fetched under \
+             ({served_base:?}) as its issuer, got {stated:?}"
         );
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(

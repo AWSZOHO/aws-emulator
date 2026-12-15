@@ -297,9 +297,10 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
 
                 // 3. The address this emulator publishes the pool's documents on is one it
                 //    SERVES, so a provider registered from it reports a value a relying party
-                //    dereferences here: the discovery document fetched under it states the
-                //    POOL's own announced issuer — that same base, which is where its tokens
-                //    lead a verifier — and locates a key set that is served too.
+                //    dereferences here: the discovery document fetched under it states that
+                //    very base as its own issuer (RFC 8414 §3.3) — which is also the issuer
+                //    the pool's tokens lead a verifier to — and locates a key set that is
+                //    served too.
                 for (case, _issuer, expected) in rows.iter().skip(1).take(1) {
                     let announced = format!("https://{expected}");
                     let discovered =
@@ -313,8 +314,8 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     let stated = as_str(case, &discovered.body, "issuer");
                     assert_eq!(
                         stated, announced,
-                        "case {case:?}: the discovery document must state the pool's own \
-                         issuer {announced:?}, got {stated:?}"
+                        "case {case:?}: the discovery document must state the base it was \
+                         fetched under ({announced:?}) as its issuer, got {stated:?}"
                     );
                     let jwks_uri = as_str(case, &discovered.body, "jwks_uri");
                     let key_set = fetch(&router, case, &jwks_uri).await;

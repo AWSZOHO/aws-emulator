@@ -20,7 +20,8 @@
 //! > are the PATHS under that authority AWS serves them at under the domain's own host, so no
 //! > path carries the domain name either. The pool's ISSUER is such a locator too: a relying
 //! > party fetches the two well-known documents UNDER it, so it carries that same authority
-//! > with the pool's id as its path.
+//! > with the pool's id as its path, and the discovery document states as its own `issuer`
+//! > the base it was itself fetched under.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -66,7 +67,8 @@ const USERNAME: &str = "dialled";
 /// key set, and the four endpoints the hosted authorization server serves
 /// (RFC 8414 §2, and `smithy_query(query="operation",operation="CreateUserPoolDomain")` for
 /// the server that hosts them). The document's `issuer` is a locator as well — the base the
-/// two well-known documents hang under — and is asserted on its own below.
+/// two well-known documents hang under — and is asserted on its own below, against the base
+/// the document was fetched under.
 const PUBLISHED_LOCATORS: [&str; 6] = [
     "jwks_uri",
     "authorization_endpoint",
@@ -337,11 +339,13 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
             "case {case:?}: the discovery document under {served_base} must be served, got \
              {status} with {document}"
         );
-        // It states the pool's own issuer, which is the base it was itself fetched under.
+        // It states the base it was itself fetched under as its own issuer, which is the
+        // address this emulator answers on.
         let stated = member(case, &document, "issuer");
         assert_eq!(
-            stated, issuer,
-            "case {case:?}: the document must state the pool's issuer {issuer:?}, got {stated:?}"
+            stated, served_base,
+            "case {case:?}: the document must state the base it was fetched under \
+             ({served_base:?}) as its issuer, got {stated:?}"
         );
 
         // Every locator it publishes carries the SAME authority — the one this emulator
@@ -489,13 +493,13 @@ async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published()
             "case {case:?}: the pool must keep announcing {issuer:?} whatever endpoint a \
              later caller reaches, got {announced:?}"
         );
-        // ...and the document served where the create published it still states it.
+        // ...and the document served where the create published it still states that base.
         let (status, document) =
             fetch(&router, case, &format!("{served_base}{OPENID_CONFIGURATION}")).await;
         assert_eq!(
             (status, member(case, &document, "issuer")),
-            (200, issuer.clone()),
-            "case {case:?}: the discovery document must state {issuer:?}, got {status} with \
+            (200, served_base.clone()),
+            "case {case:?}: the discovery document must state {served_base:?}, got {status} with \
              {document}"
         );
         let jwks_uri = member(case, &document, "jwks_uri");

@@ -249,7 +249,8 @@ fn an_identity_pool_admits_the_login_its_user_pools_issuer_names() {
                 announced, expected,
                 "the pool must announce iss {expected:?}, got {announced:?}"
             );
-            // The discovery document under it is served there, and states that same issuer.
+            // The discovery document under it is served there, and states the base it was
+            // itself fetched under — the same one.
             let discovery = fetch(
                 &router,
                 &runtime,
@@ -265,8 +266,9 @@ fn an_identity_pool_admits_the_login_its_user_pools_issuer_names() {
             );
             assert_eq!(
                 discovery.json()["issuer"].as_str(),
-                Some(announced.as_str()),
-                "the discovery document must state the announced issuer, got {:?}",
+                Some(served_base.as_str()),
+                "the discovery document must state the base it was fetched under \
+                 ({served_base:?}), got {:?}",
                 discovery.text()
             );
 

@@ -8,14 +8,15 @@
 //! fetched from this emulator at all):
 //!
 //! > A pool's token issuer is the base the documents under it are SERVED at: the `iss` claim
-//! > of every token it mints, and the `issuer` its discovery document states, carry the
-//! > authority of the endpoint of THIS emulator the pool was created through, with the
-//! > pool's id as the whole path — and, only for a pool created by a client that resolves
-//! > AWS's own hostnames on an emulator served on no port at all, the documented
-//! > `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` host that caller does resolve.
-//! > A relying party reads `iss`, fetches `<iss>/.well-known/openid-configuration` and the
-//! > key set it names, and verifies the token against it, so every one of those locators
-//! > leads back to the emulator the holder reached.
+//! > of every token it mints carries the authority of the endpoint of THIS emulator the pool
+//! > was created through, with the pool's id as the whole path — and, only for a pool created
+//! > by a client that resolves AWS's own hostnames on an emulator served on no port at all,
+//! > the documented `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>` host that caller
+//! > does resolve. A relying party reads `iss`, fetches
+//! > `<iss>/.well-known/openid-configuration` and the key set it names, and verifies the token
+//! > against it, so every one of those locators leads back to the emulator the holder reached.
+//! > The discovery document itself states as its `issuer` the base it was FETCHED under, which
+//! > for that party is the issuer it dereferenced.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -413,8 +414,8 @@ async fn a_pool_announces_its_own_issuer_and_serves_its_documents_where_it_was_c
             key_ids.push(member(case, &header, "kid"));
         }
 
-        // The discovery document, fetched where the pool publishes it, names that same
-        // issuer and locates the key set under the address it is served at.
+        // The discovery document, fetched where the pool publishes it, states the base it
+        // was fetched under as its issuer and locates the key set there.
         let discovery_url = format!("{served_base}{OPENID_CONFIGURATION}");
         let (status, document) = fetch(&router, case, &discovery_url).await;
         assert_eq!(
@@ -424,9 +425,9 @@ async fn a_pool_announces_its_own_issuer_and_serves_its_documents_where_it_was_c
         );
         let stated = member(case, &document, "issuer");
         assert_eq!(
-            stated, expected,
-            "case {case:?}: the discovery document must state issuer {expected:?}, got \
-             {stated:?}"
+            stated, served_base,
+            "case {case:?}: the discovery document must state the base it was fetched under \
+             ({served_base:?}) as its issuer, got {stated:?}"
         );
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(

@@ -938,6 +938,34 @@ impl UserPool {
         }
     }
 
+    /// The base a request that was SENT TO `authority` dereferences this pool's documents
+    /// under: `https://<authority>/<id>`, which is the very prefix such a request fetched a
+    /// document at.
+    ///
+    /// A provider's discovery document has to STATE the prefix it was retrieved under as its
+    /// own `issuer` — "the `issuer` value returned MUST be identical to the issuer URL that
+    /// was used as the prefix to `/.well-known/openid-configuration` to retrieve the
+    /// configuration information" (RFC 8414 §3.3, OpenID Connect Discovery 1.0 §4.3) — and
+    /// every locator in it is rooted at that same base, which is how a relying party that
+    /// bootstraps from the document validates the provider and then reaches its key set. So
+    /// the document a request is answered is rendered under the address THAT request reached
+    /// ([`::service_common::data_plane_addressing::addressed_authority`]): it is an address
+    /// this emulator answers on, because the request just arrived there, and the one address
+    /// its sender is known to resolve.
+    ///
+    /// A request that addressed no authority at all names no prefix to state, and is answered
+    /// under the base the pool itself publishes ([`UserPool::served_document_base`]). Only a
+    /// value SHAPED like a host is taken, as everywhere else an address reaches a URL this
+    /// service publishes.
+    pub fn document_base_addressed_at(&self, authority: Option<&str>) -> String {
+        match authority
+            .filter(|authority| ::service_common::data_plane_addressing::is_host_shaped(authority))
+        {
+            Some(authority) => format!("https://{authority}/{}", self.id),
+            None => self.served_document_base(),
+        }
+    }
+
     /// Where this pool publishes the key set its tokens are verified against:
     /// `/.well-known/jwks.json` under the base its documents are served at
     /// ([`UserPool::served_document_base`]), which is the path the token's `iss` claim leads
@@ -945,6 +973,11 @@ impl UserPool {
     /// address this emulator answers — built by the shared locator every OIDC issuer this
     /// emulator serves publishes its key set at
     /// ([`::service_common::openid_discovery::jwks_uri`]).
+    ///
+    /// The pool's own discovery document states the same locator under the base THAT document
+    /// was fetched at ([`UserPool::document_base_addressed_at`]), so a party bootstrapping
+    /// from it reads the key set on the address it already dialled; both are the one path this
+    /// endpoint serves the key set under.
     pub fn jwks_uri(&self) -> String {
         ::service_common::openid_discovery::jwks_uri(&self.served_document_base())
     }

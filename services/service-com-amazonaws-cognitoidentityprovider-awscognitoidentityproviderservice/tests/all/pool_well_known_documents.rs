@@ -7,11 +7,12 @@
 //! The rules under test:
 //!
 //! * `<iss>/.well-known/openid-configuration` answers 200 `application/json`
-//!   with a discovery document whose `issuer` IS that `iss` — the pool's own
-//!   regional issuer, whatever endpoint the document was fetched on — and whose
-//!   every endpoint sits under it, so the only part of each value that varies is
-//!   the issuer itself; it advertises the algorithm the pool's tokens are
-//!   actually signed with.
+//!   with a discovery document whose `issuer` is the base the document was
+//!   FETCHED under — the address this emulator served it on, with the pool's id
+//!   as its path — and whose every endpoint sits under it, so the only part of
+//!   each value that varies is that base; it advertises the algorithm the pool's
+//!   tokens are actually signed with, and the issuer it states names this pool
+//!   for every verifier of a user-pool token.
 //! * A well-formed pool id no pool carries is answered 404 with a body naming
 //!   that pool, on every well-known path the endpoint serves, rather than with
 //!   the router's "no service claimed this request" refusal.
@@ -233,9 +234,9 @@ async fn a_pools_discovery_document_names_its_issuer_and_its_endpoints() {
     ];
 
     for (case, signed_in, host) in rows {
-        // A pool's issuer is its own, so the document names the same one on every
-        // endpoint it is fetched at.
-        let issuer = format!("https://{PUBLISHED_HOST}/{}", signed_in.user_pool_id);
+        // The document states the base it was fetched under as its issuer, so a relying
+        // party that dereferenced it finds its own request's address.
+        let issuer = format!("https://{host}/{}", signed_in.user_pool_id);
         let (status, media_type, body) = get(
             &router,
             host,
@@ -281,14 +282,19 @@ async fn a_pools_discovery_document_names_its_issuer_and_its_endpoints() {
             );
         }
 
-        // The document's `issuer` is the `iss` claim of the pool's own tokens,
-        // which is what lets a relying party configured from this document accept
-        // them.
-        assert_eq!(
-            document["issuer"].as_str(),
-            Some(issuer_of(signed_in).as_str()),
-            "case {case:?}: the document's issuer must be the token's iss claim, got {document}"
-        );
+        // The issuer the document states, and the `iss` claim of the pool's own tokens,
+        // each name THIS pool for every verifier of a user-pool token
+        // (`state::is_pool_issuer`, the reading they all share) — which is what lets a
+        // relying party configured from this document accept what the pool minted.
+        for (named, value) in [
+            ("the document's issuer", issuer.clone()),
+            ("the token's iss claim", issuer_of(signed_in)),
+        ] {
+            assert!(
+                state::is_pool_issuer("us-east-1", &signed_in.user_pool_id, &value),
+                "case {case:?}: {named} ({value:?}) must name the pool, got {document}"
+            );
+        }
 
         // The fixed lists a user pool advertises.
         for (member, expected) in [

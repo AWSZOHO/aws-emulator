@@ -324,8 +324,9 @@ async fn an_issuer_is_the_base_the_pools_documents_are_served_under() {
             "case {case:?}: the issuer's whole path must be the pool's id, got {announced:?}"
         );
 
-        // The discovery document, fetched where the pool publishes it, states the announced
-        // issuer and locates the key set beside itself; the key set is served there too.
+        // The discovery document, fetched where the pool publishes it, states the base it
+        // was fetched under as its own issuer and locates the key set beside itself; the key
+        // set is served there too.
         let (status, document) =
             fetch(&router, case, &format!("{served_base}{OPENID_CONFIGURATION}")).await;
         assert_eq!(
@@ -335,9 +336,9 @@ async fn an_issuer_is_the_base_the_pools_documents_are_served_under() {
         );
         assert_eq!(
             member(case, &document, "issuer"),
-            expected,
-            "case {case:?}: the discovery document must state the announced issuer, got \
-             {document}"
+            served_base,
+            "case {case:?}: the discovery document must state the base it was fetched under, \
+             got {document}"
         );
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(

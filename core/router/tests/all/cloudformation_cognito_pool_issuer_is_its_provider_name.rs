@@ -543,9 +543,9 @@ async fn a_deployed_pools_tokens_announce_the_issuer_its_documents_are_served_un
         );
         let stated = member(case, &document, "issuer");
         assert_eq!(
-            stated, expected_issuer,
-            "case {case:?}: the discovery document must state the pool's issuer \
-             {expected_issuer:?}, got {stated:?}"
+            stated, served_base,
+            "case {case:?}: the discovery document must state the base it was fetched under \
+             ({served_base:?}) as its issuer, got {stated:?}"
         );
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(

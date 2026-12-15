@@ -512,9 +512,10 @@ fn a_cognito_gate_publishes_the_minting_pools_own_issuer() {
                         announced_issuers.push(published_claim.to_string());
 
                         // And the pool's documents are served by this emulator: the
-                        // discovery document fetched where it publishes them names that
-                        // issuer and locates the key set beside itself, and that key set
-                        // holds the key the token's `kid` names.
+                        // discovery document fetched where it publishes them states the
+                        // base it was fetched under as its own issuer and locates the key
+                        // set beside itself, and that key set holds the key the token's
+                        // `kid` names.
                         let discovery_url = format!("{served_base}{OPENID_CONFIGURATION}");
                         let discovered = fetch(&router, &what, &discovery_url).await;
                         assert_eq!(
@@ -524,9 +525,9 @@ fn a_cognito_gate_publishes_the_minting_pools_own_issuer() {
                         );
                         let stated = as_str(&what, &discovered.body, "issuer");
                         assert_eq!(
-                            stated, issuer,
-                            "{what}: the discovery document must state issuer {issuer:?}, got \
-                             {stated:?}"
+                            stated, served_base,
+                            "{what}: the discovery document must state the base it was fetched \
+                             under ({served_base:?}) as its issuer, got {stated:?}"
                         );
                         let jwks_uri = as_str(&what, &discovered.body, "jwks_uri");
                         assert_eq!(

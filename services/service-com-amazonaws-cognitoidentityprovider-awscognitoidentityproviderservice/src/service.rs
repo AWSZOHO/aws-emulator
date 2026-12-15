@@ -2362,10 +2362,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             match document {
                 WellKnownDocument::KeySet => pool.jwks(),
                 // The discovery document names its issuer and every endpoint
-                // under it, which is the pool's OWN issuer — the one the `iss`
-                // claim of its tokens names, whatever endpoint this request
-                // reached the document on.
-                WellKnownDocument::OpenIdConfiguration => pool.openid_configuration(),
+                // under it, which is the base THIS request dereferenced the
+                // document at: a provider states the prefix its document was
+                // fetched under as that document's own issuer, and a relying
+                // party checks that identity before it reads anything else.
+                WellKnownDocument::OpenIdConfiguration => {
+                    let base = pool.document_base_addressed_at(
+                        ::service_common::data_plane_addressing::addressed_authority(
+                            req.uri(),
+                            req.headers().get(::http::header::HOST.as_str()),
+                        ),
+                    );
+                    pool.openid_configuration(&base)
+                }
             }
         };
         json_response(200, &rendered.to_string())
