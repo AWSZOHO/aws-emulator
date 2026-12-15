@@ -8,6 +8,8 @@
 
 use super::*;
 
+use crate::ops::types::NETWORK_TYPE_VALUES;
+
 /// The `EntityDoesNotExistException` message for an id that names no stored directory.
 /// Shared so every operation that resolves a directory says the same thing about the
 /// same failure.
@@ -878,3 +880,58 @@ pub fn no_such_schema_extension(schema_extension_id: &str, directory_id: &str) -
 pub fn no_such_assessment(assessment_id: &str) -> String {
     format!("Assessment Id {assessment_id} does not exist.")
 }
+
+/// The `NetworkType` values a directory of `directory_type` may carry.
+///
+/// Every value of the modelled `NetworkType` enum
+/// ([`crate::ops::types::NETWORK_TYPE_VALUES`]) except where a type's own documentation
+/// narrows them: `CreateDirectoryRequest$NetworkType` reads "Simple AD supports IPv4 and
+/// Dual-stack only" ([`SIMPLE_AD_NETWORK_TYPES`]), and no other type's does.
+pub fn supported_network_types(directory_type: &str) -> &'static [&'static str] {
+    if directory_type == TYPE_SIMPLE_AD {
+        &SIMPLE_AD_NETWORK_TYPES
+    } else {
+        NETWORK_TYPE_VALUES
+    }
+}
+
+/// Why `network_type` is not one a directory of `directory_type` may carry, or `None` when
+/// it is one of [`supported_network_types`].
+///
+/// THE one guard the network type of a directory is set through, so a create that names one
+/// (`CreateDirectory`) and an update that moves the directory to one (`UpdateDirectorySetup`
+/// of `UpdateType` `NETWORK`) refuse the same value the same way: the member is modelled as
+/// the WHOLE `NetworkType` enum, which the boundary validator admits in full, so the
+/// per-directory-type rule is stated here — naming the member, the value the request sent,
+/// the type that does not take it and the values it does. [`refusal`] appends the request
+/// id, once.
+pub fn network_type_defect(directory_type: &str, network_type: &str) -> Option<String> {
+    let supported = supported_network_types(directory_type);
+    if supported.contains(&network_type) {
+        return None;
+    }
+    Some(format!(
+        "NetworkType {network_type} is not supported by a {directory_type} directory; \
+         supported values are {supported}",
+        supported = supported.join(", ")
+    ))
+}
+
+/// The `InvalidParameterException` message for a snapshot asked for of a directory whose
+/// TYPE admits none.
+///
+/// `CreateSnapshot`'s own documentation: "Creates a snapshot of a Simple AD or Microsoft AD
+/// directory in the Amazon Web Services cloud. You cannot take snapshots of AD Connector
+/// directories." Shared, so the operation that takes a snapshot on its own
+/// (`CreateSnapshot`) and the one asked to take one before it changes the directory
+/// (`UpdateDirectorySetup$CreateSnapshotBeforeUpdate`) state one rule one way: the
+/// directory the request named, the type it is of and the types a snapshot can be taken of
+/// ([`SNAPSHOTTABLE_DIRECTORY_TYPES`]). [`refusal`] appends the request id, once.
+pub fn directory_not_snapshottable(directory_id: &str, directory_type: &str) -> String {
+    format!(
+        "DirectoryId {directory_id} names a {directory_type} directory, of which no snapshot \
+         can be taken; snapshots are supported for {supported}",
+        supported = SNAPSHOTTABLE_DIRECTORY_TYPES.join(", ")
+    )
+}
+

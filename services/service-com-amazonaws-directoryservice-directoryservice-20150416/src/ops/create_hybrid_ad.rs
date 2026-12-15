@@ -371,6 +371,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `CreateHybridAD` carries no `NetworkType`, and nothing of this account's
             // network was resolved for it, so none is reported.
             network_type: None,
+            // Only an AD Connector forwards to a self-managed directory's DNS servers.
+            customer_dns_ips_v6: Vec::new(),
+            // The version this type's servers run is a fact of the TYPE
+            // (`crate::state::Directory::os_version`); only an applied OS
+            // `UpdateDirectorySetup` records another one.
+            os_version: None,
             // `EnableSso` is what turns this on.
             sso_enabled: false,
             // The hybrid domain controllers are the caller's own self-managed instances

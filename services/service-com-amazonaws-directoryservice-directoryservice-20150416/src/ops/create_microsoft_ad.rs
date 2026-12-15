@@ -431,6 +431,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // here. Every value of the modelled enum is admitted: unlike Simple AD,
             // Managed Microsoft AD's documentation narrows none of them.
             network_type: input.network_type,
+            // Only an AD Connector forwards to a self-managed directory's DNS servers.
+            customer_dns_ips_v6: Vec::new(),
+            // The version this type's servers run is a fact of the TYPE
+            // (`crate::state::Directory::os_version`); only an applied OS
+            // `UpdateDirectorySetup` records another one.
+            os_version: None,
             // `EnableSso` (still scaffolded) is what turns this on.
             sso_enabled: false,
             desired_number_of_domain_controllers: Some(

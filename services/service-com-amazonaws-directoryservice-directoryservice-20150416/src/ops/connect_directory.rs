@@ -385,12 +385,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resolver at are the self-managed directory's, which this create names
             // (`DirectoryConnectSettings$CustomerDnsIps`) and `DnsIpAddrs` reports.
             customer_dns_ips: input.connect_settings.customer_dns_ips.unwrap_or_default(),
+            // The IPv6 half of those same self-managed servers, as the create named them
+            // (`DirectoryConnectSettings$CustomerDnsIpsV6`): what `DnsIpv6Addrs` reports for
+            // a connector, and what a NETWORK `UpdateDirectorySetup` changes.
+            customer_dns_ips_v6: input
+                .connect_settings
+                .customer_dns_ips_v6
+                .unwrap_or_default(),
             // `NetworkType`'s own documentation: "The default value is IPv4 or IPv6 based
             // on the provided subnet capabilities" — so where the request names none, the
             // directory reports the default read from the capabilities of the subnets the
             // owner of subnets resolved above
             // (`crate::state::Directory::reported_network_type`).
             network_type: input.network_type,
+            // An AD Connector runs no operating system of this account's, so Directory
+            // Service names none for it; an OS `UpdateDirectorySetup` is what would record
+            // one (`crate::state::Directory::os_version`).
+            os_version: None,
             // `EnableSso` (still scaffolded) is what turns this on.
             sso_enabled: false,
             // A domain controller is a server of the directory's own domain, which an AD

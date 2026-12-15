@@ -169,15 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Microsoft AD directory in the Amazon Web Services cloud. You cannot take
         // snapshots of AD Connector directories." The model declares no
         // `UnsupportedOperationException` for this operation, so the directory type the
-        // request named is reported as the invalid parameter it is, naming the member
-        // and the types that admit a snapshot. NOT dead code: no implemented operation
-        // persists an `ADConnector` directory yet, so this branch becomes reachable from
-        // the wire the moment `ConnectDirectory` lands.
+        // request named is reported as the invalid parameter it is, in this service's shared
+        // sentence for a directory whose type admits no snapshot — the same answer an
+        // `UpdateDirectorySetup` asked to snapshot first gives. NOT dead code: no implemented
+        // operation persists an `ADConnector` directory yet, so this branch becomes reachable
+        // from the wire the moment `ConnectDirectory` lands.
         if !crate::state::SNAPSHOTTABLE_DIRECTORY_TYPES.contains(&directory_type.as_str()) {
-            return Err(invalid_parameter(format!(
-                "DirectoryId {id} names a {directory_type} directory, of which no snapshot can be taken; snapshots are supported for {supported}",
-                id = input.directory_id,
-                supported = crate::state::SNAPSHOTTABLE_DIRECTORY_TYPES.join(", ")
+            return Err(invalid_parameter(crate::state::directory_not_snapshottable(
+                &input.directory_id,
+                &directory_type,
             )));
         }
 

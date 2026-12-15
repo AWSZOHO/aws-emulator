@@ -183,15 +183,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `NetworkType`'s own documentation: "Simple AD supports IPv4 and Dual-stack
         // only." The member is modelled as the whole `NetworkType` enum, so the
         // boundary validator passes `IPv6`; the per-directory-type rule is enforced
-        // here, naming the member and the values it admits.
-        if let Some(network_type) = input.network_type.as_deref() {
-            if !crate::state::SIMPLE_AD_NETWORK_TYPES.contains(&network_type) {
-                return Err(invalid_parameter(format!(
-                    "NetworkType {network_type} is not supported by a {} directory; supported values are {}",
-                    crate::state::TYPE_SIMPLE_AD,
-                    crate::state::SIMPLE_AD_NETWORK_TYPES.join(", ")
-                )));
-            }
+        // through this service's shared guard
+        // ([`crate::state::network_type_defect`]), which names the member and the values
+        // it admits — the same answer a NETWORK `UpdateDirectorySetup` gives for the same
+        // value.
+        if let Some(defect) = input.network_type.as_deref().and_then(|network_type| {
+            crate::state::network_type_defect(crate::state::TYPE_SIMPLE_AD, network_type)
+        }) {
+            return Err(invalid_parameter(defect));
         }
 
         // The create makes the directory's administrator account, so the password it is
@@ -401,6 +400,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // from the capabilities of the subnets above
             // (`crate::state::Directory::reported_network_type`).
             network_type: input.network_type,
+            // Only an AD Connector forwards to a self-managed directory's DNS servers.
+            customer_dns_ips_v6: Vec::new(),
+            // Directory Service names no operating system for this type
+            // (`crate::state::Directory::os_version`); only an applied OS
+            // `UpdateDirectorySetup` records one.
+            os_version: None,
             // `EnableSso` (still scaffolded) is what turns this on.
             sso_enabled: false,
             desired_number_of_domain_controllers: None,

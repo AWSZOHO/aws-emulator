@@ -1,15 +1,46 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDirectorySetup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDirectorySetup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDirectorySetup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates one part of a stored directory's setup — the part the request's `UpdateType`
+//! names — from the settings block modelled for that type, and records the update on the
+//! directory's own history, which `DescribeUpdateDirectory` reports.
+//!
+//! A change TO a directory, so the directory is RESOLVED and the change is applied only
+//! where it can be: an id satisfying the modelled `DirectoryId` pattern that names no stored
+//! directory is answered with the modelled `DirectoryDoesNotExistException` carrying this
+//! service's shared sentence for a directory nothing is stored under
+//! ([`crate::state::no_such_directory`]); an update type naming a setting the directory's
+//! TYPE does not carry with `UnsupportedOperationException`
+//! ([`crate::state::Directory::setup_update_unsupported`]); a request that names no target
+//! value for the update type it asks for, or a value that type does not admit
+//! ([`crate::state::network_type_defect`]), with `InvalidParameterException`; a directory
+//! that has not finished being built with `DirectoryUnavailableException`; one already
+//! applying an update of its setup with `ClientException`, in the shared sentence this
+//! service serializes a directory's updates with
+//! ([`crate::state::directory_update_in_progress`]); and a request asking for the setup the
+//! directory already carries with `DirectoryInDesiredStateException`, which is what that
+//! error shape documents ("the directory is already updated to desired update type
+//! settings").
+//!
+//! `CreateSnapshotBeforeUpdate` "specifies whether to create a directory snapshot before
+//! performing the update", so a request that asks for one takes a manual snapshot of the
+//! directory — through the one place this service takes one
+//! ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::insert_manual_snapshot`])
+//! — and is refused with the modelled `SnapshotLimitExceededException` when the
+//! per-directory quota for manual snapshots is already reached, before anything is recorded.
+//!
+//! The update is not applied the instant this call answers: the activity it records answers
+//! in the transient modelled `UpdateStatus` `Updating` and the clock is what settles it on
+//! `Updated` and writes the change onto the directory
+//! ([`crate::state::Directory::settle_due_setup_updates`]), so a caller that reads the
+//! directory straight after the call still sees the setup it had and the update still being
+//! applied.
+//!
+//! Nothing grows the store without end: a directory keeps at most
+//! [`crate::state::MAX_SETUP_UPDATES_PER_DIRECTORY`] activities — a resource guard rather
+//! than an AWS quota, so it is reported with the generic `ClientException` this operation
+//! declares.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +193,263 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDirectorySetup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDirectorySetupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDirectorySetup"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // Authorization comes FIRST, on the ARN of the directory the request NAMED, so a
+        // caller IAM does not permit is refused before the store is written and learns
+        // nothing about whether that directory exists.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::directory_arn(ctx, &input.directory_id),
+        )
+        .map_err(UpdateDirectorySetupErrorModeled::AccessDeniedException)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+            UpdateDirectorySetupErrorModeled::DirectoryDoesNotExistException(
+                crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
+            )
+        })?;
+
+        // What the directory's TYPE carries decides whether this update can be made to it
+        // at all, before the request's own settings block is read: a setting the type does
+        // not have is not one any value can move.
+        if let Some(message) = directory.setup_update_unsupported(&input.update_type) {
+            return Err(
+                UpdateDirectorySetupErrorModeled::UnsupportedOperationException(
+                    crate::state::refusal(message),
+                )
+                .into(),
+            );
+        }
+
+        // The WHOLE target state of the part being updated: the members the request named,
+        // and the values already in force for the ones it did not.
+        let change = requested_change(&input, directory)?;
+
+        // Updating the setup changes the directory itself, so it needs a directory that is
+        // in service: one still being built by the transition its create owes is
+        // unavailable, which is the modelled refusal for exactly that. The diagnostic is
+        // this service's shared one for a directory a call cannot reach: the requested id
+        // and nothing about the stage it is in.
+        if directory.stage != crate::state::STAGE_ACTIVE {
+            return Err(
+                UpdateDirectorySetupErrorModeled::DirectoryUnavailableException(
+                    crate::state::refusal(crate::state::directory_unavailable(
+                        &input.directory_id,
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        // A directory takes one update of its setup at a time: while the change an earlier
+        // accepted call started is still being applied, a second one is refused as the
+        // update already in progress, before the request is compared to the directory's
+        // setup at all. So two calls that genuinely overlap settle as exactly one accepted
+        // change and one refusal naming the condition.
+        if directory.setup_update_in_flight() {
+            return Err(UpdateDirectorySetupErrorModeled::ClientException(
+                crate::state::refusal(crate::state::directory_update_in_progress(
+                    &input.directory_id,
+                )),
+            )
+            .into());
+        }
+
+        // "The directory is already updated to desired update type settings": a request
+        // asking for the setup the directory already carries changes nothing, so it is
+        // refused rather than recorded as an update that moves no value.
+        if directory.setup_in_force(&input.update_type).as_ref() == Some(&change) {
+            return Err(
+                UpdateDirectorySetupErrorModeled::DirectoryInDesiredStateException(
+                    crate::state::refusal(crate::state::directory_in_desired_state(
+                        &input.directory_id,
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        // Nothing grows the store without end: the per-directory guard on the update history
+        // is checked before anything is recorded. It is not an AWS quota — see
+        // [`crate::state::MAX_SETUP_UPDATES_PER_DIRECTORY`] — so it is reported with the
+        // generic `ClientException` the model offers rather than a bound-specific error,
+        // which this operation declares none of.
+        if directory.update_activities.len() >= crate::state::MAX_SETUP_UPDATES_PER_DIRECTORY {
+            return Err(UpdateDirectorySetupErrorModeled::ClientException(
+                crate::state::refusal(format!(
+                    "Directory {id} holds the maximum number of setup updates this emulator \
+                     keeps: {max}",
+                    id = input.directory_id,
+                    max = crate::state::MAX_SETUP_UPDATES_PER_DIRECTORY
+                )),
+            )
+            .into());
+        }
+
+        // "Specifies whether to create a directory snapshot before performing the update":
+        // the snapshot is taken BEFORE anything is recorded, so a request the snapshot
+        // quota refuses leaves the directory's setup and its update history exactly as they
+        // were. A directory whose type admits no snapshot cannot have one taken of it, which
+        // is this service's shared sentence for that request.
+        if input.create_snapshot_before_update.unwrap_or_default() {
+            let directory_type = directory.directory_type.clone();
+            if !crate::state::SNAPSHOTTABLE_DIRECTORY_TYPES.contains(&directory_type.as_str()) {
+                return Err(invalid_parameter(crate::state::directory_not_snapshottable(
+                    &input.directory_id,
+                    &directory_type,
+                )));
+            }
+            if let Some(message) = store.manual_snapshot_quota_exceeded(&input.directory_id) {
+                return Err(
+                    UpdateDirectorySetupErrorModeled::SnapshotLimitExceededException(
+                        crate::state::refusal(message),
+                    )
+                    .into(),
+                );
+            }
+            // The snapshot Directory Service takes on the caller's behalf carries no name
+            // of its own: this request has no member to name one with.
+            store.insert_manual_snapshot(&input.directory_id, None, now);
+        }
+
+        // The update is RECORDED here and applied by the clock, one activity per Region the
+        // directory is in: `DescribeUpdateDirectory` reports it from the instant this call
+        // answers, in the transient `Updating` status it is still being applied in.
+        let directory = store
+            .directories
+            .get_mut(&input.directory_id)
+            .ok_or_else(crate::state::state_unavailable)?;
+        directory.record_setup_update(change, now);
+
+        Ok(UpdateDirectorySetupOutput {})
     }
+}
+
+/// The setup change the request asks for, or the modelled refusal of a request that asks
+/// for none this update type can apply.
+///
+/// Each `UpdateType` is applied from the settings block modelled for it — `OSUpdateSettings`
+/// for `OS`, `NetworkUpdateSettings` for `NETWORK`, `DirectorySizeUpdateSettings` for `SIZE`
+/// — so a request that carries no such block, or a block naming no value, names nothing to
+/// apply and is refused with the modelled `InvalidParameterException` naming the member it
+/// has to carry. The change answered carries the WHOLE target state of that part of the
+/// setup, so the members the request left out keep the values the directory already carries.
+fn requested_change(
+    input: &UpdateDirectorySetupInput,
+    directory: &crate::state::Directory,
+) -> Result<crate::state::SetupChange, UpdateDirectorySetupError> {
+    match input.update_type.as_str() {
+        crate::state::UPDATE_TYPE_OS => {
+            let settings = input
+                .os_update_settings
+                .as_ref()
+                .ok_or_else(|| missing_settings("OSUpdateSettings", &input.update_type))?;
+            let version = settings.os_version.clone().ok_or_else(|| {
+                missing_settings("OSUpdateSettings.OSVersion", &input.update_type)
+            })?;
+            Ok(crate::state::SetupChange::OsVersion(version))
+        }
+        crate::state::UPDATE_TYPE_SIZE => {
+            let settings = input
+                .directory_size_update_settings
+                .as_ref()
+                .ok_or_else(|| {
+                    missing_settings("DirectorySizeUpdateSettings", &input.update_type)
+                })?;
+            let size = settings.directory_size.clone().ok_or_else(|| {
+                missing_settings(
+                    "DirectorySizeUpdateSettings.DirectorySize",
+                    &input.update_type,
+                )
+            })?;
+            Ok(crate::state::SetupChange::Size(size))
+        }
+        crate::state::UPDATE_TYPE_NETWORK => {
+            let settings = input
+                .network_update_settings
+                .as_ref()
+                .ok_or_else(|| missing_settings("NetworkUpdateSettings", &input.update_type))?;
+            // Both of the block's members are optional, so a block naming neither names
+            // nothing to apply — the same refusal as naming no block at all.
+            if settings.network_type.is_none() && settings.customer_dns_ips_v6.is_none() {
+                return Err(missing_settings(
+                    "NetworkUpdateSettings.NetworkType or NetworkUpdateSettings.CustomerDnsIpsV6",
+                    &input.update_type,
+                ));
+            }
+            // `NetworkType` is modelled as the whole enum, so the value the boundary
+            // admitted is checked against the ones this directory's TYPE takes, through the
+            // same guard the creates read it with.
+            if let Some(defect) = settings.network_type.as_deref().and_then(|network_type| {
+                crate::state::network_type_defect(&directory.directory_type, network_type)
+            }) {
+                return Err(invalid_parameter(defect));
+            }
+            // `CustomerDnsIpsV6` holds the IPv6 addresses "of DNS servers or domain
+            // controllers in the self-managed directory. Required only when updating an AD
+            // Connector directory" — the one directory type that forwards to a self-managed
+            // directory at all, so it is required for a connector and refused for every
+            // other type, which has no such directory to point at.
+            let connector = directory.directory_type == crate::state::TYPE_AD_CONNECTOR;
+            let customer_dns_ips_v6 = match (connector, settings.customer_dns_ips_v6.clone()) {
+                (true, Some(addresses)) => addresses,
+                (true, None) => {
+                    return Err(missing_settings(
+                        "NetworkUpdateSettings.CustomerDnsIpsV6",
+                        &input.update_type,
+                    ))
+                }
+                (false, Some(_)) => {
+                    return Err(invalid_parameter(format!(
+                        "NetworkUpdateSettings.CustomerDnsIpsV6 is supported for a {connector} \
+                         directory only; DirectoryId {id} names a {directory_type} directory",
+                        connector = crate::state::TYPE_AD_CONNECTOR,
+                        id = input.directory_id,
+                        directory_type = directory.directory_type
+                    )))
+                }
+                (false, None) => Vec::new(),
+            };
+            Ok(crate::state::SetupChange::Network {
+                // The member the request left out keeps the setting the directory carries,
+                // so an update of the self-managed DNS servers alone does not move the
+                // network type with it — and a directory that carries none keeps reporting
+                // the default its placement decides.
+                network_type: settings
+                    .network_type
+                    .clone()
+                    .or_else(|| directory.network_type.clone()),
+                customer_dns_ips_v6,
+            })
+        }
+        // The modelled `UpdateType` enum admits nothing else: the boundary's constraint
+        // walk refuses every other value before this handler runs.
+        other => Err(invalid_parameter(format!(
+            "UpdateType {other} names no setup of a directory this service updates"
+        ))),
+    }
+}
+
+/// Refuse the request with the modelled `InvalidParameterException`, naming the member the
+/// update type it asked for is applied from, so the caller can fix the request from the
+/// message alone.
+fn missing_settings(member: &str, update_type: &str) -> UpdateDirectorySetupError {
+    invalid_parameter(format!(
+        "UpdateType {update_type} is applied from {member}, which the request did not name"
+    ))
+}
+
+/// Refuse the request with the modelled `InvalidParameterException`, stating the rule the
+/// call broke.
+fn invalid_parameter(message: String) -> UpdateDirectorySetupError {
+    UpdateDirectorySetupErrorModeled::InvalidParameterException(crate::state::refusal(message))
+        .into()
 }
