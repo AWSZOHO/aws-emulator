@@ -266,7 +266,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(gateway) = store.responder_gateways.get(&input.gateway_id) else {
                     return Err(UpdateResponderGatewayErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
-                            message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                            // See the refusal below: a gateway known to be deleted is
+                            // named and stated deleted.
+                            message: store.gateway_not_found_message(
+                                crate::state::GatewayKind::Responder,
+                                &input.gateway_id,
+                            ),
                         },
                     )
                     .into());
@@ -281,11 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::UpdateRetry::Fresh => {}
         }
 
+        // A gateway this service knows was deleted is named and stated deleted; an id
+        // nothing ever minted is answered with the service-wide wording. Read before
+        // the record is addressed, so the refusal is worded from the store rather than
+        // from the lookup that failed.
+        let not_found = store.gateway_not_found_message(
+            crate::state::GatewayKind::Responder,
+            &input.gateway_id,
+        );
         let Some(gateway) = store.responder_gateways.get_mut(&input.gateway_id) else {
             return Err(UpdateResponderGatewayErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                },
+                ResourceNotFoundException { message: not_found },
             )
             .into());
         };

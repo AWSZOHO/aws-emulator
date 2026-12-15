@@ -199,7 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(gateway) = store.responder_gateways.get(&input.gateway_id) else {
             return Err(GetResponderGatewayErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                    // A gateway this service knows was deleted is named and stated
+                    // deleted; an id nothing ever minted is answered with the
+                    // service-wide wording.
+                    message: store.gateway_not_found_message(
+                        crate::state::GatewayKind::Responder,
+                        &input.gateway_id,
+                    ),
                 },
             )
             .into());

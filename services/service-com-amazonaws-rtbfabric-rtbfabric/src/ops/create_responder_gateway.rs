@@ -364,9 +364,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // public inbound endpoint. The type is read off the record through the one
         // reading of it the whole crate shares.
         if gateway.is_external() {
-            // Built from the Region the gateway belongs to, which is the record's own
-            // now, rather than from the Region of whichever call reads it next.
-            let endpoint = crate::state::external_inbound_endpoint(&gateway_id, &gateway.region);
+            // The address an external caller dials to reach this gateway, so it is the
+            // host this emulator is reached at rather than a name AWS publishes or one
+            // of this service's own invention (`crate::state::announced_host`).
+            let endpoint = crate::state::announced_host(ctx.parts(), ctx.endpoint().as_str());
             gateway.external_inbound_endpoint = Some(endpoint);
         }
 

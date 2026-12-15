@@ -529,19 +529,18 @@ async fn a_region_an_arn_can_spell_but_a_dns_label_cannot_still_names_its_resour
             "case {case:?}: expected the gateway's externalInboundEndpoint to be a modelled DomainName, got {endpoint:?}"
         );
 
-        // An inbound external link is reached under the inbound name of the gateway
-        // it was created on, so the Region that name carries is the GATEWAY's — this
-        // link is created from another Region entirely.
+        // An inbound external link is reached at the same address its gateway is: the
+        // host this emulator answers on, which is what the gateway's own reader reports
+        // as its inbound endpoint — the same value however the link's own call was
+        // signed, and this link is created from another Region entirely.
         let responder_id = text(&responder, "gatewayId");
         let link = fabric
             .inbound_external_link(case, elsewhere, &responder_id)
             .await;
-        let link_id = text(&link, "linkId");
         let link_domain_name = text(&link, "domainName");
         assert_eq!(
-            link_domain_name,
-            format!("{link_id}.{endpoint}"),
-            "case {case:?}: expected the link's domainName to sit under the gateway's own inbound endpoint {endpoint:?}, got {link_domain_name:?}"
+            link_domain_name, endpoint,
+            "case {case:?}: expected the link's domainName to be the endpoint its gateway reports {endpoint:?}, got {link_domain_name:?}"
         );
 
         // And the Region itself is spelled in an ARN exactly as the credential scope

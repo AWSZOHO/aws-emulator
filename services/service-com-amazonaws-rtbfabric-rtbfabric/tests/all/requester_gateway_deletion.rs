@@ -268,8 +268,8 @@ async fn the_delete_releases_the_gateway_and_everything_held_because_of_it() {
         );
         assert_eq!(
             text(&answered, "status"),
-            "DELETED",
-            "case {case:?}: expected a modelled terminal status, got {answered:?}"
+            "PENDING_DELETION",
+            "case {case:?}: expected the delete to report the accepted teardown, got {answered:?}"
         );
 
         // The reader no longer resolves it, and the listing no longer reports it.
@@ -279,6 +279,11 @@ async fn the_delete_releases_the_gateway_and_everything_held_because_of_it() {
         assert_eq!(
             status, 404,
             "case {case:?}: expected the released gateway to be unreadable, got {status} {read:?}"
+        );
+        assert_eq!(
+            text(&read, "message"),
+            format!("Gateway with id: {deleted} is deleted"),
+            "case {case:?}: expected the deleted gateway to be named, got {read:?}"
         );
         let mut survivors: Vec<String> = created[1..].to_vec();
         survivors.sort();
@@ -343,11 +348,27 @@ async fn an_id_the_store_does_not_hold_is_refused_with_the_modelled_not_found() 
     assert_eq!(status, 200, "expected the first delete to answer 200");
 
     // Every id below satisfies the modelled `^rtb-gw-[a-z0-9-]{1,25}$`, so the refusal is
-    // the handler's not-found rather than a constraint refusal.
-    for (case, gateway_id) in [
-        ("the gateway just released", stored),
-        ("a responder gateway's id", responder),
-        ("an id never minted", "rtb-gw-0000000000000000".to_string()),
+    // the handler's not-found rather than a constraint refusal. What the refusal SAYS
+    // depends on whether this service knows the gateway was deleted: the one just
+    // released is named and stated deleted, while an id it never minted as a requester
+    // gateway — a responder gateway's, or one nothing minted at all — carries the
+    // service-wide wording, which echoes nothing the caller sent.
+    for (case, gateway_id, expected) in [
+        (
+            "the gateway just released",
+            stored.clone(),
+            format!("Gateway with id: {stored} is deleted"),
+        ),
+        (
+            "a responder gateway's id",
+            responder,
+            "The requested resource was not found.".to_string(),
+        ),
+        (
+            "an id never minted",
+            "rtb-gw-0000000000000000".to_string(),
+            "The requested resource was not found.".to_string(),
+        ),
     ] {
         let (status, body) = fabric
             .send("DELETE", &format!("/requester-gateway/{gateway_id}"), None)
@@ -363,8 +384,8 @@ async fn an_id_the_store_does_not_hold_is_refused_with_the_modelled_not_found() 
         );
         assert_eq!(
             text(&body, "message"),
-            "The requested resource was not found.",
-            "case {case:?}: expected the fixed not-found wording, got {body:?}"
+            expected,
+            "case {case:?}: expected {expected:?}, got {body:?}"
         );
     }
 }
@@ -1117,11 +1138,25 @@ async fn an_update_of_an_id_the_store_does_not_hold_is_refused_with_the_modelled
     assert_eq!(status, 200, "expected the delete to answer 200");
 
     // Every id below satisfies the modelled `^rtb-gw-[a-z0-9-]{1,25}$`, so the refusal
-    // is the handler's not-found rather than a constraint refusal.
-    for (case, gateway_id) in [
-        ("the gateway just released", released),
-        ("a responder gateway's id", responder),
-        ("an id never minted", "rtb-gw-0000000000000000".to_string()),
+    // is the handler's not-found rather than a constraint refusal, and what it SAYS
+    // depends on whether this service knows the gateway was deleted (see the delete's
+    // own not-found above).
+    for (case, gateway_id, expected) in [
+        (
+            "the gateway just released",
+            released.clone(),
+            format!("Gateway with id: {released} is deleted"),
+        ),
+        (
+            "a responder gateway's id",
+            responder,
+            "The requested resource was not found.".to_string(),
+        ),
+        (
+            "an id never minted",
+            "rtb-gw-0000000000000000".to_string(),
+            "The requested resource was not found.".to_string(),
+        ),
     ] {
         let (status, body) = fabric
             .update_requester(
@@ -1140,8 +1175,8 @@ async fn an_update_of_an_id_the_store_does_not_hold_is_refused_with_the_modelled
         );
         assert_eq!(
             text(&body, "message"),
-            "The requested resource was not found.",
-            "case {case:?}: expected the fixed not-found wording, got {body:?}"
+            expected,
+            "case {case:?}: expected {expected:?}, got {body:?}"
         );
     }
 }

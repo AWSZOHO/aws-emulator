@@ -542,8 +542,8 @@ async fn an_association_dies_with_the_gateway_it_is_on() {
     );
     assert_eq!(
         text(&deleted.body, "status"),
-        "DELETED",
-        "case {case:?}: expected the released gateway to report DELETED, got {:?}",
+        "PENDING_DELETION",
+        "case {case:?}: expected the delete to report the accepted teardown, got {:?}",
         deleted.body["status"]
     );
 
@@ -553,7 +553,21 @@ async fn an_association_dies_with_the_gateway_it_is_on() {
     let gateway = fabric
         .send("GET", &format!("/responder-gateway/{gateway_id}"), None)
         .await;
-    assert_not_found(case, &gateway, &[&gateway_id]);
+    // The gateway itself is the resource THIS call addressed, and the store knows it
+    // was deleted, so the refusal names it and states it deleted rather than carrying
+    // the service-wide wording (which the association read above still carries: the
+    // resource it addressed is a certificate association).
+    assert_eq!(
+        gateway.status, 404,
+        "case {case:?}: expected the released gateway to be unreadable, got {} {:?}",
+        gateway.status, gateway.body
+    );
+    assert_eq!(
+        gateway.message(),
+        format!("Gateway with id: {gateway_id} is deleted"),
+        "case {case:?}: expected the deleted gateway to be named, got {:?}",
+        gateway.message()
+    );
     let listed = fabric.send("GET", "/responder-gateways", None).await;
     assert_eq!(
         listed.body["gatewayIds"],

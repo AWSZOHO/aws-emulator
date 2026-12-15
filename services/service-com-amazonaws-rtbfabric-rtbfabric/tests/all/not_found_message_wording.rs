@@ -4,9 +4,15 @@
 //! hold, driven over the wire through the router the production emulator uses.
 //!
 //! The rule under test is about wording, not about one recorded request: every
-//! not-found refusal of this service carries the modelled `ResourceNotFoundException`
-//! with HTTP 404 and ONE fixed message — it names neither the kind of resource asked
-//! for nor any id, ARN or other value the request carried.
+//! not-found refusal of this service for an address it NEVER MINTED carries the
+//! modelled `ResourceNotFoundException` with HTTP 404 and ONE fixed message — it
+//! names neither the kind of resource asked for nor any id, ARN or other value the
+//! request carried. (A gateway this service knows it DELETED is the one address
+//! answered differently, since that id is one the service minted rather than one the
+//! caller invented; that refusal is pinned where the gateway deletes are driven,
+//! `tests/all/requester_gateway_deletion.rs` and
+//! `tests/all/requester_gateway_lifecycle_answers.rs`. Every id below is one nothing
+//! ever minted.)
 //!
 //! The table spans what the rule generalises over: every implemented operation of
 //! this service that can answer not-found — the gateway surface (reads, updates and

@@ -164,14 +164,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_all(now);
 
-        let released = match store.release_requester_gateway(&input.gateway_id) {
-            Ok(released) => released,
+        let deletion = match store.release_requester_gateway(&input.gateway_id, now) {
+            Ok(deletion) => deletion,
             Err(crate::state::GatewayNotReleased::NotFound) => {
                 return Err(DeleteRequesterGatewayErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // Fixed text: this service's not-found names no id, so the
-                        // message is the same whichever gateway was asked for.
-                        message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                        // A gateway this service knows was deleted is named and
+                        // stated deleted; an id nothing ever minted is answered with
+                        // the service-wide wording.
+                        message: store.gateway_not_found_message(
+                            crate::state::GatewayKind::Requester,
+                            &input.gateway_id,
+                        ),
                     },
                 )
                 .into())
@@ -188,9 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(DeleteRequesterGatewayOutput {
-            gateway_id: released.gateway_id,
-            // Terminal: the record is gone, so nothing further is owed on it.
-            status: crate::state::GATEWAY_STATUS_DELETED.to_string(),
+            gateway_id: deletion.gateway_id,
+            // The accepted teardown's own status, pending until the clock makes the
+            // terminal one due: this call is the control-plane accept of an
+            // asynchronous teardown, not the teardown itself.
+            status: deletion.status,
         })
     }
 }

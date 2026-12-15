@@ -1540,13 +1540,28 @@ async fn an_update_of_an_id_that_names_no_stored_responder_gateway_resolves_to_n
         "expected CreateRequesterGateway to answer 200, got {status} {requester:?}"
     );
 
-    for (case, gateway_id) in [
+    // What the refusal SAYS depends on whether this service knows the gateway was
+    // deleted: a released gateway is named and stated deleted, while an id it never
+    // minted as a responder gateway carries the service-wide wording.
+    for (case, gateway_id, expected) in [
         // An id of the modelled shape that nothing ever minted.
-        ("an id nothing minted", "rtb-gw-zzzzzzzz".to_string()),
+        (
+            "an id nothing minted",
+            "rtb-gw-zzzzzzzz".to_string(),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
         // A gateway of the OTHER kind: a different resource, reached through its
         // own surface, so this one resolves to nothing.
-        ("a requester gateway's id", text(&requester, "gatewayId")),
-        ("a released responder gateway's id", released.clone()),
+        (
+            "a requester gateway's id",
+            text(&requester, "gatewayId"),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a released responder gateway's id",
+            released.clone(),
+            format!("Gateway with id: {released} is deleted"),
+        ),
     ] {
         let (status, answered) = fabric
             .send(
@@ -1561,8 +1576,8 @@ async fn an_update_of_an_id_that_names_no_stored_responder_gateway_resolves_to_n
         );
         assert_eq!(
             text(&answered, "message"),
-            RESOURCE_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected {RESOURCE_NOT_FOUND_MESSAGE:?}, got {:?}",
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
             answered["message"]
         );
     }

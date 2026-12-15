@@ -340,24 +340,36 @@ fn is_link_id(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// One label of `DomainName`: `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`.
-pub(crate) fn is_dns_label(label: &str) -> bool {
-    (1..=63).contains(&label.len())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-}
-
 /// `DomainName`: len 1..255, two or more labels joined by dots.
 ///
-/// The one reading of the modelled pattern in this crate's suites: a suite that
-/// asserts a name this service assigns is a `DomainName` the model admits calls this
-/// rather than spelling the grammar again.
+/// The crate's OWN reading of the modelled pattern
+/// (`service_com_amazonaws_rtbfabric_rtbfabric::state::is_domain_name`, the one the
+/// service itself holds every host it announces to), re-exported under the name this
+/// crate's suites already call: a suite asserting that a name this service assigns is a
+/// `DomainName` the model admits calls this rather than spelling the grammar again.
 pub(crate) fn is_domain_name(value: &str) -> bool {
-    let labels: Vec<&str> = value.split('.').collect();
-    (1..=255).contains(&value.len()) && labels.len() >= 2 && labels.iter().all(|l| is_dns_label(l))
+    service_com_amazonaws_rtbfabric_rtbfabric::state::is_domain_name(value)
+}
+
+/// The host this emulator announces for a call of this suite, read from the crate's own
+/// reading of it: every announced member of this service carries exactly this value,
+/// because a client resolves it and dials it, and nothing else leads back to this
+/// process.
+///
+/// The service is mounted in-process on no port at all and these calls address one of
+/// AWS's own hostnames, so what is announced is the base this process reports for
+/// itself.
+pub(crate) fn announced_host_here() -> String {
+    let request = ::http::Request::builder()
+        .method("GET")
+        .uri(format!("https://rtbfabric.{REGION}.amazonaws.com/requester-gateways"))
+        .header(::http::header::HOST, format!("rtbfabric.{REGION}.amazonaws.com"))
+        .body(())
+        .expect("build the request");
+    service_com_amazonaws_rtbfabric_rtbfabric::state::announced_host(
+        &request.into_parts().0,
+        smithy_server_runtime::UNSERVED_URL_BASE,
+    )
 }
 
 #[tokio::test]
@@ -387,9 +399,10 @@ async fn the_gateway_pair_and_link_lifecycle_round_trips_through_state() {
             is_domain_name(&requester_domain),
             "case {case:?}: expected a generated domainName matching the modelled pattern, got {requester_domain:?}"
         );
-        assert!(
-            requester_domain.contains(REGION),
-            "case {case:?}: expected the domainName to sit under the addressed region {REGION}, got {requester_domain:?}"
+        assert_eq!(
+            requester_domain,
+            announced_host_here(),
+            "case {case:?}: expected the domainName to be the host this emulator is reached at, got {requester_domain:?}"
         );
         let requester_status = text(&requester, "status");
         assert!(
@@ -2937,10 +2950,9 @@ async fn deleting_an_outbound_external_link_refuses_a_pair_that_names_no_stored_
 // * the create persists the link on the responder gateway the URI addresses and
 //   mints its `linkId`, and the read reports what was persisted — including the
 //   members the create's response shape does not carry;
-// * the `domainName` is assigned PER LINK by the service (the link's own id as the
-//   leftmost label under the gateway's inbound name in the Region addressed), so it
-//   is reported identically by the create and by every later read, whichever way the
-//   gateway itself is reached;
+// * the `domainName` is the host this emulator is REACHED AT — the only address a
+//   client that resolves it can dial — so it is reported identically by the create and
+//   by every later read, whichever way the gateway itself is reached;
 // * the link is addressed only through the gateway it was created on, is counted
 //   among that gateway's links, cannot outlive it, and the clock owes it `ACTIVE`;
 // * a replayed `clientToken` answers with the link the first call minted, and the
@@ -3126,23 +3138,20 @@ async fn an_inbound_external_link_round_trips_through_state() {
             "case {case:?}: expected the create to report an accepted creation, got {created:?}"
         );
 
-        // The name the service assigned THIS link: a modelled `DomainName`, the
-        // link's own id as its leftmost label, under the addressed gateway's
-        // inbound name in the Region the request was signed for. It is assigned
-        // whichever way the gateway itself is reached, so no row can answer it by
-        // echoing the gateway's own `domainName`.
+        // The name the service assigned THIS link: a modelled `DomainName`, and the
+        // host this emulator is reached at — the only address a client that resolves
+        // the value can dial. It is assigned whichever way the gateway itself is
+        // reached, so no row answers it by echoing the gateway's own caller-stated
+        // `domainName`.
         let domain_name = text(&created, "domainName");
         assert!(
             is_domain_name(&domain_name),
             "case {case:?}: expected a domainName matching the modelled pattern, got {domain_name:?}"
         );
-        assert!(
-            domain_name.starts_with(&format!("{link_id}.")),
-            "case {case:?}: expected the link's own id as the leftmost label of {domain_name:?}"
-        );
-        assert!(
-            domain_name.contains(&gateway_id) && domain_name.contains(REGION),
-            "case {case:?}: expected the name to sit under the gateway's inbound zone in {REGION}, got {domain_name:?}"
+        assert_eq!(
+            domain_name,
+            announced_host_here(),
+            "case {case:?}: expected the host this emulator is reached at, got {domain_name:?}"
         );
 
         // The read reports what the create PERSISTED, not what the read was
@@ -3228,8 +3237,9 @@ async fn an_inbound_external_link_round_trips_through_state() {
             gateway["totalLinksCount"]
         );
 
-        // A second link on the same gateway is a second record with a name of its
-        // own: the name identifies the link, not the gateway.
+        // A second link on the same gateway is a second record of its own, reached at
+        // the same address this emulator answers every call at: the LINK is identified
+        // by its own `linkId`, which is where this API carries a link's identity.
         let (status, second) = fabric
             .create_inbound_external_link(&gateway_id, row.create_body("token-link-second"))
             .await;
@@ -3242,10 +3252,10 @@ async fn an_inbound_external_link_round_trips_through_state() {
             link_id,
             "case {case:?}: expected a second link of its own, got {second:?}"
         );
-        assert_ne!(
+        assert_eq!(
             text(&second, "domainName"),
             domain_name,
-            "case {case:?}: expected the second link its own name, got {second:?}"
+            "case {case:?}: expected the second link the same announced host, got {second:?}"
         );
         let (status, again) = fabric
             .read_inbound_external_link(&gateway_id, &link_id)

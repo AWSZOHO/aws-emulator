@@ -216,11 +216,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The link is reached under the gateway's own inbound name, so the Region
-        // that name carries is the Region the GATEWAY belongs to — read off its
-        // record — and not the Region whichever call opened this link was signed
-        // for, which would name the link under a zone the gateway does not answer on.
-        let gateway_region = gateway.region.clone();
 
         // The `@idempotencyToken` replay decision is this service's one statement of
         // it (`crate::state::ClientToken`); the token is scoped to this operation, so
@@ -295,12 +290,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The name callers outside the fabric reach THIS link on, assigned by
             // the service: the create carries no name of its own, and a responder
             // gateway's `domainName` is optional, so nothing in the request or in
-            // the gateway's record can be echoed for the `@required` member.
-            domain_name: crate::state::inbound_external_link_domain_name(
-                &input.gateway_id,
-                &link_id,
-                &gateway_region,
-            ),
+            // the gateway's record can be echoed for the `@required` member. It is the
+            // host this emulator is reached at, which is the only address a client that
+            // resolves it can dial (`crate::state::announced_host`).
+            domain_name: crate::state::announced_host(ctx.parts(), ctx.endpoint().as_str()),
             link_id: link_id.clone(),
             gateway_id: input.gateway_id.clone(),
             // Creation is asynchronous, and nothing accepts a link whose far end is

@@ -200,13 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::parameter_fingerprint(&format!("description={:?}", input.description));
         let key = crate::state::idempotency_key(Self::NAME, &input.client_token);
 
+        // A gateway this service knows was deleted is named and stated deleted; an id
+        // nothing ever minted is answered with the service-wide wording. Read before
+        // the record is addressed, so the refusal is worded from the store rather than
+        // from the lookup that failed.
+        let not_found = store.gateway_not_found_message(
+            crate::state::GatewayKind::Requester,
+            &input.gateway_id,
+        );
         let Some(gateway) = store.requester_gateways.get_mut(&input.gateway_id) else {
             return Err(UpdateRequesterGatewayErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    // Fixed text: this service's not-found names no id, so the message
-                    // is the same whichever gateway was asked for.
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                },
+                ResourceNotFoundException { message: not_found },
             )
             .into());
         };

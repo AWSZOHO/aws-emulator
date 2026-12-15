@@ -19,11 +19,18 @@ mod accepted_updates;
 /// The one resolution of a link through the gateway it is on, and the rules every
 /// change to a link follows.
 mod addressed_link;
+/// WHERE this service announces a host of its own, for a client that resolves it
+/// and then dials it.
+mod announced_hosts;
 /// Which module version a flow may attach, and with what settings: the one
 /// application of the catalog rule a flow-configuration change is held to.
 mod attachable_versions;
 /// The `/responder-gateway/{gatewayId}/certificate` surface's record.
 mod certificates;
+/// What the store holds about a gateway whose deletion it has accepted: the
+/// teardown the clock is moving to its terminal status, and the memory of that
+/// gateway a later call is answered from.
+mod deleted_gateways;
 /// The two external-link surfaces' records: the outbound links a requester gateway
 /// opens and the inbound links a responder gateway takes.
 mod external_links;
@@ -61,7 +68,12 @@ mod updates;
 // Named rather than glob, so this module's public surface stays explicit, and every
 // path a handler uses (`crate::state::…`) keeps resolving.
 pub use accepted_updates::{AcceptedUpdates, Retry, ACCEPTED_UPDATES_RETAINED};
+pub use announced_hosts::{announced_host, is_domain_name};
 pub use attachable_versions::refuse_unattachable_modules;
+pub use deleted_gateways::{
+    gateway_deleted_message, GatewayDeletion, GatewayKind, DELETIONS_RETAINED,
+    GATEWAY_STATUS_PENDING_DELETION,
+};
 pub use certificates::{
     CertificateAssociation, CERTIFICATE_ASSOCIATIONS_PER_GATEWAY_QUOTA,
     CERTIFICATE_EXTERNAL_ONLY_MESSAGE, CERTIFICATE_STATUS_ASSOCIATED,
@@ -69,9 +81,8 @@ pub use certificates::{
     CERTIFICATE_STATUS_PENDING_DISASSOCIATION,
 };
 pub use external_links::{
-    inbound_external_link_domain_name, InboundExternalLink, OutboundExternalLink,
-    CONNECTIVITY_TYPE_EXTERNAL_INBOUND, CONNECTIVITY_TYPE_PUBLIC_EGRESS,
-    INBOUND_EXTERNAL_LINK_EXTERNAL_ONLY_MESSAGE,
+    InboundExternalLink, OutboundExternalLink, CONNECTIVITY_TYPE_EXTERNAL_INBOUND,
+    CONNECTIVITY_TYPE_PUBLIC_EGRESS, INBOUND_EXTERNAL_LINK_EXTERNAL_ONLY_MESSAGE,
 };
 pub use flow_modules::{flow_modules_within_quota, modules_in_flows, FLOW_MODULES_PER_LINK_QUOTA};
 pub use flows::Flows;
@@ -179,8 +190,8 @@ pub const GATEWAY_STATUS_PENDING_UPDATE: &str = "PENDING_UPDATE";
 /// gateway is gone.
 pub const GATEWAY_STATUS_DELETED: &str = "DELETED";
 
-/// The message this service's `ResourceNotFoundException` carries: fixed text
-/// naming neither the resource asked for nor its id.
+/// The message this service's `ResourceNotFoundException` carries for an address it
+/// never minted: fixed text naming neither the resource asked for nor its id.
 ///
 /// EVERY not-found path of this service answers with it, for every kind of
 /// resource this store holds — a gateway of either kind, a link between two
@@ -194,6 +205,13 @@ pub const GATEWAY_STATUS_DELETED: &str = "DELETED";
 /// addressed, and no path echoes an id the caller supplied back at them. The rule
 /// is the wording, not the list: a handler added for a resource this store does
 /// not hold yet words its not-found the same way.
+///
+/// The ONE address that is answered differently is a gateway this service KNOWS was
+/// deleted, on a call whose addressed resource is that gateway
+/// ([`gateway_not_found_message`](ComAmazonawsRtbfabricRtbfabricState::gateway_not_found_message)):
+/// there the id is not one the caller invented but one this service minted and tore
+/// down, and a caller has to be able to tell a gateway that was deleted from one
+/// that never existed.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 
 /// `LinkStatus` member: creation is accepted, the link is not carrying traffic
@@ -720,6 +738,19 @@ pub struct ComAmazonawsRtbfabricRtbfabricState {
     /// `DeleteResponderGateway` through
     /// [`release_responder_gateway`](Self::release_responder_gateway).
     pub responder_gateways: HashMap<String, ResponderGateway>,
+    /// The teardowns this service has accepted, keyed by the KIND of gateway each was
+    /// accepted for and that gateway's `gatewayId`: one entry per gateway either
+    /// delete released. Bounded by [`DELETIONS_RETAINED`], oldest forgotten first.
+    ///
+    /// The entry OUTLIVES the gateway — everything readable goes with the delete — so
+    /// that the delete can answer the teardown's own status and a later call can tell
+    /// a gateway this service knows was deleted from an id it never minted
+    /// ([`gateway_not_found_message`](Self::gateway_not_found_message)). Keyed by the
+    /// kind as well as by the id, because the two kinds are separate resources on
+    /// separate surfaces: a requester gateway's surface answers for an id only a
+    /// responder gateway's delete released exactly as it answers for one nothing
+    /// minted.
+    pub gateway_deletions: HashMap<(GatewayKind, String), GatewayDeletion>,
     /// Keyed by (the `gatewayId` the link was opened from, `linkId`). Bounded by
     /// [`LINK_QUOTA`]; released by `DeleteLink`.
     pub links: HashMap<(String, String), Link>,
@@ -821,6 +852,11 @@ impl ComAmazonawsRtbfabricRtbfabricState {
         }
         for gateway in self.responder_gateways.values_mut() {
             gateway.settle(now);
+        }
+        // An accepted teardown completes at the instant the clock made it due,
+        // whether or not anybody called afterwards.
+        for deletion in self.gateway_deletions.values_mut() {
+            deletion.settle(now);
         }
         for link in self.links.values_mut() {
             link.settle(now);
@@ -1130,7 +1166,8 @@ impl ComAmazonawsRtbfabricRtbfabricState {
 
     /// Release the requester gateway `gateway_id`: everything the store holds
     /// BECAUSE of that gateway goes with it, so no later read can report a
-    /// resource whose gateway is gone.
+    /// resource whose gateway is gone, and the teardown that releases it is
+    /// recorded ([`accept_deletion`](Self::accept_deletion)) and answered with.
     ///
     /// [`GatewayNotReleased::NotFound`] when no requester gateway of that id is
     /// stored, which is the not-found the caller is answered with, and
@@ -1142,16 +1179,17 @@ impl ComAmazonawsRtbfabricRtbfabricState {
     pub fn release_requester_gateway(
         &mut self,
         gateway_id: &str,
-    ) -> Result<RequesterGateway, GatewayNotReleased> {
+        now: SystemTime,
+    ) -> Result<GatewayDeletion, GatewayNotReleased> {
         if !self.requester_gateways.contains_key(gateway_id) {
             return Err(GatewayNotReleased::NotFound);
         }
         self.refuse_release_while_linked(gateway_id)?;
-        let Some(released) = self.requester_gateways.remove(gateway_id) else {
+        if self.requester_gateways.remove(gateway_id).is_none() {
             return Err(GatewayNotReleased::NotFound);
-        };
+        }
         self.release_dependents(gateway_id);
-        Ok(released)
+        Ok(self.accept_deletion(GatewayKind::Requester, gateway_id, now))
     }
 
     /// Release the responder gateway `gateway_id`, exactly as
@@ -1161,16 +1199,69 @@ impl ComAmazonawsRtbfabricRtbfabricState {
     pub fn release_responder_gateway(
         &mut self,
         gateway_id: &str,
-    ) -> Result<ResponderGateway, GatewayNotReleased> {
+        now: SystemTime,
+    ) -> Result<GatewayDeletion, GatewayNotReleased> {
         if !self.responder_gateways.contains_key(gateway_id) {
             return Err(GatewayNotReleased::NotFound);
         }
         self.refuse_release_while_linked(gateway_id)?;
-        let Some(released) = self.responder_gateways.remove(gateway_id) else {
+        if self.responder_gateways.remove(gateway_id).is_none() {
             return Err(GatewayNotReleased::NotFound);
-        };
+        }
         self.release_dependents(gateway_id);
-        Ok(released)
+        Ok(self.accept_deletion(GatewayKind::Responder, gateway_id, now))
+    }
+
+    /// Record the teardown of the gateway `gateway_id` of `kind`, accepted at `now`,
+    /// and answer it: the pending status the delete reports, with the terminal one owed
+    /// by the clock ([`GatewayDeletion`]).
+    ///
+    /// Stated once for the two kinds, exactly as the release paths above are: what a
+    /// delete accepts does not depend on which kind of gateway it addressed. Only
+    /// [`DELETIONS_RETAINED`] of them are remembered — a caller may create and delete
+    /// gateways without end — so once that many are held the oldest is forgotten,
+    /// which answers a call about it exactly as an id nothing ever minted is answered.
+    fn accept_deletion(
+        &mut self,
+        kind: GatewayKind,
+        gateway_id: &str,
+        now: SystemTime,
+    ) -> GatewayDeletion {
+        let accepted = GatewayDeletion::accepted(kind, gateway_id, now);
+        self.gateway_deletions
+            .insert((kind, gateway_id.to_string()), accepted.clone());
+        while self.gateway_deletions.len() > DELETIONS_RETAINED {
+            let Some(oldest) = self
+                .gateway_deletions
+                .iter()
+                .min_by_key(|(_, deletion)| deletion.accepted_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.gateway_deletions.remove(&oldest);
+        }
+        accepted
+    }
+
+    /// What a not-found refusal about the gateway `gateway_id` says: the gateway named
+    /// and stated deleted when this service knows THAT kind of gateway of that id was
+    /// deleted ([`gateway_deleted_message`]), and the service-wide wording
+    /// ([`RESOURCE_NOT_FOUND_MESSAGE`]) for an id this surface never minted.
+    ///
+    /// The one reading of that question, so every operation whose addressed resource
+    /// IS a gateway words the refusal the same way: a caller can then tell a gateway
+    /// that was deleted from one that never existed — which is what idempotent cleanup
+    /// and delete-then-confirm flows branch on — while no refusal echoes an id the
+    /// caller invented back at them.
+    pub fn gateway_not_found_message(&self, kind: GatewayKind, gateway_id: &str) -> String {
+        match self
+            .gateway_deletions
+            .contains_key(&(kind, gateway_id.to_string()))
+        {
+            true => gateway_deleted_message(gateway_id),
+            false => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        }
     }
 
     /// Release everything the store holds BECAUSE the gateway `gateway_id` was
@@ -1253,9 +1344,31 @@ impl ComAmazonawsRtbfabricRtbfabricState {
     }
 }
 
-/// The modelled timestamp for an instant held in state.
+/// Nanoseconds in one millisecond: the unit the sub-second remainder of a
+/// reported instant is a whole number of.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+
+/// The modelled timestamp for an instant held in state, at the MILLISECOND
+/// resolution this service reports its instants with.
+///
+/// Every timestamp member of this API is a plain `timestamp` carrying no
+/// `@timestampFormat` override, so `restJson1` writes it as epoch seconds whose
+/// fractional part is the sub-second remainder, and the finest remainder AWS states
+/// such an instant to is the millisecond. The host clock a record is stamped from
+/// reads far finer (a `SystemTime` on Linux carries nanoseconds), so the remainder
+/// is reduced here — the ONE conversion every projection of a stored instant in this
+/// crate goes through, so no record reports a finer remainder than another, and a
+/// client that round-trips the number through a millisecond-resolution type, compares
+/// two responses or hashes one reads what AWS emits.
+///
+/// Reduced to the whole millisecond the instant FALLS IN, never rounded up, so a
+/// reported instant never runs ahead of the clock that stamped it.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let instant = ::aws_smithy_types::DateTime::from(at);
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        instant.secs(),
+        instant.subsec_nanos() / NANOS_PER_MILLISECOND * NANOS_PER_MILLISECOND,
+    )
 }
 
 /// One DNS label, from arbitrary text: lowercase, only `[a-z0-9-]`, and never
@@ -1294,24 +1407,6 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// a label — when nothing of it survives.
 fn region_dns_label(region: &str) -> String {
     dns_label(region).unwrap_or_else(|| DEFAULT_REGION.to_string())
-}
-
-/// The DNS name this service assigns a gateway: the gateway's own id as the
-/// leftmost label under the service's regional zone.
-pub fn gateway_domain_name(gateway_id: &str, region: &str) -> String {
-    format!(
-        "{gateway_id}.rtbfabric.{}.amazonaws.com",
-        region_dns_label(region)
-    )
-}
-
-/// The public name an `EXTERNAL` responder gateway accepts inbound external
-/// links on. An `INTERNAL` gateway has none.
-pub fn external_inbound_endpoint(gateway_id: &str, region: &str) -> String {
-    format!(
-        "{gateway_id}.inbound.rtbfabric.{}.amazonaws.com",
-        region_dns_label(region)
-    )
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

@@ -10,9 +10,10 @@
 //!   `gatewayType` is `EXTERNAL` — the one type that has the public inbound endpoint
 //!   such a link is named under — and a gateway of any other type, or of none at all,
 //!   is refused with the service's fixed wording, having stored nothing;
-//! * the name the service assigns an accepted link is the link's own id as the
-//!   leftmost label under exactly the `externalInboundEndpoint` the gateway itself
-//!   reports, so the two readings of one stored gateway agree.
+//! * the name the service assigns an accepted link is exactly the
+//!   `externalInboundEndpoint` the gateway itself reports — the host this emulator is
+//!   reached at, which is the only address a client that resolves the value can dial —
+//!   so the two readings of one stored gateway agree.
 //!
 //! The table spans what the rules generalise over: every member of the modelled
 //! `GatewayType` enum plus a create that names none
@@ -343,16 +344,15 @@ async fn an_accepted_links_name_sits_under_the_endpoint_its_gateway_reports() {
             let link_id = text(&answered.body, "linkId");
             let domain_name = text(&answered.body, "domainName");
 
-            // The name the service assigned THIS link is the link's own id as the
-            // leftmost label under the gateway's inbound endpoint — the very name the
-            // gateway's own reader reports — so neither reading of the gateway can
-            // name a zone the other denies.
+            // The name the service assigned THIS link is the host this emulator is
+            // reached at — the only address a client that resolves the value can dial —
+            // which is exactly the endpoint the gateway's own reader reports, so neither
+            // reading of the gateway can announce an address the other denies.
             let gateway = fabric.responder_gateway_read(&case, &gateway_id).await;
             let endpoint = text(&gateway, "externalInboundEndpoint");
             assert_eq!(
-                domain_name,
-                format!("{link_id}.{endpoint}"),
-                "case {case:?}: expected the link's name under the reported endpoint {endpoint:?}, got {domain_name:?}"
+                domain_name, endpoint,
+                "case {case:?}: expected the link's name to be the endpoint its gateway reports {endpoint:?}, got {domain_name:?}"
             );
 
             // And the read reports the name that was stored, not one recomputed per

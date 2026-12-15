@@ -47,26 +47,6 @@ pub const CONNECTIVITY_TYPE_EXTERNAL_INBOUND: &str = "EXTERNAL_INBOUND";
 pub const INBOUND_EXTERNAL_LINK_EXTERNAL_ONLY_MESSAGE: &str =
     "Inbound external link creation is only supported for EXTERNAL gatewayType";
 
-/// The DNS name this service assigns ONE inbound external link: the link's own id as
-/// the leftmost label under the inbound name of the gateway it was created on
-/// ([`external_inbound_endpoint`](super::external_inbound_endpoint)).
-///
-/// Per link rather than per gateway, because the name is what an external caller
-/// sends this link's traffic to and one gateway takes many inbound external links;
-/// and assigned by the service rather than taken from the request, because the
-/// create carries no name and the response member is `@required` — a gateway reached
-/// through a managed endpoint has no caller-stated domain name to report at all.
-pub fn inbound_external_link_domain_name(
-    gateway_id: &str,
-    link_id: &str,
-    region: &str,
-) -> String {
-    format!(
-        "{link_id}.{}",
-        super::external_inbound_endpoint(gateway_id, region)
-    )
-}
-
 /// Materialise the transition the clock has already made due on an external link
 /// of either direction — the created link coming up, or a change it has taken
 /// reaching service — dated at the instant it was owed rather than now, so the
@@ -121,7 +101,7 @@ pub struct InboundExternalLink {
     /// the record has settled.
     pub settles_at: Option<SystemTime>,
     /// The name callers outside the fabric reach this link on, as the create
-    /// assigned it ([`inbound_external_link_domain_name`]).
+    /// assigned it ([`announced_host`](super::announced_host)).
     pub domain_name: String,
     pub connectivity_type: String,
     pub attributes: Option<LinkAttributes>,
