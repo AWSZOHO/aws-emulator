@@ -33,7 +33,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /keys/{KeyIdentifier}/encrypt -> 200`
 - **Input:** `KeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, @httpLabel, required), `PlainText` (string, len 2..4096, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required), `EncryptionAttributes` (EncryptionDecryptionAttributes, required), `WrappedKey` (WrappedKey)
-- **Output:** `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$), `CipherText` (string, len 2..4224, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required)
+- **Output:** `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$), `CipherText` (string, len 2..4224, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required), `RandomValue` (string, len 32..32, pattern ^[0-9a-fA-F]{32}$)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GenerateAs2805KekValidation
@@ -61,7 +61,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /mac/generate -> 200`
 - **Input:** `KeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `MessageData` (string, len 2..8192, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required), `GenerationAttributes` (MacAttributes, required), `MacLength` (integer, range 4..32)
-- **Output:** `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$, required), `Mac` (string, len 4..128, pattern ^[0-9a-fA-F]+$, required)
+- **Output:** `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$, required), `Mac` (string, len 4..128, pattern ^[0-9a-fA-F]+$, required), `RandomValue` (string, len 32..32, pattern ^[0-9a-fA-F]{32}$)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GenerateMacEmvPinChange
@@ -88,15 +88,15 @@ contents — read that shape in the model above when you need its own members.
 ## TranslateKeyMaterial
 
 - **Route:** `POST /keymaterial/translate -> 200`
-- **Input:** `IncomingKeyMaterial` (IncomingKeyMaterial, required), `OutgoingKeyMaterial` (OutgoingKeyMaterial, required), `KeyCheckValueAlgorithm` (string, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1)
+- **Input:** `IncomingKeyMaterial` (IncomingKeyMaterial, required), `OutgoingKeyMaterial` (OutgoingKeyMaterial, required), `KeyCheckValueAlgorithm` (KeyCheckValueAlgorithm, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1)
 - **Output:** `WrappedKey` (WrappedWorkingKey, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## TranslatePinData
 
 - **Route:** `POST /pindata/translate -> 200`
-- **Input:** `IncomingKeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `OutgoingKeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `IncomingTranslationAttributes` (TranslationIsoFormats, required), `OutgoingTranslationAttributes` (TranslationIsoFormats, required), `EncryptedPinBlock` (string, len 16..32, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required), `IncomingDukptAttributes` (DukptDerivationAttributes), `OutgoingDukptAttributes` (DukptDerivationAttributes), `IncomingWrappedKey` (WrappedKey), `OutgoingWrappedKey` (WrappedKey), `IncomingAs2805Attributes` (As2805PekDerivationAttributes)
-- **Output:** `PinBlock` (string, len 16..32, pattern ^[0-9a-fA-F]+$, required), `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$, required)
+- **Input:** `IncomingKeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `OutgoingKeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `IncomingTranslationAttributes` (TranslationIsoFormats, required), `OutgoingTranslationAttributes` (TranslationIsoFormats, required), `EncryptedPinBlock` (string, len 16..32, pattern ^(?:[0-9a-fA-F][0-9a-fA-F])+$, required), `IncomingDukptAttributes` (DukptDerivationAttributes), `OutgoingDukptAttributes` (DukptDerivationAttributes), `IncomingWrappedKey` (WrappedKey), `OutgoingWrappedKey` (WrappedKey), `IncomingAs2805Attributes` (As2805PekDerivationAttributes), `IncomingZkaAttributes` (IncomingZkaPekDerivationAttributes), `OutgoingZkaAttributes` (OutgoingZkaPekDerivationAttributes)
+- **Output:** `PinBlock` (string, len 16..32, pattern ^[0-9a-fA-F]+$, required), `KeyArn` (string, len 70..150, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$, required), `KeyCheckValue` (string, len 4..16, pattern ^[0-9a-fA-F]+$, required), `RandomValue` (string, len 32..32, pattern ^[0-9a-fA-F]{32}$)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## VerifyAuthRequestCryptogram

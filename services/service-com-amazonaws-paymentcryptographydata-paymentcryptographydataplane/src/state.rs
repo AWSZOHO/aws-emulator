@@ -26,6 +26,9 @@ pub mod crypto;
 /// The one reading of a data-encryption attribute set: the key each attribute set
 /// computes under, and the cipher it runs.
 pub mod data_encryption;
+/// The one reading of a DK (ZKA) attribute set: the session key the named master key and
+/// the request's random value derive.
+pub mod zka;
 
 /// Per-service state for com-amazonaws-paymentcryptographydata-paymentcryptographydataplane. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]

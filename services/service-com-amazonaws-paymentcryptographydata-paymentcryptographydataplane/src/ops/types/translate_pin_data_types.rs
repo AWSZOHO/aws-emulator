@@ -24,6 +24,8 @@ pub struct TranslatePinDataInput {
     pub incoming_wrapped_key: Option<WrappedKey>,
     pub outgoing_wrapped_key: Option<WrappedKey>,
     pub incoming_as2805_attributes: Option<As2805PekDerivationAttributes>,
+    pub incoming_zka_attributes: Option<IncomingZkaPekDerivationAttributes>,
+    pub outgoing_zka_attributes: Option<OutgoingZkaPekDerivationAttributes>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.paymentcryptographydata#TranslationIsoFormats")]
@@ -69,11 +71,24 @@ pub struct As2805PekDerivationAttributes {
     pub transaction_amount: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#IncomingZkaPekDerivationAttributes")]
+#[derive(Debug, Clone, Default)]
+pub struct IncomingZkaPekDerivationAttributes {
+    pub random_value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#OutgoingZkaPekDerivationAttributes")]
+#[derive(Debug, Clone, Default)]
+pub struct OutgoingZkaPekDerivationAttributes {
+    pub random_value: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#TranslatePinDataOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct TranslatePinDataOutput {
     pub pin_block: String,
     pub key_arn: String,
     pub key_check_value: String,
+    pub random_value: Option<String>,
 }
 

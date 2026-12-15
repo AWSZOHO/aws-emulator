@@ -15,10 +15,12 @@
 //! attributes derived the key the cipher ran under from it.
 //!
 //! This slice serves every `EncryptionAttributes` the model admits: the `Symmetric` set
-//! runs the named key's own cipher, and the `Dukpt`, `Emv` and `Asymmetric` sets each
-//! name the key the ciphertext is computed under instead — all four read by
+//! runs the named key's own cipher, and the `Dukpt`, `Emv`, `ZkaEncrypt` and `Asymmetric`
+//! sets each name the key the ciphertext is computed under instead — all read by
 //! [`crate::state::data_encryption`], which `DecryptData` and `ReEncryptData` read
-//! theirs through as well.
+//! theirs through as well. The `ZkaDecrypt` set is the one member this operation does not
+//! serve, because it names the other direction ("You can use these parameters only with
+//! `DecryptData`"), so it is refused rather than read as its encrypting twin.
 //!
 //! The dynamic `WrappedKey` form is a different thing from an attribute set: it carries
 //! a key of its own, established for the one call out of a TR-31 key block or an ECDH
@@ -125,6 +127,10 @@
 //!   (KCV) of the encryption key. The KCV is used to check if all parties holding a given key
 //!   have the same key or to detect that a key has changed. Amazon Web Services Payment
 //!   Cryptography computes the KCV according to the CMAC specification.
+//! * `RandomValue` (ZkaRandomValue, len 32..32, pattern ^[0-9a-fA-F]{32}$) — This is the random
+//!   value used to derive the data session key. Amazon Web Services Payment Cryptography returns
+//!   it only when EncryptionAttributes is ZkaEncrypt. If you provided a RandomValue in the
+//!   request, this is the same value.
 //!
 //! ## Errors
 //!
@@ -248,6 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key_arn: encrypted.key_arn,
             key_check_value: Some(encrypted.key_check_value),
             cipher_text: hex::encode_upper(encrypted.data),
+            // "This is the random value used to derive the data session key. Amazon Web
+            // Services Payment Cryptography returns it only when `EncryptionAttributes`
+            // is `ZkaEncrypt`. If you provided a `RandomValue` in the request, this is
+            // the same value" (`EncryptDataOutput$RandomValue`): the value the attribute
+            // set carried or the one drawn for it, and nothing at all for the sets that
+            // derive no session key.
+            random_value: encrypted.random_value,
         })
     }
 }

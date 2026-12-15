@@ -19,6 +19,8 @@ pub enum EncryptionDecryptionAttributes {
     Asymmetric(AsymmetricEncryptionAttributes),
     Dukpt(DukptEncryptionAttributes),
     Emv(EmvEncryptionAttributes),
+    ZkaEncrypt(ZkaEncryptAttributes),
+    ZkaDecrypt(ZkaDecryptAttributes),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#SymmetricEncryptionAttributes")]
@@ -53,6 +55,22 @@ pub struct EmvEncryptionAttributes {
     pub pan_sequence_number: String,
     pub session_derivation_data: String,
     pub mode: Option<String>,
+    pub initialization_vector: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#ZkaEncryptAttributes")]
+#[derive(Debug, Clone, Default)]
+pub struct ZkaEncryptAttributes {
+    pub mode: String,
+    pub random_value: Option<String>,
+    pub initialization_vector: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#ZkaDecryptAttributes")]
+#[derive(Debug, Clone, Default)]
+pub struct ZkaDecryptAttributes {
+    pub mode: String,
+    pub random_value: String,
     pub initialization_vector: Option<String>,
 }
 
@@ -240,6 +258,8 @@ pub enum MacAttributes {
     DukptIso9797Algorithm1(MacAlgorithmDukpt),
     DukptIso9797Algorithm3(MacAlgorithmDukpt),
     DukptCmac(MacAlgorithmDukpt),
+    ZkaGenerate(MacAlgorithmZkaGenerate),
+    ZkaVerify(MacAlgorithmZkaVerify),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#MacAlgorithmEmv")]
@@ -266,6 +286,20 @@ pub struct MacAlgorithmDukpt {
     pub key_serial_number: String,
     pub dukpt_key_variant: String,
     pub dukpt_derivation_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#MacAlgorithmZkaGenerate")]
+#[derive(Debug, Clone, Default)]
+pub struct MacAlgorithmZkaGenerate {
+    pub algorithm: String,
+    pub random_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#MacAlgorithmZkaVerify")]
+#[derive(Debug, Clone, Default)]
+pub struct MacAlgorithmZkaVerify {
+    pub algorithm: String,
+    pub random_value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#VerificationFailedException")]
@@ -361,5 +395,13 @@ pub const VERIFICATION_FAILED_REASON_VALUES: &[&str] = &["INVALID_AUTH_REQUEST_C
 
 /// The values `WrappedKeyMaterialFormat` accepts on the wire.
 pub const WRAPPED_KEY_MATERIAL_FORMAT_VALUES: &[&str] = &["KEY_CRYPTOGRAM", "TR31_KEY_BLOCK", "TR34_KEY_BLOCK"];
+
+
+/// The values `ZkaEncryptionMode` accepts on the wire.
+pub const ZKA_ENCRYPTION_MODE_VALUES: &[&str] = &["CBC"];
+
+
+/// The values `ZkaMacAlgorithm` accepts on the wire.
+pub const ZKA_MAC_ALGORITHM_VALUES: &[&str] = &["ISO9797_ALGORITHM3"];
 
 

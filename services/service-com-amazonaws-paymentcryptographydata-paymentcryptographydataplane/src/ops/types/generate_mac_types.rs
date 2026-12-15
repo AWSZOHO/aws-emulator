@@ -26,5 +26,6 @@ pub struct GenerateMacOutput {
     pub key_arn: String,
     pub key_check_value: String,
     pub mac: String,
+    pub random_value: Option<String>,
 }
 

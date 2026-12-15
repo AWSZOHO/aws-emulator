@@ -26,6 +26,9 @@
 //! * the AS2805 node-to-node KEK validation exchange, in [`as2805`]: the key variant
 //!   the Australian standard defines and the random key pair two nodes trade under it,
 //!   which is a payment-industry exchange no general crate implements.
+//! * the DK (ZKA) session key derivation, in [`zka`]: the key a DK master key and one
+//!   random value produce, which is another payment-industry derivation with no general
+//!   crate behind it.
 //!
 //! None of these is a stand-in: each mode is pinned against the worked examples NIST
 //! publishes for it (see the tests at the foot of this file), a ciphertext is the
@@ -49,6 +52,7 @@ pub mod card;
 pub mod dukpt;
 pub mod emv;
 pub mod pin;
+pub mod zka;
 
 /// How many characters of a hex-coded wire value one byte of data occupies.
 ///

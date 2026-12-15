@@ -26,5 +26,6 @@ pub struct EncryptDataOutput {
     pub key_arn: String,
     pub key_check_value: Option<String>,
     pub cipher_text: String,
+    pub random_value: Option<String>,
 }
 

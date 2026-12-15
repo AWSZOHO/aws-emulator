@@ -11,7 +11,10 @@
 //!
 //! Nothing is stored and nothing is looked up: the comparison is between the MAC the
 //! caller presents and the one this key's material computes, which is why a MAC
-//! `GenerateMac` never produced cannot pass.
+//! `GenerateMac` never produced cannot pass. For the `ZkaVerify` attribute set the key
+//! the comparison runs under is the DK (ZKA) session key the named master key and the
+//! `RandomValue` the generating party sent derive ([`crate::state::zka`]), so the MAC a
+//! `GenerateMac` answered under that same random value is the one that passes.
 //!
 //! ## Shape of an operation
 //!
@@ -197,35 +200,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.key_identifier,
         )
         .map_err(denied)?;
-        let MacAttributes::Algorithm(algorithm) = &input.verification_attributes else {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "VerifyMac with EmvMac or DUKPT verification attributes",
-            ));
+        // WHICH key the MAC is recomputed under is what the attribute set names: the
+        // `Algorithm` member names the key the request named itself, and `ZkaVerify`
+        // names the DK (ZKA) session key that key derives from the random value the
+        // generating party sent.
+        let verification = match &input.verification_attributes {
+            MacAttributes::Algorithm(algorithm) => Verification::Named(algorithm),
+            MacAttributes::ZkaVerify(set) => Verification::Zka(set),
+            // "Parameters that are required for MAC generation using a DK (ZKA) key. You
+            // can use these parameters only with GenerateMac"
+            // (`MacAttributes$ZkaGenerate`): that member names the generating side, the
+            // one whose random value may be drawn by the service, so it is refused here
+            // rather than read as its verifying twin.
+            MacAttributes::ZkaGenerate(_) => {
+                return Err(invalid(
+                    "ZkaGenerate parameters can only be used with GenerateMac.".to_string(),
+                ))
+            }
+            MacAttributes::EmvMac(_)
+            | MacAttributes::DukptIso9797Algorithm1(_)
+            | MacAttributes::DukptIso9797Algorithm3(_)
+            | MacAttributes::DukptCmac(_) => {
+                return Err(crate::scaffolded::Scaffolded::not_implemented(
+                    "VerifyMac with EmvMac or DUKPT verification attributes",
+                ))
+            }
         };
 
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
-        // The key has to be a MAC key of the requested algorithm before anything else
-        // about it is judged, for the reason the sibling `GenerateMac` states: a key whose
-        // own algorithm computes no such MAC is the wrong KEY, so that is what the refusal
-        // says rather than naming a mode of use the caller could widen and still be
-        // handed back a key that cannot compute the MAC.
-        crate::state::crypto::mac_key_check(algorithm, &key.key_algorithm)
-            .map_err(mac_refusal)?;
-        // "the key must have KeyModesOfUse set to Verify" (this operation's own
-        // documentation).
-        if !key.modes.verify() {
-            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
-        }
+        let computation = match verification {
+            Verification::Named(algorithm) => {
+                // The key has to be a MAC key of the requested algorithm before anything
+                // else about it is judged, for the reason the sibling `GenerateMac`
+                // states: a key whose own algorithm computes no such MAC is the wrong KEY,
+                // so that is what the refusal says rather than naming a mode of use the
+                // caller could widen and still be handed back a key that cannot compute
+                // the MAC.
+                crate::state::crypto::mac_key_check(algorithm, &key.key_algorithm)
+                    .map_err(mac_refusal)?;
+                // "the key must have KeyModesOfUse set to Verify" (this operation's own
+                // documentation).
+                if !key.modes.verify() {
+                    return Err(invalid(crate::state::missing_mode(&key.key_arn)));
+                }
+                Computation {
+                    algorithm: algorithm.to_string(),
+                    key_algorithm: key.key_algorithm.clone(),
+                    material: key.material().to_vec(),
+                }
+            }
+            // A DK (ZKA) key is judged as the key a session key is DERIVED from, which is
+            // the mode of use its own documentation names, and the MAC is recomputed under
+            // that session key — so the algorithm is judged against the DERIVED key.
+            Verification::Zka(set) => {
+                let session = crate::state::zka::session_key(&key, Some(&set.random_value))
+                    .map_err(refused)?;
+                let key_algorithm = crate::state::crypto::zka::SESSION_KEY_ALGORITHM.to_string();
+                crate::state::crypto::mac_key_check(&set.algorithm, &key_algorithm)
+                    .map_err(mac_refusal)?;
+                Computation {
+                    algorithm: set.algorithm.clone(),
+                    key_algorithm,
+                    material: session.material().to_vec(),
+                }
+            }
+        };
 
         let Ok(message_data) = hex::decode(&input.message_data) else {
             return Err(invalid("MessageData must be hexadecimal.".to_string()));
         };
         let expected = hex::encode_upper(
             crate::state::crypto::generate_mac(
-                algorithm,
-                &key.key_algorithm,
-                key.material(),
+                &computation.algorithm,
+                &computation.key_algorithm,
+                &computation.material,
                 &message_data,
             )
             .map_err(mac_refusal)?,
@@ -250,6 +299,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key_check_value: key.key_check_value,
         })
     }
+}
+
+/// Which key this call's MAC is recomputed under, as the attribute set names it.
+enum Verification<'a> {
+    /// The key the request named, computing the `MacAlgorithm` the set carries.
+    Named(&'a str),
+    /// The DK (ZKA) session key that key derives, computing the `ZkaMacAlgorithm` the set
+    /// carries.
+    Zka(&'a MacAlgorithmZkaVerify),
+}
+
+/// What one MAC is recomputed from, once the attribute set has been read: the algorithm
+/// and the key the computation runs under.
+struct Computation {
+    algorithm: String,
+    key_algorithm: String,
+    material: Vec<u8>,
 }
 
 /// A request the calling principal's IAM policies do not allow: the modelled

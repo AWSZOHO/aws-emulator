@@ -30,6 +30,14 @@
 //!   derive, so a request naming one answers 501 rather than a PIN block protected by a
 //!   key nothing derived.
 //!
+//! One derived key IS served: a DK (ZKA) key, on whichever leg names
+//! `IncomingZkaAttributes` or `OutgoingZkaAttributes`. That leg's block is computed under
+//! the session key the named master key and one random value derive
+//! ([`crate::state::zka`]) rather than under the named key itself, which is why the
+//! outgoing leg answers the random value it used and why the rules its own documentation
+//! states — one side only, that side in ISO 9564 format 0, and never beside
+//! `IncomingAs2805Attributes` — are each refused as the modelled `ValidationException`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -120,6 +128,8 @@
 //!   incoming PIN block data for translation within Amazon Web Services Payment Cryptography.
 //! * `IncomingWrappedKey` (WrappedKey) — The WrappedKeyBlock containing the encryption key
 //!   under which incoming PIN block data is encrypted.
+//! * `IncomingZkaAttributes` (IncomingZkaPekDerivationAttributes) — Parameter information to use
+//!   an incoming PEK derived from a DK (ZKA) key.
 //! * `OutgoingDukptAttributes` (DukptDerivationAttributes) — The attributes and values to use
 //!   for outgoing DUKPT encryption key after PIN block translation.
 //! * `OutgoingKeyIdentifier` (KeyArnOrKeyAliasType, len 7..322, pattern
@@ -131,6 +141,9 @@
 //!   outgoing PIN block data after translation by Amazon Web Services Payment Cryptography.
 //! * `OutgoingWrappedKey` (WrappedKey) — The WrappedKeyBlock containing the encryption key
 //!   for encrypting outgoing PIN block data.
+//! * `OutgoingZkaAttributes` (OutgoingZkaPekDerivationAttributes) — Parameter information to use
+//!   an outgoing PEK derived from a DK (ZKA) key. Amazon Web Services Payment Cryptography
+//!   generates the random value for the derivation and returns it in the response.
 //!
 //! ## Output
 //!
@@ -144,6 +157,9 @@
 //!   Services Payment Cryptography computes the KCV according to the CMAC specification.
 //! * `PinBlock` (EncryptedPinBlockType, len 16..32, pattern ^[0-9a-fA-F]+$) **required** —
 //!   The outgoing encrypted PIN block data after translation.
+//! * `RandomValue` (ZkaRandomValue, len 32..32, pattern ^[0-9a-fA-F]{32}$) — This is the random
+//!   value used to derive the outgoing PIN block session key. Amazon Web Services Payment
+//!   Cryptography returns it only when the outgoing key is a DK (ZKA) key.
 //!
 //! ## Errors
 //!
@@ -243,6 +259,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, identifier)
                 .map_err(denied)?;
         }
+        // "Only one side of the translation can use a DK (ZKA) key ... You can't use a DK
+        // (ZKA) key in a translation that specifies IncomingAs2805Attributes" (this
+        // operation's own documentation): both are facts about the REQUEST rather than
+        // about anything this slice does or does not serve, so they are refused ahead of
+        // the members below that answer 501.
+        let zka_incoming = input.incoming_zka_attributes.as_ref();
+        let zka_outgoing = input.outgoing_zka_attributes.as_ref();
+        if zka_incoming.is_some() && zka_outgoing.is_some() {
+            return Err(invalid(
+                "Only one side of the translation can use a DK (ZKA) key.".to_string(),
+            ));
+        }
+        // "Amazon Web Services Payment Cryptography generates this value. You can't
+        // specify it" (`OutgoingZkaPekDerivationAttributes$RandomValue`): the outgoing
+        // session key is the one this service derives for the block it writes, so a
+        // request naming its random value is refused rather than served under a value the
+        // caller chose.
+        if zka_outgoing.is_some_and(|set| set.random_value.is_some()) {
+            return Err(invalid(
+                "RandomValue cannot be provided in OutgoingZkaAttributes. Amazon Web Services \
+                 Payment Cryptography generates it."
+                    .to_string(),
+            ));
+        }
+        if (zka_incoming.is_some() || zka_outgoing.is_some())
+            && input.incoming_as2805_attributes.is_some()
+        {
+            return Err(invalid(
+                "A DK (ZKA) key cannot be used in a translation that specifies \
+                 IncomingAs2805Attributes."
+                    .to_string(),
+            ));
+        }
         // A key presented as a TR-31 `WrappedKeyBlock` — the dynamic-key flow, and the
         // ECDH flow whose derived key protects the block — is established outside this
         // service's key store, which this slice does not serve.
@@ -264,6 +313,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let incoming = translation(&input.incoming_translation_attributes, Leg::Incoming)?;
         let outgoing = translation(&input.outgoing_translation_attributes, Leg::Outgoing)?;
+        // "the PIN block on that side must use ISO 9564 format 0" (this operation's own
+        // documentation): the DK (ZKA) schemes protect the format 0 block, so a leg that
+        // derives its key that way and names another format is refused rather than served
+        // over a block the scheme does not carry.
+        for (leg, translation, derived) in [
+            (Leg::Incoming, &incoming, zka_incoming.is_some()),
+            (Leg::Outgoing, &outgoing, zka_outgoing.is_some()),
+        ] {
+            if derived && translation.format != pin::PinBlockFormat::Iso0 {
+                return Err(invalid(format!(
+                    "{}TranslationAttributes must name PinBlockFormat {} for a translation under \
+                     a DK (ZKA) key, not {}.",
+                    leg.member_prefix(),
+                    pin::PinBlockFormat::Iso0.name(),
+                    translation.format.name()
+                )));
+            }
+        }
         // "PIN block format that requires PAN (example, formats 0,3,4) cannot be
         // translated to a format (format 1) that does not require a PAN for generation"
         // (this operation's own documentation): the account number a block binds is part
@@ -283,27 +350,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let incoming_key =
             crate::state::resolve_key(&*self.engine, &input.incoming_key_identifier)
                 .map_err(refused)?;
-        pin_encryption_key(&incoming_key, Leg::Incoming)?;
+        let incoming_pek = pin_encryption_key(
+            &incoming_key,
+            Leg::Incoming,
+            zka_incoming.map(|set| Some(set.random_value.as_str())),
+        )?;
         // "The keyARN of the encryption key for encrypting outgoing PIN block data"
         // (`OutgoingKeyIdentifier`): the PEK the translated block is written under, which
         // is that key's Encrypt mode.
         let outgoing_key =
             crate::state::resolve_key(&*self.engine, &input.outgoing_key_identifier)
                 .map_err(refused)?;
-        pin_encryption_key(&outgoing_key, Leg::Outgoing)?;
+        let outgoing_pek = pin_encryption_key(
+            &outgoing_key,
+            Leg::Outgoing,
+            // The outgoing leg's random value is never the caller's (refused above), so
+            // the derivation draws one for it.
+            zka_outgoing.map(|_| None),
+        )?;
 
         let pin = pin::decrypt_pin_block(
             incoming.format,
-            &incoming_key.key_algorithm,
-            incoming_key.material(),
+            &incoming_pek.key_algorithm,
+            &incoming_pek.material,
             &input.encrypted_pin_block,
             incoming.account_number,
         )
         .map_err(refused_pin)?;
         let pin_block = pin::encrypt_pin_block(
             outgoing.format,
-            &outgoing_key.key_algorithm,
-            outgoing_key.material(),
+            &outgoing_pek.key_algorithm,
+            &outgoing_pek.material,
             &pin,
             outgoing.account_number,
         )
@@ -317,6 +394,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // identifier named it.
             key_arn: outgoing_key.key_arn,
             key_check_value: outgoing_key.key_check_value,
+            // "This is the random value used to derive the outgoing PIN block session
+            // key. Amazon Web Services Payment Cryptography returns it only when the
+            // outgoing key is a DK (ZKA) key" (`TranslatePinDataOutput$RandomValue`) —
+            // so the incoming leg's own value, which the caller sent, is not answered.
+            random_value: outgoing_pek.random_value,
         })
     }
 }
@@ -402,19 +484,58 @@ fn translation<'a>(
     })
 }
 
-/// Judge one leg's key: a PIN block travels under a PIN ENCRYPTION key, carrying the mode
-/// of use that leg puts it to.
+/// The key one leg's PIN block is computed under: the PEK the request named, or the DK
+/// (ZKA) session key that key derives for the leg that names DK (ZKA) attributes.
+struct Pek {
+    /// The modelled `KeyAlgorithm` of the key the block is computed under — the named
+    /// key's own, or the derived session key's.
+    key_algorithm: String,
+    /// That key's bytes.
+    material: Vec<u8>,
+    /// The random value a derived session key came from, which the OUTGOING leg answers
+    /// with; `None` for a leg that derives nothing.
+    random_value: Option<String>,
+}
+
+/// Judge one leg's key and answer the key its PIN block is computed under.
+///
+/// `zka` is `None` for a leg naming no DK (ZKA) attributes and `Some(random_value)` for
+/// one that does, carrying the `RandomValue` the derivation runs over — which the incoming
+/// side always sends ("The random value that you receive from the sending party",
+/// `IncomingZkaPekDerivationAttributes$RandomValue`) and the outgoing side never does
+/// ("Amazon Web Services Payment Cryptography generates this value. You can't specify
+/// it"), so the outgoing leg's is drawn here.
+///
+/// The two legs are judged by what the key is FOR. A PIN block travels under a PIN
+/// ENCRYPTION key, carrying the mode of use that leg puts it to. A DK (ZKA) key is not
+/// that key: it is the master key a PIN block session key is DERIVED from, judged by
+/// [`crate::state::zka`] as the derivation's own documentation states it, so the PIN
+/// encryption usage is not asked of it.
 fn pin_encryption_key(
     key: &crate::state::ResolvedKey,
     leg: Leg,
-) -> Result<(), TranslatePinDataError> {
+    zka: Option<Option<&str>>,
+) -> Result<Pek, TranslatePinDataError> {
+    if let Some(random_value) = zka {
+        let session = crate::state::zka::session_key(key, random_value).map_err(refused)?;
+        let material = session.material().to_vec();
+        return Ok(Pek {
+            key_algorithm: crate::state::crypto::zka::SESSION_KEY_ALGORITHM.to_string(),
+            material,
+            random_value: Some(session.random_value),
+        });
+    }
     if key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
         return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
     }
     if !leg.held_by(key) {
         return Err(invalid(crate::state::missing_mode(&key.key_arn)));
     }
-    Ok(())
+    Ok(Pek {
+        key_algorithm: key.key_algorithm.clone(),
+        material: key.material().to_vec(),
+        random_value: None,
+    })
 }
 
 /// A request the calling principal's IAM policies do not allow: the modelled

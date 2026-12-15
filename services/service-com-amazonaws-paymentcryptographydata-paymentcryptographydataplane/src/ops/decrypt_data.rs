@@ -12,10 +12,12 @@
 //! which key a ciphertext was encrypted under; what it can guarantee, and does, is
 //! that no key returns another key's plaintext.
 //!
-//! This slice serves every `DecryptionAttributes` the model admits — `Symmetric`,
-//! `Asymmetric`, `Dukpt` and `Emv`, each naming the key the plaintext is recovered
-//! under, read by [`crate::state::data_encryption`] exactly as `EncryptData` reads them.
-//! The dynamic `WrappedKey` form carries a key of its own and answers 501, as on
+//! This slice serves every `DecryptionAttributes` the model admits of a decrypting call —
+//! `Symmetric`, `Asymmetric`, `Dukpt`, `Emv` and `ZkaDecrypt`, each naming the key the
+//! plaintext is recovered under, read by [`crate::state::data_encryption`] exactly as
+//! `EncryptData` reads them. `ZkaEncrypt` names the other direction ("You can use these
+//! parameters only with `EncryptData`") and is refused rather than read as its decrypting
+//! twin. The dynamic `WrappedKey` form carries a key of its own and answers 501, as on
 //! `EncryptData`.
 //!
 //! ## Shape of an operation

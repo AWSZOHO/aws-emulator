@@ -93,6 +93,11 @@ mod card_data_families;
 #[path = "data_protection/pin_block_inputs.rs"]
 mod pin_block_inputs;
 
+/// The DK (ZKA) session key derivation, which runs over this suite's emulator, its
+/// control-plane `CreateKey` and its PIN helpers for the same reason the modules above do.
+#[path = "data_protection/dk_zka_session_keys.rs"]
+mod dk_zka_session_keys;
+
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
 

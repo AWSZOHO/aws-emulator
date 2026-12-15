@@ -4,16 +4,18 @@
 //! one: `EncryptData`, `DecryptData` and both legs of `ReEncryptData`.
 //!
 //! The modelled unions those operations take — `EncryptionDecryptionAttributes`
-//! (`Symmetric | Asymmetric | Dukpt | Emv`) and `ReEncryptionAttributes` (`Symmetric |
-//! Asymmetric | Dukpt`) — each name WHICH KEY the data is transformed under, and that is
-//! the only thing that differs between their members:
+//! (`Symmetric | Asymmetric | Dukpt | Emv | ZkaEncrypt | ZkaDecrypt`) and
+//! `ReEncryptionAttributes` (`Symmetric | Asymmetric | Dukpt`) — each name WHICH KEY the
+//! data is transformed under, and that is the only thing that differs between their
+//! members:
 //!
 //! * `Symmetric` runs the block cipher of the key the request named, under that key's
 //!   own working material, in the mode the attributes name;
-//! * `Dukpt` and `Emv` run it under a key DERIVED from the key the request named — the
-//!   ANSI X9.24 chain from a base derivation key and a key serial number
-//!   ([`crypto::dukpt`]), or the EMV master-and-session chain from an issuer master key
-//!   and the card ([`crypto::emv`]) — which is why those two need the named key's
+//! * `Dukpt`, `Emv` and the two DK (ZKA) members run it under a key DERIVED from the key
+//!   the request named — the ANSI X9.24 chain from a base derivation key and a key serial
+//!   number ([`crypto::dukpt`]), the EMV master-and-session chain from an issuer master
+//!   key and the card ([`crypto::emv`]), or the DK (ZKA) session key a master key and one
+//!   random value produce ([`crypto::zka`]) — which is why those need the named key's
 //!   `DeriveKey` mode of use rather than `Encrypt` or `Decrypt`;
 //! * `Asymmetric` runs RSA under the key pair the named key IS, sealing to its public
 //!   half and opening with its private half, which is a computation the key's own store
@@ -37,6 +39,7 @@ use super::{
 use crate::ops::types::{
     AsymmetricEncryptionAttributes, DukptEncryptionAttributes, EmvEncryptionAttributes,
     EncryptionDecryptionAttributes, ReEncryptionAttributes, SymmetricEncryptionAttributes,
+    ZkaDecryptAttributes, ZkaEncryptAttributes,
 };
 
 /// Which way one data-encryption computation runs.
@@ -59,6 +62,11 @@ pub enum Attributes<'a> {
     Asymmetric(&'a AsymmetricEncryptionAttributes),
     Dukpt(&'a DukptEncryptionAttributes),
     Emv(&'a EmvEncryptionAttributes),
+    /// The DK (ZKA) members, each naming the random value the session key the cipher runs
+    /// under is derived from — optional where the service draws one for a request that
+    /// named none, required where the request carries the value the other party drew.
+    ZkaEncrypt(&'a ZkaEncryptAttributes),
+    ZkaDecrypt(&'a ZkaDecryptAttributes),
 }
 
 impl<'a> From<&'a EncryptionDecryptionAttributes> for Attributes<'a> {
@@ -68,6 +76,8 @@ impl<'a> From<&'a EncryptionDecryptionAttributes> for Attributes<'a> {
             EncryptionDecryptionAttributes::Asymmetric(set) => Self::Asymmetric(set),
             EncryptionDecryptionAttributes::Dukpt(set) => Self::Dukpt(set),
             EncryptionDecryptionAttributes::Emv(set) => Self::Emv(set),
+            EncryptionDecryptionAttributes::ZkaEncrypt(set) => Self::ZkaEncrypt(set),
+            EncryptionDecryptionAttributes::ZkaDecrypt(set) => Self::ZkaDecrypt(set),
         }
     }
 }
@@ -94,6 +104,11 @@ pub struct Transformed {
     pub key_check_value: String,
     /// The cipher's output.
     pub data: Vec<u8>,
+    /// The random value the DK (ZKA) session key this leg ran under was derived from,
+    /// and `None` for every attribute set that derives no such key: "Amazon Web Services
+    /// Payment Cryptography returns it only when `EncryptionAttributes` is `ZkaEncrypt`"
+    /// (`EncryptDataOutput$RandomValue`), which is the one output member this carries.
+    pub random_value: Option<String>,
 }
 
 /// Transform `data` under the key `identifier` names, as `attributes` names it.
@@ -112,6 +127,7 @@ pub fn transform<Eng: Send + Sync + 'static>(
     if let Attributes::Asymmetric(set) = attributes {
         return asymmetric(engine, identifier, set, direction, data);
     }
+    serves(attributes, direction)?;
     let key = resolve_key(engine, identifier)?;
     let mode = required_mode(attributes, direction);
     if !holds(&key, mode) {
@@ -134,7 +150,32 @@ pub fn transform<Eng: Send + Sync + 'static>(
         key_arn: key.key_arn,
         key_check_value: key.key_check_value,
         data: output,
+        random_value: computation.random_value,
     })
+}
+
+/// Refuse an attribute set the direction this leg runs in does not serve.
+///
+/// Two members name their own direction: "Parameters for plaintext encryption using DK
+/// (ZKA) keys. You can use these parameters only with `EncryptData`"
+/// (`EncryptionDecryptionAttributes$ZkaEncrypt`) and "Parameters for ciphertext
+/// decryption using DK (ZKA) keys. You can use these parameters only with `DecryptData`"
+/// (`$ZkaDecrypt`) — which is the difference between a random value the service may draw
+/// and one the request has to carry, so the member on the wrong leg is refused rather
+/// than read as the other one. Every other member serves both directions.
+fn serves(attributes: Attributes<'_>, direction: Direction) -> Result<(), KeyRefusal> {
+    let member = match (attributes, direction) {
+        (Attributes::ZkaEncrypt(_), Direction::Decrypt) => "ZkaEncrypt",
+        (Attributes::ZkaDecrypt(_), Direction::Encrypt) => "ZkaDecrypt",
+        _ => return Ok(()),
+    };
+    let served = match direction {
+        Direction::Encrypt => "DecryptData",
+        Direction::Decrypt => "EncryptData",
+    };
+    Err(KeyRefusal::NotUsable(format!(
+        "{member} parameters can only be used with {served}."
+    )))
 }
 
 /// The mode of use the key a request names has to carry for that request.
@@ -144,7 +185,10 @@ pub fn transform<Eng: Send + Sync + 'static>(
 /// encrypt or to decrypt.
 fn required_mode(attributes: Attributes<'_>, direction: Direction) -> &'static str {
     match attributes {
-        Attributes::Dukpt(_) | Attributes::Emv(_) => MODE_DERIVE_KEY,
+        Attributes::Dukpt(_)
+        | Attributes::Emv(_)
+        | Attributes::ZkaEncrypt(_)
+        | Attributes::ZkaDecrypt(_) => MODE_DERIVE_KEY,
         Attributes::Symmetric(_) | Attributes::Asymmetric(_) => match direction {
             Direction::Encrypt => MODE_ENCRYPT,
             Direction::Decrypt => MODE_DECRYPT,
@@ -190,6 +234,9 @@ struct Computation {
     /// The initialization vector, already decoded; `None` defaults it to zero, as every
     /// `InitializationVector` member of this model says the service does.
     initialization_vector: Option<Vec<u8>>,
+    /// The random value a DK (ZKA) session key was derived from, which the leg answers
+    /// with; `None` for every other attribute set, none of which derives one.
+    random_value: Option<String>,
 }
 
 /// The block cipher mode applied when a derived-key attribute set names none: "The block
@@ -210,6 +257,7 @@ fn computation(
             material: key.material().to_vec(),
             mode: set.mode.clone(),
             initialization_vector: initialization_vector(set.initialization_vector.as_deref())?,
+            random_value: None,
         }),
         Attributes::Dukpt(set) => {
             let derived = crypto::dukpt::data_encryption_key(&crypto::dukpt::Derivation {
@@ -232,6 +280,7 @@ fn computation(
                 material: derived.material,
                 mode: set.mode.clone().unwrap_or_else(|| DEFAULT_MODE.to_string()),
                 initialization_vector: initialization_vector(set.initialization_vector.as_deref())?,
+                random_value: None,
             })
         }
         Attributes::Emv(set) => {
@@ -254,6 +303,31 @@ fn computation(
                 material: derived,
                 mode: set.mode.clone().unwrap_or_else(|| DEFAULT_MODE.to_string()),
                 initialization_vector: initialization_vector(set.initialization_vector.as_deref())?,
+                random_value: None,
+            })
+        }
+        // The DK (ZKA) members, whose session key is the master key and the random value
+        // and nothing else ([`crate::state::zka`]). The mode is required of both — the
+        // modelled `ZkaEncryptionMode` has no default to fall back on — so neither
+        // defaults it the way the derived-key sets above do.
+        Attributes::ZkaEncrypt(set) => {
+            let session = crate::state::zka::session_key(key, set.random_value.as_deref())?;
+            Ok(Computation {
+                key_algorithm: crypto::zka::SESSION_KEY_ALGORITHM.to_string(),
+                material: session.material().to_vec(),
+                mode: set.mode.clone(),
+                initialization_vector: initialization_vector(set.initialization_vector.as_deref())?,
+                random_value: Some(session.random_value),
+            })
+        }
+        Attributes::ZkaDecrypt(set) => {
+            let session = crate::state::zka::session_key(key, Some(&set.random_value))?;
+            Ok(Computation {
+                key_algorithm: crypto::zka::SESSION_KEY_ALGORITHM.to_string(),
+                material: session.material().to_vec(),
+                mode: set.mode.clone(),
+                initialization_vector: initialization_vector(set.initialization_vector.as_deref())?,
+                random_value: Some(session.random_value),
             })
         }
         // Answered by `asymmetric` above, which runs no block cipher at all.
@@ -325,6 +399,9 @@ fn asymmetric<Eng: Send + Sync + 'static>(
             key_arn: key.key_arn.clone(),
             key_check_value: key.key_check_value.clone(),
             data,
+            // An RSA key pair derives no session key, so there is no random value to
+            // answer with.
+            random_value: None,
         })
     })
 }
