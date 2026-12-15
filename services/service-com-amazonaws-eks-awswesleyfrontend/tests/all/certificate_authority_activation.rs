@@ -8,8 +8,9 @@
 //! asynchronous update that promotes it to be the cluster's signer — the CA reports
 //! `ACTIVATING` and the cluster `UPDATING` while that update runs, and when the
 //! clock completes it the promoted CA is `IN_USE` with its activation recorded,
-//! whichever CA was signing is retired to `NOT_USED` with a rollback window open on
-//! it, and the cluster reports the new signer as its active certificate authority.
+//! whichever CA was signing is retired to `NOT_USED` while staying in the trust
+//! bundle — which is what keeps the activation revertible — and the cluster
+//! reports the new signer as its active certificate authority.
 //! A call whose cluster or certificate authority is in any other state changes
 //! nothing and is refused with the class that names what is wrong: a cluster or an
 //! id the region does not hold is 404 `ResourceNotFoundException`; a cluster busy
@@ -37,8 +38,7 @@
 use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    ComAmazonawsEksAwswesleyfrontendState, CA_ROLLBACK_WINDOW, CLUSTER_ACTIVATION_DELAY,
-    UPDATE_COMPLETION_DELAY,
+    ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -150,7 +150,7 @@ pub(crate) async fn cluster_with_a_distributed_successor(
 // promotes it to the cluster's signer; while that update runs the CA is
 // ACTIVATING and the cluster UPDATING, and when the clock completes it the
 // promoted CA is IN_USE with its activation recorded, the outgoing CA is retired
-// to NOT_USED with a rollback window, and the cluster reports the new signer.
+// to NOT_USED but still trusted, and the cluster reports the new signer.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -294,8 +294,9 @@ async fn activating_a_successor_promotes_it_and_retires_the_outgoing_authority()
         );
         assert_eq!(
             promoted["rollbackAvailable"],
-            serde_json::json!(false),
-            "case {case:?}: the CA that signs now is not one to revert to, got {:?}",
+            serde_json::json!(true),
+            "case {case:?}: the outgoing CA is still trusted, so this activation can \
+             still be reverted, got {:?}",
             promoted["rollbackAvailable"]
         );
 
@@ -356,18 +357,6 @@ async fn activating_a_successor_promotes_it_and_retires_the_outgoing_authority()
         assert_eq!(
             twice.body["certificateAuthority"], *promoted,
             "case {case:?}: a second read must answer identically"
-        );
-
-        // The rollback window closes on its own: it was owed at the stored instant
-        // whether or not anybody called.
-        settle(CA_ROLLBACK_WINDOW).await;
-        let lapsed = describe_authority(&router, REGION, cluster, &signer_id).await;
-        assert_eq!(
-            lapsed.body["certificateAuthority"]["rollbackAvailable"],
-            serde_json::json!(false),
-            "case {case:?}: once the rollback window has passed no rollback is \
-             available, got {:?}",
-            lapsed.body["certificateAuthority"]["rollbackAvailable"]
         );
     }
 }

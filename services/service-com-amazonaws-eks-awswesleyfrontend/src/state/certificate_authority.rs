@@ -101,21 +101,25 @@ pub const UPDATE_TYPE_CERTIFICATE_AUTHORITY: &str = "CertificateAuthorityUpdate"
 /// is about, from `smithy_query query="shape" shape="UpdateParamType"`.
 pub const UPDATE_PARAM_CERTIFICATE_AUTHORITY_ID: &str = "CertificateAuthorityId";
 /// The `UpdateParamType` member that names the signing status an update moves a
-/// certificate authority to, from the same enum. It is what distinguishes an
-/// activation update from the append update that put the CA on the cluster:
-/// both carry the one certificate-authority `UpdateType`.
+/// certificate authority to, or the status the CA it is about holds, from the
+/// same enum. It is what distinguishes an activation update from the append
+/// update that put the CA on the cluster: both carry the one
+/// certificate-authority `UpdateType`.
 pub const UPDATE_PARAM_SIGNING_STATUS: &str = "SigningStatus";
+/// The `UpdateParamType` member that names the certificate authority signing for
+/// the cluster, from the same enum.
+pub const UPDATE_PARAM_ACTIVE_CERTIFICATE_AUTHORITY: &str = "ActiveCertificateAuthority";
+/// The `UpdateParamType` member that names every certificate authority the
+/// cluster trusts, from the same enum.
+pub const UPDATE_PARAM_TRUSTED_CERTIFICATE_AUTHORITIES: &str = "TrustedCertificateAuthorities";
 
-/// How long after an activation reverting to the outgoing certificate authority
-/// is still available.
+/// How the ids in a `TrustedCertificateAuthorities` parameter are joined.
 ///
-/// "For a limited period after activation, CA rollback is available to revert to
-/// the outgoing CA if needed" (`ActivateCertificateAuthority`) — no length is
-/// published for that period, so this span is CHOSEN rather than cited: non-zero,
-/// so a caller reading the retired CA straight after the activation still sees
-/// `rollbackAvailable` true, and in the same band as the other chosen spans here.
-/// The closing instant is stored on the record; nothing sleeps for it.
-pub const CA_ROLLBACK_WINDOW: Duration = Duration::from_millis(750);
+/// `UpdateParam$value` is a single `String` — "the value of the keys submitted as
+/// part of an update request" — so a parameter whose subject is a LIST of
+/// certificate authorities carries their ids in one string, comma-and-space
+/// separated, which is how the recorded service renders this parameter.
+pub const TRUSTED_CERTIFICATE_AUTHORITIES_SEPARATOR: &str = ", ";
 
 /// The internal service that answers for a cluster's CERTIFICATE AUTHORITIES.
 ///
@@ -203,14 +207,6 @@ pub struct CertificateAuthorityRecord {
     pub distribution_complete_at: Option<SystemTime>,
     pub not_before: SystemTime,
     pub not_after: SystemTime,
-    /// Until when reverting to this CA is still possible: "After you activate a
-    /// successor CA, rollback lets you revert to the outgoing CA for a limited"
-    /// period (`CertificateAuthority$rollbackAvailable`). Only an activation
-    /// retires an outgoing CA, so this is set on the CA an activation RETIRED,
-    /// [`CA_ROLLBACK_WINDOW`] past the instant the activation was owed. A CA that
-    /// nothing has superseded reports `rollbackAvailable` false, which is what
-    /// this `None` means.
-    pub rollback_available_until: Option<SystemTime>,
     /// The Base64-encoded public certificate of this CA
     /// (`CertificateAuthority$data`), written once and read back unchanged.
     pub data: String,
@@ -251,7 +247,6 @@ impl CertificateAuthorityRecord {
             distribution_complete_at: None,
             not_before: now,
             not_after,
-            rollback_available_until: None,
             data,
             client_request_token: None,
             update_id: None,
@@ -289,7 +284,6 @@ impl CertificateAuthorityRecord {
             distribution_complete_at: Some(now + CA_DISTRIBUTION_DELAY),
             not_before: now,
             not_after,
-            rollback_available_until: None,
             client_request_token,
             update_id: Some(update_id),
         })
@@ -347,11 +341,44 @@ impl CertificateAuthorityRecord {
         }
     }
 
+    /// The auto-activation events Amazon EKS has scheduled for this certificate
+    /// authority, if it has any.
+    ///
+    /// "The scheduled auto-activation events for the certificate authority,
+    /// computed from its validity period" (`CertificateAuthority$scheduledEvents`)
+    /// — an auto-activation is something Amazon EKS still has to do to this CA:
+    /// "if you don't activate the successor CA yourself, Amazon EKS activates it
+    /// automatically as the expiration deadline approaches"
+    /// (`ActivateCertificateAuthority`). So the schedule belongs to a CA that is
+    /// still AWAITING its activation — one that has never been activated and is
+    /// not signing or being promoted. A CA that has been activated (the signer,
+    /// or the outgoing CA a later activation retired) has no auto-activation
+    /// left to schedule, and reports the member absent.
+    fn scheduled_auto_activation(&self) -> Option<CertificateAuthorityScheduledEvents> {
+        if self.activated_at.is_some() || self.signing_status != CA_SIGNING_NOT_USED {
+            return None;
+        }
+        Some(CertificateAuthorityScheduledEvents {
+            first_auto_activation: Some(reported_instant(
+                self.not_after - CA_FIRST_AUTO_ACTIVATION_LEAD,
+            )),
+            final_auto_activation: Some(reported_instant(
+                self.not_after - CA_FINAL_AUTO_ACTIVATION_LEAD,
+            )),
+        })
+    }
+
     /// This record as the modelled `CertificateAuthority` shape — the summary
     /// plus the validity period, the scheduled auto-activation events computed
-    /// from it, whether a rollback to this CA is still available at `now`, and
-    /// the public certificate.
-    pub fn to_certificate_authority(&self, now: SystemTime) -> CertificateAuthority {
+    /// from it, whether a rollback is still available through this CA, and the
+    /// public certificate.
+    ///
+    /// `bundle_holds_another` is whether the cluster trusts a certificate
+    /// authority besides this one, which is what decides `rollbackAvailable`
+    /// below; the caller holding the cluster is what knows it, so
+    /// [`ClusterRecord::reported_certificate_authority`] is how an operation
+    /// reaches this.
+    pub fn to_certificate_authority(&self, bundle_holds_another: bool) -> CertificateAuthority {
         let summary = self.to_summary();
         CertificateAuthority {
             id: summary.id,
@@ -365,18 +392,20 @@ impl CertificateAuthorityRecord {
                 not_before: Some(reported_instant(self.not_before)),
                 not_after: Some(reported_instant(self.not_after)),
             }),
-            scheduled_events: Some(CertificateAuthorityScheduledEvents {
-                first_auto_activation: Some(reported_instant(
-                    self.not_after - CA_FIRST_AUTO_ACTIVATION_LEAD,
-                )),
-                final_auto_activation: Some(reported_instant(
-                    self.not_after - CA_FINAL_AUTO_ACTIVATION_LEAD,
-                )),
-            }),
-            rollback_available: Some(
-                self.rollback_available_until
-                    .is_some_and(|until| now < until),
-            ),
+            scheduled_events: self.scheduled_auto_activation(),
+            // "Indicates whether CA rollback is still available for this
+            // certificate authority. After you activate a successor CA, rollback
+            // lets you revert to the outgoing CA for a limited period while you
+            // finish updating any worker nodes or clients that were missed." A
+            // rollback MOVES the cluster's signing from one of its certificate
+            // authorities to another, so what decides it is the cluster's trust
+            // bundle rather than anything about this record: while the cluster
+            // trusts a second certificate authority there is one to move the
+            // signing to, and that dual trust period IS the limited period the
+            // model names — an append opens it, and it closes when a deletion
+            // takes the bundle back to a single certificate authority. A cluster
+            // that trusts one certificate authority has nothing to revert to.
+            rollback_available: Some(bundle_holds_another),
             data: Some(self.data.clone()),
         }
     }
@@ -386,21 +415,18 @@ impl CertificateAuthorityRecord {
     /// update object" (`CreateCertificateAuthority`), and that object is the one
     /// `DescribeUpdate` reads back from the cluster.
     ///
+    /// `params` are the trust facts the append establishes, read from the cluster
+    /// it is appended to ([`ClusterRecord::append_update_params`]).
+    ///
     /// The update's work IS the trust distribution, so it is owed its `Successful`
     /// status at the same instant the CA is owed `COMPLETE` distribution.
-    pub fn append_update_record(&self, update_id: String) -> UpdateRecord {
+    pub fn append_update_record(&self, update_id: String, params: Vec<UpdateParam>) -> UpdateRecord {
         UpdateRecord {
             id: update_id,
             r#type: UPDATE_TYPE_CERTIFICATE_AUTHORITY.to_string(),
             status: UPDATE_IN_PROGRESS.to_string(),
             created_at: self.created_at,
-            // "A key-value map that contains the parameters associated with the
-            // update": one entry, keyed by the `UpdateParamType` that names a
-            // certificate authority, whose value is the CA this update appends.
-            params: vec![UpdateParam {
-                r#type: Some(UPDATE_PARAM_CERTIFICATE_AUTHORITY_ID.to_string()),
-                value: Some(self.id.clone()),
-            }],
+            params,
             client_request_token: self.client_request_token.clone(),
             succeeds_at: self.distribution_complete_at,
             // This update's work is the trust distribution onto the CA record,
@@ -446,20 +472,15 @@ impl CertificateAuthorityActivation {
     /// (its signingStatus becomes IN_USE) and the outgoing CA is retired
     /// (NOT_USED). The outgoing CA remains in the cluster's trust bundle but no
     /// longer signs certificates" — so the retired record stays on the cluster,
-    /// with the rollback window the activation opens on it.
+    /// which is what keeps a revert of this activation available.
     pub fn apply(self, record: &mut ClusterRecord) {
         for (id, authority) in record.certificate_authorities.iter_mut() {
             if *id == self.certificate_authority_id {
                 authority.signing_status = CA_SIGNING_IN_USE.to_string();
                 authority.activated_at = Some(self.activated_at);
                 authority.activated_by = Some(self.activated_by.clone());
-                // The CA that signs now is not one to revert TO: a rollback
-                // window belongs to the CA this promotion retires.
-                authority.rollback_available_until = None;
             } else if authority.signing_status != CA_SIGNING_NOT_USED {
                 authority.signing_status = CA_SIGNING_NOT_USED.to_string();
-                authority.rollback_available_until =
-                    self.activated_at.checked_add(CA_ROLLBACK_WINDOW);
             }
         }
     }
@@ -504,6 +525,68 @@ impl ClusterRecord {
             })
     }
 
+    /// The id of the certificate authority signing for this cluster, if one is.
+    ///
+    /// The same fact [`Self::active_certificate_authority`] reports, as the id a
+    /// `ActiveCertificateAuthority` update parameter carries.
+    pub fn active_certificate_authority_id(&self) -> Option<&str> {
+        self.certificate_authorities
+            .values()
+            .find(|authority| authority.signing_status == CA_SIGNING_IN_USE)
+            .map(|authority| authority.id.as_str())
+    }
+
+    /// The ids of every certificate authority this cluster trusts, oldest
+    /// creation first.
+    ///
+    /// "Appending a successor CA adds its public certificate to the cluster's
+    /// trust bundle so that the cluster trusts both CAs simultaneously"
+    /// (`CreateCertificateAuthority`): a CA the cluster HOLDS is a CA it trusts,
+    /// whether it signs or not, so the bundle is the records themselves. The
+    /// order is the order the cluster came to trust them, with ties broken by id,
+    /// so the list is stable across reads.
+    pub fn trusted_certificate_authority_ids(&self) -> Vec<&str> {
+        let mut trusted: Vec<&CertificateAuthorityRecord> =
+            self.certificate_authorities.values().collect();
+        trusted.sort_by(|left, right| {
+            (left.created_at, &left.id).cmp(&(right.created_at, &right.id))
+        });
+        trusted
+            .into_iter()
+            .map(|authority| authority.id.as_str())
+            .collect()
+    }
+
+    /// The `params` of the update that appends `appended` to this cluster's trust
+    /// bundle, as the cluster stands BEFORE the record is inserted.
+    ///
+    /// "A key-value map that contains the parameters associated with the update":
+    /// what an append establishes is the cluster's trust, so the parameters are
+    /// the certificate authority that signs for the cluster once the append is
+    /// done — an append "doesn't begin signing certificates", so that is the CA
+    /// signing now — and every certificate authority the cluster trusts
+    /// afterwards, the appended one included. Both values are read from the
+    /// cluster's own records, which is what lets a rotation client tell the
+    /// active signer from the successor it just appended.
+    pub fn append_update_params(&self, appended: &CertificateAuthorityRecord) -> Vec<UpdateParam> {
+        let mut params = Vec::new();
+        if let Some(active) = self.active_certificate_authority_id() {
+            params.push(UpdateParam {
+                r#type: Some(UPDATE_PARAM_ACTIVE_CERTIFICATE_AUTHORITY.to_string()),
+                value: Some(active.to_string()),
+            });
+        }
+        let mut trusted = self.trusted_certificate_authority_ids();
+        // The appended CA is the newest the cluster trusts, so it closes the list
+        // the same way [`Self::trusted_certificate_authority_ids`] orders it.
+        trusted.push(appended.id.as_str());
+        params.push(UpdateParam {
+            r#type: Some(UPDATE_PARAM_TRUSTED_CERTIFICATE_AUTHORITIES.to_string()),
+            value: Some(trusted.join(TRUSTED_CERTIFICATE_AUTHORITIES_SEPARATOR)),
+        });
+        params
+    }
+
     /// The same record, mutably, so the operation that reports a CA can first
     /// materialise the distribution move the clock already owes it.
     pub fn certificate_authority_mut(
@@ -511,6 +594,26 @@ impl ClusterRecord {
         id: &str,
     ) -> Option<&mut CertificateAuthorityRecord> {
         self.certificate_authorities.get_mut(id)
+    }
+
+    /// The certificate authority `id` as `DescribeCertificateAuthority` reports
+    /// it: the distribution move the clock already owes it materialised first,
+    /// then the record rendered against the trust bundle it belongs to.
+    ///
+    /// The bundle is what decides one of the reported members — a rollback moves
+    /// the cluster's signing between two certificate authorities, so it needs a
+    /// second one ([`CertificateAuthorityRecord::rollback_available`]) — and the
+    /// cluster is what holds the bundle, so the two are read together here rather
+    /// than by every caller.
+    pub fn reported_certificate_authority(
+        &mut self,
+        id: &str,
+        now: SystemTime,
+    ) -> Option<CertificateAuthority> {
+        let bundle_holds_another = self.certificate_authorities.len() > 1;
+        let record = self.certificate_authorities.get_mut(id)?;
+        record.materialize_due_transitions(now);
+        Some(record.to_certificate_authority(bundle_holds_another))
     }
 
     /// The certificate authority this cluster recorded for `client_request_token`,

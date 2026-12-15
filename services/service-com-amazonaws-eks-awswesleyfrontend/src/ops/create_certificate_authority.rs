@@ -351,12 +351,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             )
         })?;
-        let update = authority.append_update_record(update_id.clone());
-        let output = CreateCertificateAuthorityOutput {
-            update: Some(update.to_update()),
-            certificate_authority: Some(authority.to_summary()),
-        };
-
         let cluster = guard.clusters.get_mut(&key).ok_or_else(|| {
             CreateCertificateAuthorityError::from(
                 CreateCertificateAuthorityErrorModeled::ServerException(ServerException {
@@ -366,6 +360,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             )
         })?;
+        // The update this append returns reports the trust the append establishes:
+        // the certificate authority that signs for the cluster — which appending a
+        // successor does not change — and every certificate authority the cluster
+        // trusts once this one is on it. Both are read from the cluster's records,
+        // so they are facts about the cluster rather than an echo of this request;
+        // they are taken BEFORE the appended record is inserted below, which is
+        // exactly the trust bundle the append produces.
+        let update =
+            authority.append_update_record(update_id.clone(), cluster.append_update_params(&authority));
+        let output = CreateCertificateAuthorityOutput {
+            update: Some(update.to_update()),
+            certificate_authority: Some(authority.to_summary()),
+        };
         // The cluster is under an update until the clock completes it, which is the
         // same instant the appended CA's trust distribution becomes `COMPLETE`.
         cluster.status = STATUS_UPDATING.to_string();

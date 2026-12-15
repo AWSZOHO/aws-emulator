@@ -77,7 +77,7 @@ use crate::state::{
     self, PendingClusterConfig, UpdateRecord, UpdateScope, ACTIVE_CERTIFICATE_AUTHORITY_UNDELETABLE,
     CA_BY_EKS, CA_DISTRIBUTION_DELETING, CA_SIGNING_NOT_USED, STATUS_ACTIVE, STATUS_UPDATING,
     UPDATE_COMPLETION_DELAY, UPDATE_IN_PROGRESS, UPDATE_PARAM_CERTIFICATE_AUTHORITY_ID,
-    UPDATE_TYPE_CERTIFICATE_AUTHORITY,
+    UPDATE_PARAM_SIGNING_STATUS, UPDATE_TYPE_CERTIFICATE_AUTHORITY,
 };
 use std::time::SystemTime;
 
@@ -336,11 +336,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: UPDATE_IN_PROGRESS.to_string(),
             created_at: now,
             // "A key-value map that contains the parameters associated with the
-            // update": the certificate authority this removes from the trust bundle.
-            params: vec![UpdateParam {
-                r#type: Some(UPDATE_PARAM_CERTIFICATE_AUTHORITY_ID.to_string()),
-                value: Some(authority_id.clone()),
-            }],
+            // update": the certificate authority this removes from the trust
+            // bundle, and the signing status that CA holds in the cluster's state —
+            // `NOT_USED` means it is "trusted by the cluster ... but isn't the
+            // signer" (`CertificateAuthority$signingStatus`), which is what a
+            // rotation client confirms from this update before letting the removal
+            // of its outgoing CA proceed.
+            params: vec![
+                UpdateParam {
+                    r#type: Some(UPDATE_PARAM_CERTIFICATE_AUTHORITY_ID.to_string()),
+                    value: Some(authority_id.clone()),
+                },
+                UpdateParam {
+                    r#type: Some(UPDATE_PARAM_SIGNING_STATUS.to_string()),
+                    value: Some(signing_status.clone()),
+                },
+            ],
             client_request_token: replayed_token.map(str::to_owned),
             succeeds_at: Some(due),
             pending_config: Some(PendingClusterConfig {

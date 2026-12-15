@@ -224,6 +224,13 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
             "cluster.certificateAuthority.data",
             &cluster_record.body["cluster"]["certificateAuthority"]["data"],
         );
+        // Which CA signs for the cluster is what the append's update reports as the
+        // active one, so it is read from the cluster before the append.
+        let signer_id = str_member(
+            case,
+            "cluster.certificateAuthority.active.id",
+            &cluster_record.body["cluster"]["certificateAuthority"]["active"]["id"],
+        );
 
         let appended = append_authority(&router, REGION, cluster, *token).await;
         assert_eq!(
@@ -272,7 +279,9 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
         );
 
         // The asynchronous update the operation returns: it tracks the trust
-        // distribution, so it is in progress and names this CA.
+        // distribution, so it is in progress and reports the trust the append
+        // establishes — the CA that signs for the cluster, which an append does not
+        // change, and every CA the cluster trusts once this one is on it.
         let update = &appended.body["update"];
         let update_id = str_member(case, "update.id", &update["id"]);
         assert!(
@@ -293,8 +302,15 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
         );
         assert_eq!(
             update["params"],
-            serde_json::json!([{ "type": "CertificateAuthorityId", "value": id }]),
-            "case {case:?}: the update names the certificate authority it is about, got {:?}",
+            serde_json::json!([
+                { "type": "ActiveCertificateAuthority", "value": signer_id },
+                {
+                    "type": "TrustedCertificateAuthorities",
+                    "value": format!("{signer_id}, {id}"),
+                },
+            ]),
+            "case {case:?}: the update reports the cluster's signer and the trust \
+             bundle the append leaves behind, got {:?}",
             update["params"]
         );
         assert!(
@@ -426,9 +442,9 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
         );
         assert_eq!(
             authority["rollbackAvailable"],
-            serde_json::json!(false),
-            "case {case:?}: nothing has superseded this CA, so no rollback to it is \
-             available, got {:?}",
+            serde_json::json!(true),
+            "case {case:?}: the cluster now trusts this CA beside its signer, so the \
+             signing can still be moved between them, got {:?}",
             authority["rollbackAvailable"]
         );
     }

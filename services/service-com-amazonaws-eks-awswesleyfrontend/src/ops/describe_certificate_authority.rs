@@ -6,8 +6,9 @@
 //! record: the `CertificateAuthority` this answers with carries the stored id,
 //! `createdAt`, provenance, statuses, validity period and public-certificate `data`,
 //! not a recomputed copy. Its `scheduledEvents` are computed from that stored
-//! validity period, as the model says they are, and `rollbackAvailable` from whether
-//! a rollback window is still open at the time of the read.
+//! validity period, as the model says they are, and reported only for a CA still
+//! awaiting its activation; `rollbackAvailable` follows the cluster's trust
+//! bundle, which is what a revert of its signing needs a second CA in.
 //!
 //! The one write it makes is materialising a distribution move the CLOCK already
 //! owed — `IN_PROGRESS` to `COMPLETE` once [`crate::state::CA_DISTRIBUTION_DELAY`]
@@ -176,17 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        match cluster.certificate_authority_mut(&input.certificate_authority_id) {
-            Some(record) => {
-                // The one write this read makes: the `IN_PROGRESS` -> `COMPLETE`
-                // distribution move the clock already owed this CA. It was due at
-                // the stored instant whether or not anybody called, so applying it
-                // here does not change what a later caller sees.
-                record.materialize_due_transitions(now);
-                Ok(DescribeCertificateAuthorityOutput {
-                    certificate_authority: Some(record.to_certificate_authority(now)),
-                })
-            }
+        match cluster.reported_certificate_authority(&input.certificate_authority_id, now) {
+            // The one write this read makes is inside that call: the
+            // `IN_PROGRESS` -> `COMPLETE` distribution move the clock already owed
+            // this CA. It was due at the stored instant whether or not anybody
+            // called, so applying it here does not change what a later caller sees.
+            Some(certificate_authority) => Ok(DescribeCertificateAuthorityOutput {
+                certificate_authority: Some(certificate_authority),
+            }),
             None => Err(
                 DescribeCertificateAuthorityErrorModeled::ResourceNotFoundException(
                     // The certificate-authority plane is what answered that it holds

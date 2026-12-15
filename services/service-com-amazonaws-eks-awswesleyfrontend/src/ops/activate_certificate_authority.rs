@@ -11,8 +11,8 @@
 //! while the update runs and the cluster is `UPDATING`. When the clock completes the
 //! update ([`crate::state::UPDATE_COMPLETION_DELAY`] later) the promoted CA becomes
 //! `IN_USE` with its `activatedAt`/`activatedBy` recorded, and whichever CA was
-//! signing is retired to `NOT_USED` — it stays in the cluster's trust bundle, with
-//! a [`crate::state::CA_ROLLBACK_WINDOW`] rollback window open on it. That change
+//! signing is retired to `NOT_USED` — it stays in the cluster's trust bundle, which
+//! is what keeps the activation revertible. That change
 //! is held on the update ([`crate::state::CertificateAuthorityActivation`]) and
 //! applied by whichever call first runs after the due instant.
 //!
