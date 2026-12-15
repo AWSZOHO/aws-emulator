@@ -468,6 +468,7 @@ contents — read that shape in the model above when you need its own members.
 ## ListHostedZonesByVPC
 
 - **Route:** `GET /2013-04-01/hostedzonesbyvpc -> 200`
+- **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=HostedZoneSummaries)
 - **Input:** `VPCId` (string, len 0..1024, @httpQuery(vpcid), required), `VPCRegion` (VPCRegion, len 1..64, one of: af-south-1 | ap-east-1 | ap-east-2 | ap-northeast-1 | ap-northeast-2 | ap-northeast-3 | ap-south-1 | ap-south-2 | ap-southeast-1 | ap-southeast-2 | ap-southeast-3 | ap-southeast-4 | ap-southeast-5 | ap-southeast-6 | ap-southeast-7 | …, @httpQuery(vpcregion), required), `MaxItems` (integer, @httpQuery(maxitems)), `NextToken` (string, len 0..1024, @httpQuery(nexttoken))
 - **Output:** `HostedZoneSummaries` (list<HostedZoneSummary>, required), `MaxItems` (integer, required), `NextToken` (string, len 0..1024)
 - **Errors:** `InvalidInput (HTTP 400)`, `InvalidPaginationToken (HTTP 400)`

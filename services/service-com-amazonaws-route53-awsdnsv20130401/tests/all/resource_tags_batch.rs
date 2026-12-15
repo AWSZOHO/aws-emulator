@@ -8,10 +8,11 @@
 //! it; an id that names no resource of the request's `ResourceType` refuses the
 //! whole request with that type's not-found error. So the tables below differ
 //! along what that rule generalises over: how many ids a batch names, which
-//! ORDER it names them in, how many tags each named resource carries, which of
-//! the two taggable resource types the batch addresses, which spelling an id
-//! arrives in, and where in the batch a missing id sits — never merely along
-//! which zone is read.
+//! ORDER it names them in, how many tags each named resource carries, which
+//! spelling an id arrives in, and where in the batch a missing id sits — never
+//! merely along which zone is read. Which of the resource types `TagResourceType`
+//! names the batch addresses is spanned by the `tagged_resource_types` suite,
+//! over the model's whole value set and all three tag operations at once.
 //!
 //! Every test drives the service through the real router, using the SAME
 //! harness the other tag suite uses, so what is asserted is the HTTP/restXml
@@ -287,6 +288,8 @@ async fn a_batch_reads_either_taggable_resource_type() {
     // The rule holds per `ResourceType`: `TagResourceType` names `healthcheck`
     // beside `hostedzone` (smithy_query(query="shape",shape="TagResourceType")),
     // and a batch of health checks answers by the same rule as a batch of zones.
+    // The whole value set, which that shape also carries `healthchecksource` in,
+    // is spanned by the `tagged_resource_types` suite.
     let counts = [0usize, 2, 10];
 
     let router = router();

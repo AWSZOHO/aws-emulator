@@ -58,19 +58,25 @@ fn router() -> MultiServiceRouter {
 
 /// One subnet of a source configuration: the subnet, the Availability Zone it is in, and the
 /// security groups Route 53 associates with the interfaces it creates there.
-type Subnet = (&'static str, &'static str, &'static [&'static str]);
+///
+/// `pub(crate)` so a sibling suite that needs a source names its subnets in the SAME shape
+/// rather than growing a second one.
+pub(crate) type Subnet = (&'static str, &'static str, &'static [&'static str]);
 
 /// One row of the configuration table.
-struct SourceRow {
+pub(crate) struct SourceRow {
     case: &'static str,
-    subnets: &'static [Subnet],
+    pub(crate) subnets: &'static [Subnet],
 }
 
 /// The configurations a source can be created with, spanning what
 /// `HealthCheckSourceConfig$SubnetConfigurationList` admits: "two or three
 /// `SubnetConfiguration` elements, one in each Availability Zone", each naming "one or more
 /// security groups".
-const CONFIGS: &[SourceRow] = &[
+///
+/// `pub(crate)` so a sibling suite that needs ONE source reaches a configuration this suite
+/// already pins rather than inventing another.
+pub(crate) const CONFIGS: &[SourceRow] = &[
     SourceRow {
         case: "two subnets, one security group each",
         subnets: &[
@@ -132,7 +138,10 @@ fn config_element(vpc: &str, subnets: &[Subnet]) -> String {
 }
 
 /// `CreateHealthCheckSource` for one configuration.
-async fn create_source(
+///
+/// `pub(crate)` so a sibling suite in this test target creates a health check source through
+/// the SAME request rather than growing a second copy of it.
+pub(crate) async fn create_source(
     router: &MultiServiceRouter,
     reference: &str,
     vpc: &str,
@@ -180,7 +189,9 @@ async fn create_source_ok(
 }
 
 /// The `HealthCheckSourceId` a reply carries.
-fn source_id(case: &str, reply: &Reply) -> String {
+///
+/// `pub(crate)` for the same reason [`create_source`] is.
+pub(crate) fn source_id(case: &str, reply: &Reply) -> String {
     reply
         .first("HealthCheckSourceId")
         .unwrap_or_else(|| {
