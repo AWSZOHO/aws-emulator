@@ -748,3 +748,179 @@ const NO_SUCH_PATH: &str = "This address serves the registry API of this registr
 
 /// What it answers a request the router did not answer.
 const NOT_SERVED: &str = "This request was not served.\n";
+
+#[cfg(test)]
+mod tests {
+    use ::service_common::data_plane_addressing as addressing;
+
+    /// The Regions the rows name a registry of: the `region` label of the registry URL format
+    /// `AuthorizationData$proxyEndpoint` documents
+    /// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`), taken across partitions — two
+    /// commercial Regions, one whose partition publishes its own DNS suffix, and a GovCloud
+    /// Region — because the Region is a VARIABLE part of the published value and a reader
+    /// recovers it from the label.
+    const REGIONS: [&str; 4] = ["us-east-1", "eu-west-1", "cn-north-1", "us-gov-west-1"];
+
+    /// The repository names the rows publish a URI for, which are forms `RepositoryName`'s
+    /// pattern admits
+    /// (`smithy_query(query="shape",shape="RepositoryName",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")`):
+    /// the shortest the length bound allows, a plain name, a namespaced one, and the
+    /// `<cachePrefix>/<upstream path>` form a repository held under a pull through cache rule
+    /// carries — whose own `/` separators all follow the FIRST one, which is the split a
+    /// container client makes.
+    const NAMES: [&str; 4] = ["ab", "app", "team/app", "ptc-mirror/docker/library/busybox"];
+
+    /// One address this emulator answers a registry at — the socket opened for that registry, or
+    /// the endpoint the caller reached this emulator on where it has none — which is what the
+    /// NAME published for that registry is written over.
+    struct Endpoint {
+        case: &'static str,
+        /// The `host[:port]` that address is reported as.
+        address: &'static str,
+        /// The port it carries, which the published name keeps so the value is an ADDRESS and
+        /// not only a name, and `None` for an address carrying none.
+        port: Option<u16>,
+        /// Whether a request addressed to the published NAME is answered by this registry's own
+        /// socket: a name whose zone a resolver answers with the interface the core binds its
+        /// listeners on. A name in a zone of an operator's own is not that interface's to claim,
+        /// and such a client reaches the registry by the address the core recorded instead.
+        answered_by_name: bool,
+    }
+
+    /// The addresses the rows write a registry's name over: the spellings the core reports a
+    /// bound socket at, an address carrying no port, a host an operator serves this emulator
+    /// under, and a host AWS publishes its OWN endpoints at — which is never a zone this
+    /// emulator announces a name in.
+    const ENDPOINTS: &[Endpoint] = &[
+        Endpoint {
+            case: "an IPv4 loopback socket",
+            address: "127.0.0.1:38189",
+            port: Some(38189),
+            answered_by_name: true,
+        },
+        Endpoint {
+            case: "another port of that interface",
+            address: "127.0.0.1:9297",
+            port: Some(9297),
+            answered_by_name: true,
+        },
+        Endpoint {
+            case: "a bracketed IPv6 loopback socket",
+            address: "[::1]:9443",
+            port: Some(9443),
+            answered_by_name: true,
+        },
+        Endpoint {
+            case: "the loopback zone itself, carrying no port",
+            address: "localhost",
+            port: None,
+            answered_by_name: true,
+        },
+        Endpoint {
+            case: "a host an operator serves this emulator under",
+            address: "registry.emulator.test:8443",
+            port: Some(8443),
+            answered_by_name: false,
+        },
+        Endpoint {
+            case: "a host AWS publishes its own endpoints at",
+            address: "api.ecr.us-east-1.amazonaws.com",
+            port: None,
+            answered_by_name: true,
+        },
+    ];
+
+    #[test]
+    fn a_published_registry_name_is_a_registry_host_over_the_address_it_answers_at() {
+        // RULE: the authority a repository of a registry is published at is that registry's own
+        // documented host layout — the owning account's 12-digit registry id, the fixed `dkr`
+        // and `ecr` labels and the registry's Region, in that order, followed by the zone this
+        // emulator answers that registry in and that address's own port — never a bare address
+        // of this process and never a zone AWS serves its own endpoints in; and a repository's
+        // URI is that authority, one `/`, and exactly the repository's own name, so a consumer
+        // that splits the value on the first `/` reads the registry off the labels and the
+        // repository off the path. The rows cross the addresses this emulator answers a
+        // registry at with the Regions a registry of this account serves and the repository-name
+        // forms the model admits, the `<cachePrefix>/<upstream path>` name a pull through cache
+        // repository carries among them.
+        for row in ENDPOINTS {
+            for region in REGIONS {
+                let case = format!("{} ({}), registry of {region}", row.case, row.address);
+                let authority = super::published_registry_name(row.address, region);
+
+                // It is an AUTHORITY: no scheme and no path, so everything after the first `/`
+                // of a published URI is the repository's own name.
+                assert!(
+                    !authority.contains("://") && !authority.contains('/'),
+                    "case {case:?}: expected a host, not a URL, got {authority:?}"
+                );
+                assert!(
+                    addressing::is_host_shaped(&authority),
+                    "case {case:?}: expected an address a client can dial, got {authority:?}"
+                );
+
+                // The labels a consumer reads back, through this service's one reading of a
+                // registry host: the owning account and the Region of the registry holding the
+                // repository.
+                let parts = crate::state::registry_host_parts(&authority).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the owning account's registry id, the fixed \
+                         `dkr` and `ecr` labels, the Region and the zone it is served in in \
+                         {authority:?}"
+                    )
+                });
+                assert_eq!(
+                    (parts.registry_id, parts.region),
+                    (crate::state::registry_id(), region),
+                    "case {case:?}: expected the labels of {authority:?} to name this account's \
+                     registry in {region:?}, got {parts:?}"
+                );
+
+                // The zone those labels are written over is one this emulator may announce a
+                // name in, and never one AWS publishes its own endpoints in — a name there
+                // resolves nowhere near this process, or at genuine Amazon ECR.
+                assert!(
+                    !parts.zone.is_empty()
+                        && !addressing::addresses_an_aws_endpoint(
+                            addressing::host_only(&authority)
+                        ),
+                    "case {case:?}: expected a zone this emulator answers in, got {authority:?}"
+                );
+
+                // And the PORT of the address it is written over is kept, so the value is an
+                // address of this process rather than a name alone.
+                assert_eq!(
+                    addressing::addressed_port(Some(&authority)),
+                    row.port.map(i32::from),
+                    "case {case:?}: expected the port of {:?} in {authority:?}",
+                    row.address
+                );
+
+                // A request addressed to the name is answered by the socket serving that
+                // registry wherever the zone announced is the interface the core binds on.
+                assert_eq!(
+                    super::addresses_a_published_registry(&authority),
+                    row.answered_by_name,
+                    "case {case:?}: expected this registry's socket to answer {authority:?} \
+                     ({}), got the opposite",
+                    row.answered_by_name
+                );
+
+                // What a repository of that registry is published at, read the way a container
+                // client reads it: the authority it dials, then exactly the repository's name.
+                for name in NAMES {
+                    let uri = crate::state::repository_uri(&authority, name);
+                    let (dialled, path) = uri.split_once('/').unwrap_or_else(|| {
+                        panic!("case {case:?}: expected <authority>/<name>, got {uri:?}")
+                    });
+                    assert_eq!(
+                        (dialled, path),
+                        (authority.as_str(), name),
+                        "case {case:?}: expected {authority:?} to be addressed for {name:?}, got \
+                         {uri:?}"
+                    );
+                }
+            }
+        }
+    }
+}
