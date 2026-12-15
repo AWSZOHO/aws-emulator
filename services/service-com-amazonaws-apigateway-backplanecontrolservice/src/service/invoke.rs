@@ -1738,6 +1738,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             );
             recorded.presented_client_certificate = presented;
 
+            let declared_header_names = declared_header_spellings(api, deployed_method);
             let mut call = MethodRequest::of_request(
                 req,
                 // What a mapping template of this call renders against: the method request as
@@ -1752,7 +1753,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     // ([`single_valued_query`]).
                     querystring: single_valued_query(&every_query_parameter(query_of(req.uri()))),
                     querystring_values: every_query_parameter(query_of(req.uri())),
-                    header: sent_headers(req),
+                    header: sent_headers(req, &declared_header_names),
                     stage_variables: stage_variables.clone(),
                     context,
                 },
@@ -1769,7 +1770,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     request_path: resource_path.clone(),
                     domain_name: request_host_of(req).unwrap_or_default(),
                     multi_value_querystring: every_query_parameter(query_of(req.uri())),
-                    multi_value_header: every_header(req),
+                    multi_value_header: every_header(req, &declared_header_names),
                     // The ARN a grant to API Gateway for this method's backend is narrowed
                     // by, which is the DEPLOYED method's own — the resource path template,
                     // not the path this request asked for
@@ -4332,20 +4333,15 @@ pub fn sent_query_parameters(query: &str) -> BTreeMap<String, String> {
     sent
 }
 
-/// The HEADERS `req` carries, by name, under the HTTP CANONICAL spelling of each name: the
-/// first value sent under it.
+/// The HEADERS `req` carries, by name, under the spelling this plane reports that name by
+/// ([`reported_header_name`]): the first value sent under it.
 ///
 /// This is the map a mapping template reads the request's header lines off
 /// (`$input.params().header`, `method.request.header.{name}`), so the NAMES in it are the ones
-/// a template iterating the map sees. API Gateway delivers a header line to the integration
-/// under the name it was sent with, and the transport this emulator is reached over folds
-/// every field name to lower case before a request gets here (an HTTP field name compares
-/// case-insensitively, so the bytes a client wrote are not recoverable): the spelling reported
-/// is therefore the canonical one for that name — each `-`-separated token capitalized, the
-/// form HTTP field names are written in and the form a client sends them in. Every LOOKUP by
-/// name stays case-insensitive ([`mapping_template`]), so which spelling is stored changes no
-/// reference that names one header.
-fn sent_headers(req: &RtRequest) -> BTreeMap<String, String> {
+/// a template iterating the map sees. Every LOOKUP by name stays case-insensitive
+/// ([`mapping_template`]), so which spelling is stored changes no reference that names one
+/// header.
+fn sent_headers(req: &RtRequest, declared: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut sent = BTreeMap::new();
     for (name, value) in req.headers().iter() {
         // The statement the record's own front door made about this call's CONNECTION is not
@@ -4354,10 +4350,89 @@ fn sent_headers(req: &RtRequest) -> BTreeMap<String, String> {
         if client_certificate::states_the_presented_certificate(name) {
             continue;
         }
-        sent.entry(canonical_header_name(name))
+        sent.entry(reported_header_name(name, declared))
             .or_insert_with(|| value.to_string());
     }
     sent
+}
+
+/// The spelling this plane reports the header `name` under, for a call that ARRIVED over the
+/// wire.
+///
+/// API Gateway reports a header line under the name THE REQUEST SENT IT — it canonicalises
+/// nothing, as its own documented example of the input a `REQUEST` authorizer is handed shows by
+/// naming `HeaderAuth1` and `X-AMZ-Date` beside `Accept` — and the transport this emulator is
+/// reached over folds every field name to lower case before a request gets here, so the bytes a
+/// client wrote are not recoverable from the request itself and the spelling has to be
+/// reconstructed. The api's OWN records are the evidence for it: a header the api names in a
+/// mapping expression ([`declared_header_spellings`]) is named there in the spelling the api
+/// expects clients to send it under — that documented example declares
+/// `method.request.header.HeaderAuth1` for the very header its event reports as `HeaderAuth1` —
+/// so a declared name is reported exactly as the api declares it. A header the api names
+/// nowhere has no such evidence, and keeps the canonical HTTP spelling — each `-`-separated
+/// token capitalized, the form a field name is conventionally written in
+/// ([`canonical_header_name`]).
+fn reported_header_name(name: &str, declared: &BTreeMap<String, String>) -> String {
+    declared
+        .get(&name.to_ascii_lowercase())
+        .cloned()
+        .unwrap_or_else(|| canonical_header_name(name))
+}
+
+/// Every request header the api's own records NAME, keyed by that name folded to lower case
+/// (which is how a field name compares) and carrying the spelling the record declares.
+///
+/// Three kinds of record name a request header, each in the one mapping expression this service
+/// writes a request's header by (`method.request.header.{name}`): an `Authorizer`'s
+/// `identitySource` — "the request header mapping expression for the custom header holding the
+/// authorization token" — a `Method`'s `requestParameters`, and the `method.request.header`
+/// SOURCES an `Integration`'s `requestParameters` map onto the backend. Each is a statement by
+/// the api about a header its clients send, so each states the spelling that header arrives
+/// under; see [`reported_header_name`] for what is done with it.
+///
+/// The authorizers are the api's own, read as the authorization step reads them, and the method
+/// is the DEPLOYED one, read like every other member this plane serves a request by.
+fn declared_header_spellings(
+    api: &RestApiEntry,
+    method: Option<&MethodEntry>,
+) -> BTreeMap<String, String> {
+    let mut declared: BTreeMap<String, String> = BTreeMap::new();
+    let mut declare = |expression: &str| {
+        let Some(name) = expression
+            .trim()
+            .strip_prefix(METHOD_REQUEST_HEADER_PREFIX)
+            .filter(|name| !name.is_empty())
+        else {
+            return;
+        };
+        declared.insert(name.to_ascii_lowercase(), name.to_string());
+    };
+    for authorizer in api.authorizers.values() {
+        for source in authorizer
+            .identity_source
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+        {
+            declare(source);
+        }
+    }
+    if let Some(method) = method {
+        for parameter in method.request_parameters.keys() {
+            declare(parameter);
+        }
+        for mapped in method
+            .integration
+            .as_ref()
+            .and_then(|integration| integration.request_parameters.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|(_, source)| source)
+        {
+            declare(mapped);
+        }
+    }
+    declared
 }
 
 /// `name` in the HTTP canonical spelling of a field name: every `-`-separated token with its
@@ -4382,28 +4457,28 @@ fn canonical_header_name(name: &str) -> String {
     canonical
 }
 
-/// EVERY value `req` carries under each header name, under the HTTP CANONICAL spelling of each
-/// name, in the order sent.
+/// EVERY value `req` carries under each header name, under the spelling this plane reports that
+/// name by ([`reported_header_name`]), in the order sent.
 ///
 /// The multi-valued view of [`sent_headers`], which is what a PROXY integration's event and a
 /// `REQUEST` authorizer's event carry beside the single-valued one: a name sent twice carries
 /// two values, and only this view has both.
 ///
 /// The NAMES are reconstructed exactly as the single-valued view reconstructs them, and for the
-/// same reason: API Gateway reports a header line under the name the client sent it with, the
-/// transport this emulator is reached over folds every field name to lower case before a request
-/// gets here, and the canonical spelling — each `-`-separated token capitalized — is the form a
-/// client writes a field name in. One call's headers are therefore named ONE way wherever this
-/// plane reports them, so a function handed the event finds a header under the name it was sent
+/// same reason: one call's headers are therefore named ONE way wherever this plane reports them,
+/// so a function handed the event finds a header under the name the api itself names it by
 /// rather than under a spelling the transport left behind.
-fn every_header(req: &RtRequest) -> BTreeMap<String, Vec<String>> {
+fn every_header(
+    req: &RtRequest,
+    declared: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<String>> {
     let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in req.headers().iter() {
         // Left out for the reason [`sent_headers`] leaves it out of the single-valued view.
         if client_certificate::states_the_presented_certificate(name) {
             continue;
         }
-        sent.entry(canonical_header_name(name))
+        sent.entry(reported_header_name(name, declared))
             .or_default()
             .push(value.to_string());
     }

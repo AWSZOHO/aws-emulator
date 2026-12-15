@@ -1696,11 +1696,13 @@ fn withheld<V: Clone>(headers: &BTreeMap<String, V>) -> BTreeMap<String, V> {
 /// example of the input an authorizer is handed reports `X-AMZ-Date` and `HeaderAuth1` beside
 /// `Accept`, spellings no capitalisation rule produces — so the event names a header exactly as
 /// the request named it. The wire layer this endpoint is reached over folds every field name to
-/// lower case, so the names of a call that ARRIVED over it are reconstructed in the canonical
-/// HTTP spelling where they are read off the request ([`super::every_header`]), while a
-/// SIMULATED call keeps the spelling its caller wrote: either way a function reading the event
-/// by name finds the header under the name the request sent rather than under one the transport
-/// left behind.
+/// lower case, so the names of a call that ARRIVED over it are reconstructed where they are read
+/// off the request ([`super::reported_header_name`]): from the api's own declaration of that
+/// header where it names one — that documented example declares
+/// `method.request.header.HeaderAuth1` for the header its event reports as `HeaderAuth1` — and
+/// from the canonical HTTP spelling otherwise, while a SIMULATED call keeps the spelling its
+/// caller wrote. Either way a function reading the event by name finds the header under the name
+/// the request sent rather than under one the transport left behind.
 fn event_headers(headers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
     withheld(headers)
 }
