@@ -855,17 +855,26 @@ async fn the_documented_request_and_group_bounds_are_enforced() {
         .map(|index| format!("p_{index:03}"))
         .collect();
 
-    // One past the documented per-request maximum is refused...
+    // One past the documented per-request maximum is refused, with the Query API code the
+    // service answers a combination it cannot serve with and the service's own sentence.
     let over: Vec<(&str, &str, Option<&str>)> = names
         .iter()
         .take(MAX_PARAMETERS_PER_MODIFY + 1)
         .map(|name| (name.as_str(), "1", None))
         .collect();
-    expect_error(
+    let refused = expect_error(
         "one parameter past the per-request maximum",
         modify(&router, &group, &over).await,
         400,
-        VALIDATION_EXCEPTION,
+        "InvalidParameterCombination",
+    );
+    assert_eq!(
+        text(&refused, "Message"),
+        // The sentence as a LITERAL, so a drift in the emulator's own wording fails this
+        // test: fixed text stating the documented maximum, with no part of the request in it.
+        "Cannot modify more than 20 parameters in a single request",
+        "case {:?}: expected the service's own sentence for the bound, got {refused}",
+        "one parameter past the per-request maximum"
     );
     assert_eq!(
         reported_for(
@@ -926,7 +935,9 @@ async fn the_documented_request_and_group_bounds_are_enforced() {
     .await;
     assert_eq!(
         stored.len(),
-        MAX_PARAMETERS_PER_GROUP,
+        // The read clamps its own page size ("Constraints: Minimum 20, maximum 100"), so a
+        // group filled past that reports a PAGE of its map rather than the whole of it.
+        MAX_PARAMETERS_PER_GROUP.min(100),
         "case {:?}: the refused request must leave the group as it was, got {} entries",
         "one parameter past the group's total",
         stored.len()

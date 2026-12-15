@@ -24,7 +24,8 @@
 //! * the apply method the dropped change carried — immediate, deferred to the next reboot,
 //!   and the one a STATIC parameter implies — because a change still waiting on a reboot
 //!   does not block this operation's reset;
-//! * the request bound at the documented maximum and one past it;
+//! * the number of parameters one request names, at the documented maximum of a MODIFY and
+//!   past it — a bound a reset by name does not carry;
 //! * the refusal classes: a group that is not there, a group Amazon RDS provides itself,
 //!   both scopes at once, and a malformed entry;
 //! * the regional scope, over two regions and one group name;
@@ -488,22 +489,6 @@ async fn a_reset_refuses_what_it_cannot_serve_and_changes_nothing() {
         modify_in(&router, REGION, &group, settings).await,
     );
 
-    // One name per position, past the documented maximum: the names need not be published
-    // ones, since the bound is about how many a request carries.
-    let over_bound: Vec<&'static str> = PADDING_NAMES
-        .iter()
-        .copied()
-        .take(MAX_PARAMETERS_PER_MODIFY + 1)
-        .collect();
-    assert_eq!(
-        over_bound.len(),
-        MAX_PARAMETERS_PER_MODIFY + 1,
-        "case {:?}: the bound row needs one name past the maximum of \
-         {MAX_PARAMETERS_PER_MODIFY}, got {}",
-        "the table's premise",
-        over_bound.len()
-    );
-
     let rows = [
         RefusalRow {
             case: "both scopes at once",
@@ -513,15 +498,6 @@ async fn a_reset_refuses_what_it_cannot_serve_and_changes_nothing() {
             status: 400,
             code: INVALID_PARAMETER_COMBINATION,
             says: "ResetAllParameters".to_string(),
-        },
-        RefusalRow {
-            case: "one name past the documented maximum",
-            group: group.clone(),
-            names: over_bound,
-            reset_all: None,
-            status: 400,
-            code: INVALID_PARAMETER_VALUE,
-            says: MAX_PARAMETERS_PER_MODIFY.to_string(),
         },
         RefusalRow {
             case: "a group no region holds",
@@ -590,26 +566,28 @@ async fn a_reset_refuses_what_it_cannot_serve_and_changes_nothing() {
         "after the refusals"
     );
 
-    // The maximum itself is SERVED, so the bound row above is not a blanket refusal: the
-    // request carries the documented maximum, of which the two names the group holds are
-    // dropped.
-    let at_bound: Vec<&'static str> = std::iter::once("autocommit")
-        .chain(
-            PADDING_NAMES
-                .iter()
-                .copied()
-                .take(MAX_PARAMETERS_PER_MODIFY - 1),
-        )
+    // The per-request maximum `ModifyDBParameterGroup` documents is no rule of a RESET: a
+    // request naming one parameter PAST it is served, of which the two names the group holds
+    // are dropped. (`a_reset_is_not_bound_by_the_modify_maximum` spans that rule.)
+    let past_the_modify_bound: Vec<&'static str> = std::iter::once("autocommit")
+        .chain(PADDING_NAMES.iter().copied())
         .collect();
+    assert_eq!(
+        past_the_modify_bound.len(),
+        MAX_PARAMETERS_PER_MODIFY + 2,
+        "case {:?}: the row needs more names than one modify may carry, got {}",
+        "the table's premise",
+        past_the_modify_bound.len()
+    );
     expect_ok(
-        "the documented maximum",
-        reset(&router, &group, &at_bound, None).await,
+        "more names than one modify may carry",
+        reset(&router, &group, &past_the_modify_bound, None).await,
     );
     assert_eq!(
-        held(&router, "the documented maximum", &group).await,
+        held(&router, "more names than one modify may carry", &group).await,
         expected_held(&[("wait_timeout", "600")]),
         "case {:?}: expected only the named setting dropped",
-        "the documented maximum"
+        "more names than one modify may carry"
     );
 }
 

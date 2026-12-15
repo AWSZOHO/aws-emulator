@@ -150,7 +150,11 @@ pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 6] = [
 /// whole time-zone name table rather than an enumeration its published list carries. Every
 /// other published parameter must report the values it admits; these are the NAMED
 /// exceptions.
-const UNBOUNDED: [&str; 3] = ["basedir", "bind_address", "time_zone"];
+///
+/// `pub(crate)` because a DB CLUSTER parameter group of an open-source engine carries these
+/// per-instance entries too, and the sibling suite for the cluster-level report holds them to
+/// the same rule rather than to a second copy of this list.
+pub(crate) const UNBOUNDED: [&str; 3] = ["basedir", "bind_address", "time_zone"];
 
 /// One reported `<Parameter>`.
 ///
@@ -188,6 +192,74 @@ pub(crate) fn reported(xml: &str) -> Vec<Reported> {
             apply_method: optional_text(&entry, "ApplyMethod"),
         })
         .collect()
+}
+
+/// Every `<Parameter>` of a whole parameter REPORT, walked page by page: the rows in report
+/// order and how many pages the walk took.
+///
+/// `action` is the report's operation, `member` the member its subject is named by and
+/// `named` that subject — so one walker serves the family-level engine defaults
+/// (`DescribeEngineDefaultParameters`, `DescribeEngineDefaultClusterParameters`) and the
+/// group-level listings (`DescribeDBParameters`, `DescribeDBClusterParameters`) alike. A
+/// report longer than one page is the ordinary case for a family whose parameters are the
+/// engine's own, so `pub(crate)`: every suite of this target walks it the same way rather
+/// than growing a loop of its own.
+///
+/// The paging invariants the model states are asserted here, once: no page is longer than the
+/// `page` asked for, and a page that still owes a `Marker` is a FULL page, so a caller reading
+/// to the end reads each row once. The page budget bounds the walk, so a `Marker` that never
+/// clears fails the case instead of hanging it.
+pub(crate) async fn walk_parameter_report(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    member: &str,
+    named: &str,
+    page: usize,
+) -> (Vec<Reported>, usize) {
+    /// More pages than any report this front door publishes can fill at the smallest page the
+    /// model admits.
+    const MOST_PAGES: usize = 200;
+
+    let mut rows: Vec<Reported> = Vec::new();
+    let mut pages = 0usize;
+    let mut marker: Option<String> = None;
+    loop {
+        let mut params: Vec<(String, String)> = vec![
+            (member.to_string(), named.to_string()),
+            ("MaxRecords".to_string(), page.to_string()),
+        ];
+        if let Some(token) = &marker {
+            params.push(("Marker".to_string(), token.clone()));
+        }
+        let body = expect_ok(case, call(router, action, &params).await);
+        let reported_page = reported(&body);
+        pages += 1;
+        marker = optional_text(&body, "Marker");
+        assert!(
+            reported_page.len() <= page,
+            "case {case:?}: page {pages} of {action} carries {} rows, past the {page} asked \
+             for",
+            reported_page.len()
+        );
+        if marker.is_some() {
+            assert_eq!(
+                reported_page.len(),
+                page,
+                "case {case:?}: page {pages} of {action} carries {} rows and still owes a \
+                 Marker, so the page was cut short",
+                reported_page.len()
+            );
+        }
+        rows.extend(reported_page);
+        assert!(
+            pages <= MOST_PAGES,
+            "case {case:?}: {action} answered {pages} pages without exhausting the report"
+        );
+        if marker.is_none() {
+            return (rows, pages);
+        }
+    }
 }
 
 /// The operation with `params`, asserted to answer 200: the family it echoed, the

@@ -603,10 +603,10 @@ pub const DB_PARAMETER_GROUP_QUOTA_PER_REGION: usize = 50;
 /// It is above the LONGEST parameter list this emulator publishes for a family, which is
 /// what a caller can legitimately set on one group: a guard below that length would refuse a
 /// parameter the family publishes, so the cap moves with the catalogs rather than the
-/// catalogs being held to the cap. It is also the largest page a parameter read can return
-/// ([`DEFAULT_MAX_RECORDS`], the maximum of [`MAX_RECORDS_RANGE`]), so a full group is always
-/// readable in one call.
-pub const MAX_PARAMETERS_PER_GROUP: usize = 100;
+/// catalogs being held to the cap. A group filled that far is read back page by page, the
+/// way the model's `Marker` provides for, since the list is longer than the largest page a
+/// parameter read can return ([`DEFAULT_MAX_RECORDS`], the maximum of [`MAX_RECORDS_RANGE`]).
+pub const MAX_PARAMETERS_PER_GROUP: usize = 200;
 
 /// How many option groups one region may hold: the allowance `CreateOptionGroup`
 /// documents ("You can create up to 20 option groups"), which its modelled

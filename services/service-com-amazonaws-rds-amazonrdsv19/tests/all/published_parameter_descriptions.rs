@@ -212,36 +212,29 @@ async fn described_by(
 /// or `None` when that door publishes no such parameter.
 ///
 /// That door's own `Filters` member is documented "This parameter isn't currently
-/// supported", so the whole published page is read and the row is picked out of it.
+/// supported", so the whole published report is walked — through the one walker this test
+/// target owns (`crate::engine_default_parameters::walk_parameter_report`) — and the row is
+/// picked out of it.
 async fn cluster_described(
     router: &MultiServiceRouter,
     case: &str,
     family: &str,
     name: &str,
 ) -> Option<String> {
-    let body = expect_ok(
+    crate::engine_default_parameters::walk_parameter_report(
+        router,
         case,
-        call(
-            router,
-            "DescribeEngineDefaultClusterParameters",
-            &[
-                ("DBParameterGroupFamily", family),
-                // "Constraints: Minimum 20, maximum 100" — the largest page the model
-                // admits, which every cluster-level catalog this door publishes fits in.
-                ("MaxRecords", "100"),
-            ],
-        )
-        .await,
-    );
-    assert_eq!(
-        optional_text(&body, "Marker"),
-        None,
-        "case {case:?}: the cluster-level catalog fits one page, so no Marker is owed"
-    );
-    reported(&body)
-        .into_iter()
-        .find(|row| row.name == name)
-        .and_then(|row| row.description)
+        "DescribeEngineDefaultClusterParameters",
+        "DBParameterGroupFamily",
+        family,
+        // "Constraints: Minimum 20, maximum 100" — the largest page the model admits.
+        100,
+    )
+    .await
+    .0
+    .into_iter()
+    .find(|row| row.name == name)
+    .and_then(|row| row.description)
 }
 
 /// Every parameter a DB parameter group of `family` reports, by name, with the `Description`

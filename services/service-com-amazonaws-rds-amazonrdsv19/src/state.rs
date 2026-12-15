@@ -2740,6 +2740,19 @@ pub const PROMOTE_NOT_A_READ_REPLICA_MESSAGE: &str =
 /// period. The capitalisation is the service's own.
 pub const DB_CLUSTER_ALREADY_EXISTS_MESSAGE: &str = "DB Cluster already exists";
 
+/// How Amazon RDS refuses a RENAME of a DB cluster onto an identifier a live cluster
+/// already holds: the sentence names the identifier the request asked for and the remedy,
+/// because a rename is refused for a name the CALLER chose and has to choose again.
+///
+/// The fixed text is `DB Cluster with identifier ` and ` already exists, please pick
+/// another identifier.`; the one variable part is `NewDBClusterIdentifier`, in the lowercase
+/// spelling that member documents it is stored under. That is a different sentence from the
+/// one a CREATE answers for a taken identifier ([`DB_CLUSTER_ALREADY_EXISTS_MESSAGE`], which
+/// names nothing of the request), though both carry the `DBClusterAlreadyExistsFault` code.
+pub fn db_cluster_rename_already_exists_message(identifier: &str) -> String {
+    format!("DB Cluster with identifier {identifier} already exists, please pick another identifier.")
+}
+
 /// How many DB instances a DB cluster has to hold for a failover to be accepted.
 ///
 /// A failover moves the writer role from one member of the cluster to another, so there has

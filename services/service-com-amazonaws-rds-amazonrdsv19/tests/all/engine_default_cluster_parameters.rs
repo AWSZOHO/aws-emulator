@@ -81,6 +81,27 @@ async fn cluster_defaults_of(router: &MultiServiceRouter, case: &str, family: &s
     .1
 }
 
+/// Every page of the cluster defaults of one family: the whole published list, for a family
+/// whose list is longer than the largest page the model admits. Read through the one walker
+/// this test target owns (`crate::engine_default_parameters::walk_parameter_report`).
+async fn whole_cluster_defaults_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    family: &str,
+) -> Vec<Reported> {
+    crate::engine_default_parameters::walk_parameter_report(
+        router,
+        case,
+        ACTION,
+        "DBParameterGroupFamily",
+        family,
+        // The largest page the model admits ("Constraints: Minimum 20, maximum 100").
+        100,
+    )
+    .await
+    .0
+}
+
 /// The reported parameter names, in the order they were reported.
 fn names(parameters: &[Reported]) -> Vec<String> {
     parameters.iter().map(|p| p.name.clone()).collect()
@@ -88,10 +109,15 @@ fn names(parameters: &[Reported]) -> Vec<String> {
 
 /// Whether the cluster parameter `name` is one no published domain bounds, and which
 /// therefore reports no `AllowedValues` at all: the `aurora_`/`aws_default_` role parameters
-/// below, whose value is an IAM role ARN, and the entries of
-/// [`NO_PUBLISHED_DOMAIN`]. An empty member would say the cluster admits only the empty value.
+/// below, whose value is an IAM role ARN, the entries of [`NO_PUBLISHED_DOMAIN`], and the
+/// per-instance entries the sibling suite names
+/// (`engine_default_parameters::UNBOUNDED`), which a DB cluster parameter group of an
+/// open-source engine carries as well. An empty member would say the cluster admits only the
+/// empty value.
 fn names_no_published_domain(name: &str) -> bool {
-    names_an_iam_role(name) || NO_PUBLISHED_DOMAIN.contains(&name)
+    names_an_iam_role(name)
+        || NO_PUBLISHED_DOMAIN.contains(&name)
+        || crate::engine_default_parameters::UNBOUNDED.contains(&name)
 }
 
 /// The cluster entries the published list bounds by NOTHING although their value is no role
@@ -178,7 +204,13 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
         let (echoed, parameters, marker) = describe(
             &router,
             &case,
-            &[("DBParameterGroupFamily", family.clone())],
+            &[
+                ("DBParameterGroupFamily", family.clone()),
+                // The largest page the operation admits; a family whose parameters are the
+                // engine's own publishes more rows than that, so this reads the head of the
+                // list and the `Marker` the rest of it is owed under.
+                ("MaxRecords", "100".to_string()),
+            ],
         )
         .await;
         assert_eq!(
@@ -186,10 +218,11 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
             Some(family.as_str()),
             "case {case:?}: expected the requested family echoed, got {echoed:?}"
         );
-        assert_eq!(
-            marker, None,
-            "case {case:?}: the published catalog fits one page, so no Marker is owed, got \
-             {marker:?}"
+        assert!(
+            marker.is_none() || parameters.len() == 100,
+            "case {case:?}: a page that still owes a Marker is a full page, got {marker:?} \
+             beside {} rows",
+            parameters.len()
         );
         assert!(
             !parameters.is_empty(),
@@ -227,9 +260,12 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
                  published list states no value for it, got {:?}",
                 parameter.value
             );
-            assert!(
+            assert_eq!(
                 parameter.description.as_ref().is_some_and(|d| !d.is_empty()),
-                "case {case:?}: {name} must report a Description, got {:?}",
+                !crate::engine_default_parameters::NO_PUBLISHED_DESCRIPTION
+                    .contains(&name.as_str()),
+                "case {case:?}: {name} must report a Description unless the published list \
+                 carries no sentence for it, got {:?}",
                 parameter.description
             );
             assert!(
@@ -403,7 +439,7 @@ async fn a_cluster_family_reports_its_engines_published_cluster_parameters() {
     for (case, family, name, apply_type, data_type, allowed_values, default_value, modifiable) in
         PUBLISHED
     {
-        let parameters = cluster_defaults_of(&router, case, family).await;
+        let parameters = whole_cluster_defaults_of(&router, case, family).await;
         let Some(found) = parameters.iter().find(|p| p.name == name) else {
             panic!(
                 "case {case:?}: expected {family} to publish {name}, got {:?}",
@@ -432,10 +468,12 @@ async fn a_cluster_family_reports_its_engines_published_cluster_parameters() {
     // Two families of ONE engine publish that engine's cluster parameters, each the ones ITS
     // OWN release line carries: the earlier line's list is a subset of the later line's.
     // Two different engines' catalogs differ outright.
-    let aurora_mysql = cluster_defaults_of(&router, "aurora-mysql8.0", "aurora-mysql8.0").await;
-    let aurora_mysql_5_7 = cluster_defaults_of(&router, "aurora-mysql5.7", "aurora-mysql5.7").await;
+    let aurora_mysql =
+        whole_cluster_defaults_of(&router, "aurora-mysql8.0", "aurora-mysql8.0").await;
+    let aurora_mysql_5_7 =
+        whole_cluster_defaults_of(&router, "aurora-mysql5.7", "aurora-mysql5.7").await;
     let aurora_postgresql =
-        cluster_defaults_of(&router, "aurora-postgresql15", "aurora-postgresql15").await;
+        whole_cluster_defaults_of(&router, "aurora-postgresql15", "aurora-postgresql15").await;
     let later = names(&aurora_mysql);
     let earlier = names(&aurora_mysql_5_7);
     assert!(
@@ -470,29 +508,72 @@ async fn a_cluster_family_reports_its_engines_published_cluster_parameters() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 3: the cluster catalog is not the per-instance one
+// Rule 3: how the cluster catalog stands to the per-instance one
 // ---------------------------------------------------------------------------
 
-/// A cluster parameter applies to every instance of a DB cluster at once, so for an engine
-/// that has both levels the cluster report is a different catalog from the per-instance one —
-/// and for Amazon DocumentDB, which keeps every parameter in a DB cluster parameter group, it
-/// is the same one.
+/// How a family's cluster-level list stands to its per-instance list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Levels {
+    /// The engine's parameters are the open-source server's own configuration settings, so a
+    /// DB cluster parameter group of the family carries the engine's WHOLE set: the
+    /// per-instance list is part of the cluster list, which carries the cluster-wide settings
+    /// besides.
+    ClusterCarriesBoth,
+    /// The SERVICE defines the vocabulary and publishes it closed per level, so the two
+    /// levels publish different parameters.
+    Disjoint,
+    /// The engine keeps every parameter in a DB cluster parameter group, so the two reports
+    /// answer one list.
+    Same,
+}
+
+/// A DB cluster parameter group is "initially created with the default parameters for the
+/// database engine used by instances in the DB cluster": for an engine whose parameters are
+/// the server's own settings that is the engine's whole parameter set, so the cluster report
+/// carries the per-instance list and the cluster-wide settings besides; for an engine whose
+/// list the service defines the levels publish what each level publishes — disjoint for Amazon
+/// Neptune, and one list for Amazon DocumentDB, which keeps every parameter in a DB cluster
+/// parameter group.
 #[tokio::test]
 async fn the_cluster_catalog_differs_from_the_per_instance_catalog() {
     let router = emulator();
 
-    // (case, family, the two reports carry the same catalog)
-    let rows: [(&str, &str, bool); 5] = [
-        ("Aurora MySQL has both levels", "aurora-mysql8.0", false),
-        ("RDS for MySQL has both levels", "mysql8.0", false),
-        ("Aurora PostgreSQL has both levels", "aurora-postgresql15", false),
-        ("Amazon Neptune has both levels", "neptune1.2", false),
+    // (case, family, how the two levels stand to each other, a cluster-level parameter the
+    // per-instance list does not carry where the family publishes one)
+    let rows: [(&str, &str, Levels, Option<&str>); 5] = [
+        (
+            "Aurora MySQL has both levels",
+            "aurora-mysql8.0",
+            Levels::ClusterCarriesBoth,
+            Some("aurora_enhanced_binlog"),
+        ),
+        (
+            "RDS for MySQL has both levels",
+            "mysql8.0",
+            Levels::ClusterCarriesBoth,
+            Some("aurora_enhanced_binlog"),
+        ),
+        (
+            "Aurora PostgreSQL has both levels",
+            "aurora-postgresql15",
+            Levels::ClusterCarriesBoth,
+            // Every cluster-wide setting this front door samples for the engine — the TLS
+            // switch and the logical-decoding switch — is published per instance as well, so
+            // the sampled lists coincide.
+            None,
+        ),
+        (
+            "Amazon Neptune publishes each level's own parameters",
+            "neptune1.2",
+            Levels::Disjoint,
+            None,
+        ),
         // DocumentDB publishes one catalog, and it is the cluster one.
-        ("Amazon DocumentDB has one level", "docdb5.0", true),
+        ("Amazon DocumentDB has one level", "docdb5.0", Levels::Same, None),
     ];
 
-    for (case, family, same) in rows {
-        let cluster = names(&cluster_defaults_of(&router, case, family).await);
+    for (case, family, levels, cluster_only) in rows {
+        let cluster = names(&whole_cluster_defaults_of(&router, case, family).await);
         let instance = names(&reported(&expect_ok(
             case,
             call(
@@ -507,12 +588,46 @@ async fn the_cluster_catalog_differs_from_the_per_instance_catalog() {
             "case {case:?}: both reports must publish parameters, got {cluster:?} and \
              {instance:?}"
         );
-        assert_eq!(
-            cluster == instance,
-            same,
-            "case {case:?}: expected the two catalogs to be the same == {same}, got \
-             {cluster:?} and {instance:?}"
-        );
+        match levels {
+            Levels::ClusterCarriesBoth => {
+                let missing: Vec<&String> = instance
+                    .iter()
+                    .filter(|name| !cluster.contains(name))
+                    .collect();
+                assert!(
+                    missing.is_empty(),
+                    "case {case:?}: a cluster group carries the engine's whole set, so the \
+                     per-instance list is part of the cluster list; {missing:?} are not"
+                );
+            }
+            Levels::Disjoint => {
+                let shared: Vec<&String> = instance
+                    .iter()
+                    .filter(|name| cluster.contains(name))
+                    .collect();
+                assert!(
+                    shared.is_empty(),
+                    "case {case:?}: this engine publishes each level's own parameters, got \
+                     {shared:?} at both"
+                );
+            }
+            Levels::Same => assert_eq!(
+                cluster, instance,
+                "case {case:?}: this engine publishes one list, got {cluster:?} and \
+                 {instance:?}"
+            ),
+        }
+        if let Some(name) = cluster_only {
+            assert!(
+                cluster.iter().any(|reported| reported == name),
+                "case {case:?}: expected the cluster-wide setting {name} in {cluster:?}"
+            );
+            assert!(
+                !instance.iter().any(|reported| reported == name),
+                "case {case:?}: {name} is settled for the cluster as a whole, so the \
+                 per-instance list does not publish it"
+            );
+        }
     }
 }
 

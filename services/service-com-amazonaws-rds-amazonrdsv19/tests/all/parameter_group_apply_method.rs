@@ -22,7 +22,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_cluster_parameters, published_db_parameters,
     published_spec_for_family,
     ClusterParameterSpec,
-    APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC,
+    APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -457,7 +457,8 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
 // ---------------------------------------------------------------------------
 
 /// One family's first published cluster parameter: the family, the parameter, its apply
-/// type, data type, published domain, default value and a value a caller may set.
+/// type, data type, published domain, default value, and a value a caller may set — empty
+/// for a row the engine does not let a caller set at all.
 type FirstParameter = (
     &'static str,
     &'static str,
@@ -470,10 +471,13 @@ type FirstParameter = (
 
 /// The first cluster parameter each Aurora MySQL family publishes.
 ///
-/// The two families differ because a family publishes the parameters ITS OWN engine release
-/// carries: `activate_all_roles_on_login` arrived in the engine's 8.0 release line, so the
-/// 5.7-compatible family does not carry it and its listing begins at the Aurora parameter
-/// that follows it in name order.
+/// A DB cluster parameter group of an open-source engine carries that engine's whole
+/// published parameter set — its cluster-wide settings together with the per-instance
+/// defaults the cluster supplies its instances — so the listing opens at the first of THAT
+/// set in name order. The two families differ because a family publishes the parameters ITS
+/// OWN engine release carries: `activate_all_roles_on_login` arrived in the engine's 8.0
+/// release line, so the 5.7-compatible family does not carry it and its listing begins at
+/// the entry that follows it in name order.
 ///
 /// Each record is written out as LITERALS so a drift in the catalog fails this test rather
 /// than moving with it.
@@ -489,12 +493,14 @@ const FIRST_CLUSTER_PARAMETERS: [FirstParameter; 2] = [
     ),
     (
         "aurora-mysql5.7",
-        "aurora_binlog_read_buffer_size",
-        APPLY_TYPE_DYNAMIC,
-        "integer",
-        "8192-536870912",
-        "5242880",
-        "8192",
+        "allow-suspicious-udfs",
+        APPLY_TYPE_STATIC,
+        "boolean",
+        "0,1",
+        "0",
+        // A managed engine loads no such function and does not let a caller ask for one, so
+        // this row sets nothing.
+        "",
     ),
 ];
 
@@ -546,12 +552,18 @@ async fn an_aurora_mysql_cluster_group_publishes_the_engines_first_cluster_param
                 Some(data_type),
                 Some(allowed_values),
                 Some(value),
-                Some("true"),
+                // A row the engine does not let a caller set reports so, and this table
+                // then sets nothing for it.
+                Some(if set_to.is_empty() { "false" } else { "true" }),
                 Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
                 Some(APPLY_METHOD_PENDING_REBOOT),
             ),
             "case {family:?}: expected the record the family publishes for {first}, got {entry:?}"
         );
+
+        if set_to.is_empty() {
+            continue;
+        }
 
         // It is a parameter of the group like any other: a modify stores it and the listing
         // reports the caller's value under `user`.

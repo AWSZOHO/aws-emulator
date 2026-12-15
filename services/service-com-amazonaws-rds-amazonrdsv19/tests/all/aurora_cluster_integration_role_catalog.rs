@@ -11,10 +11,11 @@
 //!    catalog's sentence byte for byte, and `DataType`, `AllowedValues`, `ParameterValue` and
 //!    `MinimumEngineVersion` are its own columns, the same answer whichever family of the
 //!    engine is asked for.
-//! 2. The CLUSTER list publishes what is settled for the cluster as a WHOLE. A setting the
-//!    engine settles below the cluster — for the DB instance that runs a query, or for the
-//!    session that opens — is in no family's cluster list, and the one of them this front door
-//!    publishes a record for is reported by the PER-INSTANCE report of the same family instead.
+//! 2. The CLUSTER list of such a family is the engine's WHOLE published parameter set: the
+//!    settings settled for the cluster as a whole, together with the per-instance settings the
+//!    cluster supplies the DB instances in it — each under the ONE published record its own
+//!    catalog entry carries, whichever level reports it. A setting this front door publishes no
+//!    record for at either level is in no list at all.
 //! 3. `Parameter$SupportedEngineModes` is "the valid DB engine modes" of the PARAMETER: a row
 //!    configuring the DB instances a cluster runs itself publishes the provisioned mode alone,
 //!    while a row configuring a facility an Aurora Serverless v1 cluster also runs publishes
@@ -60,23 +61,21 @@ struct Row {
     minimum_engine_version: Option<&'static str>,
 }
 
-/// The whole published list of `family`, in one page, asserted to answer 200.
+/// The whole published list of `family`, every page of it, asserted to answer 200 — read
+/// through the one walker this test target owns
+/// (`engine_default_parameters::walk_parameter_report`).
 async fn cluster_list(router: &MultiServiceRouter, case: &str, family: &str) -> Vec<Reported> {
-    let body = expect_ok(
+    crate::engine_default_parameters::walk_parameter_report(
+        router,
         case,
-        call(
-            router,
-            CLUSTER_DEFAULTS,
-            // The largest page the operation admits ("Constraints: Minimum 20, maximum 100"),
-            // so a row is looked up in the list rather than paged to.
-            &[
-                ("DBParameterGroupFamily", family),
-                ("MaxRecords", "100"),
-            ],
-        )
-        .await,
-    );
-    reported(&body)
+        CLUSTER_DEFAULTS,
+        "DBParameterGroupFamily",
+        family,
+        // The largest page the operation admits ("Constraints: Minimum 20, maximum 100").
+        100,
+    )
+    .await
+    .0
 }
 
 /// The row named `name` of `rows`, or a panic naming the list that lacks it.
@@ -235,13 +234,17 @@ async fn a_published_cluster_row_carries_the_catalogs_own_text_and_columns() {
 }
 
 #[tokio::test]
-async fn the_cluster_list_publishes_no_setting_settled_below_the_cluster() {
+async fn the_cluster_list_carries_the_per_instance_defaults_under_one_published_record() {
     let router = emulator();
 
-    // Settings the engine settles for ONE instance or ONE session rather than for the cluster:
-    // the transaction mode a connection opens in, and whether the instance running a query may
-    // run it in parallel.
-    const BELOW_THE_CLUSTER: [&str; 2] = ["autocommit", "aurora_parallel_query"];
+    // A setting this front door publishes a record for at NEITHER level — whether the
+    // instance running a query may run it in parallel — so neither list carries a row for it.
+    const PUBLISHED_AT_NO_LEVEL: [&str; 1] = ["aurora_parallel_query"];
+    // A setting the engine settles per INSTANCE or per SESSION: the transaction mode a
+    // connection opens in. A DB cluster parameter group carries it as the default the cluster
+    // supplies the DB instances in it, so the cluster list publishes it too — under the one
+    // published record the per-instance list carries for it.
+    const PER_INSTANCE: [&str; 1] = ["autocommit"];
 
     for family in ["aurora-mysql5.7", "aurora-mysql8.0", "mysql8.0"] {
         let case = format!("the cluster defaults of {family}");
@@ -251,16 +254,22 @@ async fn the_cluster_list_publishes_no_setting_settled_below_the_cluster() {
             !names.is_empty(),
             "case {case:?}: this family publishes cluster-level defaults"
         );
-        for name in BELOW_THE_CLUSTER {
+        for name in PUBLISHED_AT_NO_LEVEL {
             assert!(
                 !names.contains(&name.to_string()),
-                "case {case:?}: {name} is settled below the cluster, so the cluster list \
-                 carries no row for it, got {names:?}"
+                "case {case:?}: this front door publishes no record for {name} at either \
+                 level, so no list carries a row for it, got {names:?}"
+            );
+        }
+        for name in PER_INSTANCE {
+            assert!(
+                names.contains(&name.to_string()),
+                "case {case:?}: a cluster group supplies the per-instance default {name}, so \
+                 the cluster list carries it, got {names:?}"
             );
         }
 
-        // The one of them this front door publishes a record for is the PER-INSTANCE list's,
-        // which reports it with the engine's own columns.
+        // ONE published record, whichever level reports it.
         let body = expect_ok(
             &case,
             call(
@@ -286,6 +295,23 @@ async fn the_cluster_list_publishes_no_setting_settled_below_the_cluster() {
             (Some("Sets the autocommit mode"), Some("boolean"), Some("1")),
             "case {case:?}: expected the per-instance published record of autocommit, got \
              {autocommit:?}"
+        );
+        let at_the_cluster = row(&case, &published, "autocommit");
+        assert_eq!(
+            (
+                at_the_cluster.description.as_deref(),
+                at_the_cluster.data_type.as_deref(),
+                at_the_cluster.value.as_deref(),
+                at_the_cluster.apply_type.as_deref(),
+            ),
+            (
+                autocommit.description.as_deref(),
+                autocommit.data_type.as_deref(),
+                autocommit.value.as_deref(),
+                autocommit.apply_type.as_deref(),
+            ),
+            "case {case:?}: the two levels report one published record for autocommit, got \
+             {at_the_cluster:?} against {autocommit:?}"
         );
     }
 }

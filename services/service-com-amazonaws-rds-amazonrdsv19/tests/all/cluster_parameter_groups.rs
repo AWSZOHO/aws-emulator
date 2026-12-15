@@ -469,8 +469,11 @@ pub(crate) fn admitted_and_refused(spec: &ClusterParameterSpec) -> (Vec<String>,
         .expect("a non-enumerated AllowedValues is a <low>-<high> range");
     match spec.data_type {
         "integer" => {
-            let low: i64 = low.parse().expect("an integer range bound");
-            let high: i64 = high.parse().expect("an integer range bound");
+            // Parsed as the service parses a published integer bound (`i128`, wide enough
+            // for the engines' 64-bit unsigned maxima), so the derivation here and the
+            // validation read one published range the same way.
+            let low: i128 = low.parse().expect("an integer range bound");
+            let high: i128 = high.parse().expect("an integer range bound");
             (
                 vec![low.to_string(), high.to_string()],
                 vec![
@@ -483,14 +486,18 @@ pub(crate) fn admitted_and_refused(spec: &ClusterParameterSpec) -> (Vec<String>,
         "float" => {
             let low: f64 = low.parse().expect("a float range bound");
             let high: f64 = high.parse().expect("a float range bound");
-            (
-                vec![low.to_string(), high.to_string()],
-                vec![
-                    (low - 1.0).to_string(),
-                    (high + 1.0).to_string(),
-                    "not-a-number".to_string(),
-                ],
-            )
+            // A published bound at the floating-point domain's own edge has nothing one step
+            // outside it — `high + 1.0` IS `high` there — so such an end contributes no
+            // refused value; the wrong-type value is refused whatever the bounds are.
+            let mut refused = Vec::new();
+            if low - 1.0 < low {
+                refused.push((low - 1.0).to_string());
+            }
+            if high + 1.0 > high {
+                refused.push((high + 1.0).to_string());
+            }
+            refused.push("not-a-number".to_string());
+            (vec![low.to_string(), high.to_string()], refused)
         }
         other => panic!("unhandled DataType {other:?} for parameter {}", spec.name),
     }

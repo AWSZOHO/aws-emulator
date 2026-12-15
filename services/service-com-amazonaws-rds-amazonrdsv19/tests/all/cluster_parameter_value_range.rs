@@ -15,10 +15,12 @@
 //! engine this front door serves is exercised — each enumerated value, each published range
 //! bound, one step past each bound, a value inside the range where the bounds leave room,
 //! and a value of the wrong type — rather than the one parameter and the one value any
-//! recorded request used.
+//! recorded request used. A parameter the engine does not let a caller modify is a row too:
+//! it takes no value at all, whatever its domain admits.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    published_cluster_parameters, ClusterParameterSpec, DATA_TYPE_BOOLEAN, PARAMETER_SOURCE_USER,
+    parameter_cannot_be_modified_message, published_cluster_parameters, ClusterParameterSpec,
+    DATA_TYPE_BOOLEAN, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -153,6 +155,32 @@ async fn a_cluster_parameter_value_outside_its_published_range_is_refused() {
         for spec in catalog {
             let (mut admitted, refused) = admitted_and_refused(spec);
             admitted.extend(inside_the_range(spec));
+            // A parameter the engine does not let a caller modify takes no value at all —
+            // whatever its published domain admits — so that is what the row asserts for it.
+            if !spec.is_modifiable {
+                for value in admitted.iter().chain(refused.iter()) {
+                    let case = format!("{family} {} = {value:?} (not modifiable)", spec.name);
+                    let answered = expect_error(
+                        &case,
+                        modify(&router, &group, spec.name, value, None).await,
+                        400,
+                        "InvalidParameterValue",
+                    );
+                    let message = text(&answered, "Message");
+                    assert_eq!(
+                        message,
+                        parameter_cannot_be_modified_message(spec.name),
+                        "case {case:?}: expected the protected-parameter wording, got \
+                         {message:?}"
+                    );
+                    let stored = user_value(&router, &group, spec.name).await;
+                    assert_eq!(
+                        stored, None,
+                        "case {case:?}: a refused value must write nothing, got {stored:?}"
+                    );
+                }
+                continue;
+            }
             // A value the parameter admits is stored and read back from state.
             for value in &admitted {
                 let case = format!("{family} {} = {value:?} (admitted)", spec.name);

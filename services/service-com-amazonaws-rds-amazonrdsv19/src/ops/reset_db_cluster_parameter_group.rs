@@ -169,13 +169,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ResetAllParameters cannot be used together with a list of Parameters",
             ));
         }
-        if named.len() > crate::state::MAX_PARAMETERS_PER_MODIFY {
-            return Err(ResetDBClusterParameterGroupError::validation(format!(
-                "Parameters carries {} entries: a maximum of {} parameters can be reset in a \
-                 single request",
-                named.len(),
-                crate::state::MAX_PARAMETERS_PER_MODIFY
-            )));
+        // A reset names parameters to put BACK to their defaults rather than values to
+        // modify, so the per-request maximum `ModifyDBClusterParameterGroup` documents ("A
+        // maximum of 20 parameters can be modified in a single request") is no rule of this
+        // operation: its own model states only the two faults above, and a reset naming more
+        // than that many parameters by name is served.
+        //
+        // What DOES bound the request is what a group can hold at all
+        // (`crate::state::MAX_PARAMETERS_PER_GROUP`): a name past that count resets a
+        // parameter the group cannot be carrying, so the number of names this handler will
+        // resolve is capped here — before the store's guard is taken and before any name is
+        // looked up — rather than growing with the request.
+        if named.len() > crate::state::MAX_PARAMETERS_PER_GROUP {
+            return Err(ResetDBClusterParameterGroupError::validation(
+                crate::state::too_many_parameters_in_one_reset_message(named.len()),
+            ));
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

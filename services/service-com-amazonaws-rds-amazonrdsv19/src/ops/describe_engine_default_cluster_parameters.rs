@@ -278,6 +278,14 @@ fn cluster_engine_default_parameters(
 /// The DB CLUSTER parameter vocabulary this front door publishes for `engine`: the one
 /// catalog every cluster family of that engine reads a parameter's published record from.
 ///
+/// For an engine whose parameters are the open-source server's own configuration settings
+/// that is the engine's WHOLE parameter set — its cluster-wide settings together with the
+/// per-instance settings a cluster supplies its DB instances
+/// ([`whole_engine_parameter_set`]) — because a DB cluster parameter group of such an engine
+/// carries both. For an engine whose list the SERVICE defines and publishes closed (Amazon
+/// DocumentDB, Amazon Neptune) the levels publish exactly what each level publishes, so the
+/// cluster vocabulary is that cluster list alone.
+///
 /// The engine-level sibling of
 /// [`super::describe_engine_default_parameters::engine_parameter_vocabulary`], read by
 /// [`cluster_engine_default_parameters`] for one family's report and by the resolution that
@@ -289,14 +297,71 @@ pub(crate) fn engine_cluster_parameter_vocabulary(
     engine: &str,
 ) -> &'static [crate::state::ClusterParameterSpec] {
     match engine {
-        _ if engine.ends_with("mysql") => MYSQL_CLUSTER_PARAMETERS,
+        _ if engine.ends_with("mysql") => {
+            /// The merged MySQL-compatible list, built once on first read; see
+            /// [`whole_engine_parameter_set`].
+            static MYSQL_WHOLE_SET: ::std::sync::OnceLock<
+                Vec<crate::state::ClusterParameterSpec>,
+            > = ::std::sync::OnceLock::new();
+            whole_engine_parameter_set(
+                &MYSQL_WHOLE_SET,
+                MYSQL_CLUSTER_PARAMETERS,
+                super::describe_engine_default_parameters::MYSQL_PARAMETERS,
+            )
+        }
         _ if super::describe_engine_default_parameters::is_postgres_engine(engine) => {
-            POSTGRES_CLUSTER_PARAMETERS
+            /// The merged PostgreSQL-compatible list; see [`whole_engine_parameter_set`].
+            static POSTGRES_WHOLE_SET: ::std::sync::OnceLock<
+                Vec<crate::state::ClusterParameterSpec>,
+            > = ::std::sync::OnceLock::new();
+            whole_engine_parameter_set(
+                &POSTGRES_WHOLE_SET,
+                POSTGRES_CLUSTER_PARAMETERS,
+                super::describe_engine_default_parameters::POSTGRES_PARAMETERS,
+            )
         }
         "docdb" => crate::state::DOCDB_CLUSTER_PARAMETERS,
         "neptune" => NEPTUNE_CLUSTER_PARAMETERS,
         _ => &[],
     }
+}
+
+/// The WHOLE parameter set a DB cluster parameter group of an open-source engine carries:
+/// the engine's cluster-wide settings together with the per-instance settings the cluster
+/// supplies to the DB instances in it, in ascending parameter-name order.
+///
+/// A DB cluster parameter group of such an engine is "initially created with the default
+/// parameters for the database engine used by instances in the DB cluster", which is that
+/// engine's parameter list — not the cluster-wide half of it: the value the group carries for
+/// a per-instance setting is the default every instance of the cluster runs with unless its
+/// own DB parameter group overrides it. That is the membership this crate already holds a
+/// write to (`crate::state::validate_cluster_parameter_name`, which admits a parameter the
+/// family publishes at EITHER level and reports its record from either), so the listing is
+/// the same set: a parameter a caller may set on the group is a parameter the group reports.
+///
+/// A row published at both levels is ONE parameter with ONE published record, so the
+/// cluster-level entry — the one whose columns are published for the cluster — is the entry
+/// kept.
+///
+/// Merged once per engine vocabulary on first read and held for the process, because the two
+/// halves are constants: the result is reference data, not state.
+fn whole_engine_parameter_set(
+    merged: &'static ::std::sync::OnceLock<Vec<crate::state::ClusterParameterSpec>>,
+    cluster_wide: &'static [crate::state::ClusterParameterSpec],
+    per_instance: &'static [crate::state::ClusterParameterSpec],
+) -> &'static [crate::state::ClusterParameterSpec] {
+    merged
+        .get_or_init(|| {
+            let mut rows: Vec<crate::state::ClusterParameterSpec> = cluster_wide.to_vec();
+            for spec in per_instance {
+                if !rows.iter().any(|row| row.name == spec.name) {
+                    rows.push(*spec);
+                }
+            }
+            rows.sort_by(|left, right| left.name.cmp(right.name));
+            rows
+        })
+        .as_slice()
 }
 
 /// The cluster parameters the MySQL-compatible cluster engines publish — Aurora MySQL, and

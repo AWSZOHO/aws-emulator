@@ -34,6 +34,49 @@ pub fn is_default_parameter_group_name(name: &str) -> bool {
 pub const CANNOT_MODIFY_DEFAULT_PARAMETER_GROUP_MESSAGE: &str =
     "Cannot modify a default parameter group.";
 
+/// How Amazon RDS refuses a modify that names more parameters than one request may carry:
+/// ONE fixed sentence stating the documented bound ([`MAX_PARAMETERS_PER_MODIFY`]), with no
+/// variable part at all — the count the request carried is not echoed, so the text is the
+/// same whichever over-bound request asked.
+///
+/// The bound belongs to the MODIFY of a parameter group at either level ("A maximum of 20
+/// parameters can be modified in a single request", the sentence both modify operations
+/// document), and the refusal is the Query API's `InvalidParameterCombination`: the members
+/// are each acceptable on their own and it is how many of them the request carries that
+/// cannot be served. A RESET names parameters to put back to their defaults rather than
+/// values to modify, so this bound is not one of its rules.
+pub fn too_many_parameters_in_one_modify_message() -> String {
+    format!("Cannot modify more than {MAX_PARAMETERS_PER_MODIFY} parameters in a single request")
+}
+
+/// How this emulator refuses a reset that names more parameters than one request may carry.
+///
+/// A RESET carries no per-request maximum of its own — the 20-parameter bound belongs to the
+/// MODIFY ([`too_many_parameters_in_one_modify_message`]) — so what bounds it here is what a
+/// parameter group can hold at all ([`MAX_PARAMETERS_PER_GROUP`]): a name past that count
+/// resets a parameter the group cannot be carrying, and the work a caller can ask one request
+/// to do is capped rather than left to grow with the request. An emulator resource guard,
+/// stated as one, and well above the entry count AWS serves.
+pub fn too_many_parameters_in_one_reset_message(named: usize) -> String {
+    format!(
+        "Parameters carries {named} entries: this emulator resets at most \
+         {MAX_PARAMETERS_PER_GROUP} parameters in a single request, which is the most a \
+         parameter group carries"
+    )
+}
+
+/// How Amazon RDS reports that the name a DB CLUSTER parameter group would be created or
+/// copied onto is already held: the sentence names the KIND of group that is held — a
+/// cluster parameter group — so a client cannot read a cluster-group collision as a
+/// DB-group one. The DB (instance) parameter group's own sentence is the same text without
+/// that leading word (`crate::ops::copy_db_parameter_group`).
+///
+/// The one variable part is the identifier the request asked for, in the lowercase spelling
+/// the member documents it is stored under.
+pub fn cluster_parameter_group_already_exists_message(named: &str) -> String {
+    format!("Cluster Parameter group {named} already exists")
+}
+
 /// How Amazon RDS words the DB-cluster-parameter-group not-found fault: the `<type> not
 /// found: <name>` form it uses for a resource a request NAMED, carrying the request's own
 /// spelling of the name. Stated once here so every operation that resolves a cluster

@@ -170,14 +170,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx)
             .map_err(ModifyDBClusterParameterGroupError::validation)?;
-        // "A maximum of 20 parameters can be modified in a single request."
+        // "A maximum of 20 parameters can be modified in a single request." Refused as the
+        // Query API's `InvalidParameterCombination` with the service's own fixed sentence,
+        // exactly as the instance-scoped modify refuses it
+        // (`crate::state::too_many_parameters_in_one_modify_message`), and before any
+        // parameter is applied.
         if input.parameters.len() > crate::state::MAX_PARAMETERS_PER_MODIFY {
-            return Err(ModifyDBClusterParameterGroupError::validation(format!(
-                "Parameters carries {} entries: a maximum of {} parameters can be modified in a \
-                 single request",
-                input.parameters.len(),
-                crate::state::MAX_PARAMETERS_PER_MODIFY
-            )));
+            return Err(
+                ModifyDBClusterParameterGroupError::invalid_parameter_combination(
+                    crate::state::too_many_parameters_in_one_modify_message(),
+                ),
+            );
         }
 
         // A parameter group RDS provides itself is not the account's to change: it exists

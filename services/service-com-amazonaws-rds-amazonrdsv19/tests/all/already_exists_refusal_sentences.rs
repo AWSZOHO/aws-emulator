@@ -17,10 +17,11 @@
 //! * `GlobalClusterAlreadyExistsFault` (400) is a sentence that NAMES the requested global
 //!   cluster identifier, unquoted, inside it, likewise folded.
 //! * `DBInstanceAlreadyExistsFault` and `DBClusterAlreadyExistsFault` (both 400) are FIXED
-//!   sentences with NO variable part: neither the identifier the request carried nor the
-//!   one the region holds appears, and every operation that answers the fault — the create
-//!   that names a taken identifier, and the modification that renames onto one — answers
-//!   the same sentence.
+//!   sentences with NO variable part where a CREATE names a taken identifier: neither the
+//!   identifier the request carried nor the one the region holds appears. A RENAME onto a
+//!   taken DB CLUSTER identifier answers that same code with its own sentence, which names
+//!   the identifier the caller asked for and the remedy — the caller has to pick another
+//!   one — so the two operations are separate rows here.
 //! * `InvalidOptionGroupStateFault` (400) for a group a DB instance is using is a sentence
 //!   that names the requested group SINGLE-QUOTED and reports nothing of this service's
 //!   state: the instance holding the group decides the refusal but is not disclosed by it.
@@ -65,8 +66,8 @@ const MAX_GLOBAL_CLUSTER_IDENTIFIER_LEN: usize = 63;
 /// answered it.
 const DB_INSTANCE_ALREADY_EXISTS: &str = "DB instance already exists";
 
-/// The FIXED sentence a `DBClusterAlreadyExistsFault` carries, whichever operation
-/// answered it.
+/// The FIXED sentence the CREATE of a DB cluster answers a `DBClusterAlreadyExistsFault`
+/// with; the rename's own sentence is [`cluster_rename_sentence`].
 const DB_CLUSTER_ALREADY_EXISTS: &str = "DB Cluster already exists";
 
 /// The sentence the DB security group conflict carries for the group `stored_as`.
@@ -77,6 +78,12 @@ fn security_group_sentence(stored_as: &str) -> String {
 /// The sentence the global cluster conflict carries for the identifier `stored_as`.
 fn global_cluster_sentence(stored_as: &str) -> String {
     format!("Global cluster {stored_as} already exists")
+}
+
+/// The sentence the RENAME of a DB cluster onto a held identifier carries, as a LITERAL:
+/// fixed text around the one variable part, the identifier the request asked for.
+fn cluster_rename_sentence(requested: &str) -> String {
+    format!("DB Cluster with identifier {requested} already exists, please pick another identifier.")
 }
 
 /// The sentence the in-use option group refusal carries for the requested `name`.
@@ -567,8 +574,9 @@ async fn every_db_cluster_conflict_answers_one_fixed_sentence() {
         }
     }
 
-    // The rename onto a taken identifier answers the same fault class, so it answers the
-    // same sentence.
+    // The rename onto a taken identifier answers the same fault CODE, and its own sentence:
+    // a rename is refused for the identifier the caller chose, so the refusal names that
+    // identifier and the remedy, where the create's names nothing of the request.
     wait_for_settle();
     let renamed = expect_error(
         "a rename onto an identifier the region holds",
@@ -586,8 +594,9 @@ async fn every_db_cluster_conflict_answers_one_fixed_sentence() {
     );
     let message = text(&renamed, "Message");
     assert_eq!(
-        message, DB_CLUSTER_ALREADY_EXISTS,
-        "case \"a rename onto an identifier the region holds\": expected the fixed sentence, \
+        message,
+        cluster_rename_sentence("emu-dup-cluster-2026"),
+        "case \"a rename onto an identifier the region holds\": expected the rename sentence, \
          got {message:?}"
     );
 

@@ -609,9 +609,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(ModifyDBClusterErrorModeled::DBClusterAlreadyExistsFault(
                     DBClusterAlreadyExistsFault {
-                        message: Some(
-                            crate::state::DB_CLUSTER_ALREADY_EXISTS_MESSAGE.to_string(),
-                        ),
+                        // A RENAME is refused for the identifier the caller chose, so the
+                        // sentence names that identifier and the remedy
+                        // (`crate::state::db_cluster_rename_already_exists_message`) rather
+                        // than the bare sentence a create answers, which names nothing of
+                        // the request.
+                        message: Some(crate::state::db_cluster_rename_already_exists_message(
+                            renamed,
+                        )),
                     },
                 )
                 .into());

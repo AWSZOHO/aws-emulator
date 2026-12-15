@@ -192,15 +192,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ResetAllParameters cannot be used together with a list of Parameters",
             ));
         }
-        // `Parameters`: "A maximum of 20 parameters can be modified in a single request" —
-        // the bound `ModifyDBParameterGroup` enforces over the same member.
-        if named.len() > crate::state::MAX_PARAMETERS_PER_MODIFY {
-            return Err(ResetDBParameterGroupError::invalid_parameter_value(format!(
-                "Parameters carries {} entries: a maximum of {} parameters can be reset in a \
-                 single request",
-                named.len(),
-                crate::state::MAX_PARAMETERS_PER_MODIFY
-            )));
+        // A reset names parameters to put BACK to their defaults rather than values to
+        // modify, so the per-request maximum `ModifyDBParameterGroup` documents ("A maximum
+        // of 20 parameters can be modified in a single request") is no rule of this
+        // operation: its own model states only the two faults above, and a reset naming more
+        // than that many parameters by name is served, each named parameter returning to its
+        // engine-default value.
+        //
+        // What DOES bound the request is what a group can hold at all
+        // (`crate::state::MAX_PARAMETERS_PER_GROUP`): a name past that count resets a
+        // parameter the group cannot be carrying, so the number of names this handler will
+        // resolve is capped here — before the store's guard is taken and before any name is
+        // looked up — rather than growing with the request.
+        if named.len() > crate::state::MAX_PARAMETERS_PER_GROUP {
+            return Err(ResetDBParameterGroupError::validation(
+                crate::state::too_many_parameters_in_one_reset_message(named.len()),
+            ));
         }
 
         // A parameter group RDS provides itself is not the account's to change — and a reset

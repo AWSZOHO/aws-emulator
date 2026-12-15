@@ -400,18 +400,21 @@ async fn an_earlier_cluster_family_does_not_publish_a_later_lines_parameter() {
     }
 
     // The head of the 5.7-compatible line's published set, in the order the report answers:
-    // the binary-log replication parameters, with the replication filter immediately after
-    // the large-read-buffer switch.
+    // the first entry of the engine's whole parameter set — a DB cluster parameter group
+    // carries the per-instance settings beside the cluster-wide ones — followed by the
+    // binary-log replication parameters, with the replication filter immediately after the
+    // large-read-buffer switch.
     let case = "the head of the aurora-mysql5.7 cluster defaults";
     let published = cluster_defaults_of(&router, case, "aurora-mysql5.7").await;
     let head: Vec<String> = published
         .iter()
-        .take(4)
+        .take(5)
         .map(|row| row.name.clone())
         .collect();
     assert_eq!(
         head,
         vec![
+            "allow-suspicious-udfs".to_string(),
             "aurora_binlog_read_buffer_size".to_string(),
             "aurora_binlog_replication_max_yield_seconds".to_string(),
             "aurora_binlog_use_large_read_buffer".to_string(),

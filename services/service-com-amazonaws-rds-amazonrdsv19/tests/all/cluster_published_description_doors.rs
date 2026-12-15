@@ -175,63 +175,79 @@ const COMPARED_FAMILIES: [&str; 6] = [
     "docdb5.0",
 ];
 
-/// "Constraints: Minimum 20, maximum 100" — the largest page these reports admit, which every
-/// cluster-level catalog this front door publishes fits in.
-const WHOLE_PAGE: &str = "100";
+/// "Constraints: Minimum 20, maximum 100" — the largest page these reports admit. A
+/// cluster-level catalog is longer than that for the families whose parameters are the
+/// engine's own, so the readers below follow the `Marker` to the end of the report.
+const WHOLE_PAGE: usize = 100;
 
 /// The smallest page those same constraints admit, so a catalog is walked over several pages.
 const SMALLEST_PAGE: &str = "20";
 
-/// The whole cluster-level engine-default report of `family`, in one page.
+/// The whole cluster-level engine-default report of `family`, every page of it — read
+/// through the one walker this test target owns
+/// (`crate::engine_default_parameters::walk_parameter_report`).
 async fn cluster_defaults(
     router: &MultiServiceRouter,
     case: &str,
     family: &str,
 ) -> Vec<Reported> {
-    let body = expect_ok(
+    crate::engine_default_parameters::walk_parameter_report(
+        router,
         case,
-        call(
-            router,
-            "DescribeEngineDefaultClusterParameters",
-            &[
-                ("DBParameterGroupFamily", family),
-                ("MaxRecords", WHOLE_PAGE),
-            ],
-        )
-        .await,
-    );
-    assert_eq!(
-        optional_text(&body, "Marker"),
-        None,
-        "case {case:?}: the cluster-level catalog fits one page, so no Marker is owed"
-    );
-    reported(&body)
+        "DescribeEngineDefaultClusterParameters",
+        "DBParameterGroupFamily",
+        family,
+        WHOLE_PAGE,
+    )
+    .await
+    .0
 }
 
 /// Every parameter a DB CLUSTER parameter group reports, optionally narrowed to one `Source`.
+///
+/// The `Source`-narrowed read is a page-sized window the walker above does not take a filter
+/// for, so this one pages the group's listing itself.
 async fn group_parameters(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
     source: Option<&str>,
 ) -> Vec<Reported> {
-    let mut params = vec![
-        ("DBClusterParameterGroupName".to_string(), group.to_string()),
-        ("MaxRecords".to_string(), WHOLE_PAGE.to_string()),
-    ];
-    if let Some(source) = source {
-        params.push(("Source".to_string(), source.to_string()));
+    if source.is_none() {
+        return crate::engine_default_parameters::walk_parameter_report(
+            router,
+            case,
+            "DescribeDBClusterParameters",
+            "DBClusterParameterGroupName",
+            group,
+            WHOLE_PAGE,
+        )
+        .await
+        .0;
     }
-    let body = expect_ok(
-        case,
-        call(router, "DescribeDBClusterParameters", &params).await,
-    );
-    assert_eq!(
-        optional_text(&body, "Marker"),
-        None,
-        "case {case:?}: a group of a cluster family fits one page, so no Marker is owed"
-    );
-    reported(&body)
+    let mut rows: Vec<Reported> = Vec::new();
+    let mut marker: Option<String> = None;
+    loop {
+        let mut params = vec![
+            ("DBClusterParameterGroupName".to_string(), group.to_string()),
+            ("MaxRecords".to_string(), WHOLE_PAGE.to_string()),
+        ];
+        if let Some(source) = source {
+            params.push(("Source".to_string(), source.to_string()));
+        }
+        if let Some(token) = &marker {
+            params.push(("Marker".to_string(), token.clone()));
+        }
+        let body = expect_ok(
+            case,
+            call(router, "DescribeDBClusterParameters", &params).await,
+        );
+        rows.extend(reported(&body));
+        marker = optional_text(&body, "Marker");
+        if marker.is_none() {
+            return rows;
+        }
+    }
 }
 
 /// The row named `name` of `rows`, or a panic naming the list that lacks it.
@@ -313,7 +329,8 @@ async fn each_cluster_parameter_reports_its_published_sentence_at_every_door() {
 
 /// For EVERY parameter of a cluster family — not only the named rows — the family's
 /// cluster-level engine-default door and a group of that family report one and the same
-/// `Description`, and every published entry carries a sentence.
+/// `Description`, and every published entry carries a sentence except the named rows whose
+/// published list carries none.
 #[tokio::test]
 async fn both_cluster_doors_agree_on_every_parameter_of_a_family() {
     let router = emulator();
@@ -335,10 +352,19 @@ async fn both_cluster_doors_agree_on_every_parameter_of_a_family() {
             "case {case:?}: a group inherits its family's whole published list"
         );
         for (name, sentence) in &at_family {
-            assert!(
-                sentence.as_ref().is_some_and(|text| !text.is_empty()),
-                "case {case:?}: {name} must report the catalog's own sentence, got {sentence:?}"
-            );
+            // A row the published list carries no text for reports the empty sentence — the
+            // NAMED exceptions the sibling suite pins
+            // (`engine_default_parameters::NO_PUBLISHED_DESCRIPTION`) — and every other row
+            // reports its own.
+            if !crate::engine_default_parameters::NO_PUBLISHED_DESCRIPTION
+                .contains(&name.as_str())
+            {
+                assert!(
+                    sentence.as_ref().is_some_and(|text| !text.is_empty()),
+                    "case {case:?}: {name} must report the catalog's own sentence, got \
+                     {sentence:?}"
+                );
+            }
             let group_sentence = in_group.get(name).cloned().flatten();
             assert_eq!(
                 group_sentence.as_deref(),

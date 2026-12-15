@@ -249,7 +249,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CopyDBClusterParameterGroupErrorModeled::DBParameterGroupAlreadyExistsFault(
                     DBParameterGroupAlreadyExistsFault {
-                        message: Some(format!("Parameter group {target} already exists")),
+                        // The CLUSTER-group sentence, which names the kind of group that
+                        // is held: a collision on a DB cluster parameter group reads
+                        // `Cluster Parameter group <name> already exists`, where the
+                        // instance-level copy's reads `Parameter group <name> already
+                        // exists` (`crate::ops::copy_db_parameter_group`). The one variable
+                        // part is the target identifier the request carried, in the
+                        // lowercase spelling that member documents it is stored under.
+                        message: Some(crate::state::cluster_parameter_group_already_exists_message(
+                            &target,
+                        )),
                     },
                 )
                 .into(),

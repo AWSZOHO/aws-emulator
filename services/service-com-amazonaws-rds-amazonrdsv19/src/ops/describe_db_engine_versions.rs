@@ -2051,6 +2051,18 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Major,
         &MARIADB,
     ),
+    // The 10.6 line, like the 11.4 line below, publishes the successive builds this front
+    // door offers of it, so an in-place MINOR upgrade from one build of the line onto a later
+    // one is selectable.
+    row(
+        "mariadb",
+        "10.6.19",
+        "10.6",
+        "mariadb10.6",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &MARIADB,
+    ),
     row(
         "mariadb",
         "10.6.20",
@@ -2076,6 +2088,19 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         "mariadb10.11",
         STATUS_AVAILABLE,
         DefaultLevel::Major,
+        &MARIADB,
+    ),
+    // The 11.4 line publishes the builds this front door still offers, in the order it
+    // published them: an earlier build of the line is what a MINOR version upgrade starts
+    // from, so a line published with a single build would offer a client no same-major
+    // upgrade target at all ([`valid_upgrade_targets`], which reads the path off these rows).
+    row(
+        "mariadb",
+        "11.4.3",
+        "11.4",
+        "mariadb11.4",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
         &MARIADB,
     ),
     row(

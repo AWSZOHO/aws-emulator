@@ -169,14 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::request_region(ctx).map_err(ModifyDBParameterGroupError::validation)?;
         // "A maximum of 20 parameters can be modified in a single request." The model marks
         // `Parameters` required, so a request carrying none is refused at the boundary before
-        // this handler runs; only the upper bound is left to check here.
+        // this handler runs; only the upper bound is left to check here. The refusal is the
+        // Query API's `InvalidParameterCombination` — each entry is acceptable on its own and
+        // it is HOW MANY of them the request carries that cannot be served — worded as the
+        // service words it (`crate::state::too_many_parameters_in_one_modify_message`), and
+        // answered before any parameter is applied, so a refused request leaves no value
+        // behind.
         if input.parameters.len() > crate::state::MAX_PARAMETERS_PER_MODIFY {
-            return Err(ModifyDBParameterGroupError::validation(format!(
-                "Parameters carries {} entries: a maximum of {} parameters can be modified in a \
-                 single request",
-                input.parameters.len(),
-                crate::state::MAX_PARAMETERS_PER_MODIFY
-            )));
+            return Err(ModifyDBParameterGroupError::invalid_parameter_combination(
+                crate::state::too_many_parameters_in_one_modify_message(),
+            ));
         }
 
         // A parameter group RDS provides itself is not the account's to change: it exists

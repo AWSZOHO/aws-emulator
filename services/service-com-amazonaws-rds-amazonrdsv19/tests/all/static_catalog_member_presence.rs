@@ -268,13 +268,15 @@ const PAGE: usize = 20;
 /// The first page of the cluster-level defaults of a family of Aurora MySQL's 5.7 line, in
 /// the ascending `ParameterName` order the report is paginated in.
 ///
-/// The entries are LITERALS, written from the cluster-level rows of that engine's published
-/// parameter list: the `aurora_` settings of its binary-log replication and its write
-/// forwarding, the role ARNs of its Amazon S3 and machine-learning integrations, and the
-/// server system variables that apply to every instance of the cluster at once. A parameter
-/// the engine introduced in a later release LINE is not in this family's list, which is why
-/// the 8.0 head below opens on a different name.
+/// The entries are LITERALS, written from that engine's published parameter list as a DB
+/// CLUSTER parameter group carries it: the cluster-wide settings — the `aurora_` settings of
+/// its binary-log replication and its write forwarding, the role ARNs of its Amazon S3 and
+/// machine-learning integrations — together with the per-instance settings the cluster
+/// supplies its DB instances, which is why the head carries the server's own system
+/// variables beside them. A parameter the engine introduced in a later release LINE is not in
+/// this family's list, which is why the 8.0 head below opens on a different name.
 const HEAD_5_7: [&str; PAGE] = [
+    "allow-suspicious-udfs",
     "aurora_binlog_read_buffer_size",
     "aurora_binlog_replication_max_yield_seconds",
     "aurora_binlog_use_large_read_buffer",
@@ -288,20 +290,21 @@ const HEAD_5_7: [&str; PAGE] = [
     "aurora_max_alter_table_log_entries",
     "aurora_read_replica_read_committed",
     "aurora_select_into_s3_role",
+    "auto_generate_certs",
     "auto_increment_increment",
     "auto_increment_offset",
-    "aws_default_comprehend_role",
-    "aws_default_lambda_role",
-    "aws_default_logs_role",
-    "aws_default_s3_role",
-    "aws_default_sagemaker_role",
+    "autocommit",
+    "automatic_sp_privileges",
+    "avoid_temporal_upgrade",
 ];
 
 /// The same page for a family of the 8.0 line: the same published order with the entries that
-/// line added in it — the hash-join switch, the enhanced binary log and the 8.0 spelling of
-/// the write-forwarding pair — which pushes the page's end earlier in the alphabet.
+/// line added in it — the roles it activates on login, the hash-join switch, the enhanced
+/// binary log and the 8.0 spelling of the write-forwarding pair — which pushes the page's end
+/// earlier in the alphabet.
 const HEAD_8_0: [&str; PAGE] = [
     "activate_all_roles_on_login",
+    "allow-suspicious-udfs",
     "aurora_binlog_read_buffer_size",
     "aurora_binlog_replication_max_yield_seconds",
     "aurora_binlog_use_large_read_buffer",
@@ -320,7 +323,6 @@ const HEAD_8_0: [&str; PAGE] = [
     "aurora_read_replica_read_committed",
     "aurora_select_into_s3_role",
     "aurora_tmpdir_upgrade",
-    "aurora_tmptable_enable_per_table_limit",
 ];
 
 /// The cluster parameters whose value the managed SERVICE supplies rather than the engine's
