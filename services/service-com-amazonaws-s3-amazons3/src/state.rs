@@ -4575,8 +4575,9 @@ pub mod stated_referer;
 // Who named the tag keys one request carries, which is what decides whether a key in the
 // namespace AWS keeps for its own tags may be stored.
 mod tag_key_origin;
-// The user-defined metadata a write carries, as the object stores it: the value each
-// `x-amz-meta-` header carried, kept as it arrived.
+// The user-defined metadata a write carries, as the object stores it and as a read states it:
+// the value each `x-amz-meta-` header carried, kept as it arrived, reported in the one canonical
+// form of the text it states.
 mod user_metadata;
 // A multipart upload in progress, with the integrity checks and minted ids it shares.
 mod uploads;

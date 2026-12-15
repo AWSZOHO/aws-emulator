@@ -8,12 +8,12 @@
 //! initiation (`CreateMultipartUploadRequest$Metadata`) carry the very same pairs, each bound
 //! `httpPrefixHeaders "x-amz-meta-"`.
 //!
-//! RULE: a user-metadata value is OPAQUE to Amazon S3 — the model declares no encoding, charset
-//! or canonical form on `Metadata`, on `MetadataValue` or on any member that carries it — so
-//! whichever write stored the pairs, a read reports the value THAT write sent, byte for byte.
-//! An RFC 2047 encoded word (`=?UTF-8?B?…?=` / `=?UTF-8?Q?…?=`) is the caller's own text for
-//! stating text a header field value cannot carry as itself: the service does not choose
-//! between the two encodings, does not read either and never re-spells one as the other.
+//! RULE: whichever write stored the pairs, a read reports the ONE canonical value of the text
+//! that write's value stated — the RFC 2047 `B` encoded word over the text's UTF-8 bytes for a
+//! value that is an encoded word (`=?UTF-8?B?…?=` / `=?UTF-8?Q?…?=`, the forms a client states
+//! text a header field value cannot carry as itself in), and the value itself for anything else.
+//! So the pairs a COPY replaces are canonicalized the way the plain write's are, and the pairs a
+//! copy KEEPS state the source's own text.
 //!
 //! The same rule through the plain write and its readers is pinned beside this suite
 //! ([`super::object_user_metadata_opaque_values`]), whose table this one leaves the value forms
@@ -26,23 +26,29 @@ use super::bucket_lifecycle::{router, send_bytes};
 use super::multipart_upload_completion::{complete, completion_payload, upload_part};
 use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 use super::object_user_metadata_opaque_values::{
-    b_word, carried, head_object, NOTE_HEADER, TEXT,
+    b_word, carried, head_object, q_word, NOTE_HEADER, TEXT,
 };
+
+/// The text the REPLACING copy below states, which is not the source's: what a copy that replaces
+/// the metadata stores is the request's own pairs.
+const REPLACEMENT_TEXT: &str = "naïve café";
 
 /// RULE: whichever write stored the metadata — the write itself, a copy that replaces the
 /// source's pairs, a copy that keeps them, or the completion of a multipart upload whose
-/// initiation carried them — the value a read reports is the value that write sent.
+/// initiation carried them — the value a read reports is the canonical word of the text that
+/// write's value stated.
 ///
-/// The spellings are chosen so a re-encoding cannot hide: the source is written as a `B` word
-/// and the replacing copy sends a `Q` word, so each object's value is the other's re-spelling
-/// if anything on the path reads one.
+/// The spellings are chosen so a path that reported the spelling rather than the text cannot
+/// hide: the source is written as the canonical `B` word and the replacing copy sends a `Q`
+/// word, whose every byte is a hex escape.
 #[tokio::test]
-async fn every_write_that_carries_metadata_stores_the_value_it_sent() {
+async fn every_write_that_carries_metadata_reports_the_canonical_value() {
     let router = router();
-    let bucket_name = "metadata-opaque-write-paths";
+    let bucket_name = "metadata-canonical-write-paths";
     bucket(&router, bucket_name).await;
     let sent = b_word(TEXT);
-    let replacement = "=?UTF-8?Q?caf=C3=A9?=";
+    let replacing = q_word("UTF-8", REPLACEMENT_TEXT);
+    let replacement = replacing.as_str();
 
     let source = put_object(
         &router,
@@ -147,11 +153,21 @@ async fn every_write_that_carries_metadata_stores_the_value_it_sent() {
         text(&completed)
     );
 
+    let canonical = b_word(TEXT);
+    let replaced_canonical = b_word(REPLACEMENT_TEXT);
     for (case, key, expected) in [
-        ("the write itself", "source.txt", sent.as_str()),
-        ("a copy replacing the metadata", "replaced.txt", replacement),
-        ("a copy keeping the metadata", "kept.txt", sent.as_str()),
-        ("a completed multipart upload", assembled, sent.as_str()),
+        ("the write itself", "source.txt", canonical.as_str()),
+        (
+            "a copy replacing the metadata",
+            "replaced.txt",
+            replaced_canonical.as_str(),
+        ),
+        ("a copy keeping the metadata", "kept.txt", canonical.as_str()),
+        (
+            "a completed multipart upload",
+            assembled,
+            canonical.as_str(),
+        ),
     ] {
         for (reader, read) in [
             (
