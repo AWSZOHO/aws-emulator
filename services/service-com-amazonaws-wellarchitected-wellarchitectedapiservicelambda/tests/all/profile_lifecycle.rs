@@ -159,11 +159,16 @@ pub(crate) fn created(answer: &Answer, case: &str) -> (String, String) {
 }
 
 /// The `ProfileQuestions` a request's updates must be recorded as: one entry per
-/// `QuestionId` in question-id order, each carrying the choices selected for it as a set
-/// beside the text the published profile template gives that question. Computed here from
-/// the request and the published table, independently of the code under test.
+/// `QuestionId`, in the published profile template's own order, each carrying the choices
+/// selected for it as a set beside the text that template gives that question. Computed
+/// here from the request and the published table, independently of the code under test.
+///
+/// The order is the TEMPLATE's because a profile's answers are answers to it, which
+/// `super::profile_question_order` pins on its own; the question-id order the request's
+/// updates are normalized into here is only how the answers are keyed.
 pub(crate) fn expected_questions(updates: &Value) -> Value {
     let mut recorded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
     for update in updates.as_array().cloned().unwrap_or_default() {
         let question_id = update
             .get("QuestionId")
@@ -186,9 +191,13 @@ pub(crate) fn expected_questions(updates: &Value) -> Value {
         recorded.insert(question_id, choices);
     }
     Value::Array(
-        recorded
-            .into_iter()
-            .map(|(question_id, choices)| reported_question(&question_id, choices))
+        state::PROFILE_TEMPLATE_QUESTIONS
+            .iter()
+            .filter_map(|question| {
+                recorded
+                    .remove_entry(question.question_id)
+                    .map(|(question_id, choices)| reported_question(&question_id, choices))
+            })
             .collect(),
     )
 }

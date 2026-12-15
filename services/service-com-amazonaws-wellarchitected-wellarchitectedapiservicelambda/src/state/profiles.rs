@@ -205,8 +205,9 @@ pub struct ProfileRecord {
     /// The profile's answered questions: `QuestionId` -> the choices selected for it.
     ///
     /// A `BTreeMap` because a profile records ONE answer per question — the modelled
-    /// `Profile$ProfileQuestions` reports each question once — and question-id order is
-    /// then the stable order every read reports them in. The selection is a `BTreeSet`
+    /// `Profile$ProfileQuestions` reports each question once — so the question answered is
+    /// the key; what ORDER a read reports them in is the published template's, not this
+    /// key's ([`ProfileRecord::profile_questions`]). The selection is a `BTreeSet`
     /// for the same reason: "The selected choices"
     /// (`ProfileQuestionUpdate$SelectedChoiceIds`) is the set of choices in force, so a
     /// choice is either selected or not and naming one twice selects it once.
@@ -286,15 +287,35 @@ impl ProfileRecord {
     /// shape="ProfileTemplateQuestion")`), so they are read off this emulator's published
     /// template ([`profile_template_question`]) rather than restated here: what the
     /// profile itself records is the question it answers and the choices selected for it.
-    /// Every question a profile records is one that template asks — both writers resolve
-    /// the identifier against it ([`recorded_profile_questions`]) — so the published row is
-    /// there to read; the members stay optional because the modelled shape declares them
-    /// so, and nothing is invented for a row that is not there.
+    /// Every question a profile records is one that template asks WHEN IT IS RECORDED —
+    /// both writers resolve the identifier against it ([`recorded_profile_questions`]) — so
+    /// the published row is there to read; the members stay optional because the modelled
+    /// shape declares them so, and nothing is invented for a row a later revision of the
+    /// template no longer carries.
+    ///
+    /// The ORDER is the published template's own ([`PROFILE_TEMPLATE_QUESTIONS`]), the
+    /// order `GetProfileTemplate` lists the questions in: a profile's answers are answers
+    /// TO that template, so the question a profile reports at a position is the question
+    /// the template asks at that position, and a client that reads the answers positionally
+    /// — or renders the n-th answer beside the n-th question of the template it fetched —
+    /// sees each selection against the question it answers. The map a profile stores is
+    /// keyed by `QuestionId`, so that key order is the store's own and not an order to
+    /// report; a stored answer the template no longer asks has no position in it and
+    /// follows after, in key order, rather than being dropped.
     pub fn profile_questions(&self) -> Vec<ProfileQuestion> {
-        self.questions
+        let asked = PROFILE_TEMPLATE_QUESTIONS.iter().filter_map(|question| {
+            self.questions
+                .get_key_value(question.question_id)
+                .map(|(question_id, selected)| (question_id, selected, Some(question)))
+        });
+        let unasked = self
+            .questions
             .iter()
-            .map(|(question_id, selected)| {
-                let published = profile_template_question(question_id);
+            .filter(|(question_id, _)| profile_template_question(question_id).is_none())
+            .map(|(question_id, selected)| (question_id, selected, None));
+        asked
+            .chain(unasked)
+            .map(|(question_id, selected, published)| {
                 ProfileQuestion {
                     question_id: Some(question_id.clone()),
                     selected_choice_ids: Some(selected.iter().cloned().collect()),

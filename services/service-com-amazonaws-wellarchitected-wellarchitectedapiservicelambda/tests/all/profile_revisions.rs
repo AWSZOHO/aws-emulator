@@ -66,9 +66,9 @@ const MAX_DESCRIPTION: usize = 100;
 /// granularity either.
 const AGE: Duration = Duration::from_secs(3600);
 
-/// The answers a profile records: the choices selected for each `QuestionId`, exactly as
-/// `Profile$ProfileQuestions` reports them — one entry per question, in question-id order,
-/// each carrying its selection as a set.
+/// The answers a profile records: the choices selected for each `QuestionId`, one entry
+/// per question, each carrying its selection as a set. `Profile$ProfileQuestions` reports
+/// the same entries in the published template's order ([`reported_questions`]).
 type Questions = BTreeMap<String, BTreeSet<String>>;
 
 /// The answers every profile in this suite starts from: every question the published
@@ -119,12 +119,18 @@ fn questions_json(questions: &Questions) -> Value {
 }
 
 /// A question map as a READ reports it (`Profile$ProfileQuestions`): the selection stored
-/// for each question, beside the text the published template gives that question.
+/// for each question, beside the text the published template gives that question, in the
+/// published template's own order — the order a profile's answers are reported in, which
+/// `super::profile_question_order` pins on its own.
 fn reported_questions(questions: &Questions) -> Value {
     Value::Array(
-        questions
+        state::PROFILE_TEMPLATE_QUESTIONS
             .iter()
-            .map(|(question_id, choices)| reported_question(question_id, choices.clone()))
+            .filter_map(|question| {
+                questions
+                    .get(question.question_id)
+                    .map(|choices| reported_question(question.question_id, choices.clone()))
+            })
             .collect(),
     )
 }

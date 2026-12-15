@@ -59,7 +59,7 @@ pub const PROFILE_TEMPLATE_NAME: &str = "Wellarchitected Profile Template";
 /// [`super::official_lenses::AUTHORED_CONTENT_REVISION`] for a published lens. A change to
 /// the questions below changes it. Read from here rather than from the clock: a template
 /// nobody can revise must report the same instants to every caller.
-pub const PROFILE_TEMPLATE_REVISION: &str = "2025-01-15";
+pub const PROFILE_TEMPLATE_REVISION: &str = "2025-02-19";
 
 /// One choice a template question offers: the shape of `ProfileTemplateChoice`, as the
 /// table holds it.
@@ -151,10 +151,10 @@ impl ProfileTemplateQuestionEntry {
 pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
     ProfileTemplateQuestionEntry {
         question_id: "profile-business-priorities",
-        title: "Which of the following are the most important business priorities for the \
+        title: "Which of the following is the most important business priority for the \
                 workloads this profile is used to review?",
-        description: "The priorities selected here are what a review weighs most heavily, so \
-                      answer them for the business rather than for one workload.",
+        description: "The priority selected here is what a review weighs most heavily, so \
+                      answer it for the business rather than for one workload.",
         choices: &[
             ProfileTemplateChoiceEntry {
                 choice_id: "cost-reduction",
@@ -193,10 +193,11 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                               work it does.",
             },
         ],
-        // A review is prioritized against the priorities a profile names, so a profile that
-        // names none prioritizes nothing; three is as many as can be weighed first.
+        // The question asks which priority matters MOST, so exactly one of the choices it
+        // offers answers it — the same bound the service these recordings pin publishes for
+        // the first question of its template.
         min_selected_choices: 1,
-        max_selected_choices: 3,
+        max_selected_choices: 1,
     },
     ProfileTemplateQuestionEntry {
         question_id: "profile-industry-type",
