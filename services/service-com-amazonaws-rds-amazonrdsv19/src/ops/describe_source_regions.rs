@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSourceRegions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSourceRegions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSourceRegions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The report of the Regions the Region of the call can take a cross-Region read replica, DB
+//! snapshot copy or replicated automated backup FROM. WHICH Regions those are is
+//! [`crate::state::source_regions_of`] — service data rather than a property of any stored
+//! resource, so this handler reads no record and writes none.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +145,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSourceRegions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSourceRegionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The CURRENT Region the report is made for: "the source Amazon Web Services Regions
+        // where the CURRENT Amazon Web Services Region can create a read replica, copy a DB
+        // snapshot from, or replicate automated backups from", so which Region the request
+        // was signed for is the whole subject of the answer.
+        let region =
+            crate::state::request_region(ctx).map_err(DescribeSourceRegionsError::validation)?;
+        let page_size = crate::state::check_max_records(input.max_records)
+            .map_err(DescribeSourceRegionsError::invalid_parameter_value)?;
+        // `Filters`: "This parameter isn't currently supported." — refused rather than
+        // ignored: silently dropping a filter would report Regions the caller excluded.
+        if input
+            .filters
+            .as_ref()
+            .is_some_and(|filters| !filters.is_empty())
+        {
+            return Err(DescribeSourceRegionsError::validation(
+                "Filters isn't currently supported by DescribeSourceRegions",
+            ));
+        }
+        // The engine holds nothing this report is derived from: WHICH Regions are sources of
+        // the Region of the call is service data — the same answer before and after any
+        // resource is created — so no record is read here and none is written.
+        let _ = &self.engine;
+
+        // `RegionName` names ONE source Region to report ("the source Amazon Web Services
+        // Region name"), so it narrows the report to that Region, matched however the caller
+        // spells it. A name that is no source of this Region narrows the report to nothing,
+        // which is what this report says about it: the operation declares no error at all
+        // (`smithy_query(query="operation",operation="DescribeSourceRegions")`), so a value
+        // outside the report is answered BY the report rather than refused.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSourceRegions"))
+        // Each source Region is named with the endpoint ITS OWN RDS API is reached at
+        // (`crate::state::source_region_endpoint`): the report's subject is which Region a
+        // cross-Region copy or replica can come from, so every record names its own Region
+        // rather than the one address this process answers on. The call itself stays where
+        // the caller already is — a cross-Region source is named to this service by its
+        // Region or its ARN, never by dialling another endpoint.
+        let requested = input.region_name.as_deref();
+        let reported: Vec<(String, SourceRegion)> = crate::state::source_regions_of(&region)
+            .into_iter()
+            .filter(|source| requested.is_none_or(|asked| asked.eq_ignore_ascii_case(source)))
+            .map(|source| {
+                (
+                    source.to_string(),
+                    SourceRegion {
+                        region_name: Some(source.to_string()),
+                        endpoint: Some(crate::state::source_region_endpoint(source)),
+                        status: Some(crate::state::SOURCE_REGION_AVAILABLE_STATUS.to_string()),
+                        supports_db_instance_automated_backups_replication: Some(
+                            crate::state::SOURCE_REGION_SUPPORTS_BACKUP_REPLICATION,
+                        ),
+                    },
+                )
+            })
+            .collect();
+
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(reported, input.marker.as_deref(), page_size)
+            .map_err(DescribeSourceRegionsError::invalid_parameter_value)?;
+        Ok(DescribeSourceRegionsOutput {
+            marker: page.next_marker,
+            source_regions: Some(page.items),
+        })
     }
 }

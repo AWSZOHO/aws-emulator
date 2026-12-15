@@ -211,6 +211,68 @@ pub fn service_endpoint_host(endpoint_prefix: &str, region: &str) -> String {
     format!("{endpoint_prefix}.{region}.amazonaws.com")
 }
 
+/// Every AWS partition that is not the commercial one: the prefix every Region code of that
+/// partition starts with, and the DNS suffix its service endpoints carry.
+///
+/// The suffix of each is the `dnsSuffix` that partition publishes in the AWS SDK partition
+/// metadata (`endpoints.json`), which is what every regional endpoint of the partition is built
+/// from: `aws-cn` `amazonaws.com.cn`, `aws-eusc` `amazonaws.eu`, `aws-us-gov` `amazonaws.com`,
+/// `aws-iso` `c2s.ic.gov`, `aws-iso-b` `sc2s.sgov.gov`, `aws-iso-e` `cloud.adc-e.uk`,
+/// `aws-iso-f` `csp.hci.ic.gov` — the same suffix set the core's own reading of a partition host
+/// carries (`smithy_server_runtime::virtual_host`). GovCloud is listed even though its suffix is
+/// the commercial one, so the table answers "which partition" and "which zone" from one lookup.
+///
+/// Every prefix ends in a hyphen, so `us-iso-` cannot swallow `us-isob-` and the order of the
+/// entries carries no meaning.
+///
+/// Services still carrying their own copy of this table, to be MIGRATED onto this one (they
+/// predate it):
+/// `services/service-com-amazonaws-ec2-amazonec2/src/state/local_gateways_and_filter_patterns.rs`
+/// (`NON_COMMERCIAL_PARTITIONS`) and
+/// `services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/state/registry_address.rs`
+/// (`PARTITION_DNS_SUFFIXES`). Nothing new writes the table again — call this module.
+pub const NON_COMMERCIAL_PARTITION_DNS_SUFFIXES: [(&str, &str); 7] = [
+    ("cn-", "amazonaws.com.cn"),
+    ("eusc-", "amazonaws.eu"),
+    ("us-gov-", "amazonaws.com"),
+    ("us-iso-", "c2s.ic.gov"),
+    ("us-isob-", "sc2s.sgov.gov"),
+    ("us-isof-", "csp.hci.ic.gov"),
+    ("eu-isoe-", "cloud.adc-e.uk"),
+];
+
+/// The DNS suffix the service endpoints of `region`'s partition carry: its partition's own
+/// ([`NON_COMMERCIAL_PARTITION_DNS_SUFFIXES`]), and the commercial partition's `amazonaws.com`
+/// for a Region code that names no other partition.
+///
+/// Matching is case-insensitive, as a Region name read off a credential scope is.
+#[must_use]
+pub fn partition_endpoint_dns_suffix(region: &str) -> &'static str {
+    let folded = region.to_ascii_lowercase();
+    NON_COMMERCIAL_PARTITION_DNS_SUFFIXES
+        .iter()
+        .find(|(prefix, _)| folded.starts_with(prefix))
+        .map_or("amazonaws.com", |(_, suffix)| *suffix)
+}
+
+/// [`service_endpoint_host`] for a Region of ANY partition: the service's `endpointPrefix`, the
+/// region, and the zone that REGION'S partition publishes its endpoints in
+/// ([`partition_endpoint_dns_suffix`]) — `rds.cn-north-1.amazonaws.com.cn` for a Region of the
+/// China partition.
+///
+/// The same ENDPOINT IDENTITY [`service_endpoint_host`] states, for a service that names the
+/// endpoint of a Region outside the one the request addressed — a report that advertises every
+/// Region a cross-Region feature can reach, say. Where a service only ever names its own
+/// Region's endpoint, [`service_endpoint_host`] says the same thing for the partition this
+/// emulator's ARNs name.
+#[must_use]
+pub fn partition_service_endpoint_host(endpoint_prefix: &str, region: &str) -> String {
+    format!(
+        "{endpoint_prefix}.{region}.{}",
+        partition_endpoint_dns_suffix(region)
+    )
+}
+
 /// The `host:port` a URL addresses one of the EMULATOR'S OWN listeners by — the address
 /// a service PUBLISHES for a resource it opened a core listener for
 /// (`engine.listeners()`), which is the one address a client on this machine can reach
@@ -1658,6 +1720,45 @@ mod tests {
                 addresses_an_aws_endpoint(&host),
                 "case ({prefix:?}, {region:?}): a regional endpoint name sits in a zone AWS \
                  publishes endpoints in, got {host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_endpoint_named_for_another_partitions_region_sits_in_that_partitions_zone() {
+        // The rows span the partitions a Region code names: the commercial one (which no
+        // prefix names), China, GovCloud — whose endpoints sit in the commercial zone — and
+        // each of the four isolated partitions, plus a Region read off a credential scope in
+        // another case. The suffixes are the `dnsSuffix` each partition publishes in the AWS
+        // SDK partition metadata (`endpoints.json`).
+        let cases: &[(&str, &str)] = &[
+            ("us-west-2", "rds.us-west-2.amazonaws.com"),
+            ("eu-central-1", "rds.eu-central-1.amazonaws.com"),
+            ("cn-north-1", "rds.cn-north-1.amazonaws.com.cn"),
+            ("cn-northwest-1", "rds.cn-northwest-1.amazonaws.com.cn"),
+            ("eusc-de-east-1", "rds.eusc-de-east-1.amazonaws.eu"),
+            ("us-gov-west-1", "rds.us-gov-west-1.amazonaws.com"),
+            ("us-iso-east-1", "rds.us-iso-east-1.c2s.ic.gov"),
+            ("us-isob-east-1", "rds.us-isob-east-1.sc2s.sgov.gov"),
+            ("us-isof-south-1", "rds.us-isof-south-1.csp.hci.ic.gov"),
+            ("eu-isoe-west-1", "rds.eu-isoe-west-1.cloud.adc-e.uk"),
+            ("CN-NORTH-1", "rds.CN-NORTH-1.amazonaws.com.cn"),
+        ];
+        for (region, expected) in cases {
+            let host = partition_service_endpoint_host("rds", region);
+            assert_eq!(
+                host, *expected,
+                "case {region:?}: expected {expected:?}, got {host:?}"
+            );
+        }
+        // A Region of the commercial partition is named exactly as the one-partition reading
+        // names it, so the two cannot disagree where both apply.
+        for region in ["us-west-2", "ap-southeast-4", "us-gov-east-1"] {
+            assert_eq!(
+                partition_service_endpoint_host("dynamodb", region),
+                service_endpoint_host("dynamodb", region),
+                "case {region:?}: a Region whose partition publishes the commercial zone is \
+                 named the same by both readings"
             );
         }
     }

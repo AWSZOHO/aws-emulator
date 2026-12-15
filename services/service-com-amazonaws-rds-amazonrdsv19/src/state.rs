@@ -508,6 +508,11 @@ mod instance_lookup;
 pub use instance_lookup::*;
 mod pagination;
 pub use pagination::*;
+// The SOURCE REGIONS of a Region: the Regions a cross-Region read replica, DB snapshot copy
+// or replicated automated backup can be made FROM into the Region of a call, which is what
+// `DescribeSourceRegions` reports.
+mod source_regions;
+pub use source_regions::*;
 // The GLOBAL DATABASE a DB cluster joins: its record, what it publishes, and the sentences
 // the faults about it are worded as.
 mod global_clusters;
