@@ -18,6 +18,15 @@
 //! is the one client error the model leaves them
 //! (`smithy_query(query="digest")` lists each operation's errors).
 //!
+//! A COLLECTION outside the `@length` the model publishes for it is answered the same
+//! way even on an operation whose model declares no `InvalidParameterValueException` at
+//! all: that refusal is a caller-supplied parameter value outside a published bound,
+//! which is the class this service reports as one. Its clause is the model's own
+//! constraint report over the collection the REQUEST carried, because a `@length` on a
+//! collection is checked ON THE MEMBER, before the walk descends into the elements, so
+//! the only value that walk itself has for the clause is a summary of the collection's
+//! SIZE — a value no caller sent ([`RefusalScope::QuotedCollections`]).
+//!
 //! The sentence states which parameter was refused, in the words of the layer that
 //! judges that parameter:
 //!
@@ -31,6 +40,9 @@
 //!   has no per-parameter sentence — the model's own constraint report,
 //!   `1 validation error detected: Value '<value>' at '<member path>' failed to
 //!   satisfy constraint: <requirement>`
+//! * a COLLECTION outside its published `@length` — the same report, over the
+//!   collection the request carried, rendered as `[<element>, …]` for a list and
+//!   `{<key>=<value>, …}` for a map
 //!
 //! Each is fixed text around the member's own wire name and the value the request
 //! carried.
@@ -58,6 +70,12 @@ use std::marker::PhantomData;
 #[cfg(test)]
 mod scope_tests;
 
+/// The clause a collection outside its published `@length` earns, driven through the
+/// router: the collection the request carried rather than a summary of its size.
+#[cfg(test)]
+mod quoted_collection_tests;
+
+use ::aws_smithy_schema::{Schema, ShapeType};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
     Violation, ViolationKind,
@@ -93,6 +111,13 @@ enum RefusalScope {
     /// `ValidationException` — which this operation declares — and only a value a
     /// modelled constraint refuses is stated here.
     RefusedValues,
+    /// The model declares `ValidationException` and no
+    /// `InvalidParameterValueException`, so every refusal keeps the framework's own
+    /// answer EXCEPT the one class this service reports as a parameter value outside
+    /// a published bound whatever the operation: a COLLECTION outside the `@length`
+    /// the model publishes for it. The request's structure is answered before its
+    /// values here too.
+    QuotedCollections,
 }
 
 /// The sentence for a `@required` member the request omitted: fixed text around the
@@ -122,24 +147,79 @@ fn constraint_report(violation: &Violation) -> String {
         .unwrap_or(clause)
 }
 
+/// Whether `path` names a member the operation's input declares as a COLLECTION, read
+/// off that input's own schema — the member list the framework's path speller spells
+/// the clause's path from — so no clause is classified by the text of its value.
+///
+/// A nested member keeps the framework's own reading: such a path carries a
+/// [`PATH_STEP`] and names no member of the input itself.
+fn collection_member(input_schema: &Schema, path: &str) -> bool {
+    input_schema.members().iter().any(|member| {
+        member.member_name().is_some_and(|name| {
+            ::aws_smithy_schema_server::constraints::path::member(name) == path
+        }) && matches!(member.shape_type(), ShapeType::List | ShapeType::Map)
+    })
+}
+
+/// `violation` with the COLLECTION the request carried in the value half of its
+/// clause, or `None` when it is not a clause about a collection member's own
+/// `@length`.
+///
+/// A `@length` on a collection is checked ON THE MEMBER, before the walk descends into
+/// the elements, so the only value that walk has for the clause is a summary of the
+/// collection's SIZE (`<n> items`) — a value no caller sent, where AWS states the
+/// collection itself. The collection the request carried is restored by the walk that
+/// collected the violation
+/// ([`::service_common::validation::refusing_violations`], which rebuilds it from the
+/// elements it recorded), and an EMPTY one — which has no element to rebuild from, and
+/// whose rendering the summary determines on its own — by
+/// [`::service_common::validation_message::quoting_an_empty_submitted_collection`]. The
+/// rendering and every bound on what one clause may quote are theirs, so this service
+/// cannot quote one collection differently from any other.
+fn quoted_collection(violation: &Violation, input_schema: &Schema) -> Option<Violation> {
+    if !matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) || !collection_member(input_schema, &violation.path)
+    {
+        return None;
+    }
+    Some(
+        ::service_common::validation_message::quoting_an_empty_submitted_collection(
+            violation.clone(),
+        ),
+    )
+}
+
 /// How this service states the first violation of `violations` it has words for, or
 /// `None` when it has words for none of them and the framework answers the request.
 ///
 /// The shape carries ONE `Message`, so one violation is stated: the parameter the
 /// walk refused first, which the request has to be fixed at before any later one can
 /// be reached. An omitted `@required` member found anywhere in the request leaves the
-/// WHOLE refusal to the framework under [`RefusalScope::RefusedValues`]: the
-/// structure of a request is answered before its values, so a request missing a
-/// member is never answered as a refused value.
-fn stated(violations: &[Violation], scope: RefusalScope) -> Option<String> {
+/// WHOLE refusal to the framework under [`RefusalScope::RefusedValues`] and
+/// [`RefusalScope::QuotedCollections`]: the structure of a request is answered before
+/// its values, so a request missing a member is never answered as a refused value.
+///
+/// `input_schema` is the operation's own input schema, which is what says whether the
+/// member a clause names is a collection.
+fn stated(
+    violations: &[Violation],
+    input_schema: &Schema,
+    scope: RefusalScope,
+) -> Option<String> {
     let omitted =
         |violation: &Violation| matches!(violation.kind, ViolationKind::MissingRequiredMember);
-    if matches!(scope, RefusalScope::RefusedValues) && violations.iter().any(omitted) {
+    if matches!(
+        scope,
+        RefusalScope::RefusedValues | RefusalScope::QuotedCollections
+    ) && violations.iter().any(omitted)
+    {
         return None;
     }
     violations
         .iter()
-        .find_map(|violation| stated_violation(violation, scope))
+        .find_map(|violation| stated_violation(violation, input_schema, scope))
 }
 
 /// How this service states `violation`, or `None` when it carries nothing to state
@@ -155,12 +235,30 @@ fn stated(violations: &[Violation], scope: RefusalScope) -> Option<String> {
 /// states the requirement without echoing the value: this service's sentence for a
 /// refused value is built AROUND that value, so there is no way to state it here
 /// without disclosing one.
-fn stated_violation(violation: &Violation, scope: RefusalScope) -> Option<String> {
+fn stated_violation(
+    violation: &Violation,
+    input_schema: &Schema,
+    scope: RefusalScope,
+) -> Option<String> {
     if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
         return matches!(scope, RefusalScope::EveryRefusal)
             .then(|| absent_member_message(&violation.path));
     }
     if violation.sensitive {
+        return None;
+    }
+    // A collection outside its published `@length` is a caller-supplied value outside
+    // a bound the model publishes, which is what this service reports as a refused
+    // parameter value — whatever the operation, and so whatever its own error list.
+    // The clause is the model's own report, because the collection it quotes is no
+    // scalar the per-parameter sentence could name.
+    if let Some(quoted) = quoted_collection(violation, input_schema) {
+        return Some(constraint_report(&quoted));
+    }
+    // Every OTHER refusal of an operation whose model declares no
+    // `InvalidParameterValueException` keeps the framework's own answer, under the
+    // `ValidationException` that operation does declare.
+    if matches!(scope, RefusalScope::QuotedCollections) {
         return None;
     }
     let value = violation.value.as_deref()?;
@@ -179,10 +277,10 @@ fn stated_violation(violation: &Violation, scope: RefusalScope) -> Option<String
     Some(invalid_value_message(&violation.path, value))
 }
 
-/// One wrapper per operation whose model declares `InvalidParameterValueException`,
-/// keyed by the name the model names that operation by ([`Operation::NAME`], the same
-/// key the generated routing table uses), and carrying which refusals that
-/// operation's own error list lets this service state ([`RefusalScope`]).
+/// One wrapper per operation this service states a pre-handler refusal of, keyed by
+/// the name the model names that operation by ([`Operation::NAME`], the same key the
+/// generated routing table uses), and carrying which refusals that operation's own
+/// error list lets this service state ([`RefusalScope`]).
 ///
 /// Built once when the service is constructed, never per request; each entry is one
 /// discriminant, so this is a table of NAMES rather than a second set of operations —
@@ -190,8 +288,8 @@ fn stated_violation(violation: &Violation, scope: RefusalScope) -> Option<String
 /// from the shared engine.
 ///
 /// An operation absent from the table is one whose model declares no
-/// `InvalidParameterValueException` at all, so there is no such refusal for it to be
-/// stated in: it keeps the framework's own answer.
+/// `InvalidParameterValueException` and no collection the model bounds, so there is no
+/// refusal of it for this service to state: it keeps the framework's own answer.
 pub(crate) fn modelled_refusal_table<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut wrappers: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
@@ -360,6 +458,17 @@ pub(crate) fn modelled_refusal_table<Eng: Send + Sync + 'static>(
         &mut wrappers,
         values,
     );
+
+    // The operations whose model declares NO `InvalidParameterValueException` but
+    // whose input declares a collection the model bounds: `CreateToken` and
+    // `GetAccessToken` each carry `TokenProperties`, targeting `MaxSize3StringList`
+    // (`@length` 0..3), the only bounded collection either of them declares
+    // (`smithy_query(query="operation",operation="CreateToken,GetAccessToken")`). A
+    // collection outside that bound is the one refusal of theirs this service states;
+    // every other one keeps the `ValidationException` their model declares.
+    let collections = RefusalScope::QuotedCollections;
+    register::<crate::ops::create_token::CreateToken<Eng>>(&mut wrappers, collections);
+    register::<crate::ops::get_access_token::GetAccessToken<Eng>>(&mut wrappers, collections);
     wrappers
 }
 
@@ -425,10 +534,10 @@ impl<Op: Operation> ErasedOperation for ModelledRefusal<Op> {
                 //
                 // The shape carries ONE `Message`, so one violation is stated; which
                 // one, and whether this service states it at all, is [`stated`]'s to
-                // decide from this operation's own scope.
+                // decide from this operation's own scope and its own input schema.
                 let violations =
                     ::service_common::validation::refusing_violations::<Op>(protocol, req);
-                stated(&violations, self.scope)
+                stated(&violations, Op::INPUT_SCHEMA, self.scope)
                     .and_then(|message| refusal_response(protocol, message, Op::NAME))
             };
             if let Some(response) = refused {

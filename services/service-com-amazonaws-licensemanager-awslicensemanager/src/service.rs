@@ -22,11 +22,12 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. THIS SERVICE USES IT: the operations whose model declares
-//!   `InvalidParameterValueException` are served behind the wrapper in
-//!   [`modelled_refusal`], so a request one of them is refused before its handler
-//!   runs — a value a modelled constraint refuses, and on an operation that models
-//!   no `ValidationException` a `@required` member absent as well — is answered in
-//!   the modelled `InvalidParameterValueException` that operation declares, with the
+//!   `InvalidParameterValueException`, and the ones whose input declares a collection
+//!   the model bounds, are served behind the wrapper in [`modelled_refusal`], so a
+//!   request one of them is refused before its handler runs — a value a modelled
+//!   constraint refuses, a collection past its published `@length`, and on an
+//!   operation that models no `ValidationException` a `@required` member absent as
+//!   well — is answered in the modelled `InvalidParameterValueException`, with the
 //!   `Message` the model carries that refusal in. Every other request is handed to
 //!   the generated operation unchanged.
 //! - `override_refusal` — how this service words a request the framework refused
@@ -60,7 +61,7 @@ pub mod modelled_refusal;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// One wrapper per operation that models `InvalidParameterValueException`, keyed
+    /// One wrapper per operation this service states a pre-handler refusal of, keyed
     /// by the name the model names that operation by. See
     /// [`modelled_refusal::modelled_refusal_table`]; an operation absent from the
     /// table is served straight from the generated routing table.
@@ -101,12 +102,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Serve the operations that model `InvalidParameterValueException` through
+        // Serve the operations this service states a pre-handler refusal of through
         // the wrapper in [`modelled_refusal`], so a request one of them is refused
-        // before its handler runs is refused under a code that operation declares,
-        // stating which parameter was refused. The wrapper hands every request it
-        // does not refuse to the generated operation in the routing table, which
-        // remains the only thing that serves one.
+        // before its handler runs is refused under the code this service answers that
+        // class with, stating which parameter was refused. The wrapper hands every
+        // request it does not refuse to the generated operation in the routing table,
+        // which remains the only thing that serves one.
         //
         // Keyed by the protocol's own routing key, so a request the model names no
         // operation for resolves to nothing here and keeps the framework's routing

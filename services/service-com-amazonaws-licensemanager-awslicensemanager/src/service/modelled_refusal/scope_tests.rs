@@ -8,10 +8,13 @@
 //! The rule under test: a request refused before its handler ran is answered under an
 //! error code the REFUSED OPERATION'S OWN model declares — so an operation whose model
 //! declares no `InvalidParameterValueException` keeps the `ValidationException` the
-//! centralized walk raises, whatever the refusal was and whether or not the operation
-//! behind it is implemented, and only an operation whose model declares
-//! `InvalidParameterValueException` and no `ValidationException` restates it as a
-//! parameter value this service will not accept.
+//! centralized walk raises, whether or not the operation behind it is implemented, and
+//! only an operation whose model declares `InvalidParameterValueException` and no
+//! `ValidationException` restates it as a parameter value this service will not accept.
+//! The one refusal that crosses those lists is a COLLECTION outside the `@length` the
+//! model publishes for it, which this service reports as a caller-supplied value outside
+//! a published bound whatever the operation's own error list says
+//! (`super::quoted_collection_tests` is the suite for its sentence).
 //!
 //! That is what [`super::modelled_refusal_table`] encodes, so this suite is what keeps
 //! the table keyed to the model: an operation entering or leaving one of those error
@@ -67,7 +70,10 @@ fn refusal_cases() -> Vec<RefusalCase> {
         // `CreateToken`, `DeleteToken`, `GetAccessToken` and `CreateLicenseVersion`
         // declare `ValidationException` and no `InvalidParameterValueException`
         // (`smithy_query(query="digest")`), so every refusal found before their handlers
-        // run stays in the walk's own envelope.
+        // run stays in the walk's own envelope — except a COLLECTION outside the
+        // `@length` the model publishes for it, which this service reports as a
+        // caller-supplied value outside a published bound whatever the operation (see
+        // `super::quoted_collection_tests`).
         RefusalCase {
             case: "CreateToken without LicenseArn",
             operation: "CreateToken",
@@ -94,6 +100,15 @@ fn refusal_cases() -> Vec<RefusalCase> {
                 "ClientToken": "scope-suite-2",
                 "TokenProperties": vec!["p".to_string(); MAX_TOKEN_PROPERTIES + 1],
             }),
+            expected: INVALID_PARAMETER_VALUE_EXCEPTION,
+        },
+        RefusalCase {
+            case: "CreateToken past the published length and missing a required member",
+            operation: "CreateToken",
+            body: json!({
+                "ClientToken": "scope-suite-3",
+                "TokenProperties": vec!["p".to_string(); MAX_TOKEN_PROPERTIES + 1],
+            }),
             expected: VALIDATION_EXCEPTION,
         },
         RefusalCase {
@@ -113,6 +128,15 @@ fn refusal_cases() -> Vec<RefusalCase> {
             operation: "GetAccessToken",
             body: json!({"Token": ""}),
             expected: VALIDATION_EXCEPTION,
+        },
+        RefusalCase {
+            case: "GetAccessToken with one TokenProperty past the published length",
+            operation: "GetAccessToken",
+            body: json!({
+                "Token": "a.refresh.token",
+                "TokenProperties": vec!["p".to_string(); MAX_TOKEN_PROPERTIES + 1],
+            }),
+            expected: INVALID_PARAMETER_VALUE_EXCEPTION,
         },
         RefusalCase {
             case: "ListTokens one below the smallest page it pages in",
