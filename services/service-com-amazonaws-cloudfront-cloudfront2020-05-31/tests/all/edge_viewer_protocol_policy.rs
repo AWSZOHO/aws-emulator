@@ -27,14 +27,18 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    awaited_deployment, create_distribution, edge_listener_authority, emulator_with_engine,
-    is_published_edge_address, API_VERSION, HOST,
+    awaited_deployment, call_from_host, create_distribution, edge_listener_authority,
+    emulator_with_engine, is_published_edge_address, API_VERSION, HOST,
 };
 use crate::published_edge_address::dial_as;
 
 /// A viewer path the origin these rows point at — this service's own control-plane endpoint —
 /// answers with a `DistributionList`, so a row that is SERVED carries the origin's own bytes.
-const SERVED_PATH: &str = "/2020-05-31/distribution";
+///
+/// `pub(crate)` so the sibling suite that drives this rule over a SERVED emulator
+/// ([`crate::published_address_serves_a_cleartext_viewer`]) asks for the same object rather
+/// than naming one of its own.
+pub(crate) const SERVED_PATH: &str = "/2020-05-31/distribution";
 
 /// The AWS-managed cache policy `Managed-CachingDisabled`, whose TTLs are all zero: nothing
 /// is cached, so every row is answered by the same path however many rows ran before it.
@@ -87,16 +91,36 @@ fn config_xml(reference: &str, default_policy: &str, ordered_policy: Option<&str
 
 /// Create one deployed distribution and answer the `(name it published, address a viewer
 /// dials that name at)`.
-async fn deployed(
+///
+/// `from_host` is the `Host` the create carries, `None` for this service's own published host:
+/// WHICH address the create was reached at is what a sibling suite varies, and the published
+/// value may not depend on it.
+///
+/// `pub(crate)` for the reason [`SERVED_PATH`] is.
+pub(crate) async fn deployed(
     router: &MultiServiceRouter,
     engine: &::std::sync::Arc<engine::InMemoryEngine>,
     case: &str,
     reference: &str,
     default_policy: &str,
     ordered_policy: Option<&str>,
+    from_host: Option<&str>,
 ) -> (String, String) {
-    let created =
-        create_distribution(router, &config_xml(reference, default_policy, ordered_policy)).await;
+    let config = config_xml(reference, default_policy, ordered_policy);
+    let created = match from_host {
+        Some(host) => {
+            call_from_host(
+                router,
+                host,
+                "POST",
+                &format!("/{API_VERSION}/distribution"),
+                Some(&config),
+                &[],
+            )
+            .await
+        }
+        None => create_distribution(router, &config).await,
+    };
     assert_eq!(
         created.status, 201,
         "case {case}: expected the create to be accepted, got {} with {}",
@@ -125,7 +149,9 @@ async fn deployed(
 
 /// What one viewer request was answered with: the status, and the headers read by name
 /// without regard to case (a header name is case-insensitive, RFC 9110).
-struct Answered {
+///
+/// `pub(crate)` for the reason [`SERVED_PATH`] is.
+pub(crate) struct Answered {
     status: u16,
     headers: Vec<(String, String)>,
     raw: String,
@@ -163,8 +189,10 @@ impl Answered {
 }
 
 /// The scheme a row's viewer dials the one published address with.
+///
+/// `pub(crate)` for the reason [`SERVED_PATH`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dialled {
+pub(crate) enum Dialled {
     /// The `http://` half of the address — the only scheme either policy acts on.
     Plaintext,
     /// The `https://` half, which the same address serves.
@@ -174,7 +202,9 @@ enum Dialled {
 /// Send one viewer request for the distribution published at `domain` over `dialled`, with no
 /// AWS credential: the client dials `address` — where that name resolves for a client on this
 /// machine — and carries the name itself as the host it addressed.
-async fn view(
+///
+/// `pub(crate)` for the reason [`SERVED_PATH`] is.
+pub(crate) async fn view(
     case: &str,
     address: &str,
     domain: &str,
@@ -237,8 +267,10 @@ async fn view(
 }
 
 /// What a row expects of the answer.
+///
+/// `pub(crate)` for the reason [`SERVED_PATH`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expected {
+pub(crate) enum Expected {
     /// The request is served as it arrived: the ORIGIN's own answer, with no redirect and
     /// nothing CloudFront decided itself.
     Served,
@@ -246,6 +278,74 @@ enum Expected {
     Redirected,
     /// CloudFront answers `403` itself, and names no location to go to.
     Forbidden,
+}
+
+/// Hold one answer to what the matched behaviour's `ViewerProtocolPolicy` states for it: the
+/// origin's own answer, CloudFront's own `301` carrying the same request's HTTPS URL, or
+/// CloudFront's own `403`.
+///
+/// Stated ONCE here so every suite that drives this rule — over the published address of an
+/// emulator served at no endpoint, and over one SERVED at an endpoint of its own — reads the
+/// same verdict rather than a second copy of it.
+pub(crate) fn held_to_the_matched_policy(
+    case: &str,
+    answered: &Answered,
+    domain: &str,
+    path_and_query: &str,
+    expected: Expected,
+) {
+    let location = answered.header("location").map(str::to_string);
+    match expected {
+        Expected::Served => {
+            // The ORIGIN answered it, which is what "served as it arrived" means: the
+            // edge reports the answer as one it fetched rather than one it produced.
+            assert_eq!(
+                answered.header("x-cache"),
+                Some(MISS),
+                "case {case}: expected the origin's own answer, got {} with {:?}",
+                answered.status,
+                answered.raw
+            );
+            assert_eq!(
+                location, None,
+                "case {case}: expected no redirect target on a served answer, got {location:?}"
+            );
+            if path_and_query == SERVED_PATH {
+                assert_eq!(
+                    answered.status, 200,
+                    "case {case}: expected the origin's object, got {} with {:?}",
+                    answered.status, answered.raw
+                );
+            }
+        }
+        Expected::Redirected => {
+            assert_eq!(
+                answered.status, 301,
+                "case {case}: expected CloudFront's own 301, got {} with {:?}",
+                answered.status, answered.raw
+            );
+            // The SAME request's URL over `https`: the host the viewer addressed, its
+            // path and its query, unchanged.
+            let wanted = format!("https://{domain}{path_and_query}");
+            assert_eq!(
+                location.as_deref(),
+                Some(wanted.as_str()),
+                "case {case}: expected the HTTPS URL of the same request in Location, got \
+                 {location:?}"
+            );
+        }
+        Expected::Forbidden => {
+            assert_eq!(
+                answered.status, 403,
+                "case {case}: expected CloudFront's own 403, got {} with {:?}",
+                answered.status, answered.raw
+            );
+            assert_eq!(
+                location, None,
+                "case {case}: expected no redirect target on a refusal, got {location:?}"
+            );
+        }
+    }
 }
 
 /// One row: the policy the matched behaviour states, the scheme the viewer dialled, the URL
@@ -377,61 +477,10 @@ async fn the_matched_behaviours_viewer_protocol_policy_decides_the_answer() {
             &format!("vpp-{index}"),
             row.default_policy,
             row.ordered_policy,
+            None,
         )
         .await;
         let answered = view(case, &address, &domain, row.dialled, row.path_and_query).await;
-        let location = answered.header("location").map(str::to_string);
-        match row.expected {
-            Expected::Served => {
-                // The ORIGIN answered it, which is what "served as it arrived" means: the
-                // edge reports the answer as one it fetched rather than one it produced.
-                assert_eq!(
-                    answered.header("x-cache"),
-                    Some(MISS),
-                    "case {case}: expected the origin's own answer, got {} with {:?}",
-                    answered.status,
-                    answered.raw
-                );
-                assert_eq!(
-                    location, None,
-                    "case {case}: expected no redirect target on a served answer, got \
-                     {location:?}"
-                );
-                if row.path_and_query == SERVED_PATH {
-                    assert_eq!(
-                        answered.status, 200,
-                        "case {case}: expected the origin's object, got {} with {:?}",
-                        answered.status, answered.raw
-                    );
-                }
-            }
-            Expected::Redirected => {
-                assert_eq!(
-                    answered.status, 301,
-                    "case {case}: expected CloudFront's own 301, got {} with {:?}",
-                    answered.status, answered.raw
-                );
-                // The SAME request's URL over `https`: the host the viewer addressed, its
-                // path and its query, unchanged.
-                let expected = format!("https://{domain}{}", row.path_and_query);
-                assert_eq!(
-                    location.as_deref(),
-                    Some(expected.as_str()),
-                    "case {case}: expected the HTTPS URL of the same request in Location, got \
-                     {location:?}"
-                );
-            }
-            Expected::Forbidden => {
-                assert_eq!(
-                    answered.status, 403,
-                    "case {case}: expected CloudFront's own 403, got {} with {:?}",
-                    answered.status, answered.raw
-                );
-                assert_eq!(
-                    location, None,
-                    "case {case}: expected no redirect target on a refusal, got {location:?}"
-                );
-            }
-        }
+        held_to_the_matched_policy(case, &answered, &domain, row.path_and_query, row.expected);
     }
 }

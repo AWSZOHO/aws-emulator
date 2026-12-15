@@ -39,7 +39,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::distribution_lifecycle::{
-    awaited_deployment, call, is_published_edge_address, API_VERSION,
+    awaited_deployment, call, edge_listener_authority, is_published_edge_address, API_VERSION,
 };
 use crate::edge_realtime_logs_over_an_s3_origin::origin_access_control;
 use crate::edge_standard_logging_v2::{
@@ -49,7 +49,7 @@ use crate::edge_standard_logging_v2::{
 };
 
 /// The `host:port` this emulator is SERVED at for this suite — the address a client of it
-/// reaches it at, and so the address a distribution's edge is published on.
+/// reaches it at, and so the address the create that mints the distribution is reached at.
 const SERVED_AT: &str = "127.0.0.1:9297";
 
 /// The service principal an origin access control makes CloudFront's origin request as, and so
@@ -302,7 +302,7 @@ async fn a_viewer_of_the_published_address_is_joined_by_its_request_id_in_every_
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_with_delivery_destinations_on(&engine);
     // This emulator is SERVED at an endpoint, which is the address a client of it reaches it
-    // at — and so the address this distribution's edge is published on.
+    // at — and so the address the create below is reached at.
     ::emulator_server::EmulatorService::serving_at(&router, &format!("https://{SERVED_AT}"));
     let account = ::engine::emulator_account_id();
     let reference = "logging-v2-join-at-the-edge";
@@ -427,9 +427,11 @@ async fn a_viewer_of_the_published_address_is_joined_by_its_request_id_in_every_
         "expected the published DomainName to be an address a client of this emulator can \
          reach, got {domain:?}"
     );
-    assert!(
-        !domain.contains('/'),
-        "expected the published DomainName to be a bare authority, got {domain:?}"
+    let served_on = edge_listener_authority(&engine, reference, &id);
+    assert_eq!(
+        domain, served_on,
+        "expected the published DomainName to be the address this emulator serves that \
+         distribution's edge on ({served_on:?}), got {domain:?}"
     );
 
     let probes: [Probe; 3] = [
