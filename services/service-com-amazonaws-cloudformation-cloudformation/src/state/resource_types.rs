@@ -1585,6 +1585,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::WorkSpaces::Workspace",
     // AWS X-Ray
     "AWS::XRay::Group",
+    "AWS::XRay::ResourcePolicy",
     "AWS::XRay::SamplingRule",
 ];
 

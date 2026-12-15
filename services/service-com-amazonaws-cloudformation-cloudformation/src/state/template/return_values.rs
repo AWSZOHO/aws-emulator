@@ -3349,6 +3349,16 @@ pub const XRAY_SAMPLING_RULE: &str = "AWS::XRay::SamplingRule";
 /// `GroupName` property by the naming conventions.
 pub const XRAY_GROUP: &str = "AWS::XRay::Group";
 
+/// An AWS X-Ray RESOURCE POLICY's resource type (the same `cloudFormationName: XRay`). This
+/// is a type `super::provisioner` stores in X-Ray itself, and the policy is addressed by its
+/// NAME alone: `PutResourcePolicy`, `DeleteResourcePolicy` and the account's own listing each
+/// take the `PolicyName` and that service mints no identifier for one, so "Ref returns the
+/// policy name" — the name the declaration states, or the one CloudFormation generated for a
+/// declaration that states none. The type publishes no `Fn::GetAtt` attribute, so that name
+/// is the whole of what a stack reports for one, and nothing about the policy is
+/// service-assigned ([`identity_is_service_assigned`] therefore does not name it).
+pub const XRAY_RESOURCE_POLICY: &str = "AWS::XRay::ResourcePolicy";
+
 /// A KMS key's resource type (the KMS model: `cloudFormationName: KMS`). This is a type
 /// `super::provisioning` creates in KMS itself, and "Ref returns the key ID" — `CreateKey`
 /// takes no identifier and MINTS the key id — so the id a stack reports for the resource,

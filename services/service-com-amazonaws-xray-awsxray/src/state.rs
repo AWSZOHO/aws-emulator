@@ -98,6 +98,7 @@ pub mod group_scope;
 pub mod graphs;
 pub mod pagination;
 pub mod query_window;
+pub mod resource_policies;
 pub mod retrievals;
 pub mod sampling_rules;
 pub mod sampling_statistics;
@@ -121,6 +122,7 @@ pub use graphs::*;
 pub use inferred::*;
 pub use pagination::*;
 pub use query_window::*;
+pub use resource_policies::*;
 pub use retrievals::*;
 pub use sampling_rules::*;
 pub use sampling_statistics::*;
@@ -886,6 +888,15 @@ pub struct ComAmazonawsXrayAwsxrayState {
     /// reservoir shares computed from them, and when the account's sampling-rule
     /// configuration last changed.
     pub sampling: SamplingStatisticsStore,
+    /// The account's resource policies, keyed by the Region they live in and
+    /// their case-sensitive `PolicyName`, at most [`MAX_RESOURCE_POLICIES`] per
+    /// Region ([`resource_policies`]).
+    ///
+    /// `PutResourcePolicy` writes them, `ListResourcePolicies` reports them and
+    /// `DeleteResourcePolicy` removes from this map; a policy carries the
+    /// revision in force for it, so a write that states one is judged against
+    /// what is stored rather than against anything the request carries.
+    pub resource_policies: ResourcePolicyStore,
     /// The secret this store's opaque pagination tokens are authenticated under
     /// ([`trace_pages::page_token`]).
     ///

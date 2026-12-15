@@ -1934,6 +1934,23 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("mediaconvert", "CreatePreset", SdkDiagnostic::Attempts),
     ("mediaconvert", "UpdatePreset", SdkDiagnostic::Attempts),
     ("mediaconvert", "DeletePreset", SdkDiagnostic::Attempts),
+    // The `AWS::XRay::ResourcePolicy` provider words the ATTEMPT-counting shape, where that
+    // service's entry above carries the bare envelope its GROUP provider words. Read from the
+    // recorded `ResourceStatusReason` of such a resource whose declared document that service
+    // will not take (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__xray.deploy-xray-resource-policy-non-json-document-rejected`, whose
+    // reason reads `Resource handler returned message: "Invalid request provided: <the sentence
+    // an SDK states for a refusal the service worded none for> (Service: XRay, Status Code:
+    // 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // InvalidRequest)`). The read and the delete beside it are the same provider's other calls
+    // on the policy, which word the shape it words.
+    (
+        "xray",
+        "PutResourcePolicy",
+        SdkDiagnostic::Attempts,
+    ),
+    ("xray", "ListResourcePolicies", SdkDiagnostic::Attempts),
+    ("xray", "DeleteResourcePolicy", SdkDiagnostic::Attempts),
     // The `AWS::BedrockAgentCore::ResourcePolicy` provider — the one that PUTS a policy
     // document on another AgentCore resource — reports the control plane through a client of
     // another generation than the rest of that estate's providers: it words the
@@ -2693,6 +2710,45 @@ pub(crate) fn sdk_message(signing_name: &str, status: u16, code: &str, message: 
     sdk_message_of(signing_name, None, None, status, code, message)
 }
 
+/// What an AWS SDK states in place of a message for a refusal the called service worded NONE
+/// for: its own sentence naming the error code the answer carried, which is then the whole of
+/// what the exception says about the refusal.
+///
+/// A service may answer a modelled error whose message member it leaves empty — the member is
+/// optional on nearly every AWS error shape — and the SDK still has to raise an exception with
+/// a message, so it states the code it was given. Read from the recorded `ResourceStatusReason`
+/// of an `AWS::XRay::ResourcePolicy` whose declared document that service will not take (in the
+/// behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__xray.deploy-xray-
+/// resource-policy-non-json-document-rejected`, whose reason reads `Resource handler returned
+/// message: "Invalid request provided: Service returned error code
+/// MalformedPolicyDocumentException (Service: XRay, Status Code: 400, Request ID: …)"`), where
+/// the sentence stands exactly where the service's own would have.
+///
+/// It is the SDK's, so it is stated once here rather than per service, and it is stated only
+/// for an answer that NAMED an error: an answer that named none carries no code to report
+/// ([`UNNAMED_CODE_PREFIX`]), and the diagnostic of the call is then all there is.
+fn message_for_an_unworded_refusal(code: &str) -> Option<String> {
+    if code.starts_with(UNNAMED_CODE_PREFIX) {
+        return None;
+    }
+    Some(format!("Service returned error code {code}"))
+}
+
+/// The message an SDK raises for `message` as the called service worded it: the service's own
+/// sentence, or — where it worded none — the SDK's own sentence naming the code
+/// ([`message_for_an_unworded_refusal`]).
+///
+/// The ONE place that stands in for a missing message, so the two composers below cannot word
+/// it differently.
+fn sdk_worded_message<'a>(code: &str, message: &'a str) -> ::std::borrow::Cow<'a, str> {
+    if message.is_empty() {
+        if let Some(stated) = message_for_an_unworded_refusal(code) {
+            return ::std::borrow::Cow::Owned(stated);
+        }
+    }
+    ::std::borrow::Cow::Borrowed(message)
+}
+
 /// [`sdk_message_of`] for a provider that states the SDK name its own client reports the
 /// called service under ([`sdk_diagnostic_as`]).
 pub(crate) fn sdk_message_as(
@@ -2703,6 +2759,7 @@ pub(crate) fn sdk_message_as(
     code: &str,
     message: &str,
 ) -> String {
+    let message = sdk_worded_message(code, message);
     match sdk_diagnostic_as(sdk_service, signing_name, operation, None, status, code) {
         Some(diagnostic) if message.is_empty() => diagnostic,
         Some(diagnostic) => format!("{message} {diagnostic}"),
@@ -2768,6 +2825,7 @@ pub(crate) fn sdk_message_of(
     code: &str,
     message: &str,
 ) -> String {
+    let message = sdk_worded_message(code, message);
     match sdk_diagnostic(signing_name, operation, uri, status, code) {
         Some(diagnostic) if message.is_empty() => diagnostic,
         Some(diagnostic) => format!("{message} {diagnostic}"),

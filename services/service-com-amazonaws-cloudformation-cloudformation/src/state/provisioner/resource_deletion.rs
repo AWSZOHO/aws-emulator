@@ -1323,6 +1323,11 @@ impl Provisioner {
             // A group is addressed by its name or by the ARN X-Ray minted, and the ARN is
             // this resource's physical id.
             Self::XrayGroup => delete_xray_group(ctx, region, resource).await,
+            // A policy is addressed by the name it was stored under, which is this resource's
+            // physical id.
+            Self::XrayResourcePolicy => {
+                delete_xray_resource_policy(ctx, region, physical_resource_id).await
+            }
             // A canary is addressed by the name it was created under, which is this
             // resource's physical id, and is stopped first where that service still reports
             // it running.

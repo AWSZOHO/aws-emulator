@@ -93,6 +93,21 @@ impl Provisioner {
             // carries.
             | Self::SsmDocument
             | Self::SsmAssociation
+            // The `AWS::XRay::ResourcePolicy` provider is written against that plugin too, so
+            // an invalid-request refusal of AWS X-Ray's reaches the reason as `Invalid request
+            // provided: <the service's message>` — as the recorded `ResourceStatusReason` of a
+            // policy whose declared document that service will not take carries it (in the
+            // behavioral corpus `simparity-behavioral-aws-v1`, check
+            // `cloudformation__xray.deploy-xray-resource-policy-non-json-document-rejected`,
+            // whose reason reads `Resource handler returned message: "Invalid request provided:
+            // <the service's sentence> (Service: XRay, Status Code: 400, Request ID: …)"
+            // (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every refusal of this type
+            // that falls in that class is worded this way, whichever call made it, and a
+            // refusal of any other class is reported as it came. The GROUP's and the SAMPLING
+            // RULE's providers are NOT among them — their recorded reasons carry the service's
+            // message alone ([`super::provisioning::sdk_diagnostics`]) — which is what makes
+            // this per type rather than per service.
+            | Self::XrayResourcePolicy
         );
         if plugin_worded && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST {
             return format!("{INVALID_REQUEST_PROVIDED}{message}");

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutResourcePolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutResourcePolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutResourcePolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stores the account's resource policy under the name the request gives it, as the
+//! revision after the one in force, and reports the policy as stored — so a client that
+//! granted another account trace ingestion reads the grant back through
+//! `ListResourcePolicies` rather than a policy nothing holds. The store, the published
+//! limits and the revision sequence live in [`crate::state::resource_policies`].
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +171,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutResourcePolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutResourcePolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(PutResourcePolicyErrorModeled::ThrottledException(ThrottledException {
+                message: Some(
+                    "the X-Ray resource policy store is unavailable on this emulator engine"
+                        .to_string(),
+                ),
+            })
+            .into());
+        };
+
+        // The document is judged BEFORE anything is written, so a text that is not a
+        // policy at all never reaches the store. "The resource policy document" is a
+        // document in the IAM JSON policy language, which is what the shared reading
+        // decides — a service that only asked whether the text parses would store `5` or
+        // `[]` and report it back as the account's grant.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutResourcePolicy"))
+        // Parsed ONCE here, because the lockout reading below asks of the same document
+        // what its statements say, and both shared readings take the parsed value.
+        let parsed = ::serde_json::from_str::<::serde_json::Value>(&input.policy_document);
+        let is_a_policy = parsed.as_ref().is_ok_and(|document| {
+            ::service_common::iam_policy::resource_policy_defect_of(document).is_none()
+        });
+        if !is_a_policy {
+            return Err(
+                PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        // X-Ray words NO message for this class: the error shape's `Message`
+                        // member is optional and that service leaves it empty, so what a
+                        // caller's SDK raises is built from the code alone. Recorded
+                        // behaviour, read from a client of this API that reported the refusal
+                        // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+                        // `cloudformation__xray.deploy-xray-resource-policy-non-json-document-\
+                        // rejected`, whose report of this refusal reads `Service returned error
+                        // code MalformedPolicyDocumentException (Service: XRay, …)` — the
+                        // sentence an SDK states in place of a message the answer carried
+                        // none for).
+                        message: None,
+                    },
+                )
+                .into(),
+            );
+        }
+        // The guard above answered for every text that is not a policy, so what is left is
+        // a document this service can read.
+        let document = parsed.unwrap_or(::serde_json::Value::Null);
+
+        // "The resource policy document, which can be up to 5kb in size"
+        // (`PutResourcePolicyRequest$PolicyDocument`): the member carries no modelled
+        // length bound, so the published size is enforced here, over the bytes the
+        // request submitted.
+        if input.policy_document.len() > crate::state::MAX_RESOURCE_POLICY_BYTES {
+            return Err(
+                PutResourcePolicyErrorModeled::PolicySizeLimitExceededException(
+                    PolicySizeLimitExceededException {
+                        message: Some(crate::state::POLICY_SIZE_LIMIT_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The lockout safety check the request can waive: a document that denies the
+        // write of a resource policy to every principal would leave this API
+        // unmanageable, which is what `BypassPolicyLockoutCheck` says to accept —
+        // "use this parameter only when you … intend to prevent the principal that is
+        // making the request from making a subsequent PutResourcePolicy request".
+        if !input.bypass_policy_lockout_check
+            && crate::state::locks_out_policy_writers(
+                &document,
+                &::service_common::iam_authorization::iam_action(
+                    ctx.identity().signing_name(),
+                    Self::NAME,
+                ),
+            )
+        {
+            return Err(PutResourcePolicyErrorModeled::LockoutPreventionException(
+                LockoutPreventionException {
+                    message: Some(crate::state::LOCKOUT_PREVENTION_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+        let held = store
+            .resource_policy(&region, &input.policy_name)
+            .map(|policy| policy.policy_revision_id.clone());
+
+        // "Specifies a specific policy revision, to ensure an atomic create operation …
+        // if the policy revision id does not match the latest revision id, the operation
+        // will fail": a revision stated for a policy that is not there matches nothing
+        // either, and the reserved `0` says the name must still be free.
+        if let Some(stated) = input.policy_revision_id.as_deref() {
+            let matches_what_is_in_force = match &held {
+                Some(in_force) => stated == in_force,
+                None => stated == crate::state::NO_POLICY_REVISION,
+            };
+            if !matches_what_is_in_force {
+                return Err(
+                    PutResourcePolicyErrorModeled::InvalidPolicyRevisionIdException(
+                        InvalidPolicyRevisionIdException {
+                            message: Some(
+                                crate::state::INVALID_POLICY_REVISION_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The quota counts the policies the account HOLDS, so a write that replaces one
+        // of them is not a new policy and is never refused for the count.
+        if held.is_none() && store.resource_policies_are_full(&region) {
+            return Err(
+                PutResourcePolicyErrorModeled::PolicyCountLimitExceededException(
+                    PolicyCountLimitExceededException {
+                        message: Some(crate::state::POLICY_COUNT_LIMIT_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let stored = store
+            .put_resource_policy(
+                &region,
+                &input.policy_name,
+                &input.policy_document,
+                crate::state::now_epoch_secs(),
+            )
+            .to_resource_policy();
+        Ok(PutResourcePolicyOutput {
+            resource_policy: Some(stored),
+        })
     }
 }

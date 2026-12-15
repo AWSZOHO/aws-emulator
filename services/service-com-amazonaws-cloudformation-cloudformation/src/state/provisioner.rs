@@ -586,7 +586,8 @@ use super::template::{
     SSM_ASSOCIATION, SSM_PARAMETER, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     STEP_FUNCTIONS_ACTIVITY,
     TRANSFER_SERVER, WAFV2_IP_SET, WAFV2_REGEX_PATTERN_SET, WAFV2_RULE_GROUP, WAFV2_WEB_ACL,
-    WAFV2_WEB_ACL_ASSOCIATION, WAF_REGIONAL_IP_SET, XRAY_GROUP, XRAY_SAMPLING_RULE,
+    WAFV2_WEB_ACL_ASSOCIATION, WAF_REGIONAL_IP_SET, XRAY_GROUP, XRAY_RESOURCE_POLICY,
+    XRAY_SAMPLING_RULE,
 };
 pub(super) use super::template::list_attribute_element;
 use super::StoredResource;
@@ -2045,6 +2046,14 @@ pub(super) enum Provisioner {
     /// `GroupARN` that type's `Ref` returns — "Ref returns the group ARN" — which is also
     /// its one published `Fn::GetAtt` attribute and a handle every call on a group takes.
     XrayGroup,
+    /// `AWS::XRay::ResourcePolicy`: the resource-based policy of AWS X-Ray that grants other
+    /// accounts and services trace ingestion, which `PutResourcePolicy` stores under the
+    /// `PolicyName` the declaration states and `DeleteResourcePolicy` removes. That put both
+    /// CREATES and UPDATES the policy of a name, and the name is the handle every call on one
+    /// takes — "Ref returns the policy name" — so it is the physical id the naming rules
+    /// already compute for the type and nothing about the policy is service-assigned
+    /// ([`xray_resource_policies`]).
+    XrayResourcePolicy,
     /// `AWS::Synthetics::Canary`: the CloudWatch Synthetics canary that service's own
     /// `CreateCanary` makes under the name the template states and `DeleteCanary` removes. The
     /// name IS the handle every operation on a canary takes, so it is the physical id the
@@ -2809,6 +2818,12 @@ pub(in crate::state) mod mediapackagev2_resources;
 /// [`platform_services`]: a group's identity is an ARN X-Ray draws per group, so its create,
 /// delete and read are their own concern.
 mod xray_groups;
+/// The AWS X-Ray RESOURCE POLICY arms, beside the group and sampling-rule arms of the same
+/// service: a policy is addressed by its NAME alone and is stored by a put rather than a
+/// create, so its write, delete and read are their own concern. Visible to the rest of this
+/// service's state because the type's own name and the properties it publishes live there,
+/// beside the arms that provision it.
+pub(in crate::state) mod xray_resource_policies;
 /// The Amazon CloudWatch Synthetics arms: the canary an `AWS::Synthetics::Canary` declares and
 /// the group an `AWS::Synthetics::Group` declares, each created in that service so a client's
 /// own `GetCanary`, `GetGroup` and `ListGroups` resolve the identities the stack publishes.
@@ -3107,6 +3122,7 @@ use ivs_realtime::*;
 use ivschat_resources::*;
 use mediapackagev2_resources::*;
 use xray_groups::*;
+use xray_resource_policies::*;
 use route53_policies::*;
 pub(crate) use application_services::*;
 use cloudwatch_alarms::*;

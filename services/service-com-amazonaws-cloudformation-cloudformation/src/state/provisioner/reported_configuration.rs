@@ -1289,6 +1289,11 @@ impl Provisioner {
             Self::XraySamplingRule => describe_sampling_rule(ctx, region, resource).await,
             // X-Ray's own read of ONE group, by the identity that service minted for it.
             Self::XrayGroup => describe_xray_group(ctx, region, resource).await,
+            // X-Ray publishes no read of ONE resource policy, so the policy is read out of the
+            // account's own listing, by the name it is stored under.
+            Self::XrayResourcePolicy => {
+                describe_xray_resource_policy(ctx, region, physical_resource_id).await
+            }
             // Synthetics' own reads of the two resources a stack declares in it, each by the
             // name it was created under.
             Self::SyntheticsCanary => {

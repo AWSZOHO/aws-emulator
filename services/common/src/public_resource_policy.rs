@@ -146,7 +146,7 @@ fn allows(statement: &::serde_json::Value) -> bool {
 /// everyone outside the set it lists, which is everybody but a few.
 fn names_everybody(statement: &::serde_json::Value) -> bool {
     if let Some(principal) = statement.get("Principal") {
-        return names_any_principal(principal, 0);
+        return names_any_principal(principal);
     }
     statement
         .get("NotPrincipal")
@@ -154,8 +154,19 @@ fn names_everybody(statement: &::serde_json::Value) -> bool {
 }
 
 /// Whether a principal element names [`ANY_PRINCIPAL`]: as the whole element, among the
-/// entries of a list, or among the identifiers a principal type maps to.
-fn names_any_principal(element: &::serde_json::Value, depth: usize) -> bool {
+/// entries of a list, or among the identifiers a principal type maps to — so the object form
+/// `{"AWS": "*"}` reads as the wildcard exactly as the bare `"*"` does.
+///
+/// Public because the question is asked of a DENY as well as of a grant: a service whose API
+/// refuses a document that would deny everybody an operation of its own reads the same element
+/// the same way, and a second reading of it would differ on a spelling.
+#[must_use]
+pub fn names_any_principal(element: &::serde_json::Value) -> bool {
+    any_principal(element, 0)
+}
+
+/// [`names_any_principal`], bounded by the nesting a principal element may carry.
+fn any_principal(element: &::serde_json::Value, depth: usize) -> bool {
     if depth > MAX_PRINCIPAL_NESTING {
         return false;
     }
@@ -163,10 +174,10 @@ fn names_any_principal(element: &::serde_json::Value, depth: usize) -> bool {
         ::serde_json::Value::String(value) => value == ANY_PRINCIPAL,
         ::serde_json::Value::Array(entries) => entries
             .iter()
-            .any(|entry| names_any_principal(entry, depth + 1)),
+            .any(|entry| any_principal(entry, depth + 1)),
         ::serde_json::Value::Object(types) => types
             .values()
-            .any(|identifiers| names_any_principal(identifiers, depth + 1)),
+            .any(|identifiers| any_principal(identifiers, depth + 1)),
         _ => false,
     }
 }

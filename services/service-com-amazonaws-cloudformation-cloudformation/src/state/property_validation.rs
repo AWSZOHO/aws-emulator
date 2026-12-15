@@ -431,6 +431,14 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY,
         required: &["Policy", "ResourceArn"],
     },
+    // `AWS::XRay::ResourcePolicy`: `PutResourcePolicy` declares `PolicyName` and
+    // `PolicyDocument` required — the name the policy is stored under and the grant itself —
+    // and the name is CloudFormation's to generate, so the document is what a declaration
+    // cannot be deployed without: a policy with no document grants nothing.
+    RequiredProperties {
+        resource_type: crate::state::template::XRAY_RESOURCE_POLICY,
+        required: &["PolicyDocument"],
+    },
     // `AWS::SSM::ServiceSetting`: `UpdateServiceSetting` declares `SettingId` and
     // `SettingValue` required, which the type publishes as `Id` and `Value` — the setting to
     // overwrite and the value to put in force.

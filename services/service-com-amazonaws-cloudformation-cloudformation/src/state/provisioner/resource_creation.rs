@@ -1654,6 +1654,10 @@ impl Provisioner {
             // `CreateGroup`'s own `Tags` member takes, so a group a stack creates carries
             // the tags CloudFormation gives it beside the ones the declaration asks for.
             Self::XrayGroup => create_xray_group(ctx, region, resource, propagated).await,
+            // `AWS::XRay::ResourcePolicy` publishes no `Tags` property at all, so nothing is
+            // propagated to a policy: the put carries the name the stack decided and the
+            // document the declaration states.
+            Self::XrayResourcePolicy => create_xray_resource_policy(ctx, region, resource).await,
             // `AWS::Synthetics::Canary` and `AWS::Synthetics::Group` each publish `Tags`,
             // which `CreateCanary` and `CreateGroup` each take as their own tag MAP, so a
             // canary and a group a stack creates carry the tags CloudFormation gives them

@@ -142,6 +142,15 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `PutResourcePolicy` stores a new revision of the policy of a name — "the resource
+            // policy is created if it does not exist, or updated with an incremented revision
+            // id" — so it is this type's update as well as its create, addressed by the name
+            // the policy was stored under.
+            Self::XrayResourcePolicy => {
+                xray_resource_policies::update_xray_resource_policy(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // `UpdateServiceSetting` is the one call that puts a value in force for a setting,
             // so it is this type's update as well as its create.
             Self::SsmServiceSetting => {

@@ -1452,6 +1452,13 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         MSK_CLUSTER_POLICY => {
             Some(crate::state::provisioner::MSK_CLUSTER_POLICY_CLUSTER_ARN)
         }
+        // AWS X-Ray's `PutResourcePolicy` takes the policy's own name as its `PolicyName`
+        // member — "must be unique within a specific Amazon Web Services account", the name
+        // every call of that service on a policy addresses it by — so
+        // `AWS::XRay::ResourcePolicy` publishes `PolicyName`, where the type's last segment is
+        // `ResourcePolicy`: neither `ResourcePolicyName` nor `Name` finds it. (A GROUP's
+        // `GroupName` IS the convention, its last segment being `Group`.)
+        crate::state::template::XRAY_RESOURCE_POLICY => Some("PolicyName"),
         // An `AWS::APS::ResourcePolicy` declares no name either: the resource IS the attachment
         // of one document to one Amazon Managed Service for Prometheus workspace, and every call
         // of that service on it carries that workspace's id — so the `WorkspaceArn` its
