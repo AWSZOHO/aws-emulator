@@ -22,7 +22,7 @@
 //! | proper-noun span | a run of adjacent capitalised, non-function words | this service's entity recogniser's typing of the name, else `ORGANIZATION` for a legal-entity suffix, `DATE` for a calendar name, else `OTHER` |
 //! | honorific + name | `Dr`, `Ms`, … before a capitalised span | `PERSONAL_TITLE` for the honorific, `PERSON` for the span |
 //! | pronoun | a member of English's closed pronoun class | its group's type, `PERSON` for a personal pronoun |
-//! | determiner-headed noun phrase | a determiner followed by content words | `OTHER` |
+//! | determiner-headed noun phrase | a determiner followed by content words | this service's entity recogniser's typing of the head, else the class the head noun itself denotes ([`COMMON_NOUN_TYPES`]), else `OTHER` |
 //! | numeral | a token made of digits (and `.`/`,`) | `QUANTITY` |
 //!
 //! A mention is a WHOLE named mention: the recogniser answers which CHARACTERS it
@@ -51,9 +51,12 @@
 //!
 //! The honest limits of that, which a reader of the response should know: an
 //! adjective in a noun phrase can be taken for its head, a capitalised word that is
-//! not a proper noun is taken for one, and the finer types a learned model assigns
-//! (`BRAND`, `FACILITY`, `MOVIE`, …) are reported as the modelled catch-all `OTHER`
-//! rather than guessed. `Score` — "model confidence that the entity is RELEVANT" — is
+//! not a proper noun is taken for one, and the types only a title or a brand carries
+//! (`BRAND`, `MOVIE`, `MUSIC`, `BOOK`, `SOFTWARE`, `GAME`) are reported as the modelled
+//! residual class `OTHER` rather than guessed — a span none of the named classes holds
+//! is what that member is for.
+//!
+//! `Score` — "model confidence that the entity is RELEVANT" — is
 //! what the evidence that these characters name something (the recogniser's own
 //! confidence for the mention it typed, or the placing rule's tally where no
 //! recognition reached it) and the evidence that the document is about what they name
@@ -328,6 +331,26 @@ fn phrase_head_confidence(document: &Characters, mention: &str) -> f32 {
     .confidence()
 }
 
+/// The confidence a determiner-headed common noun whose own word says WHAT KIND of
+/// thing is named there ([`COMMON_NOUN_TYPES`]) is reported with.
+///
+/// Two readings of the SAME characters support the mention here — the position, which
+/// says something is named there, and the word's own class, which says what — so their
+/// evidence is tallied together, against the same generic reading the position alone
+/// leaves open. A head no class holds keeps the position's evidence alone
+/// ([`phrase_head_confidence`]), so the two are reported apart rather than at one
+/// value every common noun of every document shares.
+fn classified_head_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
+        mention,
+        EVIDENCE_PER_PHRASE_HEAD_CHAR + EVIDENCE_PER_TYPING_CUE_CHAR,
+        READING_NO_ENTITY_NAMED_PER_CHAR,
+        READING_NOT_A_TARGET,
+    )
+    .confidence()
+}
+
 /// The most words a determiner-headed noun phrase may span before its head.
 ///
 /// A longer run is almost always the rule running past the phrase, so it is cut.
@@ -355,6 +378,156 @@ const CALENDAR_NAMES: &[&str] = &[
     "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues",
     "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
 ];
+
+/// What a COMMON NOUN naming an entity denotes, as the modelled
+/// `TargetedSentimentEntityType` member a mention of it is reported under.
+///
+/// `TargetedSentimentMention$Type` is "the type of the entity", and the enum it targets
+/// names the KINDS of thing targeted sentiment tells apart, so the member reported for a
+/// mention is the class of the thing that mention's span denotes; `OTHER` is the
+/// residual class, carried only by a span none of the named classes holds, rather than
+/// the value a mention gets when nothing was asked.
+///
+/// A NAME is typed by what the document shows about it — the recognition this service's
+/// entity recogniser placed over it, the honorific in front of it, the legal-entity
+/// suffix or the calendar name inside it. A mention a determiner placed is a COMMON
+/// noun, and what a common noun denotes is the word itself, so the word is what types
+/// it: each group below is keyed on a modelled member and holds the English nouns that
+/// denote that class, written in the singular — [`common_noun_type`] looks a plural up
+/// under its singular — and a noun no group holds falls through to `OTHER`.
+///
+/// Sources, per group: `PERSON`, the nouns of role, office and relation English names a
+/// person or a group of people by (the occupational ones overlap the affiliation cues
+/// and person titles `crate::ops::detect_entities` reads in front of a body's name,
+/// taken here of the person they name); `ORGANIZATION` and `FACILITY`, the institution
+/// and building nouns of that recogniser's own organization and geographic designators,
+/// split by the enum's own division between a body and a physical structure;
+/// `LOCATION`, the generic geographic feature terms; `EVENT`, the happening nouns;
+/// `DATE`, the calendar period and day-part nouns that recogniser's date patterns read;
+/// `QUANTITY`, the nouns that name a quantified amount; `ATTRIBUTE`, the nouns that name
+/// a property OF something rather than a thing. The lists are SUBSETS: they are the
+/// nouns each class plainly holds, and a noun two classes could claim is left to
+/// `OTHER` rather than assigned the class it more often has.
+const COMMON_NOUN_TYPES: &[(&str, &[&str])] = &[
+    (
+        "PERSON",
+        &[
+            "staff", "crew", "employee", "employer", "worker", "colleague", "customer",
+            "client", "guest", "visitor", "passenger", "patient", "resident", "tenant",
+            "landlord", "owner", "neighbour", "neighbor", "friend", "family", "people",
+            "person", "man", "woman", "child", "children", "boy", "girl", "parent",
+            "mother", "father", "son", "daughter", "husband", "wife", "manager",
+            "supervisor", "assistant", "receptionist", "secretary", "clerk", "cashier",
+            "waiter", "waitress", "attendant", "host", "hostess", "chef", "cook",
+            "barista", "driver", "pilot", "conductor", "courier", "porter", "concierge",
+            "cleaner", "nurse", "doctor", "dentist", "surgeon", "therapist",
+            "pharmacist", "teacher", "professor", "lecturer", "student", "tutor",
+            "engineer", "developer", "programmer", "designer", "architect", "technician",
+            "mechanic", "plumber", "electrician", "builder", "contractor", "consultant",
+            "analyst", "researcher", "scientist", "lawyer", "attorney", "accountant",
+            "auditor", "banker", "broker", "salesperson", "officer", "representative",
+            "spokesperson", "volunteer", "intern", "apprentice", "trainee", "recruiter",
+            "applicant", "author", "writer", "editor", "journalist", "reporter",
+            "photographer", "artist", "musician", "singer", "actor", "player", "coach",
+            "athlete",
+        ],
+    ),
+    (
+        "ORGANIZATION",
+        &[
+            "company", "firm", "startup", "corporation", "airline", "bank", "insurer",
+            "university", "college", "school", "academy", "institute", "foundation",
+            "association", "society", "federation", "union", "agency", "ministry",
+            "government", "council", "committee", "commission", "charity", "supplier",
+            "manufacturer", "retailer", "publisher", "league",
+        ],
+    ),
+    (
+        "FACILITY",
+        &[
+            "airport", "station", "terminal", "stadium", "arena", "hotel", "motel",
+            "hostel", "restaurant", "cafe", "museum", "library", "theatre", "theater",
+            "cinema", "bridge", "tunnel", "tower", "warehouse", "factory", "building",
+            "house", "apartment", "lobby", "elevator", "pool", "gym",
+        ],
+    ),
+    (
+        "LOCATION",
+        &[
+            "city", "town", "village", "country", "region", "continent", "province",
+            "county", "district", "neighbourhood", "neighborhood", "street", "road",
+            "avenue", "highway", "island", "beach", "coast", "mountain", "valley",
+            "river", "lake", "sea", "ocean", "bay", "desert", "forest",
+        ],
+    ),
+    (
+        "EVENT",
+        &[
+            "concert", "festival", "wedding", "ceremony", "conference", "convention",
+            "summit", "meeting", "election", "referendum", "tournament", "championship",
+            "match", "race", "marathon", "parade", "exhibition", "expo", "fair",
+            "workshop", "hackathon", "carnival", "premiere", "war", "revolution",
+            "earthquake", "hurricane", "flood", "pandemic",
+        ],
+    ),
+    (
+        "DATE",
+        &[
+            "today", "yesterday", "tomorrow", "tonight", "morning", "afternoon",
+            "evening", "night", "day", "week", "weekend", "month", "year", "decade",
+            "century", "date", "birthday", "anniversary",
+        ],
+    ),
+    (
+        "QUANTITY",
+        &["amount", "total", "sum", "number", "percentage", "percent", "quantity"],
+    ),
+    (
+        "ATTRIBUTE",
+        &[
+            "price", "cost", "quality", "size", "weight", "colour", "color", "design",
+            "taste", "flavour", "flavor", "smell", "speed", "performance", "comfort",
+            "temperature", "brightness", "resolution", "capacity", "durability",
+            "reliability", "accuracy", "battery", "screen",
+        ],
+    ),
+];
+
+/// [`COMMON_NOUN_TYPES`] as a lookup, built once: the table is immutable and a noun is
+/// looked up in it once per mention the phrase rule places.
+fn common_noun_types() -> &'static HashMap<&'static str, &'static str> {
+    static TYPES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        COMMON_NOUN_TYPES
+            .iter()
+            .flat_map(|(entity_type, nouns)| {
+                nouns.iter().map(move |noun| (*noun, *entity_type))
+            })
+            .collect()
+    })
+}
+
+/// The modelled `TargetedSentimentEntityType` the common noun `word` denotes, or the
+/// residual `OTHER` where none of the named classes holds it. See
+/// [`COMMON_NOUN_TYPES`].
+///
+/// A plural denotes what its singular denotes, so a word the catalog does not hold as
+/// written is looked up under the stems a regular English inflection of it could have
+/// been formed from — this service's ONE answer to how English writes an inflection,
+/// `crate::ops::detect_syntax::inflection_stems`, the same one its tagger reads.
+fn common_noun_type(word: &str) -> &'static str {
+    let lower = word.to_lowercase();
+    let types = common_noun_types();
+    if let Some(entity_type) = types.get(lower.as_str()).copied() {
+        return entity_type;
+    }
+    for stem in crate::ops::detect_syntax::inflection_stems(&lower) {
+        if let Some(entity_type) = types.get(stem.as_str()).copied() {
+            return entity_type;
+        }
+    }
+    "OTHER"
+}
 
 /// English determiners: the words that open a noun phrase, so the content words
 /// after one are that phrase and its head is a mention.
@@ -994,6 +1167,57 @@ impl Mention {
     }
 }
 
+/// The mention a noun phrase's HEAD is reported as: what the head denotes, typed and
+/// scored from the evidence that reached those characters.
+///
+/// The type is what this service's entity recogniser placed over them, where it placed a
+/// recognition that NAMES a class — it read the whole document, so its answer about those
+/// characters wins over a rule reading the word alone, while a recognition typed with the
+/// residual class carries no class to win with and the word is read instead. Otherwise it
+/// is the class the noun itself denotes ([`common_noun_type`]), with the residual `OTHER`
+/// left for a head none of the named classes holds. The confidence follows the same
+/// evidence: the recognition's own where there is one, and otherwise the tally of what
+/// placed the head and of what says what kind of thing stands there. Where a recognition
+/// reached the head but named no class, the two answer different questions and each is
+/// reported from the evidence FOR it: the confidence stays the recognition's, which is
+/// what read those characters in the whole document, while the class is the word's.
+fn head_noun_mention(
+    text: &str,
+    document: &Characters,
+    entities: &[Recognition],
+    head: &Word<'_>,
+) -> Mention {
+    let recognised = placed_entity(entities, head.start, head.end);
+    let recognised_type = recognised
+        .as_ref()
+        .map(|(_, entity_type, _)| *entity_type)
+        .filter(|entity_type| *entity_type != "OTHER");
+    let entity_type = recognised_type.unwrap_or_else(|| common_noun_type(head.text));
+    let tallied = if entity_type == "OTHER" {
+        phrase_head_confidence(document, head.text)
+    } else {
+        classified_head_confidence(document, head.text)
+    };
+    // The recognition reached these characters, so what it answered about them is the
+    // confidence that they name something; the tally above answers a head it did not
+    // reach.
+    let score = recognised
+        .as_ref()
+        .map_or(tallied, |(_, _, confidence)| *confidence);
+    let mut mention = Mention::new(
+        text,
+        head.start,
+        head.end,
+        Kind::CommonNoun,
+        entity_type,
+        score,
+        head.sentence,
+        None,
+    );
+    mention.typed = recognised_type.is_some();
+    mention
+}
+
 /// Place every mention the rules find, in document order and without overlap.
 ///
 /// `entities` is what this service's entity recogniser placed in the document
@@ -1090,20 +1314,7 @@ fn place_mentions(
             index += 1;
             if POSSESSIVE_PRONOUNS.contains(&lower.as_str()) {
                 if let Some((next, head)) = noun_phrase_head(words, tags, index) {
-                    found.push(Mention::new(
-                        text,
-                        head.start,
-                        head.end,
-                        Kind::CommonNoun,
-                        "OTHER",
-                        mention_score(
-                            entities,
-                            &head,
-                            phrase_head_confidence(document, head.text),
-                        ),
-                        head.sentence,
-                        None,
-                    ));
+                    found.push(head_noun_mention(text, document, entities, &head));
                     index = next;
                 }
             }
@@ -1220,20 +1431,7 @@ fn place_mentions(
                                 .contains(&before.text.to_lowercase().as_str())
                     });
                 if !predicative {
-                    found.push(Mention::new(
-                        text,
-                        head.start,
-                        head.end,
-                        Kind::CommonNoun,
-                        "OTHER",
-                        mention_score(
-                            entities,
-                            &head,
-                            phrase_head_confidence(document, head.text),
-                        ),
-                        head.sentence,
-                        None,
-                    ));
+                    found.push(head_noun_mention(text, document, entities, &head));
                 }
                 index = next;
                 continue;

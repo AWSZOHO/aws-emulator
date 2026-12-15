@@ -1105,7 +1105,13 @@ impl Tagger {
 /// The stems a regular English inflection of `word` could have been formed from:
 /// `-s`/`-es`/`-ies`, `-ed`/`-d` and `-ing`, each also undoing a doubled final
 /// consonant and a dropped silent `e`.
-fn inflection_stems(word: &str) -> Vec<String> {
+///
+/// Visible to the crate because the targeted-sentiment extractor looks a mention's noun
+/// up in its type catalog under these too
+/// (`crate::ops::detect_targeted_sentiment::common_noun_type`): a plural denotes what
+/// its singular denotes, and undoing an inflection is this service's one answer to how
+/// English writes one, so the tagger and that catalog cannot disagree about it.
+pub(crate) fn inflection_stems(word: &str) -> Vec<String> {
     let mut stems = Vec::new();
     fn push_variants(stems: &mut Vec<String>, stem: &str) {
         // Counted in characters, like every other length in this handler.
