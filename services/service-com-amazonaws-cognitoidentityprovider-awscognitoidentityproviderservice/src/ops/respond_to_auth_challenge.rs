@@ -821,18 +821,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 // The challenge is answered, so the session is spent: the same response
                 // cannot complete a second sign-in.
                 guard.end_session(&session_token);
-                break 'answered Answered::Completed {
-                    user_pool_id,
-                    username,
-                    // "Called after the user is created by an admin. This flow is
-                    // invoked when the user has to change a temporary password" is this
-                    // generation's own documented trigger source, whichever operation
-                    // carried the response that answered the challenge.
-                    generation:
-                        crate::state::lambda_triggers::TokenGeneration::NewPasswordChallenge,
-                    // This challenge is answered by the user, not by a device.
-                    device_key: None,
-                };
+                // The password this response chose is the sign-in's FIRST factor, so
+                // what the sign-in still owes is what every other password leg of this
+                // service owes once the password is settled
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_in_after_password`]):
+                // the SECOND factor the pool's MFA mode and the user's own registered
+                // factors decide. A pool that requires one from a user that has
+                // registered none leaves the setup challenge outstanding, which is what
+                // the caller enrols a factor on, so answering the new password is not
+                // the end of such a sign-in.
+                let owed = guard
+                    .sign_in_after_password(
+                        &user_pool_id,
+                        &username,
+                        responses.get(DEVICE_KEY).map(String::as_str),
+                        now,
+                    )
+                    .ok_or_else(internal_error)?;
+                match owed {
+                    // The pool requires a second factor it offers no method for, so
+                    // no challenge would complete this sign-in.
+                    crate::state::PasswordVerified::Unsatisfiable => {
+                        return Err(mfa_required_without_method());
+                    }
+                    // Nothing stands between this sign-in and its tokens.
+                    crate::state::PasswordVerified::Complete => {
+                        break 'answered Answered::Completed {
+                            user_pool_id,
+                            username,
+                            // "Called after the user is created by an admin. This flow
+                            // is invoked when the user has to change a temporary
+                            // password" is this generation's own documented trigger
+                            // source, whichever operation carried the response that
+                            // answered the challenge.
+                            generation:
+                                crate::state::lambda_triggers::TokenGeneration::NewPasswordChallenge,
+                            // This challenge is answered by the user, not by a device.
+                            device_key: None,
+                        };
+                    }
+                    // A further challenge is owed, so it is outstanding on a session
+                    // of its own — which is the challenge that carries one.
+                    crate::state::PasswordVerified::Challenge {
+                        challenge_name,
+                        challenge_parameters,
+                        code,
+                    } => {
+                        let delivered = code
+                            .as_ref()
+                            .map(|code| (code.code.clone(), code.attribute.clone()));
+                        let validity = guard
+                            .pool(&user_pool_id)
+                            .and_then(|pool| pool.clients.get(&input.client_id))
+                            .map(|client| client.auth_session_validity())
+                            .ok_or_else(internal_error)?;
+                        let next = guard.start_session(
+                            now,
+                            crate::state::AuthSession {
+                                user_pool_id: user_pool_id.clone(),
+                                client_id: input.client_id.clone(),
+                                username: username.clone(),
+                                challenge_name: challenge_name.clone(),
+                                expires_at: now + validity,
+                                // Outstanding: this session has answered nothing yet.
+                                spent: false,
+                                code,
+                                // A response to one of the sign-in's challenges is what
+                                // handed it out.
+                                issued_by: crate::state::SessionIssuer::SignIn,
+                            },
+                        );
+                        break 'answered Answered::Next {
+                            user_pool_id,
+                            output: Box::new(RespondToAuthChallengeOutput {
+                                challenge_name: Some(challenge_name),
+                                session: Some(next),
+                                challenge_parameters: Some(challenge_parameters),
+                                authentication_result: None,
+                                available_challenges: None,
+                            }),
+                            delivered: delivered
+                                .map(|(code, attribute)| (username, code, attribute)),
+                        };
+                    }
+                }
             }
             // A challenge the POOL's own functions served is judged by them and by
             // nothing here: "the parameters of the challenge are determined by your

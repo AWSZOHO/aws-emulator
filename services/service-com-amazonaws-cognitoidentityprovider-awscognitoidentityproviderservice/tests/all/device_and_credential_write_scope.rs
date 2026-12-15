@@ -61,7 +61,7 @@ use super::saml_signing_certificate::{call, error_code, error_message, ok, route
 /// `@optionalAuth` with no auth scheme
 /// (`smithy_query(query="operation",operation="ChangePassword")`), so a client
 /// signs none of them and the endpoint host is all that names a Region.
-async fn call_unsigned(
+pub(crate) async fn call_unsigned(
     router: &MultiServiceRouter,
     host: &str,
     operation: &str,
@@ -95,13 +95,13 @@ async fn call_unsigned(
 
 /// This service's regional endpoint host in `region`, which is the address a
 /// client dials and the only place an unsigned request names a Region.
-fn regional_host(region: &str) -> String {
+pub(crate) fn regional_host(region: &str) -> String {
     format!("cognito-idp.{region}.amazonaws.com")
 }
 
 /// An address of this emulator that names NO Region: a loopback address and
 /// port, which is what a client configured with an endpoint of its own dials.
-const HOST_NAMING_NO_REGION: &str = "127.0.0.1:9297";
+pub(crate) const HOST_NAMING_NO_REGION: &str = "127.0.0.1:9297";
 
 /// A password satisfying a default pool's password policy.
 const PASSWORD: &str = "Passw0rd!2024";

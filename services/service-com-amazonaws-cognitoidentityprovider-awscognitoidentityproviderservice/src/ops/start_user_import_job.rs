@@ -177,6 +177,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // The Region the request NAMES — `None` where it names none — which decides
+        // whether this write of the pool's users is served there
+        // ([`crate::state::UserPool::region_withholds_pool_write`]); a Region that
+        // holds no replica of the pool at all answers the absent pool ahead of this
+        // operation ([`crate::service`]'s Region gate).
+        let named_region = crate::state::named_request_region(ctx.parts());
         let object_store_region = crate::state::object_store_region(ctx.parts());
 
         // The role this job logs its import through, read off the STORED job: the
@@ -187,6 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let pool = guard
                 .pool(&input.user_pool_id)
                 .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            // An import PLACES users in the pool, which is the pool's own data
+            // rather than one replica's configuration, so a Region holding a
+            // secondary replica does not serve this call — and the Region is
+            // decided BEFORE the job's own preconditions, because what a Region
+            // does not serve it does not evaluate.
+            if pool.region_withholds_pool_write(named_region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
             let job = pool
                 .user_import_jobs
                 .get(&input.job_id)
@@ -281,6 +295,17 @@ fn refused(
             precondition_not_met(crate::state::csv_upload_too_large_message())
         }
     }
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a secondary replica of the pool, which serves no write
+/// of the pool's own users
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]).
+fn operation_not_enabled_in_region() -> StartUserImportJobError {
+    StartUserImportJobErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an absent user pool.

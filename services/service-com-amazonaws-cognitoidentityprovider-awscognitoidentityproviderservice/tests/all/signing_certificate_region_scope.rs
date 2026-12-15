@@ -22,7 +22,8 @@
 //!   (`smithy_query(query="doc",shape="OperationNotEnabledException")`), HTTP
 //!   400, and the fixed sentence of that error class;
 //! * in a Region the pool holds no replica in, no pool of that id exists there
-//!   at all, so the request is refused as an unresolved user pool.
+//!   at all, so the request is refused as an unresolved user pool, in this
+//!   operation's own words for one.
 //!
 //! The rows differ along what the rule generalises over: the Region the pool is
 //! primary in, how many Regions it is replicated to and which, the pool's
@@ -241,7 +242,8 @@ async fn assert_not_enabled(
 
 /// Assert that `region` refuses `GetSigningCertificate` for `user_pool_id` as an
 /// unresolved user pool: no pool of that id exists in a Region the pool was
-/// never replicated to.
+/// never replicated to, which this operation words as it words every pool lookup
+/// it cannot resolve.
 async fn assert_pool_absent(
     router: &MultiServiceRouter,
     case: &str,

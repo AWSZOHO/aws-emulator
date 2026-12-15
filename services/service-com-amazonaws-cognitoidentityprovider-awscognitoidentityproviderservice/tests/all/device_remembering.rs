@@ -207,8 +207,11 @@ async fn pool_with_client_in_region(
         .as_str()
         .expect("a minted pool id")
         .to_string();
-    let client = ok(
+    // The app client belongs to the POOL, so it is created in the pool's own Region:
+    // a Region the pool was never replicated to holds no pool of that id at all.
+    let (status, client) = dispatch_in_region(
         router,
+        region,
         "CreateUserPoolClient",
         &json!({
             "UserPoolId": user_pool_id,
@@ -221,6 +224,10 @@ async fn pool_with_client_in_region(
         }),
     )
     .await;
+    assert_eq!(
+        status, 200,
+        "CreateUserPoolClient in {region} must succeed, got {status} with {client}"
+    );
     let client_id = client["UserPoolClient"]["ClientId"]
         .as_str()
         .expect("a minted client id")
@@ -234,23 +241,38 @@ async fn pool_with_client_in_region(
 /// Create `username` in `user_pool_id` with a PERMANENT password, so it is `CONFIRMED`
 /// and can sign in.
 async fn create_confirmed_user(router: &MultiServiceRouter, user_pool_id: &str, username: &str) {
-    ok(
-        router,
-        "AdminCreateUser",
-        &json!({ "UserPoolId": user_pool_id, "Username": username }),
-    )
-    .await;
-    ok(
-        router,
-        "AdminSetUserPassword",
-        &json!({
-            "UserPoolId": user_pool_id,
-            "Username": username,
-            "Password": GOOD_PASSWORD,
-            "Permanent": true,
-        }),
-    )
-    .await;
+    create_confirmed_user_in_region(router, DEFAULT_REGION, user_pool_id, username).await;
+}
+
+/// [`create_confirmed_user`] addressed at `region` — the Region the pool lives in,
+/// which is the only one that holds it.
+async fn create_confirmed_user_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    user_pool_id: &str,
+    username: &str,
+) {
+    for (operation, body) in [
+        (
+            "AdminCreateUser",
+            json!({ "UserPoolId": user_pool_id, "Username": username }),
+        ),
+        (
+            "AdminSetUserPassword",
+            json!({
+                "UserPoolId": user_pool_id,
+                "Username": username,
+                "Password": GOOD_PASSWORD,
+                "Permanent": true,
+            }),
+        ),
+    ] {
+        let (status, payload) = dispatch_in_region(router, region, operation, &body).await;
+        assert_eq!(
+            status, 200,
+            "{operation} in {region} must succeed, got {status} with {payload}"
+        );
+    }
 }
 
 /// Which sign-in operation a case drives, with the `AuthFlow` it names.
@@ -574,7 +596,7 @@ async fn a_minted_device_key_fits_the_model_in_every_region() {
         let router = router();
         let fixture =
             pool_with_client_in_region(&router, region, "region-pool", Some(json!({}))).await;
-        create_confirmed_user(&router, &fixture.user_pool_id, "alice").await;
+        create_confirmed_user_in_region(&router, region, &fixture.user_pool_id, "alice").await;
 
         let result = sign_in(&router, &fixture, SIGN_INS[0], "alice", None).await;
         // `new_device_key` asserts the member's modelled shape for every case.

@@ -400,3 +400,106 @@ async fn asking_the_same_preflight_twice_is_answered_the_same_and_changes_nothin
         String::from_utf8_lossy(response.body())
     );
 }
+
+/// RULE: the well-known documents a user pool publishes are read CROSS-ORIGIN by a
+/// relying party running in a page — it follows the token's `iss` to the discovery
+/// document and that document's `jwks_uri` to the key set — so each is answered with
+/// `Access-Control-Allow-Origin`, naming the same origins this endpoint's preflight
+/// names: the documents carry only public values and are served unauthenticated, so
+/// they are shared with every origin.
+///
+/// The rows span what the rule generalises over: WHICH document is fetched, whether
+/// the request states an `Origin` at all, which host it is addressed to, and whether
+/// the pool it names exists — a page is handed the refusal as well as the document,
+/// and reads it only when the refusal carries the header too.
+#[tokio::test]
+async fn a_pools_published_documents_are_answered_to_a_browser_origin() {
+    let router = router();
+    let created = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", PUBLISHED_HOST)
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            "AWSCognitoIdentityProviderService.CreateUserPool",
+        )
+        .body(Bytes::from(r#"{"PoolName":"cors-document-pool"}"#))
+        .expect("the request is well formed");
+    let response = router.dispatch(created).await;
+    let body: serde_json::Value =
+        serde_json::from_slice(response.body()).expect("CreateUserPool answers JSON");
+    let user_pool_id = body["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateUserPool must mint an id, got {body}"))
+        .to_string();
+
+    // (the case, the pool the path names, the document, the status it is answered with)
+    let rows: &[(&str, &str, &str, u16)] = &[
+        (
+            "the discovery document of a stored pool",
+            &user_pool_id,
+            "openid-configuration",
+            200,
+        ),
+        ("the key set of a stored pool", &user_pool_id, "jwks.json", 200),
+        (
+            "the discovery document of a pool nothing created",
+            "us-west-2_absentpool",
+            "openid-configuration",
+            404,
+        ),
+        (
+            "the key set of a pool nothing created",
+            "us-west-2_absentpool",
+            "jwks.json",
+            404,
+        ),
+    ];
+
+    for (case, pool, document, expected_status) in rows {
+        for (origin, host) in [
+            (Some("https://relying.example.com"), LOOPBACK_HOST),
+            (Some("https://relying.example.com"), PUBLISHED_HOST),
+            // A fetch that states no origin is not a browser's, and is answered the
+            // same way: the permission is this endpoint's standing statement rather
+            // than an answer to the origin that asked.
+            (None, LOOPBACK_HOST),
+        ] {
+            let mut request = http::Request::builder()
+                .method("GET")
+                .uri(format!("/{pool}/.well-known/{document}"))
+                .header("host", host);
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            let answered = router
+                .dispatch(
+                    request
+                        .body(Bytes::new())
+                        .expect("the request is well formed"),
+                )
+                .await;
+            let allow = answered
+                .headers()
+                .get(ALLOW_ORIGIN)
+                .map(|value| value.to_str().unwrap_or_default().to_string());
+            let content_type = answered
+                .headers()
+                .get("content-type")
+                .map(|value| value.to_str().unwrap_or_default().to_string());
+            assert_eq!(
+                (
+                    answered.status().as_u16(),
+                    content_type.as_deref(),
+                    allow.as_deref()
+                ),
+                (*expected_status, Some("application/json"), Some(EVERY_ORIGIN)),
+                "case {case:?} from {origin:?} at {host}: expected a JSON answer a page may \
+                 read, got {} with {:?}",
+                answered.status(),
+                String::from_utf8_lossy(answered.body())
+            );
+        }
+    }
+}

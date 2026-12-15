@@ -75,6 +75,31 @@ impl UserPool {
     }
 
     /// Whether a request that named `region` — `None` for one that named none —
+    /// reaches this pool AT ALL as of `now`.
+    ///
+    /// A user pool lives in the Region it was created in and reaches another
+    /// Region only as a replica of itself, so the Regions that hold it are the
+    /// one holding its primary replica and the ones holding a live secondary
+    /// replica. "A Region the pool holds NO replica in holds no pool of that id
+    /// at all" (this module's docs), so a request addressed to such a Region
+    /// resolves no pool of this id and is answered as the absent pool it is —
+    /// `ResourceNotFoundException` "is thrown when the Amazon Cognito service
+    /// can't find the requested resource" (this service's model), carrying
+    /// [`user_pool_not_found_message`] — rather than being served from the
+    /// Region that does hold the pool.
+    ///
+    /// A request that names NO Region is served, for the reason
+    /// [`UserPool::region_withholds_pool_write`] states: what places a caller in
+    /// a Region is the endpoint it was addressed to, and a request that states
+    /// none says nothing about having reached a Region the pool is absent from.
+    ///
+    /// A pure read, like [`UserPool::region_role`] it is computed from.
+    #[must_use]
+    pub fn region_holds_pool(&self, region: Option<&str>, now: SystemTime) -> bool {
+        region.is_none_or(|region| self.region_role(region, now) != PoolRegionRole::NoReplica)
+    }
+
+    /// Whether a request that named `region` — `None` for one that named none —
     /// must be REFUSED a write of this pool's own data as of `now`: the state it
     /// holds for its users (their attributes, passwords, devices and MFA
     /// preferences) and the tokens its administrative and machine-to-machine

@@ -551,6 +551,14 @@ fn summarised(event: &Value) -> Summary {
 /// carrying what the call attempted and the outcome it reached; a refresh-token
 /// exchange is no event of its own.
 ///
+/// An event's `ChallengeResponses` lists "the challenges that the user was requested
+/// to answer, for example Password, and the result, for example Success"
+/// (`smithy_query(query="doc",shape="AuthEventType",member="ChallengeResponses")`), so
+/// only an attempt whose pool ASKED the user for a credential carries an entry: a
+/// sign-in does, and an attempt that asks the user for nothing — a registration, a
+/// recovery, a code resend, a password change made with the credential already in the
+/// request — carries the empty list, whether it passed or failed.
+///
 /// The rows span what the rule generalises over rather than one recorded request:
 /// WHICH kind of attempt was made (every `EventType` member,
 /// `smithy_query(query="shape",shape="EventType")`), WHICH operation made it (the
@@ -624,7 +632,7 @@ async fn every_attempted_call_is_logged_as_the_event_it_attempted() {
             &[Step::SignIn, Step::ChangePassword],
             USERNAME,
             &[
-                ("PasswordChange", "Pass", &[("Password", "Success")]),
+                ("PasswordChange", "Pass", &[]),
                 ("SignIn", "Pass", &[("Password", "Success")]),
             ],
         ),
@@ -633,7 +641,7 @@ async fn every_attempted_call_is_logged_as_the_event_it_attempted() {
             &[Step::SignIn, Step::WrongPreviousPassword],
             USERNAME,
             &[
-                ("PasswordChange", "Fail", &[("Password", "Failure")]),
+                ("PasswordChange", "Fail", &[]),
                 ("SignIn", "Pass", &[("Password", "Success")]),
             ],
         ),

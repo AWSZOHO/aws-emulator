@@ -177,6 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let guard = state.lock();
+        // A pool the Region this request reached does not hold is refused as the
+        // absent pool it is there, ahead of this operation
+        // ([`crate::service`]'s Region gate), so what is resolved here is the pool
+        // this Region holds.
         let pool = guard
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;

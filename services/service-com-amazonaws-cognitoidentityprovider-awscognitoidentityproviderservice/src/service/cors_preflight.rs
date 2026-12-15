@@ -77,9 +77,9 @@ const JSON_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
 /// endpoint answers it with: the API is shared with every origin, so the answer is the
 /// wildcard rather than the origin that asked — which is what lets one answer be cached for
 /// every page.
-const ALLOW_ORIGIN_HEADER: &str = "access-control-allow-origin";
+pub(super) const ALLOW_ORIGIN_HEADER: &str = "access-control-allow-origin";
 /// See [`ALLOW_ORIGIN_HEADER`].
-const ALLOW_ORIGIN: &str = "*";
+pub(super) const ALLOW_ORIGIN: &str = "*";
 
 /// The response header naming the methods the page may use, which carries the method the
 /// preflight asked about.

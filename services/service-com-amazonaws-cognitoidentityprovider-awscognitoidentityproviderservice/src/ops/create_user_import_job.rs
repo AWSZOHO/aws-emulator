@@ -206,6 +206,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::object_store_region(ctx.parts());
+        // The Region the request NAMES — `None` where it names none — which decides
+        // whether this write of the pool's users is served there
+        // ([`crate::state::UserPool::region_withholds_pool_write`]); a Region that
+        // holds no replica of the pool at all answers the absent pool ahead of this
+        // operation ([`crate::service`]'s Region gate).
+        let named_region = crate::state::named_request_region(ctx.parts());
 
         // The job's own id, minted under ONE short lock that also checks what a
         // create has to meet, so the address published below is the address of a
@@ -216,6 +222,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let pool = guard
                 .pool_mut(&input.user_pool_id)
                 .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            // An import job exists to PLACE users in the pool, which is the pool's
+            // own data rather than one replica's configuration, so a Region holding
+            // a secondary replica does not serve this call — asked before the
+            // operation's own quota, because what a Region does not serve it does
+            // not evaluate.
+            if pool.region_withholds_pool_write(named_region.as_deref(), now) {
+                return Err(operation_not_enabled_in_region());
+            }
 
             // "The limit for user pool import jobs is: 1000." — the quota Amazon
             // Cognito refuses a further job with, stated by the refusal itself.
@@ -288,6 +302,17 @@ const MINT_ATTEMPTS: usize = 8;
 fn user_pool_not_found(user_pool_id: &str) -> CreateUserImportJobError {
     CreateUserImportJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(format!("User pool {user_pool_id} does not exist.")),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a secondary replica of the pool, which serves no write
+/// of the pool's own users
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]).
+fn operation_not_enabled_in_region() -> CreateUserImportJobError {
+    CreateUserImportJobErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
     })
     .into()
 }

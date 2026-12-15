@@ -63,6 +63,7 @@ use smithy_server_runtime::{
 
 use super::api_usage::Metered;
 use super::iam_authorization::IamAuthorized;
+use super::region_scope::InTheReachedRegion;
 use super::representable_integers::WithRepresentableIntegers;
 use super::{BehindWebAcl, WithSubmittedValues};
 
@@ -671,6 +672,9 @@ macro_rules! call_kind {
 /// that user by the `sub` the pool holds for it. Outside it are the layers this service
 /// already serves every operation behind, in the same order: [`WithSubmittedValues`], so a
 /// request refused before the handler runs states the collection the caller submitted;
+/// [`InTheReachedRegion`], so a request naming a user pool the Region it reached does not
+/// hold is answered as the absent pool it is there, ahead of everything the operation itself
+/// decides about that pool;
 /// [`WithRepresentableIntegers`], so a body number past what a member's modelled type can
 /// carry is read at that type's limit where the model bounds it nowhere — outside the
 /// collecting layer, so the body that layer reads is the one that rule already decided;
@@ -694,6 +698,7 @@ macro_rules! audited {
                 let for_web_acl = ::std::sync::Arc::clone($engine);
                 let for_usage = ::std::sync::Arc::clone($engine);
                 let for_iam = ::std::sync::Arc::clone($engine);
+                let for_region = ::std::sync::Arc::clone($engine);
                 $table.serve_behind(
                     ReportingTheAddressedUser::new(
                         crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
@@ -713,7 +718,14 @@ macro_rules! audited {
                                     call_kind!($kind),
                                     ::std::boxed::Box::new(WithRepresentableIntegers::new(
                                         <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
-                                        ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                        ::std::boxed::Box::new(InTheReachedRegion::new(
+                                            stringify!($operation),
+                                            for_region,
+                                            ::std::boxed::Box::new(WithSubmittedValues::new(
+                                                audited,
+                                            ))
+                                                as ::std::boxed::Box<dyn ErasedOperation>,
+                                        ))
                                             as ::std::boxed::Box<dyn ErasedOperation>,
                                     ))
                                         as ::std::boxed::Box<dyn ErasedOperation>,

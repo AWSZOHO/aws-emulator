@@ -191,18 +191,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(Revocation {
             user_pool_id,
             origin,
-        }) = resolve(&guard, &input)?
+        }) = resolve(&guard, &input, region.as_deref(), now)?
         {
-            // The sessions a user holds are the pool's OWN data rather than one
-            // replica's configuration, so a Region holding a secondary replica
-            // of the pool does not serve this write — while its reads of the
-            // same pool are still served there.
-            if guard
-                .pool(&user_pool_id)
-                .is_some_and(|pool| pool.region_withholds_pool_write(region.as_deref(), now))
-            {
-                return Err(operation_not_enabled_in_region());
-            }
             guard.revoke_token_lineage(&user_pool_id, &origin);
         }
 
@@ -229,18 +219,36 @@ struct Revocation {
 /// a served request that revokes nothing, because this emulator issued no token for the
 /// value it carries.
 ///
+/// `region` is the Region the request named, `None` where it named none, which decides
+/// whether the pool the app client belongs to serves this call there at all.
+///
 /// A PURE read — every refusal this operation owes is decided here, before anything is
 /// written.
 fn resolve(
     state: &State,
     input: &RevokeTokenInput,
+    region: Option<&str>,
+    now: ::std::time::SystemTime,
 ) -> Result<Option<Revocation>, RevokeTokenError> {
     // This operation models no `UserPoolId`: "the ID of the app client where the token
     // that you want to revoke was issued" (`ClientId`) is what resolves the pool whose
     // tokens are revoked.
     let pool = state
         .pool_of_client(&input.client_id)
+        // A pool is held by the Region it lives in and by the Regions it has been
+        // replicated to, and by no other: through another Region's endpoint the pool
+        // holds no app client of that id, which is what the refusal reports.
+        .filter(|pool| pool.region_holds_pool(region, now))
         .ok_or_else(|| unauthorized("Invalid client id."))?;
+    // The sessions a user holds are the pool's OWN data rather than one replica's
+    // configuration, so a Region holding a secondary replica of the pool does not
+    // serve this write — while its reads of the same pool are still served there.
+    // Asked FIRST, ahead of this operation's own preconditions: what a Region does
+    // not serve it does not evaluate, so the refusal is the same whatever credential
+    // or token the request carries and nothing is revoked by it.
+    if pool.region_withholds_pool_write(region, now) {
+        return Err(operation_not_enabled_in_region());
+    }
     let client = pool
         .clients
         .get(&input.client_id)

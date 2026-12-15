@@ -182,11 +182,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+        // Request metadata only but for the Region it names, which decides
+        // whether the pool the access token belongs to is reachable from the
+        // endpoint the request was addressed to at all
+        // ([`crate::state::UserPool::region_holds_pool`]).
+        let region = crate::state::named_request_region(ctx.parts());
         // An access token's lifetime is read against the clock, so an expired
         // token is refused whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();
@@ -195,6 +200,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (pool, user) = guard
             .signed_in_user(&input.access_token, now)
             .map_err(token_rejected)?;
+        // A pool is held by the Region it lives in and by the Regions it has been
+        // replicated to, and by no other: a token of a pool presented to another
+        // Region's endpoint names a pool that Region holds nothing of, so the
+        // listing is refused as the absent pool it is there rather than served
+        // from the Region that does hold the pool and its devices — in this
+        // operation's own words for a pool that is gone, as every other refusal of
+        // an unresolved pool of this endpoint is
+        // (`crate::service`'s Region gate).
+        if !pool.region_holds_pool(region.as_deref(), now) {
+            return Err(token_rejected(crate::state::TokenRejection::PoolGone(
+                pool.id.clone(),
+            )));
+        }
         // A pool that activated no device remembering has no device surface at
         // all: "when you provide a value for any property of
         // `DeviceConfiguration`, you activate the device remembering for the user

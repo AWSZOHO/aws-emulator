@@ -198,6 +198,11 @@ mod hosted_ui;
 /// ([`user_import_csv`]).
 mod user_import_csv;
 
+/// Whether the Region a request reached HOLDS the user pool it names, decided in front
+/// of every operation that names one
+/// ([`region_scope::InTheReachedRegion`]).
+mod region_scope;
+
 /// Whether IAM lets a request perform the action it names, which is decided in front of
 /// every operation the model requires a SigV4 signature for
 /// ([`iam_authorization::IamAuthorized`]).
@@ -2408,12 +2413,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// `status` with `body` and the media type the body is in.
 ///
 /// The shared rendering ([`::service_common::openid_discovery::json_response`]), which every
-/// endpoint of this emulator that publishes such a document answers through.
+/// endpoint of this emulator that publishes such a document answers through, plus the one
+/// header a BROWSER needs to read what it answers.
+///
+/// A pool's well-known documents are fetched CROSS-ORIGIN: a relying party running in a page
+/// reads the pool's discovery document and then the key set its `jwks_uri` names, from an
+/// origin of its own, and a browser hands such a response to the page only when it carries
+/// `Access-Control-Allow-Origin`. The documents carry only PUBLIC values and are served
+/// unauthenticated, so the origin they are shared with is every origin — the one value this
+/// endpoint already answers its CORS preflight with ([`cors_preflight::ALLOW_ORIGIN`]), so
+/// the preflight of such a fetch and the fetch itself cannot disagree about who may read it.
 ///
 /// `None` only for a status that is not a valid HTTP status code, which the two
 /// callers' literals are not.
 fn json_response(status: u16, body: &str) -> Option<aws_smithy_runtime_api::http::Response> {
-    ::service_common::openid_discovery::json_response(status, body)
+    let mut response = ::service_common::openid_discovery::json_response(status, body)?;
+    response
+        .headers_mut()
+        .insert(cors_preflight::ALLOW_ORIGIN_HEADER, cors_preflight::ALLOW_ORIGIN);
+    Some(response)
 }
 
 /// The `UserPoolId` and the document a request path of the form

@@ -199,9 +199,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // This one call terminates the attempt: it replaces the password or
                     // it is refused, with no challenge in between.
                     attempt: crate::state::auth_metrics::attempt_of(&answered, |_| true),
-                    // The previous password this call checks is the user's own
-                    // credential, which is the password challenge of the log.
-                    challenge: Some(crate::state::auth_events::PASSWORD_CHALLENGE),
+                    // NO challenge: `ChallengeResponses` is "a list of the
+                    // challenges that the user was requested to answer, for
+                    // example Password, and the result"
+                    // (`AuthEventType.ChallengeResponses` in this service's
+                    // model), and this call REQUESTS nothing of the user — it
+                    // checks a credential the caller already submitted with the
+                    // request. Only an attempt the pool left a challenge
+                    // outstanding on records one, so a password change records
+                    // its event with an empty list, as every other attempt that
+                    // asks the user for nothing does
+                    // ([`crate::ops::forgot_password`],
+                    // [`crate::ops::resend_confirmation_code`],
+                    // [`crate::ops::sign_up`]).
+                    challenge: None,
                     // This operation models no context data, so the request reports no
                     // address for the user's device.
                     ip_address: None,
