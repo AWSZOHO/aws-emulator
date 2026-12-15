@@ -133,6 +133,18 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
         "connect-campaigns.amazonaws.com",
         "AWSServiceRoleForAmazonConnectCampaigns",
     ),
+    // [model] service-com-amazonaws-costoptimizationhub-costoptimizationhubservice
+    // `src/ops/update_enrollment_status.rs`: "when you opt in, Cost Optimization Hub
+    // automatically creates a service-linked role in your account to access its data" —
+    // the role that opt-in establishes, which "Using service-linked roles for Cost
+    // Optimization Hub" names AWSServiceRoleForCostOptimizationHub: the service's own
+    // three-word name in mixed case, which the hyphenated label of its principal
+    // (`cost-optimization-hub`) is no transformation of, so the derived fallback names
+    // no role AWS publishes.
+    (
+        "cost-optimization-hub.amazonaws.com",
+        "AWSServiceRoleForCostOptimizationHub",
+    ),
     (
         "custom-resource.application-autoscaling.amazonaws.com",
         "AWSServiceRoleForApplicationAutoScaling_CustomResource",

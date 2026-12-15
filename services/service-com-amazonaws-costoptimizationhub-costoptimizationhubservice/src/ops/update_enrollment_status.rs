@@ -20,6 +20,12 @@
 //! recommendations come due; opting out clears it, and opting in again starts a
 //! fresh analysis.
 //!
+//! Opting in also establishes the role this service reaches the account's data
+//! through, which the operation documents it creates: an IAM record of the
+//! account rather than one of this service's, written through
+//! `crate::state::ensure_service_linked_role` and read back by IAM's own readers
+//! of the account's roles.
+//!
 //! The accepted `status` values are the set the service takes on the WIRE
 //! (`crate::state::ENROLLMENT_STATUS_WIRE_VALUES`), which carries the terminal
 //! `Failed` state beside the two the published enum lists; a value outside that
@@ -243,6 +249,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             stored_status
         };
+
+        // Opting in also establishes the role this service reaches the account's
+        // data through: "when you opt in, Cost Optimization Hub automatically
+        // creates a service-linked role in your account to access its data". The
+        // role is IAM's record of the account rather than this service's, so it
+        // is written where IAM holds the account's roles — with this service's
+        // store released, since that write takes IAM's
+        // (`crate::state::ensure_service_linked_role`). Opting out leaves the
+        // role in place: such a role is removed only when the account asks IAM
+        // to delete it.
+        if stored_status == crate::state::STATUS_ACTIVE {
+            crate::state::ensure_service_linked_role(&*self.engine);
+        }
 
         Ok(UpdateEnrollmentStatusOutput {
             status: Some(stored_status),

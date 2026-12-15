@@ -35,8 +35,9 @@ service-common = { path = "../common" }
 # The account's IDENTITY-BASED POLICY documents and permissions boundaries: the
 # authorization decision every request to this service is judged by
 # (`src/service/authorization.rs`) reads them through IAM's own accessors, so a document
-# `iam:PutRolePolicy` wrote decides the next call. No cycle: that crate depends on no
-# service crate.
+# `iam:PutRolePolicy` wrote decides the next call. It is also where the service-linked
+# role an opt-in creates is written (`src/state/service_linked_role.rs`), through IAM's own
+# record builder. No cycle: that crate depends on no service crate.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # The session registry in that same shared engine, which is where `sts:GetCallerIdentity`
 # answers from: that decision resolves the principal a request's credential speaks for

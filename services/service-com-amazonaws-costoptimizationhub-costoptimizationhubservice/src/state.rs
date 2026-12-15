@@ -42,16 +42,25 @@
 //! efficiency and savings series is derived from. That record belongs to Compute
 //! Optimizer, and is read from its store through
 //! [`opted_into_compute_optimizer`].
+//!
+//! One record an opt-in WRITES is not stored here either: the service-linked role
+//! Cost Optimization Hub creates in the account when it opts in is an IAM record
+//! of that account, so it is written where IAM holds the account's roles
+//! ([`ensure_service_linked_role`]) and read back by IAM's own readers.
 
 mod account_scope;
 mod commitment;
 mod compute_optimizer;
 mod page_scope;
+mod service_linked_role;
 
 pub use account_scope::{in_account_scope, ACCOUNT_SCOPE_LINKED, ACCOUNT_SCOPE_PAYER};
 pub use commitment::under_preferred_commitment;
 pub use compute_optimizer::opted_into_compute_optimizer;
 pub use page_scope::ListScope;
+pub use service_linked_role::{
+    ensure_service_linked_role, service_linked_role_name, SERVICE_PRINCIPAL,
+};
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
