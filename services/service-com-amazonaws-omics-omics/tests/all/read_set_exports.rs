@@ -18,13 +18,16 @@
 //!    exported (`COMPLETED`), none exported (`FAILED`), or some of each
 //!    (`COMPLETED_WITH_FAILURES`) — and each entry reports its own outcome;
 //! 3. a read set that was exported HAS its files at the destination: one object per file
-//!    the read set holds, keyed by the read set's id and the name its own store addresses
-//!    that file under, holding exactly the bytes the store holds for it — and a read set
-//!    that was not exported leaves nothing there.
+//!    the read set holds, under a directory per read set and then a directory per source
+//!    member, named as the file was imported, holding exactly the bytes the store holds for
+//!    it — and a read set that was not exported leaves nothing there;
+//! 4. each of those objects is stored under the object store's own default full-object
+//!    checksum algorithm, because the write names none of its own.
 //!
 //! The rows differ along what the rules generalise over: how many files a read set holds,
-//! whether it carries a name, the form of the destination (a bucket root and a prefix under
-//! one), and whether the read sets a job names are ones the store holds.
+//! whether it carries a name, the names the files were imported under, the form of the
+//! destination (a bucket root and a prefix under one), and whether the read sets a job
+//! names are ones the store holds.
 
 use std::time::Instant;
 
@@ -194,11 +197,42 @@ async fn exported_keys(emulator: &Emulator, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every key the destination bucket holds under `prefix`, with the checksum algorithms the
+/// listing reports the object was stored under.
+async fn exported_checksum_algorithms(emulator: &Emulator, prefix: &str) -> Vec<(String, Vec<String>)> {
+    let listed = emulator
+        .s3()
+        .list_objects_v2()
+        .bucket(DESTINATION_BUCKET)
+        .prefix(prefix)
+        .send()
+        .await
+        .expect("the object store lists the bucket");
+    listed
+        .contents()
+        .iter()
+        .map(|object| {
+            (
+                object.key().unwrap_or_default().to_string(),
+                object
+                    .checksum_algorithm()
+                    .iter()
+                    .map(|algorithm| algorithm.as_str().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The algorithm the object store protects an object whose write named none under, which
+/// is what a listing of such an object reports as its `ChecksumAlgorithm`.
+const DEFAULT_CHECKSUM_ALGORITHM: &str = "CRC64NVME";
+
 /// One read set this suite imports into the store, so the export has real files to carry.
 struct ReadSetCase {
     case: &'static str,
-    /// Whether the import source names the read set, which decides whether its files are
-    /// addressed by that name or by the read set's own id.
+    /// Whether the import source names the read set, so the rows span both a read set
+    /// carrying a name of its own and one carrying none.
     named: bool,
     /// The content of each file, by the modelled `ReadSetPartSource` it is uploaded from.
     files: Vec<(&'static str, Vec<u8>)>,
@@ -234,24 +268,37 @@ impl ReadSetCase {
     /// The key one of this read set's source files is staged under.
     fn key(&self, part_source: &str) -> String {
         format!(
-            "{}/{}.fastq",
+            "staged/{}/{}",
             self.case.replace(' ', "-"),
-            part_source.to_lowercase()
+            self.file_name(part_source)
+        )
+    }
+
+    /// The base NAME of the object one of this read set's files is staged under.
+    ///
+    /// Deliberately unlike the read set's own name and unlike the source member it is
+    /// imported as, so an exported object carrying it proves the name came from the file
+    /// that was imported rather than from anything derived from the read set.
+    fn file_name(&self, part_source: &str) -> String {
+        format!(
+            "flowcell-{}-{}.fastq",
+            self.case.replace(' ', "-"),
+            part_source.to_lowercase().replace("source", "mate")
         )
     }
 
     /// The keys, and the bytes, an export of this read set must leave BENEATH the job's
-    /// destination prefix: one object per file, under the read set's id and the name its own
-    /// store addresses that file by.
+    /// destination prefix: one object per file, under a directory for the read set, then a
+    /// directory for the source member, named as that file was imported.
     fn exported(&self, read_set_id: &str) -> Vec<(String, Vec<u8>)> {
-        let addressed_as = self.name().unwrap_or_else(|| read_set_id.to_string());
         self.files
             .iter()
             .map(|(part_source, content)| {
                 (
                     format!(
-                        "{read_set_id}/{addressed_as}_{}.fastq",
-                        part_source.to_lowercase()
+                        "{read_set_id}/{}/{}",
+                        part_source.to_lowercase(),
+                        self.file_name(part_source)
                     ),
                     content.clone(),
                 )
@@ -488,6 +535,72 @@ async fn every_exported_read_set_lands_at_the_destination_the_job_names() {
 }
 
 #[tokio::test]
+async fn every_exported_object_is_stored_under_the_object_stores_default_checksum_algorithm() {
+    let emulator = emulator_with_buckets().await;
+    let store = create_store(&emulator, "the checksummed exports").await;
+    let cases = read_set_cases();
+    let read_set_ids = import_read_sets(&emulator, &store, &cases).await;
+    let prefix = "checksummed/";
+
+    let (status, started) = start_export(
+        &emulator,
+        &store,
+        &json!({
+            "destination": format!("s3://{DESTINATION_BUCKET}/{prefix}"),
+            "roleArn": ROLE_ARN,
+            "sources": read_set_ids
+                .iter()
+                .map(|id| json!({ "readSetId": id }))
+                .collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected 200 from StartReadSetExportJob, got {started:?}"
+    );
+    let job_id = started
+        .get("id")
+        .and_then(Value::as_str)
+        .expect("the start reported an id")
+        .to_string();
+    let settled = settled_job(&emulator, &store, &job_id, "the checksummed exports").await;
+    assert_eq!(
+        settled.get("status").and_then(Value::as_str),
+        Some("COMPLETED"),
+        "every read set was exported, so the job must be COMPLETED, got {settled:?}"
+    );
+
+    // The export names no checksum algorithm of its own, so every object it wrote is stored
+    // under the object store's own default — which is what the LISTING of the destination
+    // reports for it, read back through Amazon S3's own API.
+    let listed = exported_checksum_algorithms(&emulator, prefix).await;
+    let expected: Vec<String> = cases
+        .iter()
+        .zip(&read_set_ids)
+        .flat_map(|(read_set, id)| {
+            read_set
+                .exported(id)
+                .into_iter()
+                .map(|(beneath, _)| format!("{prefix}{beneath}"))
+        })
+        .collect();
+    let keys: Vec<String> = listed.iter().map(|(key, _)| key.clone()).collect();
+    assert_eq!(
+        keys, expected,
+        "expected one object per file of every exported read set under {prefix}, got {keys:?}"
+    );
+    for (key, algorithms) in &listed {
+        assert_eq!(
+            algorithms.as_slice(),
+            [DEFAULT_CHECKSUM_ALGORITHM.to_string()],
+            "case {key:?}: an exported object is stored under the store's default checksum \
+             algorithm, got {algorithms:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_read_set_the_store_does_not_hold_is_the_failure_the_job_reports() {
     let emulator = emulator_with_buckets().await;
     let store = create_store(&emulator, "the partly failing exports").await;
@@ -699,8 +812,8 @@ async fn a_read_set_one_job_names_twice_is_exported_once() {
         "the job must report the one read set it names once, got {entries:?}"
     );
 
-    // And the files are at the destination once each, under the keys that read set's own
-    // store addresses them by.
+    // And the files are at the destination once each, under the keys the export lays them
+    // out at.
     let keys = exported_keys(&emulator, prefix).await;
     let expected: Vec<String> = cases[1]
         .exported(&read_set_ids[0])

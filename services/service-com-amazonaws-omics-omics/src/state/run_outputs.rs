@@ -44,7 +44,7 @@ use smithy_server_runtime::EmbeddedEmulator;
 /// got. Named here rather than left to the transport: the in-process hop every emulated
 /// service shares computes a checksum only where one is asked for
 /// ([`::service_common::s3_client`]), so this is the SERVICE stating what its write carries.
-const OUTPUTS_CHECKSUM_ALGORITHM: ::aws_sdk_s3::types::ChecksumAlgorithm =
+pub(super) const OUTPUTS_CHECKSUM_ALGORITHM: ::aws_sdk_s3::types::ChecksumAlgorithm =
     ::aws_sdk_s3::types::ChecksumAlgorithm::Crc32;
 
 /// One write a run owes: the run it belongs to, where it goes, and the objects it carries.
@@ -79,8 +79,15 @@ pub async fn deliver_owed_run_outputs<Eng: Send + Sync + 'static>(
         store.runs.values().filter_map(owed_write).collect()
     };
     for write in owed {
-        let answered =
-            write_objects(callback, region, &write.bucket, &write.prefix, &write.outputs).await;
+        let answered = write_objects(
+            callback,
+            region,
+            &write.bucket,
+            &write.prefix,
+            &write.outputs,
+            Some(OUTPUTS_CHECKSUM_ALGORITHM),
+        )
+        .await;
         if answered.is_none() {
             continue;
         }
@@ -123,6 +130,12 @@ fn owed_write(run: &super::Run) -> Option<OwedWrite> {
 /// store's own default for an object with no stated type, which is what a read of the written
 /// object reports, and this service states nothing of its own over it.
 ///
+/// `checksum` is the integrity checksum the write DECLARES, which the object store records
+/// as the algorithm the object was stored under. `None` declares none, and an upload naming
+/// no algorithm is stored under the object store's OWN default full-object algorithm, which
+/// is then what a read and a listing of that object report — so a write states an algorithm
+/// only where the service itself chose one.
+///
 /// Shared with the other write this service owes a caller's bucket
 /// ([`super::deliver_owed_read_set_exports`]), so both are made the same way.
 pub(super) async fn write_objects(
@@ -131,6 +144,7 @@ pub(super) async fn write_objects(
     bucket: &str,
     prefix: &str,
     outputs: &[(String, Vec<u8>)],
+    checksum: Option<::aws_sdk_s3::types::ChecksumAlgorithm>,
 ) -> Option<bool> {
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
@@ -145,7 +159,7 @@ pub(super) async fn write_objects(
             .put_object()
             .bucket(bucket)
             .key(&key)
-            .checksum_algorithm(OUTPUTS_CHECKSUM_ALGORITHM)
+            .set_checksum_algorithm(checksum.clone())
             .body(::aws_sdk_s3::primitives::ByteStream::from(document.clone()))
             .send()
             .await;

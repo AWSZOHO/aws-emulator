@@ -263,9 +263,10 @@ impl ReadSetImportJob {
 /// `ceiling` is the MOST this one source may hold, which the caller sets from what is left
 /// of its store's own ceiling ([`MAX_READ_SET_BYTES`]), never more than
 /// [`MAX_READ_SET_SOURCE_FILE_BYTES`] per file. It bounds the memory BEFORE it is taken:
-/// the read itself is ranged to it and it is spent down by what each file of the source
-/// really held, so neither a large object nor a paired-end source can make one source hold
-/// more than the store it is being imported into may end up holding.
+/// the read itself is ranged to it, the sequence data a staged stream is unframed to is
+/// held to it too, and it is spent down by the most each file of the source really took, so
+/// neither a large object, nor a small one that expands, nor a paired-end source can make
+/// one source hold more than the store it is being imported into may end up holding.
 ///
 /// The files are held AS INGESTED — a FASTQ staged as a gzip stream is stored as that
 /// stream, exactly as the direct upload path stores the bytes it was handed — while
@@ -304,23 +305,35 @@ pub async fn ingest_read_set_source(
             return Err(SOURCE_FILE_UNREADABLE_MESSAGE);
         }
         let content = read_source_file(callback, region, source_file, remaining).await?;
-        remaining = remaining.saturating_sub(content.len());
         // What the data those bytes hold establishes: the digest of the file as ingested,
         // the digest of the sequence data under the store's family, and the records it
         // holds for a format whose records this service reads. A source staged as a gzip
         // stream is unframed for the latter two, so a client that digests or counts what it
         // staged gets the same values back, while the file itself is held as it was
         // ingested — which is what its own `md5` is the digest of.
+        //
+        // The unframing is held to what this source may still hold
+        // ([`uncompressed_content_within`]), so the data a staged stream expands to is
+        // bounded BEFORE it is taken, exactly as the read of the stream itself is: a source
+        // whose sequence data would take more than that is the per-source failure this slice
+        // already models rather than an expansion that fills this process.
         let md5 = content_md5(&content);
-        let (e_tag, counts) = {
-            let sequence_data = uncompressed_content(&content);
+        let (e_tag, counts, sequence_data_len) = {
+            let Some(sequence_data) = uncompressed_content_within(&content, remaining) else {
+                return Err(SOURCE_FILE_UNREADABLE_MESSAGE);
+            };
             (
                 e_tag_digest(e_tag_algorithm_family, &sequence_data).unwrap_or_default(),
                 (source_file_type == FILE_TYPE_FASTQ)
                     .then(|| fastq_counts(&sequence_data))
                     .flatten(),
+                sequence_data.len(),
             )
         };
+        // The budget is spent down by the MOST this one file took: the bytes the store now
+        // holds for it, and the data they were unframed to, so a paired-end source cannot
+        // reach past the ceiling through either of them.
+        remaining = remaining.saturating_sub(content.len().max(sequence_data_len));
         // A count is reported only when every file of the read set was counted: a sum over
         // some of them would be a number the read set does not hold.
         match counts {
@@ -344,6 +357,9 @@ pub async fn ingest_read_set_source(
                 // Filled in where the read set is formed: the address carries the read
                 // set's own id, which is minted there.
                 s3_uri: String::new(),
+                // The name the object this file was read from carries, which is the name
+                // the file keeps wherever this service writes it back out.
+                source_file_name: imported_file_name(source_file),
             },
         );
     }

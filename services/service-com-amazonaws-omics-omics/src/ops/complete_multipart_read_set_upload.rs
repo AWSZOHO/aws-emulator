@@ -373,6 +373,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     md5: String::new(),
                     e_tag: String::new(),
                     s3_uri: String::new(),
+                    // No imported name: this file was formed out of parts a caller
+                    // uploaded, so no object was ever read for it, and the name it is
+                    // addressed by is the one this service derives from the read set.
+                    source_file_name: String::new(),
                 });
             file.content.extend_from_slice(&part.payload);
             // The boundary this part leaves in the file, so a later read of part N answers

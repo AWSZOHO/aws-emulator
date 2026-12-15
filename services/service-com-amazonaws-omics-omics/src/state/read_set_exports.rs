@@ -370,6 +370,12 @@ pub async fn deliver_owed_read_set_exports<Eng: Send + Sync + 'static>(
                     &write.bucket,
                     &write.prefix,
                     ::std::slice::from_ref(&object),
+                    // No checksum algorithm of this service's own: an exported read set
+                    // file is an object the SERVICE writes without the caller choosing how
+                    // it is protected, so it is stored under the object store's own default
+                    // full-object algorithm, which is what a read and a listing of that
+                    // object report for it.
+                    None,
                 )
                 .await;
                 if answered.is_none() {
@@ -436,23 +442,46 @@ fn exported_object(
     Some((exported_object_key(read_set, file), file.content.clone()))
 }
 
-/// The key ONE exported file goes under, BENEATH the job's destination: the read set's own
-/// id, then the file name the store itself addresses that file under.
+/// The key ONE exported file goes under, BENEATH the job's destination: a directory per
+/// read set, then a directory per source member of it, then the file's own name.
 ///
-/// Both halves are read off the read set, never off the request: the id is the read set's,
-/// and the file name is the very one its `s3Uri` inside the sequence store ends with
-/// ([`read_set_file_name`]), so a client finds the file it reads in the store under the same
-/// name in its own bucket, and two read sets sharing a name cannot collide.
+/// HealthOmics lays an export out so an object can be attributed to the read set and the
+/// source member (`source1` / `source2` of a paired-end read set) that produced it: the
+/// read set's id, the `ReadSetPartSource` the file is, lower-cased the way this service
+/// spells it everywhere a file is addressed, and then the name of the FILE itself
+/// ([`exported_file_name`]). So a client that lists the destination prefix reads each
+/// object's read set and source straight off its key, and the file it gets back carries the
+/// name it had.
+///
+/// Every segment is read off the read set, never off the export request, so two read sets
+/// sharing a name cannot collide and two files of one read set cannot either.
 fn exported_object_key(read_set: &ReadSet, file: &ReadSetSource) -> String {
     format!(
-        "{}/{}",
+        "{}/{}/{}",
         read_set.id,
-        read_set_file_name(
-            &read_set.addressed_as(),
-            &file.part_source,
-            &read_set.file_type,
-            &file.content,
-        )
+        file.part_source.to_lowercase(),
+        exported_file_name(read_set, file)
+    )
+}
+
+/// The NAME one exported file is written under, the last segment of its key: the name of
+/// the object it was imported from, and the name the store itself addresses it by for a
+/// file no import read.
+///
+/// An imported file keeps the name it arrived under ([`imported_file_name`]) — that name is
+/// the only link from the exported object back to the source the import read, and a
+/// downstream pipeline reconstructs the original file names from it — while a file a direct
+/// upload formed was read from no object, so it is addressed by the name this service
+/// derives for it ([`read_set_file_name`]), the same name it carries inside the store.
+fn exported_file_name(read_set: &ReadSet, file: &ReadSetSource) -> String {
+    if !file.source_file_name.is_empty() {
+        return file.source_file_name.clone();
+    }
+    read_set_file_name(
+        &read_set.addressed_as(),
+        &file.part_source,
+        &read_set.file_type,
+        &file.content,
     )
 }
 
@@ -460,20 +489,24 @@ fn exported_object_key(read_set: &ReadSet, file: &ReadSetSource) -> String {
 mod tests {
     use super::*;
 
-    /// RULE: an exported file's key is the read set's id and the file name the store
-    /// addresses that file under, so the name follows the read set and not the request.
+    /// RULE: an exported file's key is a directory per read set, then a directory per source
+    /// member, then the file's own name — the name of the object it was imported from, and
+    /// the name the store addresses it by for a file no import read.
     ///
-    /// The rows differ along what the rule generalises over: whether the read set carries a
-    /// name, which `ReadSetPartSource` the file is, the source format, and whether the
-    /// bytes are a gzip stream (which the store's own extension rule accounts for).
+    /// The rows differ along what the rule generalises over: whether the file was imported
+    /// under a name of its own, which `ReadSetPartSource` the file is, whether the read set
+    /// carries a name, the source format, and whether the bytes are a gzip stream (which the
+    /// store's own extension rule accounts for).
     #[test]
-    fn an_exported_file_is_keyed_by_its_read_set_and_the_name_the_store_gives_it() {
-        /// One row: the case, the read set's name, the file's part source, the format, the
-        /// bytes, and the key the file must be exported under.
+    fn an_exported_file_is_keyed_by_its_read_set_its_source_and_its_own_name() {
+        /// One row: the case, the read set's name, the file's part source, the name the
+        /// file was imported under, the format, the bytes, and the key the file must be
+        /// exported under.
         struct Row {
             case: &'static str,
             name: &'static str,
             part_source: &'static str,
+            source_file_name: &'static str,
             file_type: &'static str,
             content: Vec<u8>,
             key: &'static str,
@@ -481,44 +514,67 @@ mod tests {
         let gzip = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
         let rows = vec![
             Row {
-                case: "a named FASTQ read set's first mate",
+                case: "an imported FASTQ read set's first mate, under its own file name",
                 name: "sample-a",
                 part_source: READ_SET_PART_SOURCE1,
+                source_file_name: "flowcell9.fastq.gz",
                 file_type: FILE_TYPE_FASTQ,
                 content: b"@r\nAC\n+\n!!\n".to_vec(),
-                key: "3000000001/sample-a_source1.fastq",
+                key: "3000000001/source1/flowcell9.fastq.gz",
             },
             Row {
-                case: "its second mate",
+                case: "its second mate, under the name that mate was imported as",
                 name: "sample-a",
                 part_source: READ_SET_PART_SOURCE2,
+                source_file_name: "flowcell9_R2.fastq.gz",
                 file_type: FILE_TYPE_FASTQ,
                 content: b"@r\nAC\n+\n!!\n".to_vec(),
-                key: "3000000001/sample-a_source2.fastq",
+                key: "3000000001/source2/flowcell9_R2.fastq.gz",
             },
             Row {
-                case: "a read set carrying no name, addressed by its id",
+                case: "an imported read set carrying no name of its own",
                 name: "",
                 part_source: READ_SET_PART_SOURCE1,
-                file_type: FILE_TYPE_FASTQ,
-                content: b"@r\nAC\n+\n!!\n".to_vec(),
-                key: "3000000001/3000000001_source1.fastq",
-            },
-            Row {
-                case: "a FASTQ held as a gzip stream",
-                name: "sample-a",
-                part_source: READ_SET_PART_SOURCE1,
-                file_type: FILE_TYPE_FASTQ,
-                content: gzip,
-                key: "3000000001/sample-a_source1.fastq.gz",
-            },
-            Row {
-                case: "an aligned format, which carries no gzip suffix",
-                name: "sample-a",
-                part_source: READ_SET_PART_SOURCE1,
+                source_file_name: "run7.bam",
                 file_type: "BAM",
                 content: b"BAM\x01".to_vec(),
-                key: "3000000001/sample-a_source1.bam",
+                key: "3000000001/source1/run7.bam",
+            },
+            Row {
+                case: "a named read set a direct upload formed, which no import read",
+                name: "sample-a",
+                part_source: READ_SET_PART_SOURCE1,
+                source_file_name: "",
+                file_type: FILE_TYPE_FASTQ,
+                content: b"@r\nAC\n+\n!!\n".to_vec(),
+                key: "3000000001/source1/sample-a_source1.fastq",
+            },
+            Row {
+                case: "an uploaded read set carrying no name, addressed by its id",
+                name: "",
+                part_source: READ_SET_PART_SOURCE1,
+                source_file_name: "",
+                file_type: FILE_TYPE_FASTQ,
+                content: b"@r\nAC\n+\n!!\n".to_vec(),
+                key: "3000000001/source1/3000000001_source1.fastq",
+            },
+            Row {
+                case: "an uploaded FASTQ held as a gzip stream",
+                name: "sample-a",
+                part_source: READ_SET_PART_SOURCE2,
+                source_file_name: "",
+                file_type: FILE_TYPE_FASTQ,
+                content: gzip,
+                key: "3000000001/source2/sample-a_source2.fastq.gz",
+            },
+            Row {
+                case: "an uploaded aligned format, which carries no gzip suffix",
+                name: "sample-a",
+                part_source: READ_SET_PART_SOURCE1,
+                source_file_name: "",
+                file_type: "BAM",
+                content: b"BAM\x01".to_vec(),
+                key: "3000000001/source1/sample-a_source1.bam",
             },
         ];
         for row in rows {
@@ -531,6 +587,7 @@ mod tests {
             let file = ReadSetSource {
                 part_source: row.part_source.to_string(),
                 content: row.content.clone(),
+                source_file_name: row.source_file_name.to_string(),
                 ..Default::default()
             };
             let actual = exported_object_key(&read_set, &file);
@@ -538,6 +595,57 @@ mod tests {
                 actual, row.key,
                 "case {:?}: expected key {:?}, got {actual:?}",
                 row.case, row.key
+            );
+        }
+    }
+
+    /// RULE: the name a file was imported under is the last segment of the key the `s3://`
+    /// location the import named addresses.
+    ///
+    /// The rows differ along what the rule generalises over: how deep the key is, whether
+    /// the name carries several extensions, whether the location names an object at all, and
+    /// the forms that name no file.
+    #[test]
+    fn an_imported_file_keeps_the_name_the_object_it_was_read_from_carries() {
+        let rows: [(&str, &str, &str); 8] = [
+            (
+                "an object under a prefix",
+                "s3://omics-sources/runs/flowcell9.fastq.gz",
+                "flowcell9.fastq.gz",
+            ),
+            (
+                "an object at the bucket root",
+                "s3://omics-sources/flowcell9.fastq",
+                "flowcell9.fastq",
+            ),
+            (
+                "a deeply nested object",
+                "s3://omics-sources/2026/03/run7/sample_R1.fastq.gz",
+                "sample_R1.fastq.gz",
+            ),
+            (
+                "a name carrying no extension",
+                "s3://omics-sources/runs/flowcell9",
+                "flowcell9",
+            ),
+            (
+                "a key naming a prefix rather than a file",
+                "s3://omics-sources/runs/",
+                "",
+            ),
+            ("a bucket with nothing under it", "s3://omics-sources", ""),
+            (
+                "a location of another scheme",
+                "https://omics-sources/runs/flowcell9.fastq",
+                "",
+            ),
+            ("no location at all", "", ""),
+        ];
+        for (case, location, expected) in rows {
+            let actual = imported_file_name(location);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({location}): expected {expected:?}, got {actual:?}"
             );
         }
     }

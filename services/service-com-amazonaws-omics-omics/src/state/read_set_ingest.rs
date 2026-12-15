@@ -334,6 +334,30 @@ pub fn read_set_file_name(
     format!("{read_set_name}_{source}.{extension}")
 }
 
+/// The NAME of the file an import read one read set source file FROM: the last segment of
+/// the key the `s3://` location it named addresses, which is the name that object carries
+/// in the bucket it was staged in.
+///
+/// The name an imported file keeps: HealthOmics addresses an imported read set file by the
+/// name of the object the import read it from, both inside the sequence store and beneath
+/// the destination a read set export job writes it back to, so the exported object names
+/// the file that was imported rather than anything derived from the read set. Read off the
+/// location the import named through this tree's one reading of an `s3://` URI
+/// ([`::service_common::s3_uri::object_address`]) and nothing else of the request.
+///
+/// Empty for a location naming no object at all, and for a key ending in the separator —
+/// neither names a file — which is what a read set whose files no import read holds too,
+/// so a file with no imported name of its own is addressed by the name this service derives
+/// for it ([`read_set_file_name`]).
+pub fn imported_file_name(source_file: &str) -> String {
+    let Some((_, key)) = ::service_common::s3_uri::object_address(source_file) else {
+        return String::new();
+    };
+    key.rsplit_once('/')
+        .map_or(key.as_str(), |(_, name)| name)
+        .to_string()
+}
+
 /// The extension of the object one ingested source file was stored as: the lowercased
 /// format of its data, with the gzip suffix when a FASTQ was ingested gzip-compressed.
 ///
@@ -347,4 +371,102 @@ pub fn source_file_extension(file_type: &str, content: &[u8]) -> String {
         return format!("{format}.gz");
     }
     format
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `content` as a gzip stream, the way a FASTQ source is staged compressed.
+    fn gzipped(content: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder =
+            ::flate2::write::GzEncoder::new(Vec::new(), ::flate2::Compression::default());
+        encoder
+            .write_all(content)
+            .expect("the gzip encoder takes the content");
+        encoder.finish().expect("a complete gzip stream")
+    }
+
+    /// RULE, at each bound of the ceiling a caller gives it: the sequence data a staged file
+    /// holds is answered only when it FITS inside that ceiling, so the data a small stream
+    /// expands to can never be larger than what its store may end up holding.
+    ///
+    /// The rows differ along what the rule generalises over: whether the bytes are a gzip
+    /// stream at all, how far the data is from the ceiling (under it, exactly at it, one
+    /// byte past it, orders of magnitude past it), and bytes that are no stream this reader
+    /// can unframe.
+    #[test]
+    fn sequence_data_is_answered_only_inside_the_ceiling_it_is_read_under() {
+        let plain = b"@r\nACGT\n+\n!!!!\n".to_vec();
+        // A high-ratio stream: a kilobyte of compressed data standing for a megabyte of
+        // sequence data, the shape of an expansion that must not be taken.
+        let expanding = gzipped(&vec![b'A'; 1024 * 1024]);
+        // One row: the case, the bytes, the ceiling they are read under, and the length of
+        // the data the reader must answer (`None` where it answers none at all).
+        let rows: Vec<(&str, Vec<u8>, usize, Option<usize>)> = vec![
+            (
+                "plain bytes well inside the ceiling",
+                plain.clone(),
+                1024,
+                Some(plain.len()),
+            ),
+            (
+                "plain bytes exactly at the ceiling",
+                plain.clone(),
+                plain.len(),
+                Some(plain.len()),
+            ),
+            (
+                "plain bytes one byte past the ceiling",
+                plain.clone(),
+                plain.len() - 1,
+                None,
+            ),
+            (
+                "a stream whose data is inside the ceiling",
+                gzipped(&plain),
+                1024,
+                Some(plain.len()),
+            ),
+            (
+                "a stream whose data is exactly at the ceiling",
+                gzipped(&plain),
+                plain.len(),
+                Some(plain.len()),
+            ),
+            (
+                "a stream whose data is one byte past the ceiling",
+                gzipped(&plain),
+                plain.len() - 1,
+                None,
+            ),
+            (
+                "a stream that expands far past the ceiling",
+                expanding.clone(),
+                64 * 1024,
+                None,
+            ),
+            (
+                "that same stream read under a ceiling its data fits in",
+                expanding,
+                1024 * 1024,
+                Some(1024 * 1024),
+            ),
+            (
+                "bytes that start like a stream and unframe to nothing",
+                vec![0x1f, 0x8b, 0x08, 0x00, 0x00],
+                1024,
+                None,
+            ),
+        ];
+        for (case, content, ceiling, expected) in rows {
+            let actual = uncompressed_content_within(&content, ceiling).map(|data| data.len());
+            assert_eq!(
+                actual, expected,
+                "case {case:?} (ceiling {ceiling}): expected data of {expected:?} bytes, got \
+                 {actual:?}"
+            );
+        }
+    }
 }

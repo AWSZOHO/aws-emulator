@@ -1378,9 +1378,10 @@ impl ReadSet {
     /// The name this read set's FILES are addressed under: the name it carries, and its own
     /// id for a read set that carries none, so every file of it still has one address.
     ///
-    /// One rule for every place a file of this read set is addressed — its `s3Uri` inside
-    /// the store's access point, and the key an export writes it to — so one file has one
-    /// name wherever it appears ([`read_set_file_name`]).
+    /// One rule for every place a file of this read set is addressed by a name this service
+    /// DERIVES — its `s3Uri` inside the store's access point, and the key an export writes a
+    /// file no import named to — so one such file has one name wherever it appears
+    /// ([`read_set_file_name`]).
     pub fn addressed_as(&self) -> String {
         if self.name.is_empty() {
             self.id.clone()
@@ -1417,6 +1418,15 @@ pub struct ReadSetSource {
     pub e_tag: String,
     /// The `s3Uri` this file was ingested to, from [`read_set_file_s3_uri`].
     pub s3_uri: String,
+    /// The base NAME of the Amazon S3 object this file was IMPORTED from
+    /// ([`imported_file_name`]); empty for a file a direct upload formed, which was read
+    /// from no object at all.
+    ///
+    /// Kept because the name a file was imported under is the name HealthOmics addresses
+    /// that file by wherever it writes it back out — the per-source key a read set export
+    /// job writes it to — and it is the only link from an exported object back to the
+    /// source file the import read.
+    pub source_file_name: String,
 }
 
 impl ReadSetSource {
