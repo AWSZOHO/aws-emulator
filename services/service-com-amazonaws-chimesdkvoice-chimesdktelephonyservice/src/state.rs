@@ -126,26 +126,14 @@ pub const DEFAULT_AWS_REGION: &str = "us-east-1";
 /// such connector is given.
 pub const DEFAULT_NETWORK_TYPE: &str = "IPV4_ONLY";
 
-/// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
-pub const ARN_NAMESPACE: &str = "chime";
+/// The ARN a resource of this service carries — the one place the Region field of an ARN is
+/// decided, for both resource types.
+mod resource_arn;
 
-/// The Region field of an ARN whose resource is pinned to NO Region: empty, which is the
-/// value the shared ARN builder writes an empty Region field from
-/// (`::engine::emulator_arn`). Named here so the resources that span Regions read as what
-/// they are rather than as a missing Region.
-pub const REGIONLESS: &str = "";
-
-/// The resource TYPE of a Voice Connector's ARN: `arn:aws:chime:<region>:<account>:vc/<id>`,
-/// as [`VoiceConnectorRecord::new`] derives it. It is the one resource type this service
-/// mints, so it is the one an ARN has to carry for this store to say whether the resource
-/// exists.
-pub const VOICE_CONNECTOR_RESOURCE_TYPE: &str = "vc";
-
-/// The resource TYPE of a Voice Connector GROUP's ARN:
-/// `arn:aws:chime::<account>:vcg/<id>`, as [`VoiceConnectorGroupRecord::new`] derives it —
-/// the group counterpart of [`VOICE_CONNECTOR_RESOURCE_TYPE`]. A group is not pinned to one
-/// Region, so its ARN carries no Region at all; see [`VoiceConnectorGroupRecord::new`].
-pub const VOICE_CONNECTOR_GROUP_RESOURCE_TYPE: &str = "vcg";
+pub use resource_arn::{
+    voice_connector_arn_for, voice_connector_group_arn_for, ARN_NAMESPACE, REGIONLESS,
+    VOICE_CONNECTOR_GROUP_RESOURCE_TYPE, VOICE_CONNECTOR_RESOURCE_TYPE,
+};
 
 /// How many tags one resource of THIS service carries at once: the bound its own model
 /// declares on `TagList` (`@length(min: 1, max: 50)`,
@@ -591,11 +579,7 @@ impl VoiceConnectorRecord {
         outbound_host_name: String,
         created: DateTime,
     ) -> Self {
-        let voice_connector_arn = ::engine::emulator_arn(
-            ARN_NAMESPACE,
-            &aws_region,
-            &format!("vc/{voice_connector_id}"),
-        );
+        let voice_connector_arn = voice_connector_arn_for(&aws_region, &voice_connector_id);
         Self {
             voice_connector_id,
             name,
@@ -664,12 +648,9 @@ impl VoiceConnectorGroupRecord {
     /// returns this resource reports the same value.
     ///
     /// The group carries no Region member of its own (`smithy_query(query="shape",
-    /// shape="VoiceConnectorGroup")`) and spans Regions — "You can include Voice Connectors
-    /// from different AWS Regions in a group" — so the ARN names NO Region: its Region field
-    /// is empty, between the namespace and the account id, which is what the shared ARN
-    /// builder writes for an empty `region`. The per-Region Voice Connector's ARN
-    /// ([`VoiceConnectorRecord::new`]) keeps the Region that connector was created in, because
-    /// that resource IS pinned to one.
+    /// shape="VoiceConnectorGroup")`) and spans Regions, so the ARN names NO Region: it comes
+    /// from [`voice_connector_group_arn_for`], where that decision is made for both of this
+    /// service's resource types at once.
     pub fn new(
         voice_connector_group_id: String,
         name: String,
@@ -677,11 +658,7 @@ impl VoiceConnectorGroupRecord {
         voice_connector_items: Vec<(String, i32)>,
         created: DateTime,
     ) -> Self {
-        let voice_connector_group_arn = ::engine::emulator_arn(
-            ARN_NAMESPACE,
-            REGIONLESS,
-            &format!("{VOICE_CONNECTOR_GROUP_RESOURCE_TYPE}/{voice_connector_group_id}"),
-        );
+        let voice_connector_group_arn = voice_connector_group_arn_for(&voice_connector_group_id);
         Self {
             voice_connector_group_id,
             name,
