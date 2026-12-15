@@ -37,6 +37,12 @@
 //!    per page. The rows of (3) are selected by a `policyArn` filter, so no row there is
 //!    served by the unfiltered branch the listing's own ordering and paging run over, which is
 //!    the scope a client enumerating policies reads.
+//! 5. The MEMBERS the rule reaches, over whole response bodies rather than over a list of
+//!    member names: every string a response carries that is an RFC 3339 UTC instant, at any
+//!    depth, across further resource families (a marketplace model endpoint, a Provisioned
+//!    Throughput and an Automated Reasoning policy build workflow) and the write, the read and
+//!    the listing of each. The rows of (1) to (4) name the members they read, so a member they
+//!    do not name — a nested one, or one a response grows later — is only covered here.
 
 use std::time::{Duration, SystemTime};
 
@@ -661,5 +667,318 @@ async fn the_unfiltered_listing_serves_every_recorded_instant_at_whole_milliseco
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 5. Every instant a response carries, over further resource families.
+// ---------------------------------------------------------------------------------------
+
+/// A marketplace model source `modelSourceIdentifier` admits
+/// (`smithy_query(query="shape",shape="ModelSourceIdentifier")`: pattern
+/// `arn:aws:sagemaker:.*:hub-content/SageMakerPublicHub/Model/.*`).
+const MARKETPLACE_MODEL_SOURCE: &str = "arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/huggingface-llm-mistral-7b-instruct/1.0.0";
+
+/// An execution role `SageMakerEndpoint$executionRole` admits (pattern
+/// `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`).
+const MARKETPLACE_EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/bedrock-marketplace-endpoint";
+
+/// A base model the account's catalog offers WITH Provisioned Throughput
+/// (`bedrock::state::FOUNDATION_MODELS`, whose `inferenceTypesSupported` carries
+/// `PROVISIONED`).
+const PROVISIONABLE_MODEL: &str = "amazon.nova-pro-v1:0";
+
+/// A commitment term `CommitmentDuration` admits
+/// (`smithy_query(query="shape",shape="CommitmentDuration")`: `[OneMonth, SixMonths]`). A
+/// purchase with no commitment draws on a quota granted at zero, so a row that must be
+/// admitted carries one.
+const COMMITMENT: &str = "OneMonth";
+
+/// A build workflow type `AutomatedReasoningPolicyBuildWorkflowType` admits
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowType")`).
+const BUILD_WORKFLOW_TYPE: &str = "INGEST_CONTENT";
+
+/// A document content type `AutomatedReasoningPolicyBuildWorkflowDocument` admits
+/// (`documentContentType`: `[pdf, txt]`).
+const BUILD_DOCUMENT_CONTENT_TYPE: &str = "txt";
+
+/// One source document's bytes, base64 as a `Blob` member travels on the restJson1 wire.
+const BUILD_DOCUMENT_BLOB: &str = "cG9saWN5IHJ1bGVz";
+
+/// Whether `text` is a UTC RFC 3339 instant: a `…T…Z` value the very codec the wire reads
+/// with parses. An id, an ARN, a status or a hash is not, so the walk below passes over it.
+fn is_instant_shaped(text: &str) -> bool {
+    text.ends_with('Z')
+        && text.contains('T')
+        && ::aws_smithy_types::DateTime::from_str(
+            text,
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .is_ok()
+}
+
+/// Every instant `body` carries at any depth, each paired with the JSON path it sits at.
+///
+/// Read off the BODY rather than off a list of member names, so a member no row above names —
+/// one nested inside another structure, or one a response grows later — is held to the same
+/// rule as `createdAt` is.
+fn instants_of(path: &str, body: &Value, found: &mut Vec<(String, String)>) {
+    match body {
+        Value::Object(members) => {
+            for (name, value) in members {
+                instants_of(&format!("{path}.{name}"), value, found);
+            }
+        }
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                instants_of(&format!("{path}[{index}]"), value, found);
+            }
+        }
+        Value::String(text) if is_instant_shaped(text) => {
+            found.push((path.to_string(), text.clone()));
+        }
+        _ => {}
+    }
+}
+
+/// Assert every instant `reply` carries is millisecond-or-coarser, and that it carries at
+/// least `least` of them, so a row cannot pass on a response that reports no instant at all.
+///
+/// The instants a row reaching this is driven over are the ones the service read off the HOST
+/// clock while serving the create, so a member reporting the resolution that clock hands over
+/// rather than the record's own carries more than three fractional digits here.
+fn assert_reply_instants(case: &str, reply: &Reply, least: usize) {
+    let mut found: Vec<(String, String)> = Vec::new();
+    instants_of("$", &reply.body, &mut found);
+    assert!(
+        found.len() >= least,
+        "case {case}: expected at least {least} reported instant(s), got {found:?} from {:?}",
+        reply.body
+    );
+    for (path, text) in &found {
+        assert_millisecond_instant(&format!("{case} / {path}"), text);
+    }
+}
+
+/// The nested string member `path` of a reply body, panicking when the response omits it.
+fn nested_text(case: &str, reply: &Reply, path: &[&str]) -> String {
+    let mut value = &reply.body;
+    for name in path {
+        value = value.get(name).unwrap_or_else(|| {
+            panic!(
+                "case {case}: the response must carry {}, got {:?}",
+                path.join("."),
+                reply.body
+            )
+        });
+    }
+    value
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case}: {} must be a string, got {value:?}",
+                path.join(".")
+            )
+        })
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_marketplace_model_endpoint_reports_every_instant_at_whole_milliseconds() {
+    let emu = emulator();
+    // Rows differ in the endpoint's name and instance count, so each is a record of its own,
+    // written at its own instant.
+    for (name, instances) in [("instant-probe-endpoint", 1), ("instant-probe-endpoint-2", 2)] {
+        let created = emu
+            .call(
+                "POST",
+                "/marketplace-model/endpoints",
+                Some(json!({
+                    "endpointName": name,
+                    "modelSourceIdentifier": MARKETPLACE_MODEL_SOURCE,
+                    "endpointConfig": {
+                        "sageMaker": {
+                            "initialInstanceCount": instances,
+                            "instanceType": "ml.g5.2xlarge",
+                            "executionRole": MARKETPLACE_EXECUTION_ROLE,
+                        }
+                    },
+                    "acceptEula": true,
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: CreateMarketplaceModelEndpoint must answer 200, got {} {:?}",
+            created.status, created.body
+        );
+        // `createdAt` and `updatedAt` sit INSIDE the `marketplaceModelEndpoint` member, so the
+        // walk reaching them is the point of this row.
+        assert_reply_instants(&format!("{name:?} / CreateMarketplaceModelEndpoint"), &created, 2);
+        let endpoint_arn = nested_text(name, &created, &["marketplaceModelEndpoint", "endpointArn"]);
+
+        let read = emu
+            .call(
+                "GET",
+                &format!("/marketplace-model/endpoints/{}", label(&endpoint_arn)),
+                None,
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "case {name:?}: GetMarketplaceModelEndpoint must answer 200, got {} {:?}",
+            read.status, read.body
+        );
+        assert_reply_instants(&format!("{name:?} / GetMarketplaceModelEndpoint"), &read, 2);
+
+        let listing = emu.call("GET", "/marketplace-model/endpoints", None).await;
+        assert_eq!(
+            listing.status, 200,
+            "case {name:?}: ListMarketplaceModelEndpoints must answer 200, got {} {:?}",
+            listing.status, listing.body
+        );
+        assert_reply_instants(&format!("{name:?} / ListMarketplaceModelEndpoints"), &listing, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_provisioned_throughput_reports_every_instant_at_whole_milliseconds() {
+    let emu = emulator();
+    // Rows differ in the Provisioned Throughput's name, so each is a record of its own.
+    for name in ["instant-probe-throughput", "instant_probe_throughput_2"] {
+        let created = emu
+            .call(
+                "POST",
+                "/provisioned-model-throughput",
+                Some(json!({
+                    "provisionedModelName": name,
+                    "modelId": PROVISIONABLE_MODEL,
+                    "modelUnits": 1,
+                    "commitmentDuration": COMMITMENT,
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {name:?}: CreateProvisionedModelThroughput must answer 201, got {} {:?}",
+            created.status, created.body
+        );
+        let provisioned_arn = created.text("provisionedModelArn");
+
+        let read = emu
+            .call(
+                "GET",
+                &format!(
+                    "/provisioned-model-throughput/{}",
+                    label(&provisioned_arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "case {name:?}: GetProvisionedModelThroughput must answer 200, got {} {:?}",
+            read.status, read.body
+        );
+        // `creationTime` and `lastModifiedTime` are both `@required` on this read.
+        assert_reply_instants(&format!("{name:?} / GetProvisionedModelThroughput"), &read, 2);
+
+        let listing = emu.call("GET", "/provisioned-model-throughputs", None).await;
+        assert_eq!(
+            listing.status, 200,
+            "case {name:?}: ListProvisionedModelThroughputs must answer 200, got {} {:?}",
+            listing.status, listing.body
+        );
+        assert_reply_instants(
+            &format!("{name:?} / ListProvisionedModelThroughputs"),
+            &listing,
+            2,
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_build_workflow_reports_every_instant_at_whole_milliseconds() {
+    let emu = emulator();
+    // Rows differ in the document the build was started over, so each workflow is a record of
+    // its own, written at its own instant.
+    for document in ["instant-probe-document", "instant probe document two"] {
+        let created = create_policy(&emu, &format!("policy for {document}")).await;
+        assert_eq!(
+            created.status, 200,
+            "case {document:?}: CreateAutomatedReasoningPolicy must answer 200, got {} {:?}",
+            created.status, created.body
+        );
+        let policy_arn = created.text("policyArn");
+
+        let started = emu
+            .call(
+                "POST",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows/{BUILD_WORKFLOW_TYPE}/start",
+                    label(&policy_arn)
+                ),
+                Some(json!({
+                    "workflowContent": {
+                        "documents": [{
+                            "document": BUILD_DOCUMENT_BLOB,
+                            "documentContentType": BUILD_DOCUMENT_CONTENT_TYPE,
+                            "documentName": document,
+                        }]
+                    }
+                })),
+            )
+            .await;
+        assert_eq!(
+            started.status, 200,
+            "case {document:?}: StartAutomatedReasoningPolicyBuildWorkflow must answer 200, got \
+             {} {:?}",
+            started.status, started.body
+        );
+        let build_workflow_id = started.text("buildWorkflowId");
+
+        let read = emu
+            .call(
+                "GET",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows/{build_workflow_id}",
+                    label(&policy_arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "case {document:?}: GetAutomatedReasoningPolicyBuildWorkflow must answer 200, got {} \
+             {:?}",
+            read.status, read.body
+        );
+        assert_reply_instants(
+            &format!("{document:?} / GetAutomatedReasoningPolicyBuildWorkflow"),
+            &read,
+            2,
+        );
+
+        let listing = emu
+            .call(
+                "GET",
+                &format!(
+                    "/automated-reasoning-policies/{}/build-workflows",
+                    label(&policy_arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            listing.status, 200,
+            "case {document:?}: ListAutomatedReasoningPolicyBuildWorkflows must answer 200, got \
+             {} {:?}",
+            listing.status, listing.body
+        );
+        assert_reply_instants(
+            &format!("{document:?} / ListAutomatedReasoningPolicyBuildWorkflows"),
+            &listing,
+            2,
+        );
     }
 }
