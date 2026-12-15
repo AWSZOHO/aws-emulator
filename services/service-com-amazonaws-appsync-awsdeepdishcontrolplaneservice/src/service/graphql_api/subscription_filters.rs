@@ -209,6 +209,9 @@ pub async fn subscribe_time(
             appsync_js::MAX_FIELD_ANSWER_BYTES,
             super::field_auth::authorization_name_for(auth_mode),
         ),
+        // This plane makes no read of the code of its own, so the read the engine's source
+        // comes from is made there.
+        None,
     )
     .await;
     match evaluation.outcome {

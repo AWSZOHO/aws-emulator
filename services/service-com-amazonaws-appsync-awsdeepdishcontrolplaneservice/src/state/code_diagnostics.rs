@@ -69,6 +69,11 @@ pub use appsync_js_rules::{RULE_SET, RULE_SET_PREFIX};
 /// from.
 mod call_sites;
 
+/// How the runtime converts a value to TEXT where the code composes a string out of it, which
+/// is the other reading the code the engine RUNS goes through.
+mod interpolation;
+pub use interpolation::{interpolated_code, Interpolated, Positions, INTERPOLATION_SOURCE};
+
 /// The `errorType` a fault the RULE SET found is reported under: "Examples include, but
 /// aren't limited to: `LINT_ERROR`, `PARSER_ERROR`" (`CodeError$errorType`), and recorded
 /// behaviour reports a rule the code broke under this one.
@@ -202,8 +207,14 @@ const UNREADABLE: &str = "the code could not be read";
 /// with the positions of its calls, which is what a log line's position is read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Evaluable {
-    /// The code compiled and broke no rule: where each call in it sits.
-    Read(Vec<CallSite>),
+    /// The code compiled and broke no rule: where each call in it sits, and the source the
+    /// ENGINE is to run — the code with every value it interpolates handed to the runtime's own
+    /// value-to-text conversion ([`interpolation`]), read off the same compile rather than off a
+    /// second one.
+    Read {
+        sites: Vec<CallSite>,
+        interpolated: Box<Interpolated>,
+    },
     /// The faults the read found, in the order they sit in the code.
     Faults(Vec<CodeFault>),
     /// The read did not happen or did not come back, so nothing is known about the code: the
@@ -240,7 +251,10 @@ fn read_to_evaluate(code: &str) -> Evaluable {
     if !faults.is_empty() {
         return Evaluable::Faults(faults);
     }
-    Evaluable::Read(call_sites::call_sites(code, &module))
+    Evaluable::Read {
+        sites: call_sites::call_sites(code, &module),
+        interpolated: Box::new(interpolation::interpolated_from(code, &module)),
+    }
 }
 
 /// The `message` an answer that carries code diagnostics states: one sentence per diagnostic,

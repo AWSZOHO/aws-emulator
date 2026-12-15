@@ -453,8 +453,8 @@ enum Mapped {
 /// The module the engine is given is the namespace's code plus the re-exports that bind that
 /// handler's own halves to the names the APPSYNC_JS runtime evaluates ("the code defines the
 /// request and response functions" — [`handler_exports`]): the handler's code is RUN as
-/// written — nothing of it is read, rewritten or interpreted here — and the re-exports say
-/// which of its halves ran.
+/// written — nothing of it is interpreted here — and the re-exports say which of its halves
+/// ran.
 async fn evaluated(code: &str, handler: &str, half: &str, context: &Json) -> Mapped {
     let module = format!("{code}\n{}", handler_exports(handler));
     let evaluation = appsync_js::evaluate(
@@ -467,6 +467,9 @@ async fn evaluated(code: &str, handler: &str, half: &str, context: &Json) -> Map
         // own authorization is decided elsewhere and is not carried into the handler's run,
         // so the handler is told no mode.
         appsync_js::Told::answering(appsync_js::MAX_FIELD_ANSWER_BYTES),
+        // This plane makes no read of the handler's code of its own, so the read the engine's
+        // source comes from is made there.
+        None,
     )
     .await;
     match evaluation.outcome {

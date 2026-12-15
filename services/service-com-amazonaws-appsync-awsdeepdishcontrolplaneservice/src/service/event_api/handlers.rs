@@ -156,8 +156,20 @@ pub enum HandlerRun {
 /// The engine, the bounds and the whole run live inside that thread, so nothing of the
 /// engine crosses onto the executor serving the publish. A thread that cannot be joined is
 /// reported as a failed run rather than taken for a handler that returned nothing.
+///
+/// Where the read of the code names a POSITION this path reports none: a run here answers what
+/// the handler returned, whether it refused the call, or the sentence the engine worded about a
+/// run that did not return — never a line and a column of the code — so the positions that read
+/// carries beside the source ([`crate::state::Positions`]), which is what takes a position the
+/// engine states back to the code as written, are of no use to this caller. The path that DOES
+/// report one threads them ([`crate::ops::evaluate_code::appsync_js`]).
 pub async fn evaluate(code: String, function: &'static str, context: Json) -> HandlerRun {
-    match ::tokio::task::spawn_blocking(move || run(&code, function, &context)).await {
+    // The code the ENGINE is given hands every value the handler interpolates to the runtime's
+    // own value-to-text conversion (`crate::state::interpolated_code`), read on the thread a read
+    // of caller-supplied code is given rather than on the engine's own.
+    let interpolated = crate::state::interpolated_code(code).await;
+    match ::tokio::task::spawn_blocking(move || run(&interpolated.source, function, &context)).await
+    {
         Ok(answer) => answer,
         Err(error) => HandlerRun::Failed(format!("the handler could not be run: {error}")),
     }
@@ -219,6 +231,17 @@ fn evaluate_in(
     }
     if let Err(error) = install_runtime_globals(ctx) {
         return HandlerRun::Failed(error);
+    }
+    // The runtime's own value-to-text conversion, which the code the read of it made hands every
+    // interpolated value to ([`crate::state::INTERPOLATION_SOURCE`]), installed before any of the
+    // handler's own code is compiled like the globals beside it.
+    if let Err(caught) = ctx
+        .eval::<Value<'_>, _>(crate::state::INTERPOLATION_SOURCE)
+        .catch(ctx)
+    {
+        return HandlerRun::Failed(format!(
+            "the handler value conversion did not install: {caught}"
+        ));
     }
     let declared = match Module::declare(ctx.clone(), HANDLER_MODULE_NAME, code.to_string()) {
         Ok(declared) => declared,

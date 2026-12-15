@@ -4411,6 +4411,10 @@ async fn returned(
         // request half build a call as large as the service it calls accepts — and it is told
         // the mode that admitted this request, which it reads as `util.authType()`.
         appsync_js::Told::admitted(appsync_js::MAX_FIELD_ANSWER_BYTES, auth_type),
+        // This plane makes no read of the code of its own — a definition was read as it was
+        // WRITTEN, and the calls this run's positions are placed against are read only on the
+        // failing path below — so the read the engine's source comes from is made there.
+        None,
     )
     .await;
     extensions.extend(evaluation.extensions.iter().cloned());
@@ -4476,7 +4480,7 @@ async fn returned(
             ..
         } => {
             let sites = match crate::state::evaluable_code(code.to_string()).await {
-                crate::state::Evaluable::Read(sites) => sites,
+                crate::state::Evaluable::Read { sites, .. } => sites,
                 _ => Vec::new(),
             };
             Err(Failure::Raised(Box::new(Raised {

@@ -5,11 +5,14 @@
 //! `EvaluateCode` "evaluates the given code and returns the response … For APPSYNC_JS
 //! runtimes, the code defines the request and response functions", so the code is an ES
 //! module whose `request`/`response` export is CALLED over the caller's context, and the
-//! call's `evaluationResult` is the JSON of whatever that call returned. Nothing is read
-//! out of the code's TEXT: it is compiled and executed by the QuickJS engine embedded in
-//! this process (`rquickjs`), the same engine a channel namespace's event handlers run in
-//! ([`crate::service::event_api::handlers`]), and the result, the logs, the stash and the
-//! out-errors this module reports are the ones that run produced.
+//! call's `evaluationResult` is the JSON of whatever that call returned. Nothing of the
+//! code's MEANING is read out of its text: it is compiled and executed by the QuickJS engine
+//! embedded in this process (`rquickjs`), the same engine a channel namespace's event handlers
+//! run in ([`crate::service::event_api::handlers`]), and the result, the logs, the stash and
+//! the out-errors this module reports are the ones that run produced. The one thing read off
+//! the text is where the code interpolates a value, so each is handed to the runtime's own
+//! value-to-text conversion (`crate::state::interpolated_code`), which is a conversion the
+//! engine does not publish.
 //!
 //! # What the code can reach
 //!
@@ -80,7 +83,10 @@ use ::serde_json::Value as Json;
 use crate::service::event_api::handlers::UTILS_MODULE;
 use crate::service::graphql_api::mapping_template::utilities::ResponseHeader;
 use crate::service::graphql_api::mapping_template::response_headers::MAX_RESPONSE_HEADERS;
-use crate::state::{now_nanos, offset_of, splitmix64};
+use crate::state::{
+    interpolated_code, now_nanos, offset_of, splitmix64, Interpolated, Positions,
+    INTERPOLATION_SOURCE,
+};
 
 /// The `@aws-appsync/utils/rds` module: the statement builders a resolver over a relational
 /// database writes its request with, as their own module. The `#[path]` is what points this
@@ -422,15 +428,27 @@ pub struct Evaluation {
 ///
 /// `auth_type` is the authorization mode that admitted the REQUEST this run serves, which the
 /// caller states beside that ceiling ([`Told`]).
+///
+/// `interpolated` is the READ of the code the caller already made, where it made one: the source
+/// the engine is given hands every value the code interpolates to the runtime's own value-to-text
+/// conversion (`crate::state::interpolated_code`), and a caller whose own read already compiled
+/// this code answers it beside the call sites (`crate::state::Evaluable::Read`) so one compile
+/// serves both. A caller that made no read passes `None`, and the read is made here, on the
+/// thread a read of caller-supplied code is given rather than on the engine's own.
 pub async fn evaluate(
     code: String,
     function: String,
     context: Json,
     sites: Vec<CallSite>,
     told: Told,
+    interpolated: Option<Interpolated>,
 ) -> Evaluation {
+    let interpolated = match interpolated {
+        Some(read) => read,
+        None => interpolated_code(code.clone()).await,
+    };
     match in_sandbox(ENGINE_THREAD_STACK_BYTES, move || {
-        run(&code, &function, &context, sites, &told)
+        run(&code, &function, &context, sites, &told, &interpolated)
     })
     .await
     {
@@ -722,17 +740,24 @@ fn stopped(reason: String) -> Evaluation {
 
 /// Evaluate `function` of `code` over `context` on THIS thread, under every bound this
 /// module declares.
+///
+/// `interpolated` is the source the ENGINE is given — `code` with every value it interpolates
+/// handed to the runtime's own value-to-text conversion ([`crate::state::interpolated_code`]) —
+/// beside where that read's own characters sit in it, which is what takes a position the engine
+/// states back to the code as the caller WROTE it.
 fn run(
     code: &str,
     function: &str,
     context: &Json,
     sites: Vec<CallSite>,
     told: &Told,
+    interpolated: &Interpolated,
 ) -> Evaluation {
     let collected = Arc::new(Mutex::new(Collected::default()));
     let logged_at = Arc::new(LoggedAt {
         code: code.to_string(),
         sites,
+        positions: interpolated.positions.clone(),
     });
     let Ok(context_json) = ::serde_json::to_string(context) else {
         return finished(
@@ -772,7 +797,7 @@ fn run(
     let (outcome, stash) = engine_context.with(|ctx| {
         evaluate_in(
             &ctx,
-            code,
+            interpolated,
             function,
             &context_json,
             &Arc::clone(&collected),
@@ -818,7 +843,7 @@ fn is_empty_object(text: &str) -> bool {
 /// holds, inside one engine context.
 fn evaluate_in(
     ctx: &Ctx<'_>,
-    code: &str,
+    interpolated: &Interpolated,
     function: &str,
     context_json: &str,
     collected: &Arc<Mutex<Collected>>,
@@ -831,6 +856,17 @@ fn evaluate_in(
     if let Err(caught) = ctx.eval::<Value<'_>, _>(CONSOLE_SOURCE).catch(ctx) {
         return (
             Outcome::Stopped(format!("the sandbox console did not install: {caught}")),
+            None,
+        );
+    }
+    // The runtime's own value-to-text conversion, which the code the read below hands every
+    // interpolated value to calls ([`crate::state::INTERPOLATION_SOURCE`]). Installed before any
+    // of the caller's code is compiled, like the console beside it.
+    if let Err(caught) = ctx.eval::<Value<'_>, _>(INTERPOLATION_SOURCE).catch(ctx) {
+        return (
+            Outcome::Stopped(format!(
+                "the sandbox value conversion did not install: {caught}"
+            )),
             None,
         );
     }
@@ -848,7 +884,9 @@ fn evaluate_in(
             )
         }
     };
-    let declared = match Module::declare(ctx.clone(), CODE_UNIT, code.to_string()).catch(ctx) {
+    let declared = match Module::declare(ctx.clone(), CODE_UNIT, interpolated.source.clone())
+        .catch(ctx)
+    {
         Ok(declared) => declared,
         // The engine resolves every `import` as it compiles, so a module this sandbox
         // serves none for is reported here beside code that does not parse.
@@ -864,7 +902,7 @@ fn evaluate_in(
     // had loaded.
     if let Err(caught) = settled.finish::<()>().catch(ctx) {
         if !pending(&caught) {
-            return (raised_outcome(&caught), None);
+            return (raised_outcome(&caught, &interpolated.positions), None);
         }
     }
     // "For APPSYNC_JS runtimes, the code defines the request and response functions"
@@ -901,13 +939,17 @@ fn evaluate_in(
         Ok(answered) => answered,
         // The invoker reports the code's own raise itself, so reaching here means the run
         // was interrupted out of it — which the latch has already recorded.
-        Err(caught) => return (raised_outcome(&caught), None),
+        Err(caught) => return (raised_outcome(&caught, &interpolated.positions), None),
     };
-    read_answer(&answered, told.answer_bytes)
+    read_answer(&answered, told.answer_bytes, &interpolated.positions)
 }
 
 /// The invoker's answer: what the run came to, and the stash it left.
-fn read_answer(answered: &str, answer_bytes: usize) -> (Outcome, Option<String>) {
+fn read_answer(
+    answered: &str,
+    answer_bytes: usize,
+    positions: &Positions,
+) -> (Outcome, Option<String>) {
     let Ok(document) = ::serde_json::from_str::<Json>(answered) else {
         return (
             Outcome::Stopped("the sandbox answered with a document that is not JSON".to_string()),
@@ -956,7 +998,7 @@ fn read_answer(answered: &str, answer_bytes: usize) -> (Outcome, Option<String>)
                 .and_then(Json::as_str)
                 .filter(|class| !class.is_empty())
                 .map(str::to_string),
-            thrown_at: thrown_at(&member("stack")),
+            thrown_at: thrown_at(&member("stack"), positions),
             // Whether the code REPORTED this error through one of the runtime's own error
             // helpers rather than letting an exception escape the evaluated function.
             reported_by_the_code: document
@@ -1031,7 +1073,7 @@ fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
 ///
 /// The invoker reads the same things off an error it catches itself ([`INVOKER_SOURCE`]), so
 /// an exception is described one way wherever it was caught.
-fn raised_outcome(caught: &::rquickjs::CaughtError<'_>) -> Outcome {
+fn raised_outcome(caught: &::rquickjs::CaughtError<'_>, positions: &Positions) -> Outcome {
     let property = |name: &str| match caught {
         ::rquickjs::CaughtError::Exception(exception) => {
             exception.get::<_, Option<String>>(name).ok().flatten()
@@ -1051,7 +1093,9 @@ fn raised_outcome(caught: &::rquickjs::CaughtError<'_>) -> Outcome {
         error_type: None,
         refused_the_field: marked(UNAUTHORIZED_MARKER),
         error_class: property("name").filter(|class| !class.is_empty()),
-        thrown_at: property("stack").as_deref().and_then(thrown_at),
+        thrown_at: property("stack")
+            .as_deref()
+            .and_then(|stack| thrown_at(stack, positions)),
         reported_by_the_code: marked(REPORTED_ERROR_MARKER) || marked(UNAUTHORIZED_MARKER),
         refused_by_a_helper: marked(HELPER_REFUSAL_MARKER),
         // A raise the HOST caught is the module's own body raising, or the run being
@@ -1078,8 +1122,12 @@ const HELPER_REFUSAL_MARKER: &str = "__appsyncHelperRefusal";
 /// Where in the submitted code a raise happened, for the `stack` the engine built at it:
 /// the unit the code is compiled under with the line and the column of the innermost frame
 /// that sits IN that code, or `None` for a stack naming no frame of it.
-fn thrown_at(stack: &str) -> Option<String> {
+fn thrown_at(stack: &str, positions: &Positions) -> Option<String> {
     let (line, column) = innermost_frame(stack)?;
+    // The engine states the position in the source IT ran, which carries the calls the read of
+    // the code added ([`crate::state::Positions`]): the position a caller is told is the one it
+    // names in the code as written.
+    let (line, column) = positions.written_at(line, column);
     Some(format!("{CODE_UNIT}:{line}:{column}"))
 }
 
@@ -1379,6 +1427,10 @@ struct LoggedAt {
     code: String,
     /// Where each call in that code sits, as the compile read them.
     sites: Vec<CallSite>,
+    /// Where the characters the read of the code added sit in the source the engine ran, which
+    /// is what takes a frame's position back to the code as written
+    /// ([`crate::state::Positions`]).
+    positions: Positions,
 }
 
 impl LoggedAt {
@@ -1386,6 +1438,7 @@ impl LoggedAt {
     /// built at that call, or `None` for a stack with no frame in the caller's code at all.
     fn stated(&self, stack: &str) -> Option<String> {
         let (line, column) = innermost_frame(stack)?;
+        let (line, column) = self.positions.written_at(line, column);
         let (line, column) = self.called_at(line, column).unwrap_or((line, column));
         Some(format!("{CODE_UNIT}:{line}:{column}"))
     }

@@ -267,8 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service reads every definition's code with (`crate::state::evaluable_code`): a
         // diagnostic of either is this call's own answer rather than a refusal of it, because
         // what the call asks is what the code came to.
-        let sites = match crate::state::evaluable_code(input.code.clone()).await {
-            crate::state::Evaluable::Read(sites) => sites,
+        let (sites, interpolated) = match crate::state::evaluable_code(input.code.clone()).await {
+            crate::state::Evaluable::Read { sites, interpolated } => (sites, interpolated),
             crate::state::Evaluable::Faults(faults) => {
                 return Ok(EvaluateCodeOutput {
                     error: Some(diagnostics_error(&faults, &input.code)),
@@ -297,6 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // to that member's modelled length; it serves no request of an API, so no
                 // authorization mode admitted it and `util.authType()` names none.
                 appsync_js::Told::answering(appsync_js::MAX_ANSWER_BYTES),
+                // The read above already compiled this code, so the source the engine runs
+                // comes from that one compile rather than from a second one.
+                Some(*interpolated),
             )
             .await,
             &input.code,
