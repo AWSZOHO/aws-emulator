@@ -216,6 +216,51 @@ pub(crate) fn create_workload_identity(
     );
 }
 
+/// What every mint of the AgentCore identity plane hands its caller back: an OPAQUE
+/// credential.
+///
+/// `workloadAccessToken` targets `WorkloadIdentityTokenType` — documented as "An opaque token
+/// representing the identity of both the workload and the user", `@length` 1..131072, with NO
+/// `@pattern` — where the `userToken` the same API is HANDED is pinned to three
+/// `.`-separated base64url segments (source: smithy_query query="shape"
+/// shape="WorkloadIdentityTokenType,UserTokenType"). So a minted token is one run of
+/// characters a holder reads nothing out of: not the compact serialization of a JOSE token,
+/// nothing a JWT reader accepts, and nothing that decodes to a document.
+///
+/// Held here once, so every suite that drives a mint states the same expectation of the value
+/// it answered.
+pub(crate) fn assert_opaque_workload_access_token(case: &str, token: &str) {
+    // `WorkloadIdentityTokenType` is len 1..131072.
+    assert!(
+        (1..=131_072).contains(&token.len()),
+        "case {case:?}: expected a token inside the modelled 1..131072 length, got {} characters",
+        token.len()
+    );
+    assert!(
+        !token.contains('.'),
+        "case {case:?}: an opaque token carries no '.'-separated segments, got {token:?}"
+    );
+    assert!(
+        token.chars().all(|character| character.is_ascii_graphic()),
+        "case {case:?}: expected one run of printable characters a bearer header can carry, got \
+         {token:?}"
+    );
+    // The reading every consumer of a JWT makes: an opaque credential is not one of them.
+    let read = service_common::jwt::read(token);
+    assert!(
+        read.is_err(),
+        "case {case:?}: expected a value no JWT reader accepts, got {read:?}"
+    );
+    // And nothing comes out of it whatever else a holder tries: the whole value decodes to no
+    // document either.
+    let decoded = service_common::jwt::decode_base64url(token)
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+    assert!(
+        decoded.is_none(),
+        "case {case:?}: expected a value that decodes to no document, got {decoded:?}"
+    );
+}
+
 /// Move a stored browser session's creation instant `by` further into the past, so a case
 /// reaches the far side of a time-to-live without sleeping for it. This is the test
 /// reaching into the store the handlers share, not an emulator behaviour.

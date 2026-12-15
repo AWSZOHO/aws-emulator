@@ -367,14 +367,9 @@ impl Emulator {
         let issued_at = SystemTime::now() - Duration::from_secs(3_600);
         let expires_at = issued_at + Duration::from_secs(900);
         let token = data_plane::state::mint_workload_access_token(
-            REGION,
-            WORKLOAD,
-            Some(USER),
-            issued_at,
-            expires_at,
-            7,
+            &emulator_server::CredentialStore::default(),
         )
-        .expect("a signed token");
+        .expect("a minted token");
         let state =
             data_plane::state::service_state(&*self.engine).expect("the data plane's own store");
         state.lock().workload_access_tokens.record(
@@ -400,36 +395,19 @@ pub(crate) fn issuance_count(engine: &engine::InMemoryEngine) -> usize {
     store.workload_access_tokens.len()
 }
 
-/// A token of this plane's own FORM that this emulator never issued, minted for `region` and
-/// for `user` (`None` for the workload itself) with the mint sequence `seq`, and recorded
-/// nowhere.
+/// A token of this plane's own FORM that this emulator never issued: one the identity plane's
+/// mint produces, recorded nowhere. It is an OPAQUE credential, so there is nothing in it to
+/// vary — what a token stands for is the issuance recorded beside it, and this one has none.
 #[must_use]
-pub(crate) fn token_minted_nowhere(region: &str, user: Option<&str>, seq: u64) -> String {
-    let issued_at = SystemTime::now();
-    data_plane::state::mint_workload_access_token(
-        region,
-        WORKLOAD,
-        user,
-        issued_at,
-        issued_at + Duration::from_secs(900),
-        seq,
-    )
-    .expect("a signed token")
+pub(crate) fn token_minted_nowhere() -> String {
+    data_plane::state::mint_workload_access_token(&emulator_server::CredentialStore::default())
+        .expect("a minted token")
 }
 
 /// A token of the right FORM that this emulator never issued: the identity plane's own mint
 /// of one, built here and recorded nowhere.
 fn unissued_token() -> String {
-    let issued_at = SystemTime::now();
-    data_plane::state::mint_workload_access_token(
-        REGION,
-        WORKLOAD,
-        Some(USER),
-        issued_at,
-        issued_at + Duration::from_secs(900),
-        4_242,
-    )
-    .expect("a signed token")
+    token_minted_nowhere()
 }
 
 /// How the provider under test keeps its key, which is what each row of the success table

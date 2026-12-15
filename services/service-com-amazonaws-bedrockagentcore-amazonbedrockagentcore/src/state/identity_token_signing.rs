@@ -3,16 +3,20 @@
 //! The keys this identity plane SIGNS the tokens it mints with, and the key set it publishes
 //! for them.
 //!
-//! Every token this plane hands a caller back is a CREDENTIAL the caller then presents
-//! somewhere — a workload access token goes back to this plane's own first-party calls as
-//! `workloadIdentityToken`, a resource access token goes to the resource the grant is of — and
-//! every consumer of a JWT reads `alg` and `kid` out of its JOSE header, finds that key in the
-//! issuer's published key set and checks the signature over
+//! Some of what this plane hands a caller back is a token a consumer READS: a resource access
+//! token of the OAuth 2.0 flow is presented to the resource the grant is of, in the JWT form
+//! that resource's own API expects. Every consumer of a JWT reads `alg` and `kid` out of its
+//! JOSE header, finds that key in the issuer's published key set and checks the signature over
 //! `base64url(header) '.' base64url(claims)` (RFC 7515 §5.2). A token whose header names the
 //! unsecured algorithm of RFC 7515 §6, or whose third segment is empty, is one no issuer
 //! signed: a client that refuses such a value rejects it before it is ever presented, so a flow
 //! that works against AWS cannot be carried out against it. So the tokens minted here are
 //! SIGNED, and a token that could not be signed is not issued at all.
+//!
+//! A credential whose API documents it as OPAQUE is not one of them: it carries no header, no
+//! claims and nothing to verify, so it is not assembled here at all (the workload access token
+//! of [`super::mint_workload_access_token`], which stands for the issuance this plane recorded
+//! beside it rather than for anything written into the value).
 //!
 //! The signing identity behind them is per REGION: a token names the issuing authority of the
 //! Region the request was signed for ([`super::workload_access_token_issuer`]), and that
@@ -42,11 +46,6 @@ use ::service_common::jws_signing::SigningKey;
 /// under it. It is the algorithm the JOSE header of a token of this plane names, and the one
 /// every JOSE verifier implements, so a relying party handed such a token can check it.
 pub const IDENTITY_TOKEN_SIGNING_ALGORITHM: &str = ::service_common::jws_signing::RS256;
-
-/// The `typ` the JOSE header of a workload access token carries: this plane's workload access
-/// token is read as a JWT, so its header names that media type (RFC 7519 §5.1).
-pub const WORKLOAD_ACCESS_TOKEN_HEADER_TYPE: &str =
-    ::service_common::jws_signing::TOKEN_HEADER_TYPE;
 
 /// The `typ` the JOSE header of a RESOURCE access token carries: an OAuth 2.0 access token in
 /// JWT form names the media type RFC 9068 §2.1 registers for one, which is what distinguishes
@@ -142,7 +141,11 @@ pub fn signed_identity_token(
 mod tests {
     use super::*;
 
-    /// RULE: a token this plane mints is a SIGNED compact JWS — three non-empty segments, a
+    /// The `typ` of a plain JWT (RFC 7519 §5.1), which is what a signed assertion of this
+    /// plane names its media type as where its own API does not name another one.
+    const JWT_HEADER_TYPE: &str = ::service_common::jws_signing::TOKEN_HEADER_TYPE;
+
+    /// RULE: a token this module signs is a SIGNED compact JWS — three non-empty segments, a
     /// header naming a real signing algorithm and the key of the Region it was signed for, and a
     /// signature that verifies against the key set this plane publishes.
     ///
@@ -152,9 +155,9 @@ mod tests {
     fn a_minted_token_verifies_against_the_published_key_set() {
         for (case, region, header_type, claims) in [
             (
-                "the claims of a workload access token",
+                "the claims of an identity assertion",
                 "us-east-1",
-                WORKLOAD_ACCESS_TOKEN_HEADER_TYPE,
+                JWT_HEADER_TYPE,
                 ::serde_json::json!({"sub": "demo.agent", "workloadName": "demo.agent"}),
             ),
             (
@@ -166,13 +169,13 @@ mod tests {
             (
                 "an empty claim set",
                 "us-east-1",
-                WORKLOAD_ACCESS_TOKEN_HEADER_TYPE,
+                JWT_HEADER_TYPE,
                 ::serde_json::json!({}),
             ),
             (
                 "another Region's key",
                 "eu-west-3",
-                WORKLOAD_ACCESS_TOKEN_HEADER_TYPE,
+                JWT_HEADER_TYPE,
                 ::serde_json::json!({"sub": "other.agent"}),
             ),
         ] {
@@ -246,13 +249,13 @@ mod tests {
             let first = signed_identity_token(
                 region,
                 &::serde_json::json!({"sub": "probe"}),
-                WORKLOAD_ACCESS_TOKEN_HEADER_TYPE,
+                JWT_HEADER_TYPE,
             )
             .unwrap_or_else(|| panic!("case {region:?}: nothing was signed"));
             let again = signed_identity_token(
                 region,
                 &::serde_json::json!({"sub": "probe-2"}),
-                WORKLOAD_ACCESS_TOKEN_HEADER_TYPE,
+                JWT_HEADER_TYPE,
             )
             .unwrap_or_else(|| panic!("case {region:?}: nothing was signed twice"));
             let (first, again) = (kid_of(region, &first), kid_of(region, &again));

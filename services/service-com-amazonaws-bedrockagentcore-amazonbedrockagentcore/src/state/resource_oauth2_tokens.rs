@@ -37,15 +37,18 @@
 //! # Where a resource access token comes from
 //!
 //! AWS obtains it from the provider's authorization server. This emulator makes no outbound
-//! connection, so it MINTS the token itself, exactly as this plane mints a workload access
-//! token ([`super::mint_workload_access_token`]): a SIGNED compact JWS whose every claim is
+//! connection, so it MINTS the token itself: a SIGNED compact JWS whose every claim is
 //! computed from the request and from stored state — the authorization server the provider is
 //! configured against as the issuer, the subject the grant acts for, the scopes the request
 //! asked for, the recipients it named, and the window the issuance was recorded with. It is
 //! signed by the key this plane publishes for the Region the call was signed for
 //! ([`super::signed_identity_token`]), because the token is a CREDENTIAL the workload presents
 //! to the resource, and a consumer that reads a JWT refuses one whose header names the
-//! unsecured algorithm of RFC 7515 §6 or whose signature segment is empty.
+//! unsecured algorithm of RFC 7515 §6 or whose signature segment is empty. That is the one
+//! place this plane's two kinds of minted credential part: an OAuth 2.0 access token is read
+//! as a JWT by the resource it is presented to, while the workload access token
+//! ([`super::mint_workload_access_token`]) is documented as opaque and therefore carries
+//! nothing to read at all.
 //!
 //! The registry is bounded by the window of each issuance and by
 //! [`MAX_ISSUED_RESOURCE_OAUTH2_TOKENS`], both materialised on the WRITE path, so the tokens a
@@ -459,9 +462,8 @@ pub struct ResourceOauth2TokenIssuer<'a> {
 /// Mint the resource access token for `grant`, valid from `issued_at` until `expires_at` and
 /// signed by the key this plane publishes for `region`.
 ///
-/// The token is a SIGNED JWS in compact serialization (RFC 7515 §3.1) — the same form this
-/// plane's workload access tokens take ([`super::mint_workload_access_token`]), and for the
-/// same reason: it is a credential the workload presents to the resource, and every consumer
+/// The token is a SIGNED JWS in compact serialization (RFC 7515 §3.1), because it is a
+/// credential the workload presents to the RESOURCE, and every consumer
 /// of a JWT reads `alg` and `kid` out of the header and checks the signature, so a token
 /// carrying none is one such a consumer rejects before it is ever presented. The authorization
 /// server that signs one in AWS is not reachable from this emulator, so the signature is this
@@ -509,8 +511,7 @@ pub fn mint_resource_oauth2_token(
             members.insert("client_id".to_string(), ::serde_json::json!(client_id));
         }
     }
-    // The assembly and the signature are the plane's one signer, the same one the workload
-    // access token mint beside this is signed through.
+    // The assembly and the signature are the plane's one signer of a token meant to be READ.
     super::signed_identity_token(
         region,
         &claims,

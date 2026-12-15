@@ -435,7 +435,7 @@ async fn iam_decides_before_the_token_and_the_provider_are_resolved() {
     let router = build_router();
     let addressed = create_provider(&router, PROVIDER, PROVIDER_KEY).await;
     let token = live_token(&router).await;
-    let nothing_issued = token_minted_nowhere(REGION, Some(USER), 909);
+    let nothing_issued = token_minted_nowhere();
 
     let (refused_key, refused_principal) = principal_holding(
         &router,

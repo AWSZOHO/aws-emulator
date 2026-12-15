@@ -157,9 +157,9 @@ pub use presented_user_tokens::*;
 mod workload_identity_tokens;
 pub use workload_identity_tokens::*;
 
-/// The keys this plane SIGNS the tokens it mints with: [`signed_identity_token`], the one
-/// assembly of a token of this plane, and [`identity_token_key_set`], the public key set a
-/// verifier checks one against.
+/// The keys this plane SIGNS the tokens it mints that ARE read as tokens with:
+/// [`signed_identity_token`], the one assembly of such a token of this plane, and
+/// [`identity_token_key_set`], the public key set a verifier checks one against.
 mod identity_token_signing;
 pub use identity_token_signing::*;
 
@@ -542,8 +542,9 @@ pub const MAX_ISSUED_WORKLOAD_ACCESS_TOKENS: usize = 10_000;
 ///
 /// AWS publishes no lifetime for a workload access token, so this window is the
 /// EMULATOR's own: short enough that a caller can observe one run out, long enough for a
-/// workflow that obtains a token and then spends it. The window is what the token's own
-/// `exp` claim carries and what [`IssuedWorkloadAccessTokens`] resolves it until.
+/// workflow that obtains a token and then spends it. The window lives on the ISSUANCE this
+/// service recorded, which is what [`IssuedWorkloadAccessTokens`] resolves the token until —
+/// the token itself carries nothing a holder could read a window out of.
 pub const WORKLOAD_ACCESS_TOKEN_TTL: Duration = Duration::from_secs(900);
 
 /// The region a request is treated as signed for when it carries no SigV4 credential
@@ -1512,9 +1513,9 @@ pub struct IssuedWorkloadAccessToken {
     /// The user the token acts on behalf of, as the issuing call named it. `None` for a
     /// token issued for the workload itself rather than for a user.
     pub user_id: Option<String>,
-    /// When the token was issued, which is its own `iat`.
+    /// When the token was issued.
     pub issued_at: SystemTime,
-    /// When the issuance stops being valid, which is its own `exp`.
+    /// When the issuance stops being valid, after which the token resolves no longer.
     pub expires_at: SystemTime,
 }
 
@@ -2912,8 +2913,10 @@ pub fn dialled_stream_host(ctx: &::smithy_server_runtime::OperationContext<'_>) 
     )
 }
 
-/// The `iss` of a workload access token this service issues: the AgentCore endpoint of
-/// the region the request was signed for, which is the authority that issued it.
+/// The `iss` this identity plane names in a token of its own that CARRIES claims — the
+/// resource access token of its OAuth 2.0 flow, for a provider whose configuration states no
+/// authorization server of its own: the AgentCore endpoint of the region the request was
+/// signed for, which is the authority that issued it.
 ///
 /// This is the endpoint IDENTITY of this service in a region — the same reading every
 /// other address this service reports for one of its own resources is composed on
@@ -2950,49 +2953,49 @@ pub fn memory_arn(region: &str, memory_id: &str) -> String {
     )
 }
 
-/// Mint a workload access token for `workload_name`, acting on behalf of `user_id` when
-/// the issuing call named one, valid from `issued_at` until `expires_at`.
+/// Mint one workload access token: the OPAQUE credential every mint of this plane hands
+/// its caller back.
 ///
-/// The token is a SIGNED JWS in compact serialization (RFC 7515 §3.1):
-/// `base64url(header) '.' base64url(claims) '.' base64url(signature)`, signed with the key
-/// the issuing authority of `region` holds and publishes ([`signed_identity_token`]). The
-/// token is the credential the caller presents back as `workloadIdentityToken`, and every
-/// consumer of a JWT reads `alg` and `kid` out of its header and checks the signature
-/// against the issuer's published key — so the unsecured form of RFC 7515 §6, whose third
-/// segment is empty, is not issued: a client that refuses it rejects the token before it is
-/// ever presented.
+/// The member it is answered in is documented as "an opaque token representing the identity
+/// of both the workload and the user", and the model puts no `@pattern` on it — unlike the
+/// `userToken` a caller PRESENTS, which the same model pins to three `.`-separated base64url
+/// segments. So the value this hands out carries no structure at all: one run of characters
+/// with no separator, no encoded header and no claim set, from which a holder can read
+/// nothing — not the workload, not the user, not this process's state — and which no
+/// consumer can tell apart from any other opaque credential by looking at it.
 ///
-/// `None` when nothing could be signed, in which case the caller issues no token and answers
-/// its own server error rather than handing out a value no key signed.
+/// What the token STANDS for is not in the token: it is the issuance this service records
+/// beside it ([`IssuedWorkloadAccessTokens`]), which is the one thing every reader of a
+/// presented token resolves it through ([`workload_of_identity_token`]). So the minted value
+/// needs no claims, and nothing about an issuance can be forged by writing a value.
 ///
-/// Every claim is computed from the request and from this service's state: the issuing
-/// authority for the region the request was signed for, the workload identity the
-/// `workloadName` addresses as the audience, the user as the subject, the validity window
-/// the issuance was recorded with, and a `jti` taken from the engine-wide sequence so two
-/// tokens minted in one second are never the same token.
+/// The token is a SECRET handed to a caller, and nothing in a service may construct a secret
+/// itself, so it is minted by the one component that generates them — the emulator's
+/// credential store — and then removed from that store again: the credential authenticates
+/// its holder to this plane's own first-party calls through the registry above, never as a
+/// SigV4 credential of this emulator, so the emulator must not go on accepting it as one and
+/// nothing accumulates per call.
+///
+/// `None` when the store minted no token secret, in which case the caller issues no token
+/// and answers its own server error rather than handing out a value it made up itself.
 #[must_use]
 pub fn mint_workload_access_token(
-    region: &str,
-    workload_name: &str,
-    user_id: Option<&str>,
-    issued_at: SystemTime,
-    expires_at: SystemTime,
-    seq: u64,
+    credentials: &::emulator_server::CredentialStore,
 ) -> Option<String> {
-    let claims = ::serde_json::json!({
-        "iss": workload_access_token_issuer(region),
-        "aud": workload_identity_arn(region, workload_name),
-        "sub": user_id.unwrap_or(workload_name),
-        "workloadName": workload_name,
-        "iat": unix_seconds(issued_at),
-        "exp": unix_seconds(expires_at),
-        "jti": format!("{seq:016x}"),
-    });
-    // The assembly and the signature are the plane's one signer, beside the reader that
-    // reads a minted token back, so the form this service issues cannot drift from the
-    // form that reader accepts.
-    signed_identity_token(region, &claims, WORKLOAD_ACCESS_TOKEN_HEADER_TYPE)
+    let minted = credentials.create(&::emulator_server::aws_credentials::AWS_SESSION);
+    let token = minted
+        .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
+        .map(str::to_string);
+    // The token is not a credential of this emulator; see above.
+    let _ = credentials.delete(&minted.id);
+    token
 }
+
+/// The message a mint answers its modelled server error with when no token could be produced
+/// at all: nothing was minted, so there is nothing to issue. No token is handed out and no
+/// issuance is recorded.
+pub const WORKLOAD_ACCESS_TOKEN_NOT_MINTED: &str =
+    "no workload access token could be minted, so none was issued";
 
 /// The message a mint answers its modelled server error with when the token could not be
 /// signed at all: the key the issuing authority signs with could not be produced, so there is

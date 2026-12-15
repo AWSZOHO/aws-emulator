@@ -16,19 +16,13 @@
 //! answers it.
 //!
 //! What these rows add to the sibling suite's: the FORM of the presented value at both
-//! published bounds of `WorkloadIdentityTokenType`'s 1..131072 length, a token naming another
-//! Region's issuing authority and one minted for the workload itself, each crossed with a
-//! provider that EXISTS and a name no provider exists under; that a refused exchange records
-//! no issuance; and that the one call refused with a bogus credential answers the key the
-//! provider holds when the credential is live, so the gate's place in the order is pinned
-//! from both sides.
+//! published bounds of `WorkloadIdentityTokenType`'s 1..131072 length, and values of this
+//! plane's own mint that it never issued, each crossed with a provider that EXISTS and a name
+//! no provider exists under; that a refused exchange records no issuance; and that the one
+//! call refused with a bogus credential answers the key the provider holds when the credential
+//! is live, so the gate's place in the order is pinned from both sides.
 
-use crate::bedrock_agentcore_resource_api_key::{
-    issuance_count, token_minted_nowhere, Emulator, REGION, USER,
-};
-
-/// A second Region, whose issuing authority a presented token can name.
-const OTHER_REGION: &str = "eu-west-1";
+use crate::bedrock_agentcore_resource_api_key::{issuance_count, token_minted_nowhere, Emulator};
 
 /// The fixed text AWS refuses this gate with, spelled out here rather than read off the
 /// emulator so the assertion states the expectation instead of restating the code.
@@ -62,12 +56,12 @@ async fn the_gate_refuses_every_token_no_live_issuance_backs_with_access_denied(
 
     let presented: Vec<(&str, String)> = vec![
         (
-            "a token of this plane's form for the workload itself",
-            token_minted_nowhere(REGION, None, 102),
+            "a value of this plane's own mint that it never issued",
+            token_minted_nowhere(),
         ),
         (
-            "a token naming another Region's issuing authority",
-            token_minted_nowhere(OTHER_REGION, Some(USER), 103),
+            "a second such value, minted and recorded nowhere either",
+            token_minted_nowhere(),
         ),
         (
             "the shortest value the shape admits",

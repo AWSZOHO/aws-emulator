@@ -3,17 +3,16 @@
 //! End-to-end tests for the AgentCore identity plane's `GetWorkloadAccessTokenForUserId`
 //! and `GetWorkloadAccessToken`.
 //!
-//! The rule under test: obtaining a workload access token MINTS one — a compact JWS whose
-//! claims are computed from the request (the workload identity the `workloadName`
-//! addresses, the user the call acts for, the issuing authority of the region the request
-//! was signed for) and from the issuance the emulator records (the instant it was issued
-//! and the instant it stops being valid) — answers it in the modelled output member, and
-//! records the issuance so this service resolves a token it minted back to the workload
-//! and user it names until that instant and no longer. Every call mints its own token, and
-//! a request outside a modelled constraint is refused without recording anything.
+//! The rule under test: obtaining a workload access token MINTS one — the OPAQUE credential
+//! the modelled output member is documented to carry — answers it in that member, and records
+//! the issuance it stands for (the workload identity the `workloadName` addresses, the user the
+//! call acts for, the instant it was issued and the instant it stops being valid), so this
+//! service resolves a token it minted back to the workload and user it was minted for until
+//! that instant and no longer. Every call mints its own token, and a request outside a modelled
+//! constraint is refused without recording anything.
 //!
 //! `GetWorkloadAccessToken` is the same mint for a workload acting for NO user, so its
-//! token names the workload identity alone and its issuance records no user.
+//! issuance records no user.
 //!
 //! The last two cases close the loop the mints exist for: a token this plane has just minted
 //! is immediately usable against a FIRST-PARTY call of the same plane
@@ -46,9 +45,6 @@ use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 /// (source: smithy_query query="operation"
 /// operation="GetWorkloadAccessTokenForUserId": `http`).
 const ROUTE: &str = "/identities/GetWorkloadAccessTokenForUserId";
-
-/// The canonical account every ARN this emulator emits carries.
-const ACCOUNT: &str = "000000000000";
 
 /// `GetWorkloadAccessToken`: `POST /identities/GetWorkloadAccessToken` (source:
 /// smithy_query query="operation" operation="GetWorkloadAccessToken": `http`).
@@ -117,51 +113,6 @@ fn text<'a>(body: &'a Value, name: &str) -> &'a str {
     body.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
-/// One base64url segment of a compact JWS, read as JSON (RFC 7515 §2: base64url without
-/// padding), through the tree's own segment decoder.
-fn segment(case: &str, which: &str, encoded: &str) -> Value {
-    let raw = service_common::jwt::decode_base64url(encoded).unwrap_or_else(|| {
-        panic!("case {case:?}: expected the {which} segment in base64url, got {encoded:?}")
-    });
-    serde_json::from_slice(&raw).unwrap_or_else(|error| {
-        panic!("case {case:?}: expected the {which} segment to be JSON, got {raw:?} ({error})")
-    })
-}
-
-/// The JOSE header and the claim set of a compact JWS, with its three `.`-separated
-/// segments checked (RFC 7515 §3.1): a SIGNED JWS populates every one of them, including the
-/// signature. The same token must also be readable by the tree's own reading of a compact
-/// JWS — the one that REFUSES an unsecured token — and its signature must verify against the
-/// key set this plane publishes, so the issued form cannot drift from the form a consumer of
-/// the token accepts.
-fn read_token(case: &str, token: &str) -> (Value, Value) {
-    let parts: Vec<&str> = token.split('.').collect();
-    assert_eq!(
-        parts.len(),
-        3,
-        "case {case:?}: expected three '.'-separated segments, got {token:?}"
-    );
-    assert!(
-        parts.iter().all(|part| !part.is_empty()),
-        "case {case:?}: expected a signed JWS with every segment populated, got {token:?}"
-    );
-    let read = service_common::jwt::read(token);
-    assert!(
-        read.is_ok(),
-        "case {case:?}: expected the minted token to be readable as a compact JWS, got {read:?}"
-    );
-    let verified = service_common::jwt::verify(token, &agentcore::state::identity_token_key_set());
-    assert!(
-        verified.is_ok(),
-        "case {case:?}: expected the minted token to verify against the published key set, got \
-         {verified:?}"
-    );
-    (
-        segment(case, "header", parts.first().copied().unwrap_or_default()),
-        segment(case, "claims", parts.get(1).copied().unwrap_or_default()),
-    )
-}
-
 /// What the emulator recorded for `token`, at `now`: the workload and user it names, or
 /// `None` when the registry does not resolve it then. This is the test reading the store
 /// the handlers share, not an emulator behaviour.
@@ -176,6 +127,22 @@ fn issuance(
         .workload_access_tokens
         .issued(token, now)
         .map(|held| (held.workload_name.clone(), held.user_id.clone()))
+}
+
+/// The WINDOW the emulator recorded for `token`, as the two instants the issuance carries.
+/// The window lives on the issuance, because the opaque credential itself carries nothing a
+/// holder could read one out of.
+fn issued_window(
+    engine: &engine::InMemoryEngine,
+    token: &str,
+    now: SystemTime,
+) -> Option<(SystemTime, SystemTime)> {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let store = state.lock();
+    store
+        .workload_access_tokens
+        .issued(token, now)
+        .map(|held| (held.issued_at, held.expires_at))
 }
 
 /// One issuance record, for the cases that drive the registry's own bounds directly.
@@ -202,7 +169,8 @@ fn issuance_count(engine: &engine::InMemoryEngine) -> usize {
 }
 
 /// A token is minted for the workload and user the request names, in the region the
-/// request was signed for, and the issuance it records resolves until its own expiry.
+/// request was signed for, the value handed back is the opaque credential the member is
+/// documented to carry, and the issuance it records resolves until its own expiry.
 ///
 /// Rows differ along the workload name (every character class
 /// `WorkloadIdentityNameType`'s pattern `^[A-Za-z0-9_.-]+$` admits, and both published
@@ -269,70 +237,12 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
              {status} with {body:?}"
         );
         let token = text(&body, "workloadAccessToken").to_string();
-        // `WorkloadIdentityTokenType` is len 1..131072.
-        assert!(
-            (1..=131_072).contains(&token.len()),
-            "case {case:?}: expected a token inside the modelled 1..131072 length, got {} \
-             characters",
-            token.len()
-        );
+        // The form the model documents for this member: an opaque token, carrying nothing a
+        // holder can read the workload, the user or a window out of.
+        super::harness::assert_opaque_workload_access_token(case, &token);
         assert!(
             minted.insert(token.clone()),
             "case {case:?}: expected a token no earlier call minted, got one that repeats"
-        );
-
-        let (header, claims) = read_token(case, &token);
-        assert_eq!(
-            text(&header, "alg"),
-            agentcore::state::IDENTITY_TOKEN_SIGNING_ALGORITHM,
-            "case {case:?}: expected a header naming the algorithm it was signed under, got \
-             {header:?}"
-        );
-        assert_eq!(
-            text(&claims, "iss"),
-            format!("https://bedrock-agentcore.{region}.amazonaws.com"),
-            "case {case:?}: expected the issuer of the signed region, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "aud"),
-            format!(
-                "arn:aws:bedrock-agentcore:{region}:{ACCOUNT}:workload-identity-directory/default/workload-identity/{workload}"
-            ),
-            "case {case:?}: expected the workload identity the request named, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "sub"),
-            user,
-            "case {case:?}: expected the user the request named as the subject, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "workloadName"),
-            workload,
-            "case {case:?}: expected the workload the request named, got {claims:?}"
-        );
-
-        // The validity window is the store's own time-to-live, measured from the instant
-        // the token was issued.
-        let ttl = i64::try_from(agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL.as_secs())
-            .expect("the time-to-live fits an i64");
-        let issued_at = claims.get("iat").and_then(Value::as_i64).unwrap_or_default();
-        let expires_at = claims.get("exp").and_then(Value::as_i64).unwrap_or_default();
-        assert_eq!(
-            expires_at - issued_at,
-            ttl,
-            "case {case:?}: expected a window of {ttl} seconds, got {claims:?}"
-        );
-        let signed_at = i64::try_from(
-            before
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .expect("the clock is past the epoch")
-                .as_secs(),
-        )
-        .expect("the current instant fits an i64");
-        assert!(
-            (signed_at..=signed_at + 60).contains(&issued_at),
-            "case {case:?}: expected the token to be issued at the instant of the call \
-             ({signed_at}), got {issued_at}"
         );
 
         // The issuance was recorded, and it resolves to the workload and user the call
@@ -344,6 +254,25 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
             "case {case:?}: expected the recorded issuance to name the workload and user, \
              got {at_issue:?}"
         );
+
+        // The validity window is the store's own time-to-live, measured from the instant the
+        // token was issued, and it is the ISSUANCE that carries it.
+        let window = issued_window(&engine, &token, before);
+        let (recorded_at, expires_at) =
+            window.unwrap_or_else(|| panic!("case {case:?}: expected a recorded window"));
+        assert_eq!(
+            expires_at
+                .duration_since(recorded_at)
+                .unwrap_or_default(),
+            agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
+            "case {case:?}: expected a window of the plane's own time-to-live, got {window:?}"
+        );
+        assert!(
+            (before..=after).contains(&recorded_at),
+            "case {case:?}: expected the issuance to be recorded at the instant of the call, \
+             got {recorded_at:?}"
+        );
+
         let again = issuance(&engine, &token, before);
         assert_eq!(
             again, at_issue,
@@ -545,10 +474,9 @@ fn a_write_prunes_what_expired_and_holds_the_ceiling() {
     );
 }
 
-/// `GetWorkloadAccessToken` mints a token for the workload itself: its claims name the
-/// workload identity the request addressed and the issuer of the region it was signed for,
-/// its subject is that workload rather than any user, and the issuance it records names no
-/// user and resolves until its own expiry and no longer.
+/// `GetWorkloadAccessToken` mints a token for the workload itself: the value handed back is
+/// the opaque credential the member is documented to carry, and the issuance it records names
+/// that workload and NO user and resolves until its own expiry and no longer.
 ///
 /// Rows differ along the workload name (both published bounds of
 /// `WorkloadIdentityNameType`'s 3..255 length, and every character class its
@@ -590,70 +518,11 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
              {body:?}"
         );
         let token = text(&body, "workloadAccessToken").to_string();
-        // `WorkloadIdentityTokenType` is len 1..131072.
-        assert!(
-            (1..=131_072).contains(&token.len()),
-            "case {case:?}: expected a token inside the modelled 1..131072 length, got {} \
-             characters",
-            token.len()
-        );
+        // The form the model documents for this member: an opaque token.
+        super::harness::assert_opaque_workload_access_token(case, &token);
         assert!(
             minted.insert(token.clone()),
             "case {case:?}: expected a token no earlier call minted, got one that repeats"
-        );
-
-        let (header, claims) = read_token(case, &token);
-        assert_eq!(
-            text(&header, "alg"),
-            agentcore::state::IDENTITY_TOKEN_SIGNING_ALGORITHM,
-            "case {case:?}: expected a header naming the algorithm it was signed under, got \
-             {header:?}"
-        );
-        assert_eq!(
-            text(&claims, "iss"),
-            format!("https://bedrock-agentcore.{region}.amazonaws.com"),
-            "case {case:?}: expected the issuer of the signed region, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "aud"),
-            format!(
-                "arn:aws:bedrock-agentcore:{region}:{ACCOUNT}:workload-identity-directory/default/workload-identity/{workload}"
-            ),
-            "case {case:?}: expected the workload identity the request named, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "workloadName"),
-            workload,
-            "case {case:?}: expected the workload the request named, got {claims:?}"
-        );
-        // This call acts for the workload itself, so the token speaks for no user: its
-        // subject is the workload, never a user id.
-        assert_eq!(
-            text(&claims, "sub"),
-            workload,
-            "case {case:?}: expected the workload itself as the subject, got {claims:?}"
-        );
-
-        let ttl = i64::try_from(agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL.as_secs())
-            .expect("the time-to-live fits an i64");
-        let issued_at = claims.get("iat").and_then(Value::as_i64).unwrap_or_default();
-        let expires_at = claims.get("exp").and_then(Value::as_i64).unwrap_or_default();
-        assert_eq!(
-            expires_at - issued_at,
-            ttl,
-            "case {case:?}: expected a window of {ttl} seconds, got {claims:?}"
-        );
-        let signed_at = i64::try_from(
-            before
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .expect("the clock is past the epoch")
-                .as_secs(),
-        )
-        .expect("the current instant fits an i64");
-        assert!(
-            (signed_at..=signed_at + 60).contains(&issued_at),
-            "case {case:?}: expected the token to be issued at the instant of the call \
-             ({signed_at}), got {issued_at}"
         );
 
         // The issuance was recorded, naming the workload and NO user, and it resolves until
@@ -665,6 +534,25 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
             "case {case:?}: expected the recorded issuance to name the workload and no user, \
              got {at_issue:?}"
         );
+
+        // The window the issuance carries is the plane's own time-to-live, from the instant
+        // the call recorded it.
+        let window = issued_window(&engine, &token, before);
+        let (recorded_at, expires_at) =
+            window.unwrap_or_else(|| panic!("case {case:?}: expected a recorded window"));
+        assert_eq!(
+            expires_at
+                .duration_since(recorded_at)
+                .unwrap_or_default(),
+            agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
+            "case {case:?}: expected a window of the plane's own time-to-live, got {window:?}"
+        );
+        assert!(
+            (before..=after).contains(&recorded_at),
+            "case {case:?}: expected the issuance to be recorded at the instant of the call, \
+             got {recorded_at:?}"
+        );
+
         let again = issuance(&engine, &token, before);
         assert_eq!(
             again, at_issue,
@@ -833,15 +721,7 @@ async fn get_resource_api_key(
 fn aged_issuance(engine: &engine::InMemoryEngine, workload: &str, user: &str) -> String {
     let issued_at = SystemTime::now() - Duration::from_secs(3_600);
     let expires_at = issued_at + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL;
-    let token = agentcore::state::mint_workload_access_token(
-        "us-east-1",
-        workload,
-        Some(user),
-        issued_at,
-        expires_at,
-        11,
-    )
-    .expect("a signed token");
+    let token = minted_token();
     let state = agentcore::state::service_state(engine).expect("the service state");
     state.lock().workload_access_tokens.record(
         token.clone(),
@@ -851,19 +731,16 @@ fn aged_issuance(engine: &engine::InMemoryEngine, workload: &str, user: &str) ->
     token
 }
 
-/// A token this service never issued, in the form the plane's own mint produces: built here
+/// A token this service never issued, in the form the plane's own mint produces: minted here
 /// and recorded nowhere.
-fn unissued_token(workload: &str, user: &str) -> String {
-    let issued_at = SystemTime::now();
-    agentcore::state::mint_workload_access_token(
-        "us-east-1",
-        workload,
-        Some(user),
-        issued_at,
-        issued_at + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
-        4_242,
-    )
-    .expect("a signed token")
+fn unissued_token() -> String {
+    minted_token()
+}
+
+/// One value of the form every mint of this plane hands out, recorded nowhere by itself.
+fn minted_token() -> String {
+    agentcore::state::mint_workload_access_token(&emulator_server::CredentialStore::default())
+        .expect("a minted token")
 }
 
 /// A token this plane has just minted is ACCEPTED by the plane's first-party
@@ -999,7 +876,7 @@ async fn a_minted_token_is_accepted_by_the_first_party_api_key_call() {
 async fn the_api_key_call_refuses_a_token_no_live_issuance_backs() {
     let (router, engine) = emulator();
     let expired = aged_issuance(&engine, "exchange.agent", "user-1");
-    let unissued = unissued_token("exchange.agent", "user-1");
+    let unissued = unissued_token();
 
     let cases: Vec<(&str, String)> = vec![
         ("an-issuance-whose-window-has-closed", expired),

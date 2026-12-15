@@ -70,18 +70,9 @@ mod tests {
         user: Option<&str>,
         issued_at: SystemTime,
         ttl: Duration,
-        seq: u64,
     ) -> String {
         let expires_at = issued_at + ttl;
-        let token = super::super::mint_workload_access_token(
-            "us-east-1",
-            workload,
-            user,
-            issued_at,
-            expires_at,
-            seq,
-        )
-        .expect("a signed token");
+        let token = minted_token();
         registry.record(
             token.clone(),
             IssuedWorkloadAccessToken {
@@ -93,6 +84,12 @@ mod tests {
             issued_at,
         );
         token
+    }
+
+    /// One value of the form a mint of this plane hands out, recorded nowhere by itself.
+    fn minted_token() -> String {
+        super::super::mint_workload_access_token(&::emulator_server::CredentialStore::default())
+            .expect("a minted token")
     }
 
     /// RULE: the issuance this service recorded is what decides a presented token — a live
@@ -108,7 +105,6 @@ mod tests {
             Some("user-1"),
             now - Duration::from_secs(60),
             Duration::from_secs(900),
-            1,
         );
         let for_the_workload = mint(
             &mut registry,
@@ -116,7 +112,6 @@ mod tests {
             None,
             now,
             Duration::from_secs(900),
-            2,
         );
         let expiring_now = mint(
             &mut registry,
@@ -124,7 +119,6 @@ mod tests {
             Some("user-1"),
             now - Duration::from_secs(900),
             Duration::from_secs(900),
-            3,
         );
 
         let read = workload_of_identity_token(&registry, &live, now);
@@ -152,15 +146,7 @@ mod tests {
             ("its window closed at this very instant", expiring_now),
             (
                 "a token this service never issued",
-                super::super::mint_workload_access_token(
-                    "us-east-1",
-                    "demo.agent",
-                    Some("user-1"),
-                    now,
-                    now + Duration::from_secs(900),
-                    99,
-                )
-                .expect("a signed token"),
+                minted_token(),
             ),
             (
                 "three segments that are not base64url JSON",

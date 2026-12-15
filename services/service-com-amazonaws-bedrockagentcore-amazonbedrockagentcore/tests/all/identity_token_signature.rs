@@ -5,19 +5,22 @@
 //!
 //! The rule under test, one level above the recorded case:
 //!
-//! > A token this plane hands a caller back is a credential that caller presents on, and every
-//! > consumer of a JWT reads `alg` and `kid` out of its JOSE header and checks the signature
-//! > over the encoded header and claim set (RFC 7515 §5.2). So every mint of this plane issues
-//! > a SIGNED compact JWS — three non-empty `.`-separated base64url segments, a header naming a
-//! > real JOSE signing algorithm and the key of the Region the call was signed for — never the
-//! > unsecured form of RFC 7515 §6, whose header names `alg` `none` and whose signature segment
-//! > is empty. The signature verifies against the key set this plane publishes for its own
-//! > Region's key, and the token's shape is the one the same model pins for a JWT it is handed
-//! > (`UserTokenType`'s `@pattern`: three non-empty base64url runs).
+//! > A credential whose API documents it as an OPAQUE token is vended as one value with no
+//! > readable structure: the holder presents it back and nothing else, so nothing about it is
+//! > there to be parsed, decoded or verified. `workloadAccessToken` targets
+//! > `WorkloadIdentityTokenType` — "An opaque token representing the identity of both the
+//! > workload and the user", `@length` 1..131072 and NO `@pattern` — while the `userToken` the
+//! > same API is HANDED is pinned to three `.`-separated base64url segments, so the model
+//! > constrains the form of the token a caller PRESENTS and deliberately not the form of the
+//! > one it is GIVEN. What a minted token stands for is therefore not in the token: it is the
+//! > issuance this plane recorded beside it, which is the one thing a presented token is
+//! > resolved through.
 //!
 //! The rows span every operation that mints such a token (`GetWorkloadAccessToken`,
-//! `GetWorkloadAccessTokenForUserId`, `GetWorkloadAccessTokenForJWT`) and the Region the call is
-//! signed for, which is what decides the key that signs it.
+//! `GetWorkloadAccessTokenForUserId`, `GetWorkloadAccessTokenForJWT`), the Region the call is
+//! signed for, and the workload names the mints are driven with at both published bounds of
+//! `WorkloadIdentityNameType`'s 3..255 length — the last being what shows the value's size does
+//! not vary with what it stands for.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves with,
 //! so the wire shape (route, status code, `restJson1` body) is exercised, not just the handler
@@ -77,7 +80,8 @@ async fn post(
 }
 
 /// A compact JWS a caller presents as its identity provider's token for `user`, inside its own
-/// window: what `GetWorkloadAccessTokenForJWT` acts on behalf of.
+/// window: what `GetWorkloadAccessTokenForJWT` acts on behalf of. Its three `.`-separated
+/// base64url segments are the form `UserTokenType`'s `@pattern` pins for a PRESENTED token.
 fn presented_user_token(user: &str) -> String {
     let expires = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
     let claims = json!({
@@ -93,15 +97,6 @@ fn presented_user_token(user: &str) -> String {
         service_common::jwt::encode_base64url(claims.to_string().as_bytes()),
         service_common::jwt::encode_base64url(b"presented-signature")
     )
-}
-
-/// The characters `UserTokenType`'s `@pattern` admits in a segment of a JWT this same model is
-/// handed: `[A-Za-z0-9-_=]` (source: smithy_query query="shape" shape="UserTokenType").
-fn base64url_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "-_=".contains(character))
 }
 
 /// Which mint one row drives, and the request body it sends for `workload`.
@@ -136,53 +131,66 @@ impl Mint {
     }
 }
 
-/// RULE: every mint of this plane answers a SIGNED compact JWS — three non-empty base64url
-/// segments, a header naming the signing algorithm and the key of the Region the call was signed
-/// for — that the reading which REFUSES an unsecured token accepts and whose signature verifies
-/// against the key set this plane publishes.
+/// RULE: every mint of this plane answers an OPAQUE credential — one run of characters with no
+/// `.`-separated segments, which no JWT reader accepts and which decodes to no document — and
+/// what that value stands for is the issuance the plane recorded beside it, which is what
+/// resolves it back to its workload.
 #[tokio::test]
-async fn every_mint_answers_a_signed_token_that_verifies_against_the_published_key_set() {
+async fn every_mint_answers_an_opaque_credential_resolved_only_through_its_issuance() {
     let (router, engine) = emulator();
 
-    let cases: Vec<(&str, Mint, &str, &str)> = vec![
+    let cases: Vec<(&str, Mint, &str, String)> = vec![
         (
             "the mint for the workload itself",
             Mint::TheWorkloadItself,
             "us-east-1",
-            "signing.agent",
+            "signing.agent".to_string(),
         ),
         (
             "the mint for a user the request names",
             Mint::NamedUser,
             "us-east-1",
-            "signing.agent",
+            "signing.agent".to_string(),
         ),
         (
             "the mint for the user a presented token speaks for",
             Mint::PresentedToken,
             "us-east-1",
-            "signing.agent",
+            "signing.agent".to_string(),
         ),
         (
-            "another Region signs with its own key",
+            "another Region mints for its own identity",
             Mint::TheWorkloadItself,
             "eu-west-2",
-            "other-agent",
+            "other-agent".to_string(),
         ),
         (
             "another Region, acting for a user",
             Mint::NamedUser,
             "ap-southeast-2",
-            "payments.agent",
+            "payments.agent".to_string(),
+        ),
+        (
+            "the shortest workload name the model admits",
+            Mint::TheWorkloadItself,
+            "us-east-1",
+            "abc".to_string(),
+        ),
+        (
+            "the longest workload name the model admits",
+            Mint::NamedUser,
+            "us-east-1",
+            "w".repeat(255),
         ),
     ];
 
     let mut minted: BTreeSet<String> = BTreeSet::new();
+    let mut lengths: BTreeSet<usize> = BTreeSet::new();
     for (case, mint, region, workload) in cases {
         // The identity a token is obtained for is created through the CONTROL plane, which owns
         // workload identities.
-        super::harness::create_workload_identity(&engine, region, workload);
-        let (status, body) = post(&router, region, mint.route(), mint.body(workload)).await;
+        super::harness::create_workload_identity(&engine, region, &workload);
+        let (status, body) = post(&router, region, mint.route(), mint.body(&workload)).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from the mint, got {status} with {body:?}"
@@ -197,57 +205,13 @@ async fn every_mint_answers_a_signed_token_that_verifies_against_the_published_k
             "case {case:?}: expected a token no earlier call minted, got one that repeats"
         );
 
-        // The form the model pins for a JWT of this same API: three non-empty base64url runs.
-        let segments: Vec<&str> = token.split('.').collect();
-        assert_eq!(
-            segments.len(),
-            3,
-            "case {case:?}: expected three '.'-separated segments, got {token:?}"
-        );
-        assert!(
-            segments.iter().copied().all(base64url_segment),
-            "case {case:?}: expected three non-empty base64url segments, got {token:?}"
-        );
+        // The form the model documents for this member: an opaque token.
+        super::harness::assert_opaque_workload_access_token(case, &token);
+        lengths.insert(token.len());
 
-        // The reading every consumer of a JWT makes, which refuses an unsecured token.
-        let read = service_common::jwt::read(&token).unwrap_or_else(|defect| {
-            panic!("case {case:?}: expected a signed compact JWS, got {token:?} ({defect})")
-        });
-        assert_eq!(
-            read.algorithm,
-            agentcore::state::IDENTITY_TOKEN_SIGNING_ALGORITHM,
-            "case {case:?}: expected the algorithm this plane signs under, got {:?}",
-            read.header
-        );
-        assert_ne!(
-            read.algorithm, "none",
-            "case {case:?}: an unsecured token is one no issuer signed, got {:?}",
-            read.header
-        );
-        let kid = read.header.get("kid").and_then(Value::as_str);
-        assert!(
-            kid.is_some_and(|kid| kid
-                .starts_with(&agentcore::state::identity_token_kid_prefix(region))),
-            "case {case:?}: expected a kid naming the key of {region}, got {:?}",
-            read.header
-        );
-
-        // RFC 7515 §5.2: the signature checks out against the key the header names in the set
-        // this plane publishes.
-        let verified =
-            service_common::jwt::verify(&token, &agentcore::state::identity_token_key_set())
-                .unwrap_or_else(|defect| {
-                    panic!("case {case:?}: the token does not verify: {defect}")
-                });
-        assert_eq!(
-            verified.claims.get("workloadName").and_then(Value::as_str),
-            Some(workload),
-            "case {case:?}: expected the signed claims of the workload the call named, got {:?}",
-            verified.claims
-        );
-
-        // A token this plane minted is still the credential its own first-party calls resolve:
-        // the issuance it recorded is keyed by the token exactly as it was handed out.
+        // A token this plane minted is the credential its own first-party calls resolve, and
+        // the ISSUANCE is where that resolution happens: the registry is keyed by the token
+        // exactly as it was handed out.
         let state = agentcore::state::service_state(&*engine).expect("the service state");
         let resolved = state
             .lock()
@@ -256,29 +220,20 @@ async fn every_mint_answers_a_signed_token_that_verifies_against_the_published_k
             .map(|held| held.workload_name.clone());
         assert_eq!(
             resolved.as_deref(),
-            Some(workload),
-            "case {case:?}: expected the signed token to resolve to its own issuance, got \
+            Some(workload.as_str()),
+            "case {case:?}: expected the minted token to resolve to its own issuance, got \
              {resolved:?}"
         );
     }
 
-    // The published set carries the PUBLIC half alone: a verifier can check a token, and nobody
-    // can sign one.
-    let published = agentcore::state::identity_token_key_set();
-    let keys = published["keys"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case \"the key set\": expected keys, got {published}"));
-    assert!(
-        !keys.is_empty(),
-        "case \"the key set\": a plane that signs publishes its keys, got {published}"
+    // Nothing of what a token stands for is IN it: the shortest and the longest workload name
+    // the model admits, the mints acting for a user and the mints acting for none, and three
+    // Regions all answer a value of one size. A value that carried the workload, the user or a
+    // claim set would grow with them.
+    assert_eq!(
+        lengths.len(),
+        1,
+        "case \"every mint\": expected one token size whatever the token stands for, got \
+         {lengths:?}"
     );
-    for key in keys {
-        for parameter in ["d", "p", "q", "dp", "dq", "qi", "oth"] {
-            assert!(
-                key.get(parameter).is_none(),
-                "case {parameter:?}: a published entry carries no private parameter, got \
-                 {published}"
-            );
-        }
-    }
 }

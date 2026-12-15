@@ -266,6 +266,17 @@ fn issuance_count(engine: &engine::InMemoryEngine) -> usize {
     store.workload_access_tokens.len()
 }
 
+/// The user the issuance recorded for `token` acts for, now. What an OPAQUE credential stands
+/// for is this record, never anything written into the value.
+fn issuance(engine: &engine::InMemoryEngine, token: &str) -> Option<String> {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let store = state.lock();
+    store
+        .workload_access_tokens
+        .issued(token, std::time::SystemTime::now())
+        .and_then(|held| held.user_id.clone())
+}
+
 /// A token whose signature is not the one its issuer produced is refused 401
 /// `UnauthorizedException` with the fixed sentence of the signature class, and mints and
 /// records nothing — while the genuine tokens of the same sign-in are accepted.
@@ -368,21 +379,17 @@ async fn a_token_whose_signature_is_not_its_issuers_mints_nothing() {
              {status} with {body:?}"
         );
         let minted = text(&body, "workloadAccessToken").to_string();
-        assert!(
-            !minted.is_empty(),
-            "case {case:?}: expected a minted workloadAccessToken, got {body:?}"
-        );
+        // The credential handed back is the opaque token the member is documented to carry,
+        // whatever the caller presented to get it.
+        super::harness::assert_opaque_workload_access_token(case, &minted);
         // The minted token acts for the SUBJECT the presented token claims, which is the
-        // user the pool generated.
-        let read = service_common::jwt::verify(&minted, &agentcore::state::identity_token_key_set())
-            .unwrap_or_else(|defect| {
-                panic!("case {case:?}: expected a signed minted compact JWS, got {defect}")
-            });
+        // user the pool generated — recorded on the issuance, which is where what an opaque
+        // credential stands for lives.
+        let held = issuance(&engine, &minted);
         assert_eq!(
-            read.claim_str("sub"),
+            held.as_deref(),
             Some(signed_in.sub.as_str()),
-            "case {case:?}: expected the presented token's subject as the user, got {:?}",
-            read.claims
+            "case {case:?}: expected the presented token's subject as the user, got {held:?}"
         );
     }
     assert_eq!(

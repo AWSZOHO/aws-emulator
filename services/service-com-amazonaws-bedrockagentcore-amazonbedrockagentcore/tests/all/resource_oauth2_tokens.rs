@@ -635,14 +635,9 @@ async fn each_refusal_names_what_the_request_got_wrong() {
     let for_the_user = user_token(&router, "user-1").await;
     let for_the_workload = workload_token(&router).await;
     let never_issued = agentcore::state::mint_workload_access_token(
-        REGION,
-        WORKLOAD,
-        Some("user-1"),
-        SystemTime::now(),
-        SystemTime::now() + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
-        9_999,
+        &emulator_server::CredentialStore::default(),
     )
-    .expect("a signed token");
+    .expect("a minted token");
 
     let cases: Vec<(&str, Value, u16, &str, Option<&str>)> = vec![
         (

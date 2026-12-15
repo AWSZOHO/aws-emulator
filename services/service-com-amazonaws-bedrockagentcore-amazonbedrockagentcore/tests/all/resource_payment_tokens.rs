@@ -27,7 +27,7 @@
 //! so a provider under test is created through its own API and its secrets are really stored.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -757,14 +757,9 @@ async fn a_provider_the_account_does_not_hold_answers_the_one_miss_sentence() {
     // The TOKEN gate is taken first, so a value no issuance stands behind is refused even for
     // the provider the account does hold — and the refusal says nothing of what exists.
     let unissued = agentcore::state::mint_workload_access_token(
-        REGION,
-        WORKLOAD,
-        None,
-        SystemTime::now(),
-        SystemTime::now() + Duration::from_secs(900),
-        4_242,
+        &emulator_server::CredentialStore::default(),
     )
-    .expect("a signed token");
+    .expect("a minted token");
     for (case, presented) in [
         ("a token of this plane's form that it never issued", unissued),
         ("a value that is no token at all", "not-a-token".to_string()),

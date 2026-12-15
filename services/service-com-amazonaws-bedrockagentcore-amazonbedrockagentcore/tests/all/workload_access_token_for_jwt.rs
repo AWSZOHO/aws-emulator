@@ -33,9 +33,6 @@ const ROUTE: &str = "/identities/GetWorkloadAccessTokenForJWT";
 /// The region every call is signed for.
 const REGION: &str = "us-east-1";
 
-/// The canonical account every ARN this emulator emits carries.
-const ACCOUNT: &str = "000000000000";
-
 /// The emulator, with request authentication off so a test signs nothing, plus the shared
 /// engine so a case can read the issuance the handler recorded.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
@@ -100,15 +97,19 @@ fn presented(claims: &Value) -> String {
     )
 }
 
-/// The claims of the compact JWS `token`, read back through the tree's own VERIFICATION of a
-/// compact JWS (RFC 7515 §5.2): a token this plane minted is signed, so its signature is
-/// checked against the key set this plane publishes for the tokens it mints.
-fn claims_of(case: &str, token: &str) -> Value {
-    let read = service_common::jwt::verify(token, &agentcore::state::identity_token_key_set())
-        .unwrap_or_else(|defect| {
-            panic!("case {case:?}: expected a signed minted compact JWS, got {token:?} ({defect})")
-        });
-    Value::Object(read.claims)
+/// The WINDOW the emulator recorded for `token` at `now`: the window lives on the issuance,
+/// because the opaque credential itself carries nothing a holder could read one out of.
+fn issued_window(
+    engine: &engine::InMemoryEngine,
+    token: &str,
+    now: SystemTime,
+) -> Option<(SystemTime, SystemTime)> {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let store = state.lock();
+    store
+        .workload_access_tokens
+        .issued(token, now)
+        .map(|held| (held.issued_at, held.expires_at))
 }
 
 /// What the emulator recorded for `token` at `now`: the workload and user it names.
@@ -208,38 +209,13 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
              with {body:?}"
         );
         let token = text(&body, "workloadAccessToken").to_string();
-        // `WorkloadIdentityTokenType` is len 1..131072.
-        assert!(
-            (1..=131_072).contains(&token.len()),
-            "case {case:?}: expected a token inside the modelled 1..131072 length, got {} \
-             characters",
-            token.len()
-        );
+        // The form the model documents for this member: an opaque token, which is what the
+        // JWT-exchange flow makes plainest — the caller presented a JWT and is handed back a
+        // credential that is not one.
+        super::harness::assert_opaque_workload_access_token(case, &token);
         assert!(
             minted.insert(token.clone()),
             "case {case:?}: expected a token no earlier call minted, got one that repeats"
-        );
-
-        // The minted token is this service's own: its subject is the user the PRESENTED token
-        // named, and its audience the workload identity the request addressed.
-        let claims = claims_of(case, &token);
-        assert_eq!(
-            text(&claims, "sub"),
-            subject,
-            "case {case:?}: expected the presented token's subject as the user, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "aud"),
-            format!(
-                "arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:workload-identity-directory/default/\
-                 workload-identity/{workload}"
-            ),
-            "case {case:?}: expected the workload identity the request named, got {claims:?}"
-        );
-        assert_eq!(
-            text(&claims, "workloadName"),
-            workload,
-            "case {case:?}: expected the workload the request named, got {claims:?}"
         );
 
         // The issuance was recorded against that same user, and resolves until its own
@@ -275,6 +251,21 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
             past_expiry, None,
             "case {case:?}: expected the issuance to stop resolving once its window has run \
              out, got {past_expiry:?}"
+        );
+        // The window the token is valid in is the one the ISSUANCE carries: the plane's own
+        // time-to-live from the instant the call recorded it.
+        let window = issued_window(&engine, &token, before);
+        let (recorded_at, expires_at) =
+            window.unwrap_or_else(|| panic!("case {case:?}: expected a recorded window"));
+        assert_eq!(
+            expires_at.duration_since(recorded_at).unwrap_or_default(),
+            agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
+            "case {case:?}: expected a window of the plane's own time-to-live, got {window:?}"
+        );
+        assert!(
+            (before..=after).contains(&recorded_at),
+            "case {case:?}: expected the issuance to be recorded at the instant of the call, \
+             got {recorded_at:?}"
         );
     }
 }
