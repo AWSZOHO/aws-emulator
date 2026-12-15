@@ -103,6 +103,7 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 service-com-amazonaws-cloudwatchevents-awsevents = { workspace = true }
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend = { workspace = true }
+service-com-amazonaws-coda-coda-20261007 = { workspace = true }
 service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice = { workspace = true }
 service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 service-com-amazonaws-codecatalyst-codecatalyst = { workspace = true }
