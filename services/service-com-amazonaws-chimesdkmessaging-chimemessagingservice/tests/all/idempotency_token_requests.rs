@@ -1066,3 +1066,127 @@ async fn a_channel_flow_token_a_refused_create_carried_still_stands_for_nothing(
         );
     }
 }
+
+/// What happens to the channel flow a remembered token stands for between the create that
+/// produced it and the next presentation of that token.
+#[derive(Debug)]
+enum FlowFate {
+    /// Nothing: the flow still reads back exactly as it was created.
+    Untouched,
+    /// An `UpdateChannelFlow` moves the stored flow ONTO the `Name` and `Processors` the
+    /// OTHER request asks for, so the stored resource now matches that request and no
+    /// longer matches the one the token stands for.
+    UpdatedToTheOtherRequest,
+    /// A `DeleteChannelFlow` takes the flow away altogether. What a remembered token is answered
+    /// with afterwards follows this service's own reading of the rule — the ledger records the
+    /// request, and no operation of the API deletes a record of it — rather than anything the
+    /// model states, so this row pins that reading deliberately.
+    Deleted,
+}
+
+/// RULE: a token stands for the REQUEST it was first carried on, not for the resource as it
+/// stands now — so what a later presentation of a remembered `CreateChannelFlow` token is
+/// answered with does not depend on the stored flow's present content: a replay of that
+/// request still answers with the ARN it first returned, and a different request on the same
+/// token is still the modelled `ConflictException`, with neither minting a second flow.
+///
+/// The rows span what can happen to the flow in between: nothing, an update that moves the
+/// stored flow onto the OTHER request's `Name` and `Processors`, and a delete that removes it.
+/// The update row is the discriminating one: an implementation that compared the incoming
+/// request against the stored record rather than against the remembered request would answer
+/// both presentations the other way round — a conflict for the replay and a success for the
+/// request the token never stood for.
+#[tokio::test]
+async fn a_channel_flow_token_answers_from_the_first_request_whatever_becomes_of_the_flow() {
+    let fates = [
+        FlowFate::Untouched,
+        FlowFate::UpdatedToTheOtherRequest,
+        FlowFate::Deleted,
+    ];
+
+    let emulator = Emulator::new();
+    for (index, fate) in fates.iter().enumerate() {
+        let token = format!("flow-fate-tok-{index}");
+        let first = json!({
+            "AppInstanceArn": APP_INSTANCE,
+            "Name": "flow-first",
+            "ClientRequestToken": token,
+            "Processors": [processor("only", 1, "ABORT", PROCESSOR_LAMBDA)],
+        });
+        // The same token carrying a DIFFERENT request: another name and another processor.
+        let other = json!({
+            "AppInstanceArn": APP_INSTANCE,
+            "Name": "flow-second",
+            "ClientRequestToken": token,
+            "Processors": [processor("other", 2, "CONTINUE", OTHER_PROCESSOR_LAMBDA)],
+        });
+
+        let created = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&first))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {fate:?}: the first CreateChannelFlow must answer 201, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = created.body["ChannelFlowArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {fate:?}: no ChannelFlowArn, body {:?}", created.body))
+            .to_string();
+        let flow_uri = format!("/channel-flows/{}", encode(&arn));
+
+        match fate {
+            FlowFate::Untouched => {}
+            FlowFate::UpdatedToTheOtherRequest => {
+                let updated = emulator
+                    .call(
+                        CREATOR,
+                        "PUT",
+                        &flow_uri,
+                        Some(&json!({
+                            "Name": other["Name"].clone(),
+                            "Processors": other["Processors"].clone(),
+                        })),
+                    )
+                    .await;
+                assert_eq!(
+                    updated.status, 200,
+                    "case {fate:?}: UpdateChannelFlow must answer 200, got {} {:?}",
+                    updated.status, updated.body
+                );
+            }
+            FlowFate::Deleted => {
+                let deleted = emulator.call(CREATOR, "DELETE", &flow_uri, None).await;
+                assert_eq!(
+                    deleted.status, 204,
+                    "case {fate:?}: DeleteChannelFlow must answer 204, got {} {:?}",
+                    deleted.status, deleted.body
+                );
+            }
+        }
+        let flows_after_fate = channel_flow_count(&emulator).await;
+
+        let replay = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&first))
+            .await;
+        assert_eq!(
+            (replay.status, replay.body["ChannelFlowArn"].as_str()),
+            (201, Some(arn.as_str())),
+            "case {fate:?}: a replay of the first request must answer 201 with {arn:?}, got {} {:?}",
+            replay.status,
+            replay.body
+        );
+
+        let reused = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&other))
+            .await;
+        assert_token_conflict(&format!("{fate:?}"), &reused);
+
+        assert_eq!(
+            channel_flow_count(&emulator).await,
+            flows_after_fate,
+            "case {fate:?}: neither the replay nor the conflicting create may change how many \
+             channel flows are held"
+        );
+    }
+}
