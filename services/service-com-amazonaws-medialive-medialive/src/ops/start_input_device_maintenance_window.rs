@@ -155,11 +155,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A maintenance window is started ON a device this account holds, so the
         // id is resolved against the store: an id that resolves to no device is
-        // one this service will not process — the 422 refusal the device slice
-        // words once for every operation that names a device — not a window
+        // refused by the device slice's ONE reading of the id — reported absent
+        // when the id is of the published device-id form, refused as
+        // unprocessable when it is not an id of a unit at all — not a window
         // opened on nothing.
         let device = state.input_device_mut(&input.input_device_id).ok_or_else(|| {
-            crate::state::invalid_input_device_id!(StartInputDeviceMaintenanceWindowErrorModeled)
+            crate::state::unresolved_input_device_id!(
+                StartInputDeviceMaintenanceWindowErrorModeled,
+                &input.input_device_id
+            )
         })?;
 
         // Opening the window is the whole effect of the call: it is what puts

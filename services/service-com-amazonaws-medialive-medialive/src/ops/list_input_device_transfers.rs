@@ -158,19 +158,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // The direction is REQUIRED and modelled as a `__string` rather than as
-        // the `InputDeviceTransferType` enum, so the service is what refuses a
-        // spelling outside that enum — including the empty one a request that
-        // omits the query parameter leaves behind. The refusal names the value
-        // and the accepted set, so it says what the caller must change.
+        // the `InputDeviceTransferType` enum, so the SERVICE is what refuses a
+        // request that does not name one of its values. Both refusals are of a
+        // request this service will not process — the entity is well-formed and
+        // the direction it asks for is not one this listing has — so both are
+        // the modelled 422, and they are told apart by what the caller must do:
+        // ADD the member when the request carried none (the empty string the
+        // absent query parameter leaves behind), or CHANGE it to one of the
+        // directions the enum declares.
         let transfer_type = input.transfer_type.as_str();
+        if transfer_type.is_empty() {
+            return Err(ListInputDeviceTransfersErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(crate::state::TRANSFER_TYPE_REQUIRED_MESSAGE.to_string()),
+                    // "A collection of validation error responses", one per
+                    // element of a request body this refusal has not looked at:
+                    // the direction travels in the query string.
+                    validation_errors: None,
+                },
+            )
+            .into());
+        }
         if !crate::state::input_device_transfer_type::ALL.contains(&transfer_type) {
-            return Err(ListInputDeviceTransfersErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(format!(
-                        "{transfer_type} is not an input device transfer type: \
-                         TransferType is one of {}",
-                        crate::state::input_device_transfer_type::ALL.join(", ")
-                    )),
+            return Err(ListInputDeviceTransfersErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(crate::state::transfer_type_not_allowed_message()),
+                    validation_errors: None,
                 },
             )
             .into());
@@ -194,10 +207,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `NextToken` is the device id the next page starts at, and the devices
         // sort by that id in the `BTreeMap`, so resuming is a range scan from
-        // it. A token naming a device whose transfer has ended since the
-        // previous page simply resumes at the next device still transferring
-        // instead of failing.
-        let first = match input.next_token.as_deref() {
+        // it: a token that is not a device id at all continues no walk this
+        // listing handed out and is refused
+        // ([`crate::state::input_device_page_token`]), while a token naming a
+        // device whose transfer has ended since the previous page simply resumes
+        // at the next device still transferring instead of failing.
+        let resume_at = crate::state::input_device_page_token(input.next_token.as_deref())
+            .map_err(|message| {
+                ListInputDeviceTransfersErrorModeled::UnprocessableEntityException(
+                    UnprocessableEntityException {
+                        message: Some(message.to_string()),
+                        validation_errors: None,
+                    },
+                )
+            })?;
+        let first = match resume_at {
             Some(token) => ::std::ops::Bound::Included(token),
             None => ::std::ops::Bound::Unbounded,
         };

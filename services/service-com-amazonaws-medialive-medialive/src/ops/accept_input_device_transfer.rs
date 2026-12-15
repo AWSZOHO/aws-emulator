@@ -158,11 +158,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(now);
 
         // The accept is ABOUT a device, so the id is resolved against the store:
-        // an id that resolves to no device is one this service will not process
-        // — the 422 refusal the device slice words once for every operation that
-        // names a device — never a transfer accepted for nothing.
+        // an id that resolves to no device is refused by the device slice's ONE
+        // reading of the id — reported absent when the id is of the published
+        // device-id form, refused as unprocessable when it is not an id of a unit
+        // at all — never a transfer accepted for nothing.
         let device = state.input_device_mut(&input.input_device_id).ok_or_else(|| {
-            crate::state::invalid_input_device_id!(AcceptInputDeviceTransferErrorModeled)
+            crate::state::unresolved_input_device_id!(
+                AcceptInputDeviceTransferErrorModeled,
+                &input.input_device_id
+            )
         })?;
 
         // The store owns which transfer an account may accept. A device with

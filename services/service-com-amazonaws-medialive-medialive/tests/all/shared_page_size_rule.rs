@@ -28,8 +28,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    input_device_transfer_type, max_results_above_ceiling_message, MAX_LIST_PAGE_SIZE,
-    MAX_RESULTS_BELOW_FLOOR_MESSAGE,
+    input_device_transfer_type, max_results_above_ceiling_message,
+    max_results_out_of_range_message, MAX_INPUT_DEVICE_PAGE_SIZE, MAX_LIST_PAGE_SIZE,
+    MAX_RESULTS_BELOW_FLOOR_MESSAGE, MIN_PAGE_SIZE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -327,6 +328,20 @@ fn reported(case: &str, body: &Value, member: &str) -> Vec<Value> {
     }
 }
 
+/// The ceiling of the `MaxResults` range an operation publishes OF ITS OWN, or
+/// `None` when it publishes none and is served at this service's widest range
+/// ([`MAX_LIST_PAGE_SIZE`]).
+///
+/// `ListInputDevices` publishes 1 to 50 and refuses a size outside it as a
+/// request it will not process, which is the recorded wire for that listing; an
+/// operation whose own range a recording discloses is one row here.
+fn published_ceiling(op: &str) -> Option<usize> {
+    match op {
+        "ListInputDevices" => Some(MAX_INPUT_DEVICE_PAGE_SIZE),
+        _ => None,
+    }
+}
+
 /// The URI one row drives, with `maxResults` set to `asked_for` when the row
 /// asks for a size at all.
 fn uri_of(row: &Paginated, owner: &str, asked_for: Option<i64>) -> String {
@@ -346,10 +361,14 @@ fn uri_of(row: &Paginated, owner: &str, asked_for: Option<i64>) -> String {
 }
 
 /// Rule: the page size is the SERVICE's, so every paginated operation reads its
-/// `MaxResults` by the same rule — a size outside the published range is refused
-/// with the modelled 400 and that end's own fixed wording, any size inside it is
-/// the page size verbatim, and a request naming no size is served at the
-/// ceiling.
+/// `MaxResults` by the same rule — a size outside the range that operation
+/// publishes is refused with a modelled client error and that refusal's own fixed
+/// wording, any size inside it is the page size verbatim, and a request naming no
+/// size is served at the ceiling.
+///
+/// Most of these operations publish no range of their own and are held to this
+/// service's widest one; the ones that DO publish a range ([`published_ceiling`])
+/// are held to theirs, with the refusal that range's own.
 ///
 /// The rows span the OPERATION — all 23 paginated operations of this service,
 /// across collections whose stores, owners, identifiers and summaries are
@@ -358,46 +377,57 @@ fn uri_of(row: &Paginated, owner: &str, asked_for: Option<i64>) -> String {
 /// past it), at the floor, at the ceiling, and no size at all.
 #[tokio::test]
 async fn one_page_size_rule_for_every_paginated_operation() {
-    let ceiling = i64::try_from(MAX_LIST_PAGE_SIZE).expect("the page ceiling fits an i64");
-
     for row in paginated_operations() {
+        // The range THIS operation publishes, and the refusal a size outside it
+        // earns: its own where it publishes one, and the service's widest range
+        // otherwise.
+        let published = published_ceiling(row.op);
+        let ceiling = i64::try_from(published.unwrap_or(MAX_LIST_PAGE_SIZE))
+            .expect("the page ceiling fits an i64");
+        let (refusal_status, refusal_code) = match published {
+            Some(_) => (422, "UnprocessableEntityException"),
+            None => (400, "BadRequestException"),
+        };
+        let below = match published {
+            Some(top) => max_results_out_of_range_message(MIN_PAGE_SIZE, top),
+            None => MAX_RESULTS_BELOW_FLOOR_MESSAGE.to_string(),
+        };
+        let above = match published {
+            Some(top) => max_results_out_of_range_message(MIN_PAGE_SIZE, top),
+            None => max_results_above_ceiling_message(MAX_LIST_PAGE_SIZE),
+        };
+
         // A router of its own per row, so each operation is driven against a
         // store only this row filled.
         let router = medialive();
         let owner = owner_id(&router, row.op, row.owner).await;
 
         // Outside the published range at either end: refused, each with the one
-        // wording the shared rule states for that end.
+        // wording the rule states for that end.
         for (asked_for, expected) in [
-            (0, MAX_RESULTS_BELOW_FLOOR_MESSAGE.to_string()),
-            (-1, MAX_RESULTS_BELOW_FLOOR_MESSAGE.to_string()),
-            (-4321, MAX_RESULTS_BELOW_FLOOR_MESSAGE.to_string()),
-            (
-                ceiling + 1,
-                max_results_above_ceiling_message(MAX_LIST_PAGE_SIZE),
-            ),
-            (
-                ceiling * 7,
-                max_results_above_ceiling_message(MAX_LIST_PAGE_SIZE),
-            ),
+            (0, below.clone()),
+            (-1, below.clone()),
+            (-4321, below.clone()),
+            (ceiling + 1, above.clone()),
+            (ceiling * 7, above.clone()),
         ] {
             let case = format!("{} maxResults={asked_for}", row.op);
             let uri = uri_of(&row, &owner, Some(asked_for));
             let (status, body) = call(&router, "GET", &uri, None).await;
             assert_eq!(
-                status, 400,
+                status, refusal_status,
                 "case {case:?}: expected GET {uri} to refuse a page size outside the published \
                  range, got {status}: {body}"
             );
             assert_eq!(
                 error_code(status, &body),
-                "BadRequestException",
+                refusal_code,
                 "case {case:?}: expected the modelled client error, got {body}"
             );
             assert_eq!(
                 error_message(&body),
                 expected,
-                "case {case:?}: expected the shared page-size refusal wording, got {:?}",
+                "case {case:?}: expected the page-size refusal wording, got {:?}",
                 error_message(&body)
             );
             assert!(

@@ -196,13 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(now);
 
-        // A device id is resolved against the devices this account holds, and an
-        // id that resolves to none is one this service will not process: the 422
-        // refusal the device slice words once for every operation that names a
-        // device, never a report of a device that is not there.
+        // A device id is resolved against the devices this account holds. An id
+        // that resolves to none is refused by the device slice's ONE reading of
+        // the id — reported absent when the id is of the published device-id
+        // form, refused as unprocessable when it is not an id of a unit at all —
+        // never a report of a device that is not there.
         let device = state
             .input_device_summary(&input.input_device_id)
-            .ok_or_else(|| crate::state::invalid_input_device_id!(DescribeInputDeviceErrorModeled))?;
+            .ok_or_else(|| {
+                crate::state::unresolved_input_device_id!(
+                    DescribeInputDeviceErrorModeled,
+                    &input.input_device_id
+                )
+            })?;
 
         Ok(crate::state::input_device_output!(
             DescribeInputDeviceOutput,

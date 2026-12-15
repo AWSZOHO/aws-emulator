@@ -63,6 +63,9 @@
 //!   InternalServerErrorException
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
+//! * `UnprocessableEntityException` (HTTP 422) — widened in through `extra_errors` (see
+//!   the note on the error enum below): the refusal of a `MaxResults` outside the
+//!   range this listing publishes, which this operation's own `errors` list omits.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -78,7 +81,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.jso
 // here — hence the `ListInputDevicesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#ListInputDevices")]
+//
+// `UnprocessableEntityException` is widened in through `extra_errors`: a
+// `MaxResults` outside the range this listing publishes is a request this
+// service will not process, the shape
+// (`com.amazonaws.medialive#UnprocessableEntityException`, HTTP 422, declared in
+// `types/shared_types.rs`) the model binds to the input-device operations beside
+// this one and that this operation's own `errors` list omits.
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#ListInputDevices",
+    extra_errors = ["UnprocessableEntityException"]
+)]
 #[derive(Debug)]
 pub enum ListInputDevicesErrorModeled {
     BadGatewayException(BadGatewayException),
@@ -87,6 +100,7 @@ pub enum ListInputDevicesErrorModeled {
     GatewayTimeoutException(GatewayTimeoutException),
     InternalServerErrorException(InternalServerErrorException),
     TooManyRequestsException(TooManyRequestsException),
+    UnprocessableEntityException(UnprocessableEntityException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,12 +158,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
 
         // The page size this listing cuts at is the service's shared page-size
-        // rule ([`crate::state::list_page_size`]), whose refusal this operation
-        // answers as its own modelled client error.
-        let page_size = crate::state::list_page_size(input.max_results).map_err(|message| {
-            ListInputDevicesErrorModeled::BadRequestException(BadRequestException {
-                message: Some(message),
-            })
+        // rule, stated over the range this listing publishes
+        // ([`crate::state::page_size_within`] and
+        // [`crate::state::MAX_INPUT_DEVICE_PAGE_SIZE`]): a `MaxResults` outside
+        // that range is refused at either end — a page size this listing does not
+        // serve is not quietly reinterpreted into one it does — as a request this
+        // service will not process.
+        let page_size = crate::state::page_size_within(
+            input.max_results,
+            crate::state::MAX_INPUT_DEVICE_PAGE_SIZE,
+        )
+        .map_err(|message| {
+            ListInputDevicesErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(message),
+                    // "A collection of validation error responses", one per
+                    // element of a request body this refusal has not looked at:
+                    // the page size travels in the query string.
+                    validation_errors: None,
+                },
+            )
         })?;
 
         let mut state = state.lock();
@@ -164,9 +192,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `NextToken` is the id the next page starts at. A device's id is the
         // Link unit's own rather than one this service mints, so the store's
         // `BTreeMap` orders devices by that id and resuming is a range scan from
-        // the token. A token naming a device the store no longer holds simply
-        // resumes at the next id instead of failing.
-        let first = match input.next_token.as_deref() {
+        // the token: a token that is not a device id at all continues no walk
+        // this listing handed out and is refused
+        // ([`crate::state::input_device_page_token`]), while one naming a device
+        // the store no longer holds simply resumes at the next id instead of
+        // failing.
+        let resume_at = crate::state::input_device_page_token(input.next_token.as_deref())
+            .map_err(|message| {
+                ListInputDevicesErrorModeled::UnprocessableEntityException(
+                    UnprocessableEntityException {
+                        message: Some(message.to_string()),
+                        validation_errors: None,
+                    },
+                )
+            })?;
+        let first = match resume_at {
             Some(token) => ::std::ops::Bound::Included(token),
             None => ::std::ops::Bound::Unbounded,
         };

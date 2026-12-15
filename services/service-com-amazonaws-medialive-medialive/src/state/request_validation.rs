@@ -200,6 +200,46 @@ pub fn max_results_above_ceiling_message(ceiling: usize) -> String {
     format!("The maximum number of results you can request at once is {ceiling}.")
 }
 
+/// The fewest items a page may be cut at: a page of none is no page at all, so
+/// it is the floor of every published `MaxResults` range.
+pub const MIN_PAGE_SIZE: usize = 1;
+
+/// The message a paginated request whose `MaxResults` falls outside the range
+/// the operation publishes for it is refused with.
+///
+/// The BOUNDS are the only variable parts: a caller reads them out of the
+/// sentence to clamp its own page size, so both are stated. The value the
+/// request asked for is not echoed — what the caller has to be told is the range
+/// it may choose within, which it does not already know.
+pub fn max_results_out_of_range_message(floor: usize, ceiling: usize) -> String {
+    format!("Invalid max_results: must be an integer between {floor} and {ceiling}")
+}
+
+/// The page size one paginated request is served at, from the `MaxResults` it
+/// carried, for an operation that publishes its OWN ceiling — or the message its
+/// refusal carries.
+///
+/// The same rule as [`super::list_page_size`], stated over the range the
+/// operation publishes rather than over this service's widest one: a `MaxResults`
+/// inside the range is the page size verbatim, one OUTSIDE it is refused at
+/// either end rather than clamped — a caller that asked for a page size the
+/// operation does not serve has to be told so, or it builds its pagination on a
+/// size the service never agreed to — and a request naming none is served at the
+/// ceiling, so no single request can ask for an unbounded number of resources.
+///
+/// The caller maps the message onto the modelled client error its own operation
+/// declares, exactly as the operations wrapping [`super::list_page_size`] do.
+pub fn page_size_within(max_results: Option<i32>, ceiling: usize) -> Result<usize, String> {
+    let Some(asked_for) = max_results else {
+        return Ok(ceiling);
+    };
+    let floor = i32::try_from(MIN_PAGE_SIZE).unwrap_or(i32::MAX);
+    if asked_for < floor || usize::try_from(asked_for).unwrap_or(usize::MAX) > ceiling {
+        return Err(max_results_out_of_range_message(MIN_PAGE_SIZE, ceiling));
+    }
+    Ok(usize::try_from(asked_for).unwrap_or(ceiling))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

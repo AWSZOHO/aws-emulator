@@ -156,7 +156,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Which `InputDeviceType` the id names is part of the id's documented
-        // form, so an id that is not of that form is not a device id at all.
+        // form, so an id that carries no Link type prefix is not a device id at
+        // all.
         let device_type = crate::state::input_device_type_for_id(&id).ok_or_else(|| {
             ClaimDeviceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(crate::state::not_a_device_id_message(&id)),

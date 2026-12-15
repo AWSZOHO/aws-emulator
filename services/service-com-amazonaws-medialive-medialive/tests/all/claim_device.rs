@@ -41,25 +41,35 @@ async fn claim(
 }
 
 /// The device ids this account holds IN `region`, as `ListInputDevices` reports
-/// them in one page. The pagination rule is the listing suite's; this suite reads
-/// a single page (the store's own bound is below the largest page), to see WHICH
-/// devices a claim registered, and where.
+/// them. The pagination rule is the listing suite's; this suite walks every page
+/// — the listing's published page ceiling is below the store's own bound — to see
+/// WHICH devices a claim registered, and where.
 async fn claimed_ids_in(router: &MultiServiceRouter, case: &str, region: &str) -> Vec<String> {
-    let (status, body) = call_in_region(router, region, "GET", DEVICES, None).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ListInputDevices in {region}: expected 200, got {status}: {body}"
-    );
-    assert!(
-        body["nextToken"].is_null(),
-        "case {case:?}: expected every claimed device in one page, got {body}"
-    );
-    body["inputDevices"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: expected an inputDevices list, got {body}"))
-        .iter()
-        .map(|listed| listed["id"].as_str().unwrap_or_default().to_string())
-        .collect()
+    let mut ids = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let uri = match &next {
+            Some(token) => format!("{DEVICES}?nextToken={token}"),
+            None => DEVICES.to_string(),
+        };
+        let (status, body) = call_in_region(router, region, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListInputDevices in {region}: expected 200, got {status}: {body}"
+        );
+        ids.extend(
+            body["inputDevices"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected an inputDevices list, got {body}"))
+                .iter()
+                .map(|listed| listed["id"].as_str().unwrap_or_default().to_string()),
+        );
+        match body["nextToken"].as_str() {
+            Some(token) => next = Some(token.to_string()),
+            None => break,
+        }
+    }
+    ids
 }
 
 /// One row of the claim table: a device id, the region the claim is signed for,

@@ -475,7 +475,7 @@ async fn an_id_naming_no_reservation_is_not_found() {
         .to_string();
 
     for (case, unknown) in [
-        ("no id at all", "not-a-reservation".to_string()),
+        ("a number no reservation was minted under", "1".to_string()),
         ("zero", "0".to_string()),
         ("an offering id", offering_id.clone()),
         ("one digit past the minted id", format!("{id}9")),

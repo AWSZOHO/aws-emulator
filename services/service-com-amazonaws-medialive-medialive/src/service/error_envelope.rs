@@ -330,8 +330,44 @@ fn new_request_id() -> String {
         .join("-")
 }
 
-/// Whether the generated routing table can serve this request — the condition under which
-/// this service claims it for [`ErrorEnvelopeOperation`].
+/// The operations this service serves on a METHOD and PATH alone, whatever query
+/// string the request carries.
+///
+/// The generated routing table rejects a candidate route whose `@required`
+/// `@httpQuery` member the request does not carry, so a request that omits such
+/// a member names no operation at all and would be answered as an operation this
+/// emulator does not serve — a 501 denying an operation it does serve. Which
+/// requests are served that way, and the request the operation is then handed, is
+/// [`super::required_query_route`]'s; this is only where the resolved route is
+/// read.
+fn served_route<'r>(
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+) -> Option<(&'r str, &'r dyn ErasedOperation, Option<RtRequest>)> {
+    let definition = svc.definition();
+    if let Some(routed) = definition
+        .protocol()
+        .routing_key(req)
+        .ok()
+        .and_then(|key| definition.routing_table().get(key).map(|op| (key, op)))
+    {
+        return Some((routed.0, routed.1, None));
+    }
+    let (operation, op) = super::required_query_route::addressed_route(definition, req)?;
+    Some((
+        operation,
+        op,
+        super::required_query_route::with_required_query_members(req),
+    ))
+}
+
+/// Whether this service serves this request — the condition under which it claims it for
+/// [`ErrorEnvelopeOperation`].
+///
+/// The generated routing table first, and then the routes that table withholds from a
+/// request which left a `@required` query parameter out
+/// ([`super::required_query_route`]), which this service serves rather than denying the
+/// operation exists.
 pub fn routes<Eng: Send + Sync + 'static>(
     entry: &crate::ServiceDefinition<Eng>,
     req: &RtRequest,
@@ -342,6 +378,7 @@ pub fn routes<Eng: Send + Sync + 'static>(
         .ok()
         .and_then(|key| entry.routing_table().get(key))
         .is_some()
+        || super::required_query_route::addresses_a_required_query_route(req)
 }
 
 /// Serves a modelled operation through the framework exactly as the routing table would,
@@ -363,13 +400,8 @@ impl ErasedOperation for ErrorEnvelopeOperation {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let definition = svc.definition();
-            let routed = definition
-                .protocol()
-                .routing_key(req)
-                .ok()
-                .and_then(|key| definition.routing_table().get(key).map(|op| (key, op)));
-            match routed {
-                Some((operation, op)) => {
+            match served_route(svc, req) {
+                Some((operation, op, rebuilt)) => {
                     // A value outside a modelled enum is refused in MediaLive's
                     // OWN wording rather than the shared constraint
                     // validator's, which names an error type this service does
@@ -387,6 +419,12 @@ impl ErasedOperation for ErrorEnvelopeOperation {
                             ),
                         );
                     }
+                    // A request whose route the framework's lookup withheld is
+                    // served with the required query member it left out present
+                    // and empty, so the walk reaches the handler that words that
+                    // refusal (see [`crate::service::required_query_route`]).
+                    // Every other request is served exactly as it arrived.
+                    let served = rebuilt.as_ref().unwrap_or(req);
                     // A channel body also reports the flat `maintenanceWindow` and
                     // `maintenanceStatus` members the wire carries beside the modelled
                     // maintenance sub-structure, and a multiplex body the
@@ -398,7 +436,7 @@ impl ErasedOperation for ErrorEnvelopeOperation {
                     // each owns the bodies of its own family of operations.
                     let answered = crate::service::served_channel_members::with_served_success_body(
                         operation,
-                        op.run(svc, req, ctx).await,
+                        op.run(svc, served, ctx).await,
                     );
                     with_request_id_and_envelope(
                         crate::service::served_multiplex_members::with_served_success_body(

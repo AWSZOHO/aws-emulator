@@ -213,11 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A device id is resolved against the devices this account holds, and an
-        // id that resolves to none is one this service will not process: the 422
-        // refusal the device slice words once for every operation that names a
-        // device, never a thumbnail reported for a device that is not there.
+        // id that resolves to none is refused by the device slice's ONE reading
+        // of the id — reported absent when the id is of the published device-id
+        // form, refused as unprocessable when it is not an id of a unit at all —
+        // never a thumbnail reported for a device that is not there.
         let device = state.input_device(&input.input_device_id).ok_or_else(|| {
-            crate::state::invalid_input_device_id!(DescribeInputDeviceThumbnailErrorModeled)
+            crate::state::unresolved_input_device_id!(
+                DescribeInputDeviceThumbnailErrorModeled,
+                &input.input_device_id
+            )
         })?;
 
         // A device that has sent no thumbnail has no image, no media type, no

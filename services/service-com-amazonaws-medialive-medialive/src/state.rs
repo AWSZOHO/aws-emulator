@@ -249,10 +249,12 @@ pub mod schedules;
 pub mod request_validation;
 
 pub use request_validation::{
-    invalid_role_arn_message, max_results_above_ceiling_message, minted_id_token,
-    non_empty_name_message, non_empty_request_id_message, numeric_id, problem_message,
+    invalid_role_arn_message, max_results_above_ceiling_message, max_results_out_of_range_message,
+    minted_id_token, non_empty_name_message, non_empty_request_id_message, numeric_id,
+    page_size_within, problem_message,
     request_family, role_arn_syntax, role_not_assumable_problem, CHANNEL_SERVICE_PRINCIPAL,
-    INVALID_NEXT_TOKEN_MESSAGE, MAX_RESULTS_BELOW_FLOOR_MESSAGE, NON_NUMERIC_ID_MESSAGE,
+    INVALID_NEXT_TOKEN_MESSAGE, MAX_RESULTS_BELOW_FLOOR_MESSAGE, MIN_PAGE_SIZE,
+    NON_NUMERIC_ID_MESSAGE,
 };
 
 /// The channel CONFIGURATION slice: the one rule the operations that WRITE a
@@ -493,19 +495,24 @@ pub use alerts::{
 pub mod input_devices;
 
 pub use input_devices::{
-    configurable_settings_error, input_device_transfer_type, input_device_type_for_id,
-    is_account_id, not_a_device_id_message, not_an_account_id_message, reboot_input_device_force,
+    configurable_settings_error, input_device_page_token, input_device_transfer_type,
+    input_device_type_for_id,
+    is_account_id, is_input_device_id, not_a_device_id_message, not_an_account_id_message,
+    reboot_input_device_force,
     repeated_audio_channel_pair_message, settings_member_mismatch_message,
+    transfer_type_not_allowed_message,
     InputDeviceConfiguration, InputDeviceRecord,
     InputDeviceThumbnailRecord, InputDeviceTransferRecord, TransferAcceptance, TransferCancellation,
     TransferRejection,
     FIRST_AUDIO_CHANNEL_PAIR_ID, LAST_AUDIO_CHANNEL_PAIR_ID, MAX_AUDIO_CHANNEL_PAIRS,
-    MAX_INPUT_DEVICES,
+    DEVICE_UNIT_IDENTIFIER_CHARS, MAX_INPUT_DEVICES, MAX_INPUT_DEVICE_PAGE_SIZE,
     MAX_INPUT_DEVICE_THUMBNAIL_BYTES, MAX_TRANSFER_MESSAGE_CHARS,
-    INVALID_INPUT_DEVICE_ID_MESSAGE,
+    INPUT_DEVICE_NOT_FOUND_MESSAGE,
+    INVALID_INPUT_DEVICE_ID_MESSAGE, INVALID_INPUT_DEVICE_NEXT_TOKEN_MESSAGE,
+    TRANSFER_TYPE_REQUIRED_MESSAGE,
 };
 
-pub(crate) use input_devices::{input_device_output, invalid_input_device_id};
+pub(crate) use input_devices::{input_device_output, unresolved_input_device_id};
 
 /// The cluster slice: MediaLive Anywhere's `Cluster` record, its bounds, its
 /// refusals, the store's methods and its output projections, in one module of

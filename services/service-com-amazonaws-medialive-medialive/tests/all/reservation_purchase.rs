@@ -791,7 +791,7 @@ async fn an_id_that_names_nothing_is_not_found() {
     }
 
     for (case, id) in [
-        ("no id at all", "not-a-reservation".to_string()),
+        ("a number no reservation was minted under", "1".to_string()),
         ("zero", "0".to_string()),
         ("an offering id", offering_id.clone()),
         ("one past the minted id", format!("{reservation_id}9")),

@@ -64,6 +64,7 @@
 pub mod date_time_wire;
 pub mod error_envelope;
 pub mod request_validation;
+pub mod required_query_route;
 pub mod served_channel_members;
 pub mod served_multiplex_members;
 

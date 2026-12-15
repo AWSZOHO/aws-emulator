@@ -469,14 +469,18 @@ async fn a_malformed_transfer_request_is_refused_and_records_nothing() {
 }
 
 /// Rule: `ListInputDeviceTransfers` takes its direction as a required
-/// `__string`, so a value outside the `InputDeviceTransferType` enum (OUTGOING |
-/// INCOMING, `smithy_query(query="shape", shape="InputDeviceTransferType")`) is
-/// refused with the operation's modelled `BadRequestException` (400), as is a
-/// non-positive page size.
+/// `__string`, so a request this operation cannot serve as asked is refused with
+/// its modelled `UnprocessableEntityException` (HTTP 422) — a request that NAMES
+/// no direction, which the service answers itself rather than denying the
+/// operation exists, with the sentence naming the member to add, and one naming a
+/// direction outside the `InputDeviceTransferType` enum (OUTGOING | INCOMING,
+/// `smithy_query(query="shape", shape="InputDeviceTransferType")`) with the
+/// sentence listing the directions it may choose from. A non-positive page size
+/// keeps this service's shared page-size refusal.
 ///
-/// The rows span a value of the right shape that is not in the enum, the
-/// enum's own spellings in the wrong case, the empty value, and the page sizes
-/// at and past the lower bound of a page size.
+/// The rows span a value of the right shape that is not in the enum, the enum's
+/// own spellings in the wrong case, the empty value, the parameter left out
+/// altogether, and the page sizes at and past the lower bound of a page size.
 #[tokio::test]
 async fn a_listing_outside_the_modelled_direction_or_page_size_is_refused() {
     let router = medialive();
@@ -488,14 +492,42 @@ async fn a_listing_outside_the_modelled_direction_or_page_size_is_refused() {
         "TransferInputDevice: expected 200, got {status}: {body}"
     );
 
-    for query in [
-        "?transferType=INBOUND",
-        "?transferType=outgoing",
-        "?transferType=Incoming",
-        "?transferType=",
-        "?transferType=OUTGOING&maxResults=0",
-        "?transferType=OUTGOING&maxResults=-3",
+    // Both sentences: the one for a direction that is not one of the enum's, and
+    // the one for a request that names no direction at all.
+    let not_allowed = "The TransferType value must be one of: [INCOMING, OUTGOING]";
+    let required = "You must enter the Transfer type.";
+
+    for (case, query, expected) in [
+        ("a value of the right shape outside the enum", "?transferType=INBOUND", not_allowed),
+        ("the outgoing spelling in lower case", "?transferType=outgoing", not_allowed),
+        ("the incoming spelling in title case", "?transferType=Incoming", not_allowed),
+        ("the parameter present and empty", "?transferType=", required),
+        ("the parameter left out altogether", "", required),
+        ("the parameter left out beside another", "?maxResults=2", required),
     ] {
+        let (status, response) = list(&router, query).await;
+        assert_eq!(
+            status, 422,
+            "case {case:?} ({query:?}): expected 422, got {status}: {response}"
+        );
+        assert_eq!(
+            error_code(status, &response),
+            "UnprocessableEntityException",
+            "case {case:?} ({query:?}): expected the operation's modelled \
+             UnprocessableEntityException, got {response}"
+        );
+        assert_eq!(
+            response["message"].as_str().unwrap_or_default(),
+            expected,
+            "case {case:?} ({query:?}): expected {expected:?}, got {response}"
+        );
+        assert!(
+            response.get("inputDeviceTransfers").is_none(),
+            "case {case:?} ({query:?}): expected a refusal to report no transfers, got {response}"
+        );
+    }
+
+    for query in ["?transferType=OUTGOING&maxResults=0", "?transferType=OUTGOING&maxResults=-3"] {
         let (status, response) = list(&router, query).await;
         assert_eq!(
             status, 400,
@@ -514,11 +546,6 @@ async fn a_listing_outside_the_modelled_direction_or_page_size_is_refused() {
         1,
         "expected the pending transfer to still be reported"
     );
-    // A request that omits the required `transferType` parameter entirely never
-    // reaches this operation: the framework's route match needs it, and
-    // answers the emulator's own route-level 501 — which is not this
-    // operation's rule to assert. The empty VALUE above is the form that does
-    // reach the handler.
 }
 
 /// Walk every page of the listing, answering the device ids reported in order

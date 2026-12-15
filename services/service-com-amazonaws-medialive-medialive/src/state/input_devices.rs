@@ -216,6 +216,30 @@ pub mod input_device_transfer_type {
     pub const ALL: [&str; 2] = [OUTGOING, INCOMING];
 }
 
+/// The message `ListInputDeviceTransfers` refuses a `TransferType` outside
+/// [`input_device_transfer_type::ALL`] with.
+///
+/// Built from the enum's own values, so adding a direction to the model adds it
+/// to the sentence, and listing them the way the refusal lists them — the
+/// incoming direction first. FIXED otherwise: the value the request sent is not
+/// repeated back, because what the caller has to be told is the set it may
+/// choose from.
+pub fn transfer_type_not_allowed_message() -> String {
+    format!(
+        "The TransferType value must be one of: [{}, {}]",
+        input_device_transfer_type::INCOMING,
+        input_device_transfer_type::OUTGOING
+    )
+}
+
+/// The message `ListInputDeviceTransfers` refuses a request that carries no
+/// `TransferType` at all with.
+///
+/// The direction is what the listing is OF, so a request that names none asks
+/// for no listing this operation can serve: entirely fixed text, naming the
+/// member the caller has to add.
+pub const TRANSFER_TYPE_REQUIRED_MESSAGE: &str = "You must enter the Transfer type.";
+
 /// The `InputDeviceOutputType` values this slice derives, spelled exactly as the
 /// model declares them (`smithy_query(query="shape",
 /// shape="InputDeviceOutputType")`: NONE | MEDIALIVE_INPUT |
@@ -272,12 +296,44 @@ pub const UHD_DEVICE_ID_PREFIX: &str = "uhd-";
 /// what the refusal says.
 pub const MAX_INPUT_DEVICES: usize = 100;
 
-/// The `InputDeviceType` the device id `id` names, or `None` when `id` is not of
-/// the form every input device operation documents (an `hd-` or `uhd-` prefix
-/// followed by the unit's identifier).
+/// The largest page `ListInputDevices` answers with: the upper bound of the
+/// `MaxResults` range AWS publishes for the input-device listing (1 to 50).
 ///
-/// One definition of that form for the whole slice, so the claim that accepts an
-/// id and the `Type` a later read reports cannot disagree about it.
+/// The model types `MaxResults` as a plain integer and carries no `@range` for
+/// it, so the SERVICE is what holds a request to that range — refusing a page
+/// size outside it at either end rather than clamping, as
+/// [`super::page_size_within`] states — and a request naming no `MaxResults` is
+/// served at this ceiling.
+pub const MAX_INPUT_DEVICE_PAGE_SIZE: usize = 50;
+
+/// The number of characters in the unit identifier a PUBLISHED Link device id
+/// carries: a device id is the type prefix followed by a twenty-four-character
+/// hexadecimal identifier of the unit (`hd-` then twenty-four hexadecimal
+/// digits).
+///
+/// This is the form the ids AWS itself hands out follow, and it is what decides
+/// whether an id this account cannot resolve names a device that is ABSENT or no
+/// device at all — see [`unresolved_input_device_id`]. The recorded wire this
+/// emulator is replayed against is what grounds the form: ids whose identifier is
+/// twenty-four hexadecimal characters are answered as a device that is not there,
+/// while ids whose identifier is shorter, longer or not hexadecimal are refused
+/// as ids this service will not process. The `InputDeviceId` member's own
+/// documentation abbreviates its example ("The unique ID of this input device.
+/// For example, hd-123456789abcdef"), so the example is not the form.
+pub const DEVICE_UNIT_IDENTIFIER_CHARS: usize = 24;
+
+/// The `InputDeviceType` the device id `id` names, or `None` when `id` carries
+/// no Link type prefix followed by an identifier of a unit.
+///
+/// What `ClaimDevice` reads to accept a claim and to record the device's `Type`.
+/// This emulator has no hardware inventory to resolve a unit against, so what it
+/// requires of a claim is the part of the id it CAN judge — the type prefix, which
+/// is what says which kind of unit is being claimed, and a non-empty identifier
+/// of that unit — and it registers the unit under the identifier the request
+/// named, whatever form that identifier takes. Which ids AWS's own inventory
+/// holds is not derivable here; [`DEVICE_UNIT_IDENTIFIER_CHARS`] is the form the
+/// ids it hands out follow, used where a refusal has to be classified rather than
+/// to decide which units exist.
 ///
 /// The PREFIX is matched case-insensitively, because it is printed on the unit's
 /// label as much as it is typed; the id itself is NOT folded. A device id is the
@@ -309,6 +365,27 @@ pub fn not_a_device_id_message(id: &str) -> String {
     )
 }
 
+/// Whether `id` is of the PUBLISHED device-id form — a Link type prefix followed
+/// by the unit's [`DEVICE_UNIT_IDENTIFIER_CHARS`]-character hexadecimal
+/// identifier.
+///
+/// The question that decides how an id this service cannot resolve is answered:
+/// an id of the form names a device that could exist and does not, and an id
+/// outside it is not an id of a unit at all (see
+/// [`unresolved_input_device_id`]). One definition for the whole slice, so no
+/// operation that names a device can classify that refusal its own way.
+pub fn is_input_device_id(id: &str) -> bool {
+    let lowered = id.to_ascii_lowercase();
+    [UHD_DEVICE_ID_PREFIX, HD_DEVICE_ID_PREFIX]
+        .iter()
+        .any(|prefix| {
+            lowered.strip_prefix(prefix).is_some_and(|unit| {
+                unit.len() == DEVICE_UNIT_IDENTIFIER_CHARS
+                    && unit.bytes().all(|digit| digit.is_ascii_hexdigit())
+            })
+        })
+}
+
 /// The message the refusal of an `InputDeviceId` this service will not process
 /// carries.
 ///
@@ -319,31 +396,82 @@ pub fn not_a_device_id_message(id: &str) -> String {
 /// account holds.
 pub const INVALID_INPUT_DEVICE_ID_MESSAGE: &str = "invalid id";
 
-/// Refuse the `InputDeviceId` an operation could not resolve to a device of
-/// this account: `UnprocessableEntityException` (HTTP 422) carrying
-/// [`INVALID_INPUT_DEVICE_ID_MESSAGE`], built on the modelled error enum of the
-/// operation doing the refusing (`$modeled`).
+/// The message the refusal of an `InputDeviceId` of the published device-id form
+/// that names no device of this account carries: the device is simply not there.
 ///
-/// ONE macro rather than a hand-written copy per operation, because which class
-/// a refused id earns is a property of the ID and not of the operation that
-/// names it: a device id reaches this service through eleven operations, and
-/// this is the one place that decides how an id it cannot accept is answered.
-macro_rules! invalid_input_device_id {
-    ($modeled:ident) => {
-        $modeled::UnprocessableEntityException($crate::ops::types::UnprocessableEntityException {
-            message: ::std::option::Option::Some(
-                $crate::state::INVALID_INPUT_DEVICE_ID_MESSAGE.to_string(),
-            ),
-            // The shape's other member is "A collection of validation error
-            // responses", one per element of a request body this refusal has
-            // not looked at: the id is in the URI, and naming it is what the
-            // fixed message deliberately does not do.
-            validation_errors: ::std::option::Option::None,
-        })
+/// Entirely FIXED text, naming neither the id nor the account, for the reason
+/// [`INVALID_INPUT_DEVICE_ID_MESSAGE`] gives.
+pub const INPUT_DEVICE_NOT_FOUND_MESSAGE: &str = "InputDevice not found";
+
+/// Refuse the `InputDeviceId` an operation could not resolve to a device of
+/// this account, built on the modelled error enum of the operation doing the
+/// refusing (`$modeled`) and on the id it could not resolve (`$id`).
+///
+/// WHICH refusal depends on the ID and not on the operation that names it — a
+/// device id reaches this service through eleven operations, and this is the one
+/// place that decides how an id it cannot resolve is answered:
+///
+/// * an id OF the published device-id form ([`is_input_device_id`]) is the id a
+///   Link unit could carry, so what the answer reports is a device that is not
+///   there: `NotFoundException` (HTTP 404) carrying
+///   [`INPUT_DEVICE_NOT_FOUND_MESSAGE`];
+/// * an id outside that form is not an id of a unit at all, so there is nothing
+///   to look up and the request itself is what cannot be processed:
+///   `UnprocessableEntityException` (HTTP 422) carrying
+///   [`INVALID_INPUT_DEVICE_ID_MESSAGE`].
+macro_rules! unresolved_input_device_id {
+    ($modeled:ident, $id:expr) => {
+        if $crate::state::is_input_device_id($id) {
+            $modeled::NotFoundException($crate::ops::types::NotFoundException {
+                message: ::std::option::Option::Some(
+                    $crate::state::INPUT_DEVICE_NOT_FOUND_MESSAGE.to_string(),
+                ),
+            })
+        } else {
+            $modeled::UnprocessableEntityException($crate::ops::types::UnprocessableEntityException {
+                message: ::std::option::Option::Some(
+                    $crate::state::INVALID_INPUT_DEVICE_ID_MESSAGE.to_string(),
+                ),
+                // The shape's other member is "A collection of validation error
+                // responses", one per element of a request body this refusal has
+                // not looked at: the id is in the URI, and naming it is what the
+                // fixed message deliberately does not do.
+                validation_errors: ::std::option::Option::None,
+            })
+        }
     };
 }
 
-pub(crate) use invalid_input_device_id;
+pub(crate) use unresolved_input_device_id;
+
+/// The message a listing of input devices refuses a `NextToken` that continues no
+/// walk it handed out with.
+///
+/// FIXED text naming the MEMBER the caller has to correct, as the response spells
+/// it: the token itself is not a continuation this service could say anything
+/// else about, so nothing of it is echoed.
+pub const INVALID_INPUT_DEVICE_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";
+
+/// The resume point a listing of input devices was given, when it is one that
+/// listing could have handed out — or the message its refusal carries.
+///
+/// Such a listing hands out the DEVICE ID the next page starts at (the devices
+/// sort by that id, so resuming is a range scan from it), so a token that is not
+/// a device id at all ([`input_device_type_for_id`]) continues no walk this
+/// service handed out: resuming the scan at it would silently serve a page from
+/// wherever that value happens to sort, so it is refused instead. A request
+/// naming no token asks for the first page.
+///
+/// ONE reading for every listing whose pages are cut from the devices, so the
+/// device listing and the transfer listing cannot drift into their own notion of
+/// what continues a walk.
+pub fn input_device_page_token(next_token: Option<&str>) -> Result<Option<&str>, &'static str> {
+    match next_token {
+        None => Ok(None),
+        Some(token) if input_device_type_for_id(token).is_some() => Ok(Some(token)),
+        Some(_) => Err(INVALID_INPUT_DEVICE_NEXT_TOKEN_MESSAGE),
+    }
+}
 
 /// The longest `TransferMessage` a transfer accepts, in characters: the member's
 /// own documentation is the constraint ("An optional message for the recipient.

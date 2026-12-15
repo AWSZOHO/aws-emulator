@@ -15,7 +15,9 @@
 //! cannot disagree about how a device is claimed or read.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_medialive_medialive::state::{MAX_INPUT_DEVICES, MAX_LIST_PAGE_SIZE};
+use service_com_amazonaws_medialive_medialive::state::{
+    MAX_INPUT_DEVICES, MAX_INPUT_DEVICE_PAGE_SIZE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::input_device_maintenance_window::{
@@ -94,8 +96,8 @@ async fn every_page(
             "case {case:?}: expected ListInputDevices to answer 200, got {status}: {body}"
         );
         let page = listed(case, &body);
-        let allowed = page_size.map_or(MAX_LIST_PAGE_SIZE, |size| {
-            (size as usize).min(MAX_LIST_PAGE_SIZE)
+        let allowed = page_size.map_or(MAX_INPUT_DEVICE_PAGE_SIZE, |size| {
+            (size as usize).min(MAX_INPUT_DEVICE_PAGE_SIZE)
         });
         assert!(
             page.len() <= allowed,
@@ -148,7 +150,7 @@ fn device_ids(devices: usize) -> Vec<String> {
         .collect()
 }
 
-/// A collection larger than the page size a client would ask for by hand, and
+/// A collection larger than one page of this listing's published ceiling, and
 /// within the store's own bound (`MAX_INPUT_DEVICES`): what a row uses to assert
 /// that the service never cuts a page below the `MaxResults` the request asked
 /// for.
@@ -171,8 +173,8 @@ struct Paging {
 ///
 /// The rows differ along the COUNT of claimed devices and the page size asked
 /// for — none claimed, one, a size that divides the store unevenly, no size at
-/// all, a size past the service's ceiling, and more devices than a hand-written
-/// page size would hold — because that is what the rule generalises over. Within each row
+/// all, a size at the listing's published ceiling, and more devices than one page
+/// of that ceiling holds — because that is what the rule generalises over. Within each row
 /// the devices are claimed out of id order, and span both device types, so the
 /// order asserted is the store's and not the claim sequence.
 #[tokio::test]
@@ -211,12 +213,12 @@ async fn list_input_devices_pages_through_every_claimed_device_in_id_order() {
         Paging {
             case: "three devices, page size at the published ceiling",
             devices: 3,
-            page_size: Some(MAX_LIST_PAGE_SIZE as i32),
+            page_size: Some(MAX_INPUT_DEVICE_PAGE_SIZE as i32),
         },
         Paging {
-            // A collection far larger than any page a caller would ask for by
-            // hand: the service's ceiling is the published `MaxResults` bound,
-            // well above what the store can hold, so one page carries them all.
+            // A collection larger than one page of the listing's published
+            // ceiling, so a request naming no page size is answered in several
+            // pages rather than one.
             case: "a large collection, no page size",
             devices: A_LARGE_COLLECTION,
             page_size: None,
@@ -253,8 +255,8 @@ async fn list_input_devices_pages_through_every_claimed_device_in_id_order() {
 
         // The page cut itself: with an effective page size of `n`, every page
         // but the last carries exactly `n`.
-        let size = page_size.map_or(MAX_LIST_PAGE_SIZE, |size| {
-            (size as usize).min(MAX_LIST_PAGE_SIZE)
+        let size = page_size.map_or(MAX_INPUT_DEVICE_PAGE_SIZE, |size| {
+            (size as usize).min(MAX_INPUT_DEVICE_PAGE_SIZE)
         });
         let expected_pages = if devices == 0 {
             1
@@ -485,47 +487,135 @@ async fn listing_changes_nothing_a_later_caller_sees() {
     }
 }
 
-/// Rule: a page size that asks for no results at all is not a page size, so the
-/// request is refused with this operation's modelled `BadRequestException`
-/// (400) — one of the six errors `smithy_query(query="operation",
-/// operation="ListInputDevices")` declares for it — and the refusal reports
-/// nothing.
+/// Rule: `ListInputDevices` serves a page size inside the range it publishes
+/// (1 to `MAX_INPUT_DEVICE_PAGE_SIZE`) verbatim and REFUSES one outside it at
+/// either end — rather than clamping it into the range — with this operation's
+/// 422 `UnprocessableEntityException` carrying the fixed sentence that states
+/// both bounds; the refusal reports nothing.
 ///
-/// The rows differ along the non-positive size asked for, and the smallest
-/// admissible size (1) is listed beside them as the bound that must still
-/// succeed.
+/// The rows differ along WHERE the size falls relative to the published range:
+/// below the floor (zero and negatives), at each published bound, and one past
+/// and far past the ceiling. Each bound is asserted on the bound itself and on
+/// the value one step outside it.
 #[tokio::test]
-async fn a_page_size_that_asks_for_nothing_is_refused() {
+async fn a_page_size_outside_the_published_range_is_refused() {
     let router = medialive();
     claim_device(&router, "a claimed device", "hd-refusal000001").await;
 
-    for max_results in [0, -1, -50] {
+    // The sentence AWS words this refusal with, built from the published bounds
+    // the same way the service builds it.
+    let refusal = format!(
+        "Invalid max_results: must be an integer between 1 and {MAX_INPUT_DEVICE_PAGE_SIZE}"
+    );
+
+    for (case, max_results) in [
+        ("zero", 0),
+        ("one below the floor", -1),
+        ("far below the floor", -50),
+        ("one past the ceiling", MAX_INPUT_DEVICE_PAGE_SIZE as i32 + 1),
+        ("far past the ceiling", 1000),
+    ] {
         let (status, body) = list(&router, &format!("?maxResults={max_results}")).await;
         assert_eq!(
-            status, 400,
-            "case {max_results}: expected a non-positive maxResults to be refused, \
+            status, 422,
+            "case {case:?} ({max_results}): expected a page size outside the published range \
+             to be refused, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(status, &body),
+            "UnprocessableEntityException",
+            "case {case:?} ({max_results}): expected UnprocessableEntityException, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str().unwrap_or_default(),
+            refusal,
+            "case {case:?} ({max_results}): expected {refusal:?}, got {body}"
+        );
+        assert!(
+            body.get("inputDevices").is_none(),
+            "case {case:?} ({max_results}): expected a refusal to report no devices, got {body}"
+        );
+    }
+
+    // The bounds themselves: both are page sizes this listing serves.
+    for (case, max_results, expected) in [
+        ("the floor", 1, 1),
+        ("the ceiling", MAX_INPUT_DEVICE_PAGE_SIZE as i32, 1),
+    ] {
+        let (status, body) = list(&router, &format!("?maxResults={max_results}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({max_results}): expected a published page size to succeed, \
+             got {status}: {body}"
+        );
+        assert_eq!(
+            listed(case, &body).len(),
+            expected,
+            "case {case:?} ({max_results}): expected {expected} device(s), got {body}"
+        );
+    }
+}
+
+/// Rule: the `NextToken` this listing hands out is the device id the next page
+/// starts at, so a token that is not a device id at all continues no walk this
+/// service handed out and is refused with the operation's 422
+/// `UnprocessableEntityException` — never answered with a page cut from wherever
+/// that value happens to sort.
+///
+/// The rows differ along WHAT the token is: text of no id form, a bare number, a
+/// device-id prefix with nothing after it, and a URL-ish value — and the tokens
+/// the listing itself hands out are asserted to be accepted, which is what makes
+/// the refusals about the token and not about paging.
+#[tokio::test]
+async fn a_next_token_that_continues_no_walk_is_refused() {
+    let router = medialive();
+    for index in 0..3 {
+        claim_device(&router, "a claimed device", &device_ids(3)[index]).await;
+    }
+
+    for (case, token) in [
+        ("text of no id form", "not-a-device"),
+        ("a bare number", "12345"),
+        ("a prefix with no unit identifier", "hd-"),
+        ("a value from another service's pagination", "eyJsYXN0In0%3D"),
+    ] {
+        let (status, body) = list(&router, &format!("?nextToken={token}")).await;
+        assert_eq!(
+            status, 422,
+            "case {case:?} ({token}): expected a token continuing no walk to be refused, \
              got {status}: {body}"
         );
         assert_eq!(
             error_code(status, &body),
-            "BadRequestException",
-            "case {max_results}: expected BadRequestException, got {body}"
+            "UnprocessableEntityException",
+            "case {case:?} ({token}): expected UnprocessableEntityException, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str().unwrap_or_default(),
+            "Invalid NextToken",
+            "case {case:?} ({token}): expected the refusal to name the member, got {body}"
         );
         assert!(
             body.get("inputDevices").is_none(),
-            "case {max_results}: expected a refusal to report no devices, got {body}"
+            "case {case:?} ({token}): expected a refusal to report no devices, got {body}"
         );
     }
 
-    // The bound itself: one result per page is a page size, and succeeds.
-    let (status, body) = list(&router, "?maxResults=1").await;
+    // The token the listing itself hands out is accepted: a page of one leaves
+    // two devices over, and resuming at that token reports them.
+    let (status, first) = list(&router, "?maxResults=1").await;
+    assert_eq!(status, 200, "expected a first page, got {status}: {first}");
+    let token = first["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a nextToken beside a full page, got {first}"));
+    let (status, resumed) = list(&router, &format!("?nextToken={token}")).await;
     assert_eq!(
         status, 200,
-        "case 1: expected the smallest admissible page size to succeed, got {status}: {body}"
+        "expected the listing's own token to resume the walk, got {status}: {resumed}"
     );
     assert_eq!(
-        listed("case 1", &body).len(),
-        1,
-        "case 1: expected a page of one, got {body}"
+        listed("the listing's own token", &resumed).len(),
+        2,
+        "expected the two devices left over, got {resumed}"
     );
 }

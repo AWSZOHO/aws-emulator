@@ -188,13 +188,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(now);
 
         // The update is applied TO a device this account holds, so the id is
-        // resolved against the store: an id that resolves to no device is one
-        // this service will not process — the 422 refusal the device slice words
-        // once for every operation that names a device — rather than a device
-        // conjured out of the request.
+        // resolved against the store: an id that resolves to no device is refused
+        // by the device slice's ONE reading of the id — reported absent when the
+        // id is of the published device-id form, refused as unprocessable when it
+        // is not an id of a unit at all — rather than a device conjured out of
+        // the request.
         let device = state
             .input_device_mut(&input.input_device_id)
-            .ok_or_else(|| crate::state::invalid_input_device_id!(UpdateInputDeviceErrorModeled))?;
+            .ok_or_else(|| {
+                crate::state::unresolved_input_device_id!(
+                    UpdateInputDeviceErrorModeled,
+                    &input.input_device_id
+                )
+            })?;
 
         // Which of the two settings members configures THIS device is the
         // device's own type; the member for the other type names no settings it

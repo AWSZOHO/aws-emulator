@@ -176,6 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
 
+        // A reservation is named by the id this service minted for it, and every
+        // such id is spelled the one way the mints spell it
+        // ([`crate::state::numeric_id`]), so a value outside that grammar names
+        // no reservation and never could: it is a MALFORMED request rather than
+        // a request against one that is absent, and is refused as such BEFORE
+        // the lookup.
+        crate::state::numeric_id(&input.reservation_id).map_err(bad_request)?;
+
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         // `settle` first, as every operation does: it materialises only what the
@@ -240,6 +248,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn not_found(message: String) -> DeleteReservationError {
     DeleteReservationErrorModeled::NotFoundException(NotFoundException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// A `ReservationId` that is not an id this service could have minted, as the
+/// 400 `BadRequestException` this operation models — the malformed request it is
+/// rather than a reservation reported absent.
+fn bad_request(message: &str) -> DeleteReservationError {
+    DeleteReservationErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.to_string()),
     })
     .into()
 }

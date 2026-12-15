@@ -167,9 +167,11 @@ async fn a_read_reports_the_reservation_its_path_names() {
 /// naming the identifier the request asked for and reporting no reservation —
 /// and the reservations the account DOES hold are untouched by the refusals.
 ///
-/// The rows differ along how the identifier misses: one of the right shape that
-/// was never minted, a held id with a digit appended, a held id with its last
-/// digit dropped, and one that is no id at all.
+/// Every row is an id of the GRAMMAR the mints spell (decimal digits), because an
+/// id outside that grammar never reaches the lookup at all (see
+/// `reservation_id_grammar`): one of the right shape that was never minted, a
+/// held id with a digit appended, a held id with its last digit dropped, and one
+/// far past the minted range.
 #[tokio::test]
 async fn an_id_the_account_does_not_hold_is_not_found() {
     let router = medialive();
@@ -188,7 +190,7 @@ async fn an_id_the_account_does_not_hold_is_not_found() {
         ("a seven-digit id never minted", "1000000".to_string()),
         ("a held id with a digit appended", format!("{held}0")),
         ("a held id with its last digit dropped", shortened),
-        ("no id at all", "no-such-reservation".to_string()),
+        ("no reservation far past the minted range", "999999999".to_string()),
     ];
     for (case, id) in misses {
         let (status, body) = describe(&router, DEFAULT_REGION, &id).await;
