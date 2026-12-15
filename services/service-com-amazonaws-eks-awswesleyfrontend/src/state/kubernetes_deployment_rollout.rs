@@ -133,6 +133,10 @@ impl ClusterObjects {
         let template = held_deployment.template().clone();
         let labels = held_deployment.metadata.clone();
         let managed_by = held_deployment.managed_by.clone();
+        // The instant the Deployment's current revision was APPLIED, which is what the
+        // ReplicaSet of that revision — and the pods it runs — are owed from
+        // ([`WorkloadObject::applied_at`]).
+        let applied_at = held_deployment.applied_at.min(now);
         // The count it asks for, held to the most one workload of this store runs —
         // the same ceiling the create of a workload is refused past.
         let desired = held_deployment
@@ -147,7 +151,7 @@ impl ClusterObjects {
             &template,
             &labels,
             managed_by.as_deref(),
-            now,
+            applied_at,
         );
         let revisions = self.revisions_of(namespace, deployment);
         for (name, replicas) in rollout_targets(&spec, desired, &current, &revisions) {
@@ -173,7 +177,7 @@ impl ClusterObjects {
         template: &::serde_json::Value,
         labels: &ObjectMetadata,
         managed_by: Option<&str>,
-        now: SystemTime,
+        applied_at: SystemTime,
     ) {
         let key = (WorkloadResource::ReplicaSets, name.to_string());
         let replaces = !self.owned_replica_set_names(namespace, deployment).is_empty();
@@ -233,7 +237,8 @@ impl ClusterObjects {
             key,
             WorkloadObject {
                 uid: new_object_uid(),
-                created_at: now,
+                created_at: applied_at,
+                applied_at,
                 resource_version,
                 generation: super::kubernetes_workloads::FIRST_GENERATION,
                 metadata,
@@ -299,7 +304,7 @@ impl ClusterObjects {
             .get_mut(namespace)
             .and_then(|held| held.workloads.get_mut(&key))
         {
-            workload.spec["replicas"] = ::serde_json::json!(replicas);
+            workload.set_replicas(u64::try_from(replicas).unwrap_or(MAX_REPLICAS_PER_WORKLOAD));
             workload.resource_version = resource_version;
             // The count is part of the ReplicaSet's spec, so a step of the rollout
             // is a new generation of that object's desired state.

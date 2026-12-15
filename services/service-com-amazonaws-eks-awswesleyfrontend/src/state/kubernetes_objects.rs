@@ -590,14 +590,22 @@ impl PodObject {
         self.unschedulable = Some(capacity.unschedulable_sentence(&tolerations));
     }
 
+    /// The node the pod's spec NAMES, which is how a client bypasses the cluster's
+    /// scheduler: the pod is to run on THAT node and on no other, so a name no node
+    /// of the cluster carries leaves it waiting rather than placed somewhere else.
+    #[must_use]
+    fn named_node(&self) -> Option<&str> {
+        self.spec
+            .get("nodeName")
+            .and_then(::serde_json::Value::as_str)
+            .filter(|named| !named.is_empty())
+    }
+
     /// Whether the pod's spec NAMES the node it is to run on, which is how a client
     /// bypasses the cluster's scheduler.
     #[must_use]
     fn names_its_own_node(&self) -> bool {
-        self.spec
-            .get("nodeName")
-            .and_then(::serde_json::Value::as_str)
-            .is_some_and(|named| !named.is_empty())
+        self.named_node().is_some()
     }
 
     /// The sentence a read of this pod reports for its being unscheduled: the one
@@ -1096,12 +1104,22 @@ impl ClusterObjects {
                     // Bound to a node that is gone.
                     Some(false) => freed.extend(pod.unbind()),
                     // Not bound at all: placed now, if there is capacity for it.
-                    // Fargate first, because a pod a profile SELECTS runs on
-                    // Fargate — that is what a profile says about it — and only a
-                    // pod no profile selects is placed on a node group's node,
-                    // whose taints the pod's tolerations are asked of.
+                    // A pod that NAMES its node bypassed the scheduler, so it waits
+                    // for THAT node — a name no node of the cluster carries is
+                    // nothing to bind to, and nothing else is chosen for it, exactly
+                    // as the create that admitted it placed it
+                    // ([`ClusterObjects::create_pod`]). Otherwise Fargate comes
+                    // first, because a pod a profile SELECTS runs on Fargate — that
+                    // is what a profile says about it — and only a pod no profile
+                    // selects is placed on a node group's node, whose taints the
+                    // pod's tolerations are asked of.
                     None => {
-                        match fargate_node_for(namespace, pod_name, pod, capacity) {
+                        let named = pod.named_node().map(str::to_string);
+                        let placed_on_fargate = match named {
+                            Some(_) => None,
+                            None => fargate_node_for(namespace, pod_name, pod, capacity),
+                        };
+                        match placed_on_fargate {
                             Some(node) => {
                                 pod.place_on_fargate(&node);
                                 provisioned.push(node);
@@ -1109,7 +1127,9 @@ impl ClusterObjects {
                             None => {
                                 let tolerations =
                                     super::kubernetes_nodes::PodTolerations::of(&pod.spec);
-                                if let Some(node) = capacity.node_for(None, &tolerations) {
+                                if let Some(node) =
+                                    capacity.node_for(named.as_deref(), &tolerations)
+                                {
                                     pod.bind_to(node);
                                 }
                             }

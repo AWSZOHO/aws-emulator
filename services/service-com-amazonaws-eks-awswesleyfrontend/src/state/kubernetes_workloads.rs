@@ -257,6 +257,21 @@ pub type WorkloadScope = BTreeMap<(WorkloadResource, String), WorkloadObject>;
 pub struct WorkloadObject {
     pub uid: String,
     pub created_at: SystemTime,
+    /// The instant the spec this workload now stands at was APPLIED: the write that
+    /// stored it for a workload a client writes, and the instant the control plane
+    /// applied the install for one an Amazon EKS add-on owns
+    /// ([`ManagedWorkload::applied_at`]).
+    ///
+    /// It is the instant the pods of this revision are CREATED at
+    /// ([`ClusterObjects::run_workload_replicas`]) rather than the instant a caller
+    /// first read the cluster, because the convergence that creates them is controller
+    /// work the cluster owed from the instant the spec was applied, whether or not
+    /// anybody called — so a pod of a revision applied a span ago is a pod whose own
+    /// start was already due, and the read that materialises it reports it started
+    /// rather than owing it another span. Where the pod's node joined LATER, the pod's
+    /// start still follows that join
+    /// ([`super::kubernetes_objects::PodObject::bind_to`]).
+    pub applied_at: SystemTime,
     /// The revision the write that last stored this workload was stamped with,
     /// which a client hands back to update it
     /// ([`super::kubernetes_resource_versions`]).
@@ -333,6 +348,23 @@ impl WorkloadObject {
             .unwrap_or(DEFAULT_REPLICAS)
             .min(MAX_REPLICAS_PER_WORKLOAD);
         usize::try_from(asked).unwrap_or(MAX_REPLICAS_PER_WORKLOAD_COUNT)
+    }
+
+    /// Write the replica count `replicas` onto this workload's spec — the ONE writer
+    /// of that member, for every caller that scales a workload: a client's own write
+    /// of the `scale` subresource, the autoscaler's decision
+    /// ([`super::kubernetes_autoscaling`]) and a step of a Deployment's rollout
+    /// ([`super::kubernetes_deployment_rollout`]).
+    ///
+    /// The count goes into the spec's MAP, which is how a stored spec that is not a
+    /// map — a shape nothing admitted, and nothing this store may be brought down by —
+    /// leaves the workload exactly as it stands instead of being indexed into. Every
+    /// read of a spec here treats it as the arbitrary JSON a client sent, and this
+    /// write does the same.
+    pub(super) fn set_replicas(&mut self, replicas: u64) {
+        if let Some(spec) = self.spec.as_object_mut() {
+            spec.insert("replicas".to_string(), ::serde_json::json!(replicas));
+        }
     }
 }
 
@@ -552,6 +584,7 @@ impl ClusterObjects {
             WorkloadObject {
                 uid: new_object_uid(),
                 created_at: now,
+                applied_at: now,
                 resource_version,
                 generation: FIRST_GENERATION,
                 metadata,
@@ -866,6 +899,7 @@ impl ClusterObjects {
                 workload.generation = workload.generation.saturating_add(1);
             }
             workload.spec = spec;
+            workload.applied_at = now;
             workload.metadata = metadata;
             workload.resource_version = self.versions.next();
             rolled
@@ -915,6 +949,12 @@ impl ClusterObjects {
         };
         let template = workload.template().clone();
         let hash = pod_template_hash(&template);
+        // The instant a replica of THIS revision is created at: the instant the
+        // revision was applied, held to `now` so nothing is stamped in the future
+        // ([`WorkloadObject::applied_at`]). A replica the convergence is short of was
+        // owed from that instant whether or not anybody called, so the pod it creates
+        // carries it rather than the instant of the call that noticed.
+        let created_at = workload.applied_at.min(now);
         // The pods it already runs, and which node each of them is on.
         let running: Vec<(String, Option<String>)> = workload
             .pods
@@ -972,7 +1012,10 @@ impl ClusterObjects {
             // A replica the namespace cannot take — its service account is gone,
             // the namespace is full — is not created, and the workload reports the
             // replicas it does run rather than a count nothing backs.
-            if self.create_pod(namespace, &manifest, now, capacity).is_err() {
+            if self
+                .create_pod(namespace, &manifest, created_at, capacity)
+                .is_err()
+            {
                 continue;
             }
             if let Some(workload) = self
@@ -1165,6 +1208,10 @@ impl ClusterObjects {
                     if rolled {
                         held.resource_version = self.versions.next();
                         held.generation = held.generation.saturating_add(1);
+                        // The install applied this revision when the control plane
+                        // recorded it, which is what its pods are owed from
+                        // ([`WorkloadObject::applied_at`]).
+                        held.applied_at = workload.applied_at;
                     }
                     rolled
                 }
@@ -1177,7 +1224,11 @@ impl ClusterObjects {
                         key,
                         WorkloadObject {
                             uid: new_object_uid(),
-                            created_at: now,
+                            // The object the install applied, which it applied at the
+                            // instant the control plane recorded that install rather
+                            // than at the instant this convergence materialised it.
+                            created_at: workload.applied_at,
+                            applied_at: workload.applied_at,
                             resource_version,
                             generation: FIRST_GENERATION,
                             metadata: workload.object_metadata(),
@@ -1484,7 +1535,11 @@ impl ClusterObjects {
                 if workload.spec.get("replicas") != Some(&::serde_json::json!(replicas)) {
                     workload.generation = workload.generation.saturating_add(1);
                 }
-                workload.spec["replicas"] = ::serde_json::json!(replicas);
+                workload.set_replicas(replicas);
+                // The count a client asked for is applied by THIS write, so a replica
+                // it adds is owed its start from here
+                // ([`WorkloadObject::applied_at`]).
+                workload.applied_at = now;
                 let stamped = *resource_version.get_or_insert_with(|| versions.next());
                 workload.resource_version = stamped;
             }
@@ -1567,6 +1622,18 @@ pub struct ManagedWorkload {
     pub replicas: u64,
     /// The add-on that owns it.
     pub addon: String,
+    /// The instant the install APPLIED this workload in the cluster: the instant the
+    /// control plane recorded the install or the change that put the add-on at the
+    /// version it now runs ([`super::AddonRecord::modified_at`]), and the instant a
+    /// cluster was created for a workload Amazon EKS bootstrapped into it.
+    ///
+    /// It is what the pods of the workload are stamped with
+    /// ([`WorkloadObject::applied_at`]): an install applies its resources over the span
+    /// it reports `CREATING` for, so the pods it runs were owed their start from that
+    /// instant whether or not anybody called — and a client that polled the control
+    /// plane until the install settled reads a workload that has already converged
+    /// rather than one whose pods only start once it has looked.
+    pub applied_at: SystemTime,
 }
 
 impl ManagedWorkload {
@@ -1847,6 +1914,10 @@ pub fn managed_workloads(
                     addon.configuration_values.as_deref(),
                 ),
                 addon: addon_name.clone(),
+                // The instant the control plane recorded the install, or the change
+                // that put the add-on at this version: what the install applied, it
+                // applied from there ([`ManagedWorkload::applied_at`]).
+                applied_at: addon.modified_at,
             });
         }
     }
@@ -1941,6 +2012,9 @@ fn bootstrapped_workloads(
                 // runs the count its build ships.
                 replicas: shipped.replicas,
                 addon: addon_name.clone(),
+                // Amazon EKS installs them as it CREATES the cluster, so that is the
+                // instant they were applied from.
+                applied_at: cluster.created_at,
             });
         }
     }

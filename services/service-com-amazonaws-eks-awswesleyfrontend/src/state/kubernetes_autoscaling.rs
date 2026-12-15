@@ -884,7 +884,7 @@ impl ClusterObjects {
         // a client writing that workload's `spec.replicas` would.
         let scaled = match verdict.target.as_ref() {
             Some((resource, target)) if verdict.desired_replicas != verdict.current_replicas => {
-                self.scale_workload(*resource, namespace, target, verdict.desired_replicas)
+                self.scale_workload(*resource, namespace, target, verdict.desired_replicas, due_at)
             }
             _ => false,
         };
@@ -945,6 +945,7 @@ impl ClusterObjects {
         namespace: &str,
         name: &str,
         replicas: u64,
+        at: SystemTime,
     ) -> bool {
         let resource_version = self.versions.next();
         let Some(workload) = self
@@ -954,8 +955,12 @@ impl ClusterObjects {
         else {
             return false;
         };
-        workload.spec["replicas"] = ::serde_json::json!(replicas);
+        workload.set_replicas(replicas);
         workload.resource_version = resource_version;
+        // The count this sync chose is applied as of the instant the sync was owed, so
+        // a replica it adds is owed its start from there
+        // ([`super::kubernetes_workloads::WorkloadObject::applied_at`]).
+        workload.applied_at = at;
         // The count is part of the workload's spec, so a scale the autoscaler took is
         // a new generation of its desired state
         // ([`super::kubernetes_workloads::WorkloadObject::generation`]).

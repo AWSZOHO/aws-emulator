@@ -798,9 +798,20 @@ async fn answer(
         // ([`kubernetes_container_run`]). It is settled HERE rather than inside `serve`
         // because performing a caller's own program is synchronous, CPU-bound work: it
         // goes to the blocking pool, so this worker is released while a program runs and
-        // the deadline around this block still has an await point to land on. Every run
+        // the deadline around this block still has an await point to land on. Every step
         // it settles was due at a stored instant whether or not anybody called.
-        kubernetes_container_run::settle_due_runs(&state, &key, SystemTime::now()).await;
+        //
+        // The cluster's own WORKLOADS are materialised first, because the pods they run
+        // are among the pods those steps are owed for: an add-on's install applies its
+        // workload at the instant the control plane recorded it
+        // ([`super::kubernetes_workloads::ManagedWorkload::applied_at`]), so a pod of
+        // that workload whose start was already due is pulled and started by this pass
+        // and reported as it stands — rather than created by the read that noticed it
+        // and left owing a further span to the client that polled until the install
+        // settled.
+        settle_control_plane(&state, SystemTime::now());
+        settle_cluster_workloads(&state, &key, SystemTime::now());
+        settle_pod_clock(&state, &key, SystemTime::now()).await;
         // WHAT the bearer token this request presents IS, as the service that owns
         // its credential's secret answers: the request is sent to that service with
         // this cluster's name bound into it
@@ -1105,6 +1116,31 @@ async fn settle_pod_clock(
 fn settle_control_plane(state: &::engine::ServiceState<ServiceStore>, now: SystemTime) {
     let mut store = state.lock();
     store.materialize_due_transitions(now);
+}
+
+/// Materialise everything the CLUSTER keyed `key` is owed at `now` ([`settled`]) for a
+/// caller that is not routing a request yet: the workloads its installed add-ons own and
+/// the pods each of them runs, converged against the nodes it holds.
+///
+/// Taken before the steps those pods are owed are settled, so that a pod whose start the
+/// clock has already made due is pulled and started by the same pass that materialises
+/// it rather than by the next call: an install applies its workload at the instant the
+/// control plane recorded it
+/// ([`super::kubernetes_workloads::ManagedWorkload::applied_at`]), so a client that
+/// polled the control plane until the install settled reads a workload that has already
+/// converged.
+///
+/// Called with no store guard held, and idempotent for the same reason [`settled`] is:
+/// what it converges to is decided by the records the control plane already holds. A
+/// cluster this address no longer serves is nothing to settle here — the request below
+/// is answered with the refusal [`settled`] gives for it.
+fn settle_cluster_workloads(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    now: SystemTime,
+) {
+    let mut store = state.lock();
+    drop(settled(&mut store, key, now));
 }
 
 /// Settle everything this cluster's persistent storage is owed at `now`, for a caller
