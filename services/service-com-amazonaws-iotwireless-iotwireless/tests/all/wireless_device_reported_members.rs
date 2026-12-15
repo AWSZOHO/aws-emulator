@@ -681,7 +681,8 @@ async fn an_update_naming_an_unresolvable_resource_is_refused_and_changes_nothin
 }
 
 /// A device identifier that resolves to nothing is refused with ONE sentence, whatever
-/// identifier kind addressed it and whether the device never existed or was deleted.
+/// identifier kind addressed it and whether the device never existed or was deleted, and
+/// the refusal reports that identifier and the device's resource kind.
 #[tokio::test]
 async fn an_unresolved_device_identifier_is_refused_with_one_fixed_sentence() {
     let router = router();
@@ -755,16 +756,18 @@ async fn an_unresolved_device_identifier_is_refused_with_one_fixed_sentence() {
             "case {case:?}: expected Message {WIRELESS_DEVICE_NOT_FOUND_MESSAGE:?}, got \
              {answered}"
         );
-        // The sentence is fixed whatever addressed the device, and because it spells out
-        // no resource type and no id, the two optional members the model merely permits
-        // carry nothing.
-        assert!(
-            answered.get("ResourceId").is_none(),
-            "case {case:?}: expected no ResourceId, got {answered}"
+        // The sentence is fixed whatever addressed the device, and the two optional members
+        // report the resource the lookup could not resolve: the identifier the request
+        // addressed it by, and the kind of resource that identifier names.
+        assert_eq!(
+            answered["ResourceId"],
+            json!(identifier),
+            "case {case:?}: expected ResourceId {identifier:?}, got {answered}"
         );
-        assert!(
-            answered.get("ResourceType").is_none(),
-            "case {case:?}: expected no ResourceType, got {answered}"
+        assert_eq!(
+            answered["ResourceType"],
+            json!("WirelessDevice"),
+            "case {case:?}: expected ResourceType \"WirelessDevice\", got {answered}"
         );
     }
 }

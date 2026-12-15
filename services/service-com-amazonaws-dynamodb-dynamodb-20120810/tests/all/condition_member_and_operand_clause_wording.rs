@@ -383,11 +383,11 @@ async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
                 }
             })
             .collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let (status, body) = call(
             &router,
             operation,
-            json!({"TransactItems": Value::Array(actions)}),
+            json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
         let stated = message(&body);

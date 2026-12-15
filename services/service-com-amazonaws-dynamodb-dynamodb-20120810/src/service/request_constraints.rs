@@ -229,36 +229,36 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 //
 // A list member carrying more elements than the model admits is a violation the validating
 // WALK reports, so the request is refused before the handler that has the decoded list in
-// hand runs. For nearly every such member nothing of the rejected list belongs in the clause:
-// the member path and the bound are stated in the form the served operation states its
-// clauses in (`super`'s "Which form a constraint clause takes") — which is what the batched
-// read's key list, the two transactional action lists and every EMPTY collection state, with
-// no value echoed at all.
-//
-// ONE list is quoted back in full: the recorded refusal of the PartiQL transaction's
-// statement list states `Value '[ParameterizedStatement(statement=…, …)]' at
-// 'transactStatements' …` — the same object rendering a refused `BatchWriteItem` request map
-// is quoted in, under the path the request validator reports, with the rejected list echoed.
-// The walk hands [`super::EmulatedService::override_refusal`] its own summary of the
+// hand runs. The recorded refusals of such a member QUOTE the rejected collection back:
+// `Value '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …` for the
+// PartiQL transaction's statement list, `Value '[TransactGetItem(get=Get(key={…}, …))]' at
+// 'transactItems' …` for the transactional read's action list and the same with
+// `TransactWriteItem(…)` frames for the transactional write's — the same object rendering a
+// refused `BatchWriteItem` request map is quoted in, under the path the request validator
+// reports. The walk hands [`super::EmulatedService::override_refusal`] its own summary of the
 // collection (`<n> items`) rather than the collection, so there is nothing there to render
 // from.
 //
-// That list is therefore read HERE, where the request still is: decoded by the
+// Those lists are therefore read HERE, where the request still is: decoded by the
 // framework's OWN deserializer for the served operation's input — the same protocol, the
 // same input schema and the same generated reader the dispatch that follows uses, so this
-// layer cannot disagree with it — and rendered by the renderer this crate states that form
-// with (`crate::state::rendered_parameterized_statements`). The BOUND is read off the same
-// generated input schema the walk reads it off, never off a second transcription of the
-// model.
+// layer cannot disagree with it — and rendered by the renderers this crate states that form
+// with (`crate::state::rendered_parameterized_statements`,
+// `crate::state::rendered_transact_get_items`, `crate::state::rendered_transact_write_items`).
+// The BOUND is read off the same generated input schema the walk reads it off, never off a
+// second transcription of the model.
 //
-// Only a list past the MAXIMUM is stated this way, which is the class that recorded refusal
-// carries. A list below the member's minimum is the empty list, whose recorded refusal states
+// Only a list past the MAXIMUM is stated this way, which is the class those recorded refusals
+// carry. A list below the member's minimum is the empty list, whose recorded refusal states
 // the member and the bound alone, so it keeps the walk's own clause
 // (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 // =============================================================================
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
+
+/// The transactional READ, whose action list is quoted back the same way.
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -278,32 +278,59 @@ pub struct CappedListClause {
 /// The clause the served operation's capped list earns for carrying more elements than the
 /// model admits, with the rejected list rendered from the request itself.
 ///
-/// `None` for an operation whose capped list is not quoted back — every one but the PartiQL
-/// transaction's statement list — for a body no input can be read from, and for a list inside
-/// its declared bound, including an empty one, which keeps the walk's clause.
+/// `None` for an operation whose capped list is not quoted back, for a body no input can be
+/// read from, and for a list inside its declared bound, including an empty one, which keeps
+/// the walk's clause.
 pub fn capped_list_clause(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<CappedListClause> {
-    if operation != EXECUTE_TRANSACTION {
-        return None;
-    }
-    let schema = crate::ops::types::EXECUTE_TRANSACTION_INPUT_SCHEMA;
-    let input: crate::ops::types::ExecuteTransactionInput = decoded(protocol, req, schema)?;
-    let requirement = past_declared_maximum(
-        schema,
-        TRANSACT_STATEMENTS_MEMBER,
-        input.transact_statements.len(),
-    )?;
-    let path = crate::state::TRANSACT_STATEMENTS_MEMBER_PATH;
-    let rendered = crate::state::rendered_parameterized_statements(&input.transact_statements);
     // The member is named by the path the request VALIDATOR reports it under and the
     // rejected collection is quoted beside it, which is the ONE form the recorded refusals
     // of a capped list carry — whichever operation was served, and whatever form that
     // operation states its other clauses in ([`super::ClauseForms`]): the clause this seam
     // words is the validator's own, and the path is the one the walk reports the violation
     // at, so the substitution lands on that member's clause.
+    let (path, requirement, rendered) = match operation {
+        EXECUTE_TRANSACTION => {
+            let schema = crate::ops::types::EXECUTE_TRANSACTION_INPUT_SCHEMA;
+            let input: crate::ops::types::ExecuteTransactionInput = decoded(protocol, req, schema)?;
+            let requirement = past_declared_maximum(
+                schema,
+                TRANSACT_STATEMENTS_MEMBER,
+                input.transact_statements.len(),
+            )?;
+            (
+                crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_parameterized_statements(&input.transact_statements),
+            )
+        }
+        TRANSACT_GET_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_get_items(&input.transact_items),
+            )
+        }
+        TRANSACT_WRITE_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_write_items(&input.transact_items),
+            )
+        }
+        _ => return None,
+    };
     Some(CappedListClause {
         path,
         clause: crate::state::constraint_clause(path, Some(&rendered), &requirement),

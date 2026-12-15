@@ -49,7 +49,12 @@ const CORAL_FIELDS: [&str; 16] = [
 
 /// One attribute value in that rendering: every field of the frame, with `field` carrying
 /// `value` and every other one unset.
-fn coral_value(field: &str, value: &str) -> String {
+///
+/// `pub` so the suite that quotes a collection of ANOTHER shape in the same frame
+/// (`crate::transact_items_cap_refusal`) states it from here rather than keeping a second copy
+/// that could drift — this file holds the ONE hand-written statement of the frame the suites
+/// deliberately keep apart from the crate's own renderer.
+pub fn coral_value(field: &str, value: &str) -> String {
     let fields: Vec<String> = CORAL_FIELDS
         .iter()
         .map(|declared| {

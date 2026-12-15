@@ -15,8 +15,11 @@
 //!   delete carry their one fixed sentence, and the membership APIs spell the resource type
 //!   and the requested id out;
 //! * the two optional members `ResourceNotFoundException` permits (`ResourceId`,
-//!   `ResourceType`) are reported exactly where the sentence spells such a pair out, and
-//!   unset everywhere else;
+//!   `ResourceType`) report the resource a lookup could not resolve — the identifier the
+//!   request addressed it by and the kind of resource that identifier names — wherever the
+//!   refusal is about a resource this service holds by id, whether or not the sentence
+//!   spells that pair out, and are unset where the refusal is about a member rather than a
+//!   resource (the thing-association pair, whose sentence names the member at fault);
 //! * a `WirelessDeviceId` outside the form the refusal publishes is diagnosed on its
 //!   FORMAT — quoting that form — BEFORE any lookup, so the caller is told the id is wrong
 //!   rather than that the device does not exist, while every id this service mints passes
@@ -72,6 +75,15 @@ fn unresolved_resource_message(resource_type: &str, resource_id: &str) -> String
 
 /// An id in the published form that nothing was ever created under.
 const ABSENT_ID: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+
+/// The `(ResourceId, ResourceType)` pair a refusal of a wireless-device lookup reports:
+/// the identifier the request addressed the device by, and the device's own resource kind.
+fn device_members(identifier: &str) -> Option<(String, String)> {
+    Some((
+        identifier.to_string(),
+        WIRELESS_DEVICE_RESOURCE_TYPE.to_string(),
+    ))
+}
 
 /// A second one, so a case that needs two absent ids does not reuse one.
 const OTHER_ABSENT_ID: &str = "7b1e9c52-88aa-4c1b-8bb1-3d4e5f607182";
@@ -293,15 +305,16 @@ async fn each_device_api_family_words_the_refusal_its_own_way() {
         WIRELESS_DEVICE_RESOURCE_TYPE.to_string(),
     ));
     let rows = [
-        // The device's own reader, update and delete: one fixed sentence, and because it
-        // spells out no resource type or id, neither optional member.
+        // The device's own reader, update and delete: one fixed sentence, and the two
+        // optional members reporting the resource that did not resolve — the identifier the
+        // request addressed it by and the device's own resource kind.
         Refusal {
             case: "GetWirelessDevice, an absent id".to_string(),
             method: Method::GET,
             uri: format!("/wireless-devices/{ABSENT_ID}?identifierType=WirelessDeviceId"),
             body: None,
             message: DEVICE_RECORD_NOT_FOUND.to_string(),
-            members: None,
+            members: device_members(ABSENT_ID),
         },
         Refusal {
             // The reader takes an `Identifier` of several kinds rather than a
@@ -312,7 +325,7 @@ async fn each_device_api_family_words_the_refusal_its_own_way() {
             uri: "/wireless-devices/not-an-id?identifierType=WirelessDeviceId".to_string(),
             body: None,
             message: DEVICE_RECORD_NOT_FOUND.to_string(),
-            members: None,
+            members: device_members("not-an-id"),
         },
         Refusal {
             case: "UpdateWirelessDevice, an absent id".to_string(),
@@ -320,7 +333,7 @@ async fn each_device_api_family_words_the_refusal_its_own_way() {
             uri: format!("/wireless-devices/{ABSENT_ID}"),
             body: Some(json!({ "Name": "renamed" })),
             message: DEVICE_RECORD_NOT_FOUND.to_string(),
-            members: None,
+            members: device_members(ABSENT_ID),
         },
         Refusal {
             case: "DeleteWirelessDevice, an absent id".to_string(),
@@ -328,7 +341,7 @@ async fn each_device_api_family_words_the_refusal_its_own_way() {
             uri: format!("/wireless-devices/{ABSENT_ID}"),
             body: None,
             message: DEVICE_RECORD_NOT_FOUND.to_string(),
-            members: None,
+            members: device_members(ABSENT_ID),
         },
         // The thing-association pair: the member at fault, and neither optional member.
         Refusal {
