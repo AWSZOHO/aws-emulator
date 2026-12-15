@@ -532,61 +532,157 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
 /// A client follows the references the document handed it, at the authority
 /// each one names: the address announced is one this emulator really serves,
 /// not one it only states.
+///
+/// The rows span what that rule generalises over, because one document proves
+/// nothing about the others: EVERY published (style, colour scheme) pair the
+/// catalog serves a descriptor for, and both ways a caller can address this
+/// emulator — one of AWS's own endpoint hosts, which resolves nothing here, so
+/// the references name the address this process is served at, and an endpoint
+/// of the emulator's own the caller dialled, which is handed back as dialled.
+/// Each reference is then followed where the document points, at the zoom and
+/// the font stack the document itself declares, so a route it names but does
+/// not serve fails here rather than in a renderer.
 #[tokio::test]
 async fn an_announced_reference_is_served_at_the_authority_it_names() {
     let emulator = Emulator::new();
-    let document = {
-        let response = emulator.get("/v2/styles/Standard/descriptor").await;
-        assert_ok("Standard", &response);
-        serde_json::from_slice::<serde_json::Value>(response.body())
-            .unwrap_or_else(|error| panic!("the descriptor must be JSON, got {error}"))
-    };
+    // Row = (how the caller addressed this emulator, the `Host` it sent, the
+    // root every reference in the answer must carry).
+    let addressings: [(&str, &str, &str); 2] = [
+        (
+            "a caller that resolves AWS's own endpoint hosts",
+            HOST,
+            SERVED_AT,
+        ),
+        (
+            "a caller that dialled an endpoint of the emulator's own",
+            DIALLED_ENDPOINT,
+            DIALLED_ENDPOINT_ROOT,
+        ),
+    ];
 
-    for reference in style_references(&document) {
-        // The caller addressed an AWS endpoint host, so the references it was
-        // handed name the address this emulator is served at — which is the
-        // address this case then dials.
-        assert!(
-            reference.starts_with(SERVED_AT),
-            "a reference handed to a caller resolving AWS hostnames must name {SERVED_AT}, got {reference}"
-        );
-        // Every reference is followed at the authority it names: a renderer
-        // loading sprites, glyphs and tiles out of a style document it holds.
-        let url = expand_tile_template(&reference, 3, 4, 5)
-            .replace("{fontstack}", "Amazon%20Ember%20Regular")
-            .replace("{range}", "0-255");
-        let uri: http::Uri = url.parse().expect("a reference must be a URL");
-        let authority = uri
-            .authority()
-            .map(http::uri::Authority::as_str)
-            .unwrap_or_default()
-            .to_string();
-        // The sprite reference is the MapLibre stem a client appends the file
-        // suffix to; the others are complete routes.
-        let paths = if reference.ends_with("/sprites/sprites") {
-            vec![format!("{}.png", path_of(&url)), format!("{}.json", path_of(&url))]
-        } else {
-            vec![path_of(&url)]
-        };
-        for path in paths {
-            let request = http::Request::builder()
-                .method(http::Method::GET)
-                .uri(&path)
-                .header(http::header::HOST, &authority)
-                .header(
-                    http::header::AUTHORIZATION,
-                    authorization_for(SIGNING_REGION),
-                )
-                .body(Bytes::new())
-                .expect("a well-formed test request");
-            let response = emulator.router.dispatch(request).await;
-            assert_ok(&format!("{authority}{path}"), &response);
-            assert!(
-                !response.body().is_empty(),
-                "case {authority}{path:?}: an announced reference must serve an asset"
-            );
+    for (addressing, host, root) in addressings {
+        for style in MapStyleKind::ALL {
+            for scheme in ColorSchemeKind::ALL {
+                let case = format!(
+                    "{addressing}, {}/{}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                );
+                let descriptor = format!(
+                    "/v2/styles/{}/descriptor?color-scheme={}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                );
+                let response = addressed_get(&emulator, host, &descriptor).await;
+                assert_ok(&case, &response);
+                let document: serde_json::Value = serde_json::from_slice(response.body())
+                    .unwrap_or_else(|error| {
+                        panic!("case {case:?}: a descriptor must be JSON, got {error}")
+                    });
+
+                let references = style_references(&document);
+                assert!(
+                    references.len() >= 3,
+                    "case {case:?}: expected the tile, sprite and glyph references, got {references:?}"
+                );
+                for reference in &references {
+                    assert!(
+                        reference.starts_with(&format!("{root}/v2/")),
+                        "case {case:?}: expected a reference under {root}/v2/, got {reference}"
+                    );
+                }
+                // Every reference is followed at the authority it names: a
+                // renderer loading tiles, sprites and glyphs out of a style
+                // document it holds.
+                for url in followed_references(&document) {
+                    let uri: http::Uri = url.parse().unwrap_or_else(|error| {
+                        panic!("case {case:?}: a reference must be a URL, got {url}: {error}")
+                    });
+                    let authority = uri
+                        .authority()
+                        .map(http::uri::Authority::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let path = path_of(&url);
+                    let followed = addressed_get(&emulator, &authority, &path).await;
+                    let followed_case = format!("{case}, following {authority}{path}");
+                    assert_ok(&followed_case, &followed);
+                    assert!(
+                        !followed.body().is_empty(),
+                        "case {followed_case:?}: an announced reference must serve an asset, got an empty body"
+                    );
+                }
+            }
         }
     }
+}
+
+/// An endpoint of the emulator's OWN a caller dialled — a loopback address and
+/// a port, which resolves nothing else — and the root the references of a
+/// document served to that caller carry.
+const DIALLED_ENDPOINT: &str = "127.0.0.1:35699";
+const DIALLED_ENDPOINT_ROOT: &str = "https://127.0.0.1:35699";
+
+/// One `GET` addressed at `host`, signed for this service so it routes by its
+/// credential scope whichever host it names.
+async fn addressed_get(
+    emulator: &Emulator,
+    host: &str,
+    path_and_query: &str,
+) -> http::Response<Bytes> {
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri(path_and_query)
+        .header(http::header::HOST, host)
+        .header(
+            http::header::AUTHORIZATION,
+            authorization_for(SIGNING_REGION),
+        )
+        .body(Bytes::new())
+        .expect("a well-formed test request");
+    emulator.router.dispatch(request).await
+}
+
+/// Every reference of a style document as a URL a client really fetches: each
+/// source's tile template at the lowest zoom THAT SOURCE declares, the sprite
+/// stem with every file name the model admits after it, and the glyph template
+/// filled with a font stack the document's own layers ask for.
+///
+/// The placeholders are filled from the document rather than from constants
+/// written here, so a style whose sources start at another zoom or whose labels
+/// are set in another typeface is followed where IT points.
+fn followed_references(document: &serde_json::Value) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for source in document["sources"].as_object().into_iter().flatten() {
+        let Some(template) = source.1["tiles"][0].as_str() else {
+            continue;
+        };
+        let zoom = u32::try_from(source.1["minzoom"].as_u64().unwrap_or_default()).unwrap_or(0);
+        urls.push(expand_tile_template(template, zoom, 0, 0));
+    }
+    if let Some(stem) = document["sprite"].as_str() {
+        // The four names the model's `FileName` pattern admits
+        // (`^sprites(@2x)?\.(png|json)$`), which is exactly what a renderer
+        // appends to this stem: the index and the sheet, at either pixel ratio.
+        for suffix in [".json", ".png", "@2x.json", "@2x.png"] {
+            urls.push(format!("{stem}{suffix}"));
+        }
+    }
+    if let Some(template) = document["glyphs"].as_str() {
+        // A font stack the document's symbol layers name, percent-encoded as a
+        // path segment: the space in a typeface name is the one character of a
+        // stack that a URL cannot carry in the clear.
+        let stack = font_stacks(document)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Amazon Ember Regular".to_string());
+        urls.push(
+            template
+                .replace("{fontstack}", &stack.replace(' ', "%20"))
+                .replace("{range}", "0-255"),
+        );
+    }
+    urls
 }
 
 /// Every reference a style document hands a client: its sources' tile
