@@ -2694,12 +2694,24 @@ pub fn duplicate_association_message(service_network_arn: &str, service_arn: &st
     format!("Association for {service_network_arn} and {service_arn} already exists.")
 }
 
-/// A stored instant as the modelled timestamp.
+/// A stored instant as the modelled timestamp: its whole seconds and the MILLISECONDS it
+/// holds, which is the resolution every `date-time` member of this service is reported at
+/// (`service.rs` builds the protocol with that rendering).
+///
+/// The seconds and the sub-second part are carried across separately, and the sub-second
+/// part is truncated to whole milliseconds here, so the instant reported is the instant
+/// stored. A conversion through one binary float cannot do that: an `f64` holds about
+/// sixteen significant digits, which a nanosecond-resolution instant of the present era
+/// exceeds, so an instant late in a second is rounded up to the NEXT second and then
+/// reported with `.000` — a whole second away from the instant the record holds.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    const NANOS_PER_MILLI: u32 = 1_000_000;
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    let seconds = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX);
+    let nanos_in_whole_millis = since_epoch.subsec_nanos() / NANOS_PER_MILLI * NANOS_PER_MILLI;
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(seconds, nanos_in_whole_millis)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

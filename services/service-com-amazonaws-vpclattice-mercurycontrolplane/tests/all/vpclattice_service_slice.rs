@@ -97,13 +97,20 @@ impl Answer {
 
 impl Lattice {
     pub(crate) fn new() -> Self {
+        Self::with_engine().0
+    }
+
+    /// The same harness with the shared engine handed back, for a suite that has to put a
+    /// RECORD of a chosen shape into the store the handlers read — an instant a host clock
+    /// does not hand out, say — before driving a read over the wire.
+    pub(crate) fn with_engine() -> (Self, Arc<engine::InMemoryEngine>) {
         // The single shared engine the router builds in production, handed to every
         // operation of this service through its constructor.
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        (Self { router }, engine)
     }
 
     /// This service and LAMBDA over ONE shared engine, as `core/router/src/lib.rs` mounts
