@@ -1408,7 +1408,8 @@ pub fn key_usage_class(key_usage: &str) -> Option<&'static str> {
         | "TR31_K2_TR34_ASYMMETRIC_KEY"
         | "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT"
         | "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE" => KEY_CLASS_ASYMMETRIC_PAIR,
-        "TR31_B0_BASE_DERIVATION_KEY"
+        "TR31_11_ZKA_MASTER_KEY"
+        | "TR31_B0_BASE_DERIVATION_KEY"
         | "TR31_C0_CARD_VERIFICATION_KEY"
         | "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"
         | "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS"
@@ -2327,6 +2328,45 @@ mod tests {
                 KCV_BYTES * 2,
                 stored.key_check_value
             );
+        }
+    }
+
+    /// RULE: every `KeyUsage` the model declares is a usage this service can serve —
+    /// it names one of the two key classes a generated key carries
+    /// ([`key_usage_class`]) and one X9.143 key usage a key block header carries
+    /// ([`super::key_export::tr31_key_usage`]), and no two usages name the same code,
+    /// which is what lets a header's code be read back as exactly one usage.
+    ///
+    /// Driven over the generated value list rather than over a second hand list, so a
+    /// usage the model GAINS fails here — in both tables at once — instead of being
+    /// refused at a create or at an export the real service serves. The rows are every
+    /// modelled value, the asymmetric ones among them.
+    #[test]
+    fn every_modelled_key_usage_names_a_class_and_a_key_block_usage() {
+        let mut codes: BTreeMap<&str, &str> = BTreeMap::new();
+        for key_usage in crate::ops::types::KEY_USAGE_VALUES {
+            let class = key_usage_class(key_usage).unwrap_or_else(|| {
+                panic!("case {key_usage}: expected the usage to name a key class, got none")
+            });
+            assert!(
+                [KEY_CLASS_SYMMETRIC, KEY_CLASS_ASYMMETRIC_PAIR].contains(&class),
+                "case {key_usage}: expected one of the two classes a generated key carries, \
+                 got {class}"
+            );
+
+            let code = super::key_export::tr31_key_usage(key_usage).unwrap_or_else(|| {
+                panic!("case {key_usage}: expected the usage to name a key block usage, got none")
+            });
+            assert!(
+                code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+                "case {key_usage}: expected a two-character X9.143 key usage, got {code:?}"
+            );
+            if let Some(taken) = codes.insert(code, key_usage) {
+                panic!(
+                    "case {key_usage}: the key block usage {code} is already {taken}'s, so a \
+                     header carrying it names two usages"
+                );
+            }
         }
     }
 

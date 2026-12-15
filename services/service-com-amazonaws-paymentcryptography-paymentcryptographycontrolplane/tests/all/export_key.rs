@@ -195,8 +195,9 @@ struct Tr31Case {
     mode: char,
 }
 
-/// The TR-31 rows: both binding methods, each symmetric algorithm family, and a
-/// different mode of use in every row.
+/// The TR-31 rows: both binding methods, each symmetric algorithm family, a different
+/// mode of use in almost every row, and both forms the modelled `KeyUsage` values spell
+/// the standard's key usage in — a letter and a digit, and the numeric usage.
 fn tr31_cases() -> Vec<Tr31Case> {
     vec![
         Tr31Case {
@@ -282,6 +283,20 @@ fn tr31_cases() -> Vec<Tr31Case> {
             usage_code: "B0",
             algorithm: 'T',
             mode: 'X',
+        },
+        Tr31Case {
+            // A key usage the model spells with the numeric X9.143 usage rather than a
+            // letter-and-digit one, so the header's usage field is pinned on both forms.
+            case: "a ZKA master key, encrypt and decrypt, under an AES-256 key encryption key",
+            key_usage: "TR31_11_ZKA_MASTER_KEY",
+            key_algorithm: "TDES_3KEY",
+            key_bytes: Some(24),
+            modes: json!({"Encrypt": true, "Decrypt": true}),
+            wrapping_key_algorithm: "AES_256",
+            version: 'D',
+            usage_code: "11",
+            algorithm: 'T',
+            mode: 'B',
         },
     ]
 }

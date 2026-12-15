@@ -26,7 +26,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## AssociateMpaTeam
 
-- **Input:** `Action` (string, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required), `MpaTeamArn` (string, len 20..2048, pattern ^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$, required), `RequesterComment` (string, len ..200)
+- **Input:** `Action` (MpaOperation, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required), `MpaTeamArn` (string, len 20..2048, pattern ^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$, required), `RequesterComment` (string, len ..200)
 - **Output:** `MpaTeamAssociation` (MpaTeamAssociation, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -45,7 +45,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## DisassociateMpaTeam
 
-- **Input:** `Action` (string, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required), `RequesterComment` (string, len ..200)
+- **Input:** `Action` (MpaOperation, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required), `RequesterComment` (string, len ..200)
 - **Output:** `MpaTeamAssociation` (MpaTeamAssociation, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -63,7 +63,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## GetCertificateSigningRequest
 
-- **Input:** `KeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `SigningAlgorithm` (string, one of: SHA224 | SHA256 | SHA384 | SHA512, required), `CertificateSubject` (CertificateSubjectType, required)
+- **Input:** `KeyIdentifier` (string, len 7..322, pattern ^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^ali …, required), `SigningAlgorithm` (SigningAlgorithmType, one of: SHA224 | SHA256 | SHA384 | SHA512, required), `CertificateSubject` (CertificateSubjectType, required)
 - **Output:** `CertificateSigningRequest` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -76,20 +76,20 @@ contents — read that shape in the model above when you need its own members.
 ## GetMpaTeamAssociation
 
 - **Traits:** @readonly
-- **Input:** `Action` (string, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required)
+- **Input:** `Action` (MpaOperation, one of: IMPORT_ROOT_PUBLIC_KEY_CERTIFICATE, required)
 - **Output:** `MpaTeamAssociation` (MpaTeamAssociation, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GetParametersForExport
 
-- **Input:** `KeyMaterialType` (string, one of: KEY_CRYPTOGRAM | ROOT_PUBLIC_KEY_CERTIFICATE | TR31_KEY_BLOCK | TR34_KEY_BLOCK | TRUSTED_PUBLIC_KEY_CERTIFICATE, required), `SigningKeyAlgorithm` (string, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ReuseLastGeneratedToken` (boolean)
-- **Output:** `SigningKeyCertificate` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `SigningKeyCertificateChain` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `SigningKeyAlgorithm` (string, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ExportToken` (string, pattern ^(export-token-[0-9a-zA-Z]{16,64})?$, required), `ParametersValidUntilTimestamp` (timestamp, required)
+- **Input:** `KeyMaterialType` (KeyMaterialType, one of: KEY_CRYPTOGRAM | ROOT_PUBLIC_KEY_CERTIFICATE | TR31_KEY_BLOCK | TR34_KEY_BLOCK | TRUSTED_PUBLIC_KEY_CERTIFICATE, required), `SigningKeyAlgorithm` (KeyAlgorithm, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ReuseLastGeneratedToken` (boolean)
+- **Output:** `SigningKeyCertificate` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `SigningKeyCertificateChain` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `SigningKeyAlgorithm` (KeyAlgorithm, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ExportToken` (string, pattern ^(export-token-[0-9a-zA-Z]{16,64})?$, required), `ParametersValidUntilTimestamp` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GetParametersForImport
 
-- **Input:** `KeyMaterialType` (string, one of: KEY_CRYPTOGRAM | ROOT_PUBLIC_KEY_CERTIFICATE | TR31_KEY_BLOCK | TR34_KEY_BLOCK | TRUSTED_PUBLIC_KEY_CERTIFICATE, required), `WrappingKeyAlgorithm` (string, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ReuseLastGeneratedToken` (boolean)
-- **Output:** `WrappingKeyCertificate` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `WrappingKeyCertificateChain` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `WrappingKeyAlgorithm` (string, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ImportToken` (string, pattern ^(import-token-[0-9a-zA-Z]{16,64})?$, required), `ParametersValidUntilTimestamp` (timestamp, required)
+- **Input:** `KeyMaterialType` (KeyMaterialType, one of: KEY_CRYPTOGRAM | ROOT_PUBLIC_KEY_CERTIFICATE | TR31_KEY_BLOCK | TR34_KEY_BLOCK | TRUSTED_PUBLIC_KEY_CERTIFICATE, required), `WrappingKeyAlgorithm` (KeyAlgorithm, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ReuseLastGeneratedToken` (boolean)
+- **Output:** `WrappingKeyCertificate` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `WrappingKeyCertificateChain` (string, len 1..32768, pattern ^[^\[;\]<>]+$, required), `WrappingKeyAlgorithm` (KeyAlgorithm, one of: AES_128 | AES_192 | AES_256 | ECC_NIST_P256 | ECC_NIST_P384 | ECC_NIST_P521 | HMAC_SHA224 | HMAC_SHA256 | HMAC_SHA384 | HMAC_SHA512 | RSA_2048 | RSA_3072 | RSA_4096 | TDES_2KEY | TDES_3KEY, required), `ImportToken` (string, pattern ^(import-token-[0-9a-zA-Z]{16,64})?$, required), `ParametersValidUntilTimestamp` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GetPublicKeyCertificate
@@ -108,7 +108,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## ImportKey
 
-- **Input:** `KeyMaterial` (ImportKeyMaterial, required), `KeyCheckValueAlgorithm` (string, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1), `Enabled` (boolean), `Tags` (list<Tag>, len 0..200), `ReplicationRegions` (list<string>), `RequesterComment` (string, len ..200)
+- **Input:** `KeyMaterial` (ImportKeyMaterial, required), `KeyCheckValueAlgorithm` (KeyCheckValueAlgorithm, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1), `Enabled` (boolean), `Tags` (list<Tag>, len 0..200), `ReplicationRegions` (list<string>), `RequesterComment` (string, len ..200)
 - **Output:** `Key` (Key, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -174,7 +174,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateKey
 
-- **Input:** `KeyAttributes` (KeyAttributes, required), `KeyCheckValueAlgorithm` (string, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1), `Exportable` (boolean, required), `Enabled` (boolean), `Tags` (list<Tag>, len 0..200), `DeriveKeyUsage` (string, one of: TR31_B0_BASE_DERIVATION_KEY | TR31_C0_CARD_VERIFICATION_KEY | TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY | TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS | TR31_E1_EMV_MKEY_CONFIDENTIALITY | TR31_E2_EMV_MKEY_INTEGRITY | TR31_E4_EMV_MKEY_DYNAMIC_NUMBERS | …), `ReplicationRegions` (list<string>)
+- **Input:** `KeyAttributes` (KeyAttributes, required), `KeyCheckValueAlgorithm` (KeyCheckValueAlgorithm, one of: ANSI_X9_24 | CMAC | HMAC | SHA_1), `Exportable` (boolean, required), `Enabled` (boolean), `Tags` (list<Tag>, len 0..200), `DeriveKeyUsage` (DeriveKeyUsage, one of: TR31_B0_BASE_DERIVATION_KEY | TR31_C0_CARD_VERIFICATION_KEY | TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY | TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS | TR31_E1_EMV_MKEY_CONFIDENTIALITY | TR31_E2_EMV_MKEY_INTEGRITY | TR31_E4_EMV_MKEY_DYNAMIC_NUMBERS | …), `ReplicationRegions` (list<string>)
 - **Output:** `Key` (Key, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -195,7 +195,7 @@ contents — read that shape in the model above when you need its own members.
 ## ListKeys
 
 - **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=Keys), @readonly
-- **Input:** `KeyState` (string, one of: CREATE_COMPLETE | CREATE_IN_PROGRESS | DELETE_COMPLETE | DELETE_PENDING), `NextToken` (string, len 1..8192), `MaxResults` (integer, range 1..100)
+- **Input:** `KeyState` (KeyState, one of: CREATE_COMPLETE | CREATE_IN_PROGRESS | DELETE_COMPLETE | DELETE_PENDING), `NextToken` (string, len 1..8192), `MaxResults` (integer, range 1..100)
 - **Output:** `Keys` (list<KeySummary>, required), `NextToken` (string, len 1..8192)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceUnavailableException (HTTP 503)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 

@@ -536,6 +536,7 @@ fn check_value(
 /// its own that disagrees with the other.
 pub(super) fn tr31_key_usage(key_usage: &str) -> Option<&'static str> {
     let code = match key_usage {
+        "TR31_11_ZKA_MASTER_KEY" => "11",
         "TR31_B0_BASE_DERIVATION_KEY" => "B0",
         "TR31_C0_CARD_VERIFICATION_KEY" => "C0",
         "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY" => "D0",

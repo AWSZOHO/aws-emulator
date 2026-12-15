@@ -68,12 +68,17 @@
 //! `override_refusal` states a refusal that reaches the centralized walk anyway through the
 //! same [`validation`] module, so the wording lives in ONE place.
 //!
+//! A SUCCESS this service answers passes through the same wrapper, where the one member of a
+//! served answer this model declares nowhere is written over the rendered body:
+//! [`modes_of_use_type_discriminator`].
+//!
 //! The refusals a HANDLER words — a key that is not there, an alias name already taken, key
 //! material that cannot be exported — are not here: they are modelled errors the operations
 //! build themselves. The STATUS each of those is answered at is this service's too, and is
 //! decided once in [`wire`].
 
 mod message_member;
+mod modes_of_use_type_discriminator;
 mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -272,7 +277,12 @@ where
             // scaffold's 501 — passes through the same member rule, which rewrites only the
             // bodies it owns.
             let answered = self.operation.run(svc, req, ctx).await;
-            message_member::with_modelled_message_member(answered)
+            // Two rules over one rendered answer: which member a FAILURE body carries its
+            // text in, and the shape every modes-of-use object a SUCCESS body serializes
+            // names. Each rewrites only the bodies it owns, so the order is immaterial.
+            modes_of_use_type_discriminator::with_served_success_body(
+                message_member::with_modelled_message_member(answered),
+            )
         })
     }
 

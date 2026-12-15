@@ -248,6 +248,14 @@ fn round_trips() -> Vec<RoundTrip> {
             wrapping_key_algorithm: "AES_128",
         },
         RoundTrip {
+            case: "a ZKA master key, encrypt and decrypt, under an AES-256 key",
+            key_usage: "TR31_11_ZKA_MASTER_KEY",
+            key_algorithm: "TDES_3KEY",
+            modes: json!({"Encrypt": true, "Decrypt": true}),
+            expected_modes: &["Encrypt", "Decrypt", "Wrap", "Unwrap"],
+            wrapping_key_algorithm: "AES_256",
+        },
+        RoundTrip {
             case: "a key with no restrictions on its use, under a TDES-3KEY key",
             key_usage: "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY",
             key_algorithm: "AES_256",
