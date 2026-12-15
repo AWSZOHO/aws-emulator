@@ -292,6 +292,9 @@ pub struct SentVoiceMessage {
     /// [`Self::region`], never account-wide: the name is the identity of a set only within
     /// one region.
     pub configuration_set_name: Option<String>,
+    /// The `CallerId` the send named, absent when it named none: "the phone number that
+    /// appears on recipients' devices when they receive the message", which is a number of
+    /// the send in its own right and is published as one ([`voice_events::VoiceEvent`]).
     pub caller_id: Option<String>,
     pub destination_phone_number: Option<String>,
     pub origination_phone_number: Option<String>,

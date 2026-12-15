@@ -25,7 +25,13 @@
 //!   are the record envelope (`eventType`, `eventVersion`, `eventTimestamp`, `isFinal`) and
 //!   whose variable parts — the `MessageId` the send was answered with, the numbers the
 //!   request named, the country the destination number belongs to and the account this
-//!   emulator serves — come from that send and from this emulator's own state.
+//!   emulator serves — come from that send and from this emulator's own state. EVERY number
+//!   the request named is one of them: `SendVoiceMessage` binds three (`CallerId`,
+//!   `DestinationPhoneNumber`, `OriginationPhoneNumber`), each a different fact about the call
+//!   — who it reaches, where it goes out from and what the recipient sees — so each is written
+//!   under its own member, and a member the send has no value for is left out rather than
+//!   written as null. The publication is the only place a send's values are observable at all:
+//!   the operation answers nothing but a `MessageId`.
 //!
 //! ## Where a record goes, and how it gets there
 //!
@@ -110,6 +116,18 @@ pub struct VoiceEvent {
     pub destination_phone_number: String,
     /// The `OriginationPhoneNumber` the send named, where it named one.
     pub origination_phone_number: Option<String>,
+    /// The `CallerId` the send named, where it named one.
+    ///
+    /// It is a number of the send in its own right, not a restatement of
+    /// [`Self::origination_phone_number`]: the model documents `CallerId` as "the phone number
+    /// that appears on recipients' devices when they receive the message" and
+    /// `OriginationPhoneNumber` as the number the service places the call from, which "isn't
+    /// necessarily the phone number that appears on recipients' devices … because you can
+    /// specify a CallerId parameter in the request"
+    /// (`smithy_query(query="doc",shape="SendVoiceMessageRequest",member="CallerId",model_path="services/service-com-amazonaws-pinpointsmsvoice-pinpointsmsvoice/smithy-model/com-amazonaws-pinpointsmsvoice-pinpointsmsvoice.json")`).
+    /// So a record that published only the origination number would report the number the
+    /// recipient did NOT see and drop the one it did.
+    pub caller_id: Option<String>,
     /// The ISO 3166-1 alpha-2 code of the country the destination number belongs to, where its
     /// digits name one ([`iso_country_code`]).
     pub iso_country_code: Option<&'static str>,
@@ -143,6 +161,12 @@ impl VoiceEvent {
                 "originationPhoneNumber".to_string(),
                 origination_phone_number.into(),
             );
+        }
+        // The third number of the send, under the record layout's own spelling of the member
+        // the request binds it as — the same lowerCamelCase of the request member's name the
+        // two numbers above are written under.
+        if let Some(caller_id) = self.caller_id.clone() {
+            document.insert("callerId".to_string(), caller_id.into());
         }
         if let Some(iso_country_code) = self.iso_country_code {
             document.insert("isoCountryCode".to_string(), iso_country_code.into());
@@ -206,6 +230,7 @@ pub fn call_events(message: &SentVoiceMessage) -> Vec<VoiceEvent> {
             message_id: message.message_id.clone(),
             destination_phone_number: destination.clone(),
             origination_phone_number: message.origination_phone_number.clone(),
+            caller_id: message.caller_id.clone(),
             iso_country_code,
             aws_account_id: ::engine::emulator_account_id().to_string(),
             at: message.sent_at,

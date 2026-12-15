@@ -7,15 +7,17 @@
 //! it reports those four `EventType` values in that order — the last one carrying the `isFinal`
 //! marker — and each event is reported by every event destination of the named configuration
 //! set that is `Enabled` and whose `MatchingEventTypes` name that event's type, as one JSON
-//! record naming the `MessageId` the send was answered with, the numbers the request carried
+//! record naming the `MessageId` the send was answered with, every number the request carried
 //! and the country the destination number belongs to. A destination that is not enabled, or
 //! whose types name another event, reports nothing; and whatever a destination does with a
 //! record, the send is still answered.
 //!
 //! The rows span what the rule generalises over: the `MatchingEventTypes` a destination
 //! declares (one type, several, every value of the enum, a type the call does not reach, and
-//! none at all), whether `Enabled` is true, false or absent, and the destination number a send
-//! names (several countries, both E.164 forms, a number whose digits name no country).
+//! none at all), whether `Enabled` is true, false or absent, the destination number a send
+//! names (several countries, both E.164 forms, a number whose digits name no country), and
+//! which of the send's three numbers it named (a caller id of its own, one equal to the
+//! origination number, one of another country, one in either E.164 form, and none at all).
 //!
 //! WHERE a record lands — the Amazon SNS topic, the Amazon Data Firehose delivery stream or
 //! the CloudWatch Logs log group a destination names — is a cross-service question and is
@@ -48,13 +50,19 @@ const REGION: &str = "us-east-1";
 /// suite can state rather than one it reads back from the clock.
 const SENT_AT_MILLIS: u64 = 1_764_285_333_456;
 
-/// A send as the handler records one, with `destination` as the number the call went to.
-fn sent(message_id: &str, destination: &str, origination: Option<&str>) -> SentVoiceMessage {
+/// A send as the handler records one, with `destination` as the number the call went to and
+/// `caller_id` as the `CallerId` it named, where it named one.
+fn sent(
+    message_id: &str,
+    destination: &str,
+    origination: Option<&str>,
+    caller_id: Option<&str>,
+) -> SentVoiceMessage {
     SentVoiceMessage {
         message_id: message_id.to_string(),
         region: REGION.to_string(),
         configuration_set_name: Some("voice-events".to_string()),
-        caller_id: None,
+        caller_id: caller_id.map(ToString::to_string),
         destination_phone_number: Some(destination.to_string()),
         origination_phone_number: origination.map(ToString::to_string),
         content: VoiceContentRecord {
@@ -97,7 +105,12 @@ fn matching(values: &[&str]) -> Vec<String> {
 /// that progress, in the order the call reaches them, and only the last of them is final.
 #[test]
 fn an_accepted_call_reports_the_events_of_a_call_that_completes() {
-    let events = voice_events::call_events(&sent("m-1", "+14255550182", Some("+12065550100")));
+    let events = voice_events::call_events(&sent(
+        "m-1",
+        "+14255550182",
+        Some("+12065550100"),
+        Some("+12065550111"),
+    ));
     let reported: Vec<&str> = events.iter().map(|event| event.event_type).collect();
     assert_eq!(
         reported,
@@ -196,7 +209,7 @@ const MATCHING_ROWS: &[MatchingRow] = &[
 /// `MatchingEventTypes` name that event's type.
 #[test]
 fn a_destination_reports_exactly_the_events_its_definition_names() {
-    let events = voice_events::call_events(&sent("m-2", "+14255550182", None));
+    let events = voice_events::call_events(&sent("m-2", "+14255550182", None, None));
     for row in MATCHING_ROWS {
         let stored = destination("to-somewhere", row.enabled, row.matching);
         let reported: Vec<&str> = events
@@ -249,6 +262,7 @@ struct RecordRow {
     case: &'static str,
     destination: &'static str,
     origination: Option<&'static str>,
+    caller_id: Option<&'static str>,
     iso_country_code: Option<&'static str>,
 }
 
@@ -259,41 +273,88 @@ const RECORD_ROWS: &[RecordRow] = &[
         case: "a United States destination, from a number of the same country",
         destination: "+14255550182",
         origination: Some("+12065550100"),
+        caller_id: None,
         iso_country_code: Some("US"),
     },
     RecordRow {
         case: "a United Kingdom destination",
         destination: "+447700900123",
         origination: Some("+12065550100"),
+        caller_id: None,
         iso_country_code: Some("GB"),
     },
     RecordRow {
         case: "a Swedish destination, written without its leading +",
         destination: "46790645100",
         origination: Some("+12065550100"),
+        caller_id: None,
         iso_country_code: Some("SE"),
     },
     RecordRow {
         case: "a send naming no origination number",
         destination: "+14255550182",
         origination: None,
+        caller_id: None,
         iso_country_code: Some("US"),
     },
     RecordRow {
         case: "a destination number whose digits name no country",
         destination: "+99912345678",
         origination: Some("+12065550100"),
+        caller_id: None,
         iso_country_code: None,
+    },
+    RecordRow {
+        case: "a send naming a caller id of another number than the one it calls from",
+        destination: "+14255550182",
+        origination: Some("+12065550100"),
+        caller_id: Some("+12065550111"),
+        iso_country_code: Some("US"),
+    },
+    RecordRow {
+        case: "a send whose caller id is the number it calls from",
+        destination: "+447700900123",
+        origination: Some("+12065550100"),
+        caller_id: Some("+12065550100"),
+        iso_country_code: Some("GB"),
+    },
+    RecordRow {
+        case: "a send naming a caller id of another country than either other number",
+        destination: "+14255550182",
+        origination: Some("+12065550100"),
+        caller_id: Some("+447700900123"),
+        iso_country_code: Some("US"),
+    },
+    RecordRow {
+        // `CallerId` targets `String`, which this service refuses no value of, so a caller id
+        // written in any form reaches the record exactly as the send named it.
+        case: "a send naming a caller id written without its leading +",
+        destination: "+14255550182",
+        origination: None,
+        caller_id: Some("46790645100"),
+        iso_country_code: Some("US"),
+    },
+    RecordRow {
+        case: "a send naming a caller id and no origination number",
+        destination: "46790645100",
+        origination: None,
+        caller_id: Some("+12065550111"),
+        iso_country_code: Some("SE"),
     },
 ];
 
-/// RULE: every record is the send's own values — the `MessageId`, the numbers it named and the
-/// country its destination number belongs to — under the event's own envelope, and a member
-/// the send has no value for is left out rather than written as null.
+/// RULE: every record is the send's own values — the `MessageId`, EVERY number it named and
+/// the country its destination number belongs to — under the event's own envelope, and a
+/// member the send has no value for is left out rather than written as null.
 #[test]
 fn a_record_reports_the_send_it_is_about() {
     for row in RECORD_ROWS {
-        let message = sent("0123456789abcdef0123456789abcdef", row.destination, row.origination);
+        let message = sent(
+            "0123456789abcdef0123456789abcdef",
+            row.destination,
+            row.origination,
+            row.caller_id,
+        );
         for event in voice_events::call_events(&message) {
             let record: Value = serde_json::from_str(&event.record()).unwrap_or_else(|error| {
                 panic!("case {:?}: every record is JSON, got {error}", row.case)
@@ -309,6 +370,9 @@ fn a_record_reports_the_send_it_is_about() {
             });
             if let Some(origination) = row.origination {
                 expected["originationPhoneNumber"] = json!(origination);
+            }
+            if let Some(caller_id) = row.caller_id {
+                expected["callerId"] = json!(caller_id);
             }
             if let Some(iso_country_code) = row.iso_country_code {
                 expected["isoCountryCode"] = json!(iso_country_code);
@@ -401,13 +465,19 @@ impl Harness {
 
     /// The `MessageId` values this store recorded, oldest first.
     fn recorded_message_ids(&self) -> Vec<String> {
+        self.recorded_sends()
+            .iter()
+            .map(|message| message.message_id.clone())
+            .collect()
+    }
+
+    /// The sends this store recorded, oldest first.
+    fn recorded_sends(&self) -> Vec<SentVoiceMessage> {
         self.engine
             .state::<ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState>()
             .lock()
             .sent_messages
-            .iter()
-            .map(|message| message.message_id.clone())
-            .collect()
+            .clone()
     }
 }
 
@@ -552,5 +622,137 @@ async fn a_send_naming_no_event_destinations_is_served() {
                 .is_some_and(|id| !id.is_empty()),
             "case {case:?}: the send answers a MessageId, got {answered}"
         );
+    }
+}
+
+/// What one wire send names of its three numbers, and what its records therefore report.
+struct WireNumbersRow {
+    case: &'static str,
+    caller_id: Option<&'static str>,
+    origination: Option<&'static str>,
+    destination: &'static str,
+}
+
+/// The sends driven over the wire below: every combination of the two optional numbers a send
+/// may name, the caller id both equal to and different from the origination number.
+const WIRE_NUMBERS_ROWS: &[WireNumbersRow] = &[
+    WireNumbersRow {
+        case: "a send naming all three numbers, the caller id its own",
+        caller_id: Some("+12065550111"),
+        origination: Some("+12065550199"),
+        destination: "+12065550100",
+    },
+    WireNumbersRow {
+        case: "a send whose caller id is the number it calls from",
+        caller_id: Some("+12065550199"),
+        origination: Some("+12065550199"),
+        destination: "+447700900123",
+    },
+    WireNumbersRow {
+        case: "a send naming a caller id and no origination number",
+        caller_id: Some("46790645100"),
+        origination: None,
+        destination: "+12065550100",
+    },
+    WireNumbersRow {
+        case: "a send naming no caller id",
+        caller_id: None,
+        origination: Some("+12065550199"),
+        destination: "+12065550100",
+    },
+    WireNumbersRow {
+        case: "a send naming neither optional number",
+        caller_id: None,
+        origination: None,
+        destination: "+12065550100",
+    },
+];
+
+/// RULE over the wire: every number a request to this API names reaches the records the
+/// accepted send publishes, each under its own member, and a number the request did not name
+/// is a member the record leaves out.
+#[tokio::test]
+async fn every_number_an_accepted_send_names_reaches_its_records() {
+    let harness = Harness::new();
+    harness
+        .ok(
+            "the set the sends below name",
+            "POST",
+            "/v1/sms-voice/configuration-sets",
+            Some(json!({ "ConfigurationSetName": "voice-events" })),
+        )
+        .await;
+
+    for (position, row) in WIRE_NUMBERS_ROWS.iter().enumerate() {
+        let mut request = json!({
+            "ConfigurationSetName": "voice-events",
+            "DestinationPhoneNumber": row.destination,
+            "Content": { "PlainTextMessage": { "Text": "a call" } },
+        });
+        if let Some(caller_id) = row.caller_id {
+            request["CallerId"] = json!(caller_id);
+        }
+        if let Some(origination) = row.origination {
+            request["OriginationPhoneNumber"] = json!(origination);
+        }
+        let answered = harness
+            .ok(
+                row.case,
+                "POST",
+                "/v1/sms-voice/voice/message",
+                Some(request),
+            )
+            .await;
+        let message_id = answered["MessageId"].as_str().unwrap_or_else(|| {
+            panic!("case {:?}: the send answers a MessageId, got {answered}", row.case)
+        });
+
+        let recorded = harness.recorded_sends();
+        let message = recorded.get(position).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the accepted send is recorded, got {} records",
+                row.case,
+                recorded.len()
+            )
+        });
+        assert_eq!(
+            message.message_id, message_id,
+            "case {:?}: the record is the send just answered, got {:?}",
+            row.case, message.message_id
+        );
+
+        let events = voice_events::call_events(message);
+        assert!(
+            !events.is_empty(),
+            "case {:?}: an accepted call produces events, got none",
+            row.case
+        );
+        for event in events {
+            let record: Value = serde_json::from_str(&event.record()).unwrap_or_else(|error| {
+                panic!("case {:?}: every record is JSON, got {error}", row.case)
+            });
+            for (member, named) in [
+                ("callerId", row.caller_id),
+                ("originationPhoneNumber", row.origination),
+                ("destinationPhoneNumber", Some(row.destination)),
+            ] {
+                let reported = record.get(member);
+                match named {
+                    Some(number) => assert_eq!(
+                        reported,
+                        Some(&json!(number)),
+                        "case {:?} ({}): expected {member} {number:?}, got {record}",
+                        row.case,
+                        event.event_type
+                    ),
+                    None => assert_eq!(
+                        reported, None,
+                        "case {:?} ({}): the request named no {member}, so the record claims \
+                         none, got {record}",
+                        row.case, event.event_type
+                    ),
+                }
+            }
+        }
     }
 }

@@ -11,7 +11,7 @@
 //! `MatchingEventTypes` name that event's type, because "an event destination is a location
 //! that you publish information about your voice calls to" and "if the event destination is
 //! enabled, then Amazon Pinpoint sends response data to the specified event destination". Each
-//! event is one JSON record naming the `MessageId` the send was answered with, the numbers the
+//! event is one JSON record naming the `MessageId` the send was answered with, every number the
 //! request carried and the country the destination number belongs to, and it goes to the
 //! target the destination's own kind names: an Amazon SNS topic is published to, a delivery
 //! stream takes one data record per event, and a log group takes them as log events. A
@@ -56,6 +56,10 @@ const SNS_PRINCIPAL: &str = "sns.amazonaws.com";
 const DESTINATION_NUMBER: &str = "+14255550182";
 /// See [`DESTINATION_NUMBER`].
 const ORIGINATION_NUMBER: &str = "+12065550100";
+/// The `CallerId` every send below names: the number the recipient's device shows, which this
+/// API lets a send choose apart from the number it places the call from, so it is a third
+/// number of the request and not a restatement of [`ORIGINATION_NUMBER`].
+const CALLER_ID: &str = "+12065550111";
 /// See [`DESTINATION_NUMBER`].
 const DESTINATION_COUNTRY: &str = "US";
 
@@ -324,6 +328,7 @@ fn assert_voice_event(case: &str, record: &Value, event_type: &str, message_id: 
         ("messageId", json!(message_id)),
         ("destinationPhoneNumber", json!(DESTINATION_NUMBER)),
         ("originationPhoneNumber", json!(ORIGINATION_NUMBER)),
+        ("callerId", json!(CALLER_ID)),
         ("isoCountryCode", json!(DESTINATION_COUNTRY)),
         ("awsAccountId", json!(engine::emulator_account_id())),
     ] {
@@ -381,6 +386,7 @@ async fn send_voice_message(router: &MultiServiceRouter, case: &str, set: &str) 
             "ConfigurationSetName": set,
             "DestinationPhoneNumber": DESTINATION_NUMBER,
             "OriginationPhoneNumber": ORIGINATION_NUMBER,
+            "CallerId": CALLER_ID,
             "Content": { "PlainTextMessage": { "Text": "a call a client wants the events of" } },
         }),
     )
