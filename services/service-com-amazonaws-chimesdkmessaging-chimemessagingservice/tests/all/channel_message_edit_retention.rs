@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! End-to-end tests for what an EDIT of a stored channel message is held to.
+//!
+//! RULE under test: `UpdateChannelMessage` replaces only `Content`, `Metadata` and
+//! `ContentType` and leaves every other stored member of the message where it is
+//! (`smithy_query(query="operation", operation="UpdateChannelMessage")` declares no
+//! `MessageAttributes` and no `Target` member), so every retention bound is applied to the
+//! footprint of the record AS IT WOULD BE STORED — the request's members together with the
+//! members the message keeps — and the channel's retention bounds are re-applied after the
+//! write, exactly as they are for the send that appends a message and the channel-flow
+//! callback that rewrites one.
+//!
+//! Every case drives real HTTP through the production router — restJson1 request on the
+//! wire in, restJson1 response out — and the tables span what the rule generalises over:
+//! how much of the per-message footprint the edited message already keeps (none, some, so
+//! much that the largest body no longer fits), which retained member carries it
+//! (`MessageAttributes`, `Target`), how large the edit's own body is, and a whole
+//! channel's worth of edits against one edit.
+
+use serde_json::{json, Map, Value};
+use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::{
+    MAX_MESSAGE_ATTRIBUTE_VALUES, MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES_PER_CHANNEL,
+};
+
+// ONE bearer-aware harness and ONE percent-encoder per test binary: this suite drives
+// `channel_membership.rs`'s `Emulator`/`Reply` and `channel_messaging.rs`'s `@httpLabel`
+// encoder rather than copying either.
+use crate::channel_membership::{Emulator, Reply, CREATOR, MEMBER};
+use crate::channel_messaging::encode;
+
+/// How many UTF-8 BYTES of `Content` a message of `Type` `STANDARD` may carry: Amazon
+/// Chime SDK Messaging's published channel-message body limit.
+///
+/// Stated here independently of the service's own constant, on purpose, for the reason
+/// `channel_messaging.rs` states it: the number is what the service owes its callers, so a
+/// suite that read it from the implementation could not tell a changed ceiling from an
+/// unchanged one.
+const MAX_STANDARD_MESSAGE_CONTENT_BYTES: usize = 4096;
+
+/// How many bytes each `MessageAttributes` value a case stores carries:
+/// `MessageAttributeStringValue`'s modelled maximum
+/// (`smithy_query(query="shape", shape="MessageAttributeStringValue")`: `len 1..512`).
+/// `Content` is capped by its type's own ceiling, so the bulk of a large message has to
+/// ride on the member the model bounds by count rather than by total size.
+const PADDING_VALUE_BYTES: usize = 512;
+
+/// How many padding values a message has to keep for the largest `STANDARD` body to no
+/// longer fit beside them inside [`MAX_MESSAGE_BYTES`].
+///
+/// Counted in the caller's OWN bytes, which is a lower bound on what the store charges the
+/// record, so a record holding this many values plus that body is past the per-message
+/// budget however the store accounts for the storage each value occupies.
+fn crowding_values() -> usize {
+    (MAX_MESSAGE_BYTES - MAX_STANDARD_MESSAGE_CONTENT_BYTES) / PADDING_VALUE_BYTES + 1
+}
+
+/// `MessageAttributes` carrying `values` padding values of [`PADDING_VALUE_BYTES`] bytes,
+/// spread over as many entries as the per-entry value cap needs.
+fn padding_attributes(values: usize) -> Value {
+    let mut attributes = Map::new();
+    let mut remaining = values;
+    let mut entry = 0;
+    while remaining > 0 {
+        let in_this_entry = remaining.min(MAX_MESSAGE_ATTRIBUTE_VALUES);
+        attributes.insert(
+            format!("pad{entry}"),
+            json!({ "StringValues": vec!["p".repeat(PADDING_VALUE_BYTES); in_this_entry] }),
+        );
+        remaining -= in_this_entry;
+        entry += 1;
+    }
+    Value::Object(attributes)
+}
+
+/// `POST /channels/{ChannelArn}/messages` as [`CREATOR`], returning the whole reply.
+async fn send(emulator: &Emulator, channel: &str, token: &str, request: Value) -> Reply {
+    let mut body = json!({
+        "Type": "STANDARD",
+        "Persistence": "PERSISTENT",
+        "ClientRequestToken": token,
+    });
+    let object = body.as_object_mut().expect("the send body is an object");
+    for (name, value) in request.as_object().expect("the request overlay is an object") {
+        object.insert(name.clone(), value.clone());
+    }
+    emulator
+        .call(
+            CREATOR,
+            "POST",
+            &format!("/channels/{}/messages", encode(channel)),
+            Some(&body),
+        )
+        .await
+}
+
+/// `PUT /channels/{ChannelArn}/messages/{MessageId}` (`UpdateChannelMessage`) as
+/// [`CREATOR`].
+async fn edit(emulator: &Emulator, channel: &str, message_id: &str, content: &str) -> Reply {
+    emulator
+        .call(
+            CREATOR,
+            "PUT",
+            &format!(
+                "/channels/{}/messages/{}",
+                encode(channel),
+                encode(message_id)
+            ),
+            Some(&json!({ "Content": content, "Metadata": "edited", "ContentType": "text/plain" })),
+        )
+        .await
+}
+
+/// Every message the channel still holds, oldest first, read through as many pages of
+/// `ListChannelMessages` as it takes.
+async fn kept_contents(emulator: &Emulator, channel: &str) -> Vec<String> {
+    let mut contents = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let next = token
+            .as_deref()
+            .map(|token| format!("&next-token={}", encode(token)))
+            .unwrap_or_default();
+        let reply = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!(
+                    "/channels/{}/messages?sort-order=ASCENDING&max-results=50{next}",
+                    encode(channel)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "ListChannelMessages must answer 200 while draining the channel, got {} {:?}",
+            reply.status, reply.body
+        );
+        for summary in reply.body["ChannelMessages"]
+            .as_array()
+            .expect("ChannelMessages must be a list")
+        {
+            contents.push(
+                summary["Content"]
+                    .as_str()
+                    .expect("every summary carries its Content")
+                    .to_string(),
+            );
+        }
+        match reply.body.get("NextToken").and_then(Value::as_str) {
+            Some(next) => token = Some(next.to_string()),
+            None => return contents,
+        }
+    }
+}
+
+/// One row of the per-message footprint table: what the edited message KEEPS, how large
+/// the edit's own body is, and the HTTP status the edit owes.
+#[derive(Debug)]
+struct EditCase {
+    label: &'static str,
+    /// How many padding values of [`PADDING_VALUE_BYTES`] bytes the message is SENT with —
+    /// `MessageAttributes` an edit carries no member for, so the message keeps them.
+    retained_values: usize,
+    /// Whether the message is sent with a `Target`, which an edit likewise keeps.
+    targeted: bool,
+    /// How many bytes of `Content` the edit carries.
+    edit_content_bytes: usize,
+    expected_status: u16,
+}
+
+/// RULE: the per-message retention budget an edit is refused on is the footprint of the
+/// record the edit WOULD STORE — the request's `Content`, `Metadata` and `ContentType`
+/// together with the `MessageAttributes` and `Target` the message keeps, because
+/// `UpdateChannelMessage` carries no member for either — so an edit whose body no longer
+/// fits beside what the message keeps is refused with HTTP 400 `BadRequestException` and
+/// nothing is written, while the same message takes a body that does fit, and an accepted
+/// edit leaves the kept members untouched.
+#[tokio::test]
+async fn an_edit_is_measured_against_the_footprint_the_edited_message_keeps() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("edit-footprint", "edit-footprint-chan", "UNRESTRICTED", "PUBLIC")
+        .await;
+
+    let crowding = crowding_values();
+    let cases = [
+        EditCase {
+            label: "a message keeping nothing, edited with the largest STANDARD body",
+            retained_values: 0,
+            targeted: false,
+            edit_content_bytes: MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            expected_status: 200,
+        },
+        EditCase {
+            label: "a message keeping a Target, edited with the largest STANDARD body",
+            retained_values: 0,
+            targeted: true,
+            edit_content_bytes: MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            expected_status: 200,
+        },
+        EditCase {
+            label: "a message keeping attributes that leave room, edited with the largest \
+                    STANDARD body",
+            retained_values: MAX_MESSAGE_ATTRIBUTE_VALUES / 2,
+            targeted: false,
+            edit_content_bytes: MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            expected_status: 200,
+        },
+        EditCase {
+            label: "a message keeping attributes that leave less room than the largest \
+                    STANDARD body, edited with that body",
+            retained_values: crowding,
+            targeted: false,
+            edit_content_bytes: MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            expected_status: 400,
+        },
+        EditCase {
+            label: "a message keeping those same attributes and a Target, edited with the \
+                    largest STANDARD body",
+            retained_values: crowding,
+            targeted: true,
+            edit_content_bytes: MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            expected_status: 400,
+        },
+        EditCase {
+            label: "a message keeping those same attributes, edited with a body that fits \
+                    beside them",
+            retained_values: crowding,
+            targeted: false,
+            edit_content_bytes: 4,
+            expected_status: 200,
+        },
+    ];
+
+
+    for (index, case) in cases.iter().enumerate() {
+        let sent_content = format!("sent-{index}");
+        let mut request = json!({ "Content": sent_content, "Metadata": "as sent" });
+        let overlay = request.as_object_mut().expect("the overlay is an object");
+        if case.retained_values > 0 {
+            overlay.insert(
+                "MessageAttributes".to_string(),
+                padding_attributes(case.retained_values),
+            );
+        }
+        if case.targeted {
+            overlay.insert("Target".to_string(), json!([{ "MemberArn": MEMBER }]));
+        }
+        let sent = send(
+            &emulator,
+            &channel,
+            &format!("edit-footprint-{index}"),
+            request,
+        )
+        .await;
+        assert_eq!(
+            sent.status, 201,
+            "case {:?}: the message the edit is tried on must be accepted, got {} {:?}",
+            case.label, sent.status, sent.body
+        );
+        let message_id = sent.body["MessageId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: the send must return a MessageId", case.label))
+            .to_string();
+
+        let new_content = "e".repeat(case.edit_content_bytes);
+        let edited = edit(&emulator, &channel, &message_id, &new_content).await;
+        assert_eq!(
+            edited.status, case.expected_status,
+            "case {:?} ({} retained values, {} body bytes): expected HTTP {}, got {} {:?}",
+            case.label,
+            case.retained_values,
+            case.edit_content_bytes,
+            case.expected_status,
+            edited.status,
+            edited.body
+        );
+
+        let read_back = emulator.get_message(CREATOR, &channel, &message_id).await;
+        assert_eq!(
+            read_back.status, 200,
+            "case {:?}: the message must still be readable after the edit, got {} {:?}",
+            case.label, read_back.status, read_back.body
+        );
+        let message = &read_back.body["ChannelMessage"];
+        if case.expected_status == 400 {
+            assert_eq!(
+                edited.error_code(),
+                "BadRequestException",
+                "case {:?}: a refused edit owes BadRequestException, body {:?}",
+                case.label,
+                edited.body
+            );
+            assert_eq!(
+                message["Content"].as_str(),
+                Some(sent_content.as_str()),
+                "case {:?}: nothing may be written for a refused edit, stored Content is {:?}",
+                case.label,
+                message["Content"]
+            );
+            assert_eq!(
+                message["Metadata"].as_str(),
+                Some("as sent"),
+                "case {:?}: nothing may be written for a refused edit, stored Metadata is {:?}",
+                case.label,
+                message["Metadata"]
+            );
+        } else {
+            assert_eq!(
+                message["Content"].as_str().map(str::len),
+                Some(new_content.len()),
+                "case {:?}: the edited Content must be readable back whole, got {:?} bytes",
+                case.label,
+                message["Content"].as_str().map(str::len)
+            );
+            assert_eq!(
+                message["Metadata"].as_str(),
+                Some("edited"),
+                "case {:?}: the edited Metadata must be readable back, got {:?}",
+                case.label,
+                message["Metadata"]
+            );
+        }
+        // Whatever the edit answered, the members the edit carries no value for are the
+        // ones the message was sent with.
+        let kept_values: usize = message["MessageAttributes"]
+            .as_object()
+            .map(|attributes| {
+                attributes
+                    .values()
+                    .map(|value| {
+                        value["StringValues"]
+                            .as_array()
+                            .map_or(0, |values| values.len())
+                    })
+                    .sum()
+            })
+            .unwrap_or(0);
+        assert_eq!(
+            kept_values, case.retained_values,
+            "case {:?}: the message must keep the attributes it was sent with, kept \
+             {kept_values} values",
+            case.label
+        );
+        let kept_target = message["Target"][0]["MemberArn"].as_str();
+        assert_eq!(
+            kept_target,
+            case.targeted.then_some(MEMBER),
+            "case {:?}: the message must keep the Target it was sent with, kept {:?}",
+            case.label,
+            kept_target
+        );
+    }
+}
+
+/// RULE: an edit GROWS what a channel retains, so the channel's retention bounds are
+/// re-applied after it — the OLDEST messages are dropped until the channel is inside
+/// `MAX_MESSAGE_BYTES_PER_CHANNEL` — exactly as they are after the send that appends a
+/// message: a run of edits cannot leave a channel retaining more than the budget.
+#[tokio::test]
+async fn editing_messages_cannot_grow_a_channel_past_its_retention_budget() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("edit-budget", "edit-budget-chan", "UNRESTRICTED", "PUBLIC")
+        .await;
+
+    // Enough one-byte messages that growing each to the largest STANDARD body takes the
+    // channel past the whole per-channel budget, while the sends themselves are far inside
+    // it — so what has to evict here is the EDITING, not the sending.
+    let sends = (MAX_MESSAGE_BYTES_PER_CHANNEL / MAX_STANDARD_MESSAGE_CONTENT_BYTES) + 8;
+    let mut message_ids = Vec::with_capacity(sends);
+    for n in 0..sends {
+        let reply = send(
+            &emulator,
+            &channel,
+            &format!("edit-budget-{n}"),
+            json!({ "Content": "m" }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 201,
+            "case one-byte message {n} of {sends}: SendChannelMessage must answer 201, got {} {:?}",
+            reply.status, reply.body
+        );
+        message_ids.push(
+            reply.body["MessageId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case message {n}: the send must return a MessageId"))
+                .to_string(),
+        );
+    }
+    let before = kept_contents(&emulator, &channel).await;
+    assert_eq!(
+        before.len(),
+        sends,
+        "case {sends} one-byte sends: nothing may be evicted while the channel is far \
+         inside its byte budget, kept {}",
+        before.len()
+    );
+
+    // Each edit is accepted on its own (one body at the STANDARD ceiling is far inside the
+    // per-message budget), and the messages are edited oldest first — the end the eviction
+    // takes from, which it reaches only once the budget is full, by which time those
+    // messages have long been edited.
+    for (n, message_id) in message_ids.iter().enumerate() {
+        let content = format!(
+            "{n:08}{}",
+            "x".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES - 8)
+        );
+        let reply = edit(&emulator, &channel, message_id, &content).await;
+        assert_eq!(
+            reply.status, 200,
+            "case edit {n} of {sends} to a {MAX_STANDARD_MESSAGE_CONTENT_BYTES}-byte body: \
+             UpdateChannelMessage must answer 200, got {} {:?}",
+            reply.status, reply.body
+        );
+    }
+
+    let kept = kept_contents(&emulator, &channel).await;
+    // Every message the channel still holds was edited to a body of
+    // `MAX_STANDARD_MESSAGE_CONTENT_BYTES` bytes, so the count is a LOWER bound on the
+    // caller-supplied bytes the channel retains, stated in the unit the budget is stated
+    // in.
+    let kept_bytes = kept.len() * MAX_STANDARD_MESSAGE_CONTENT_BYTES;
+    assert!(
+        kept_bytes <= MAX_MESSAGE_BYTES_PER_CHANNEL,
+        "case {sends} edits to {MAX_STANDARD_MESSAGE_CONTENT_BYTES}-byte bodies: the channel \
+         must keep at most {MAX_MESSAGE_BYTES_PER_CHANNEL} caller-supplied bytes, kept {} \
+         messages carrying at least {kept_bytes}",
+        kept.len()
+    );
+    assert!(
+        kept.len() < sends,
+        "case {sends} edits to {MAX_STANDARD_MESSAGE_CONTENT_BYTES}-byte bodies: the oldest \
+         messages must have been evicted, kept {}",
+        kept.len()
+    );
+    assert_eq!(
+        kept.last().map(|content| &content[..8]),
+        Some(&*format!("{:08}", sends - 1)),
+        "case {sends} edits: the most recently edited message must be kept, newest starts {:?}",
+        kept.last().map(|content| &content[..8])
+    );
+
+    let evicted = emulator
+        .get_message(CREATOR, &channel, &message_ids[0])
+        .await;
+    assert_eq!(
+        evicted.status, 403,
+        "case the evicted oldest message: GetChannelMessage must refuse a message the channel \
+         no longer holds, got {} {:?}",
+        evicted.status, evicted.body
+    );
+}

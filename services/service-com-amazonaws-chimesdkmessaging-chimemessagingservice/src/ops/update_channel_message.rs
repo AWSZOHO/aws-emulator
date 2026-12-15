@@ -180,28 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The edited content is stored, so it is held to the same per-message retention
-        // budget as the content a send stores.
-        let request_bytes = crate::state::message_bytes(
-            &input.content,
-            input.metadata.as_deref(),
-            input.content_type.as_deref(),
-            None,
-            None,
-        );
-        if request_bytes > crate::state::MAX_MESSAGE_BYTES {
-            return Err(UpdateChannelMessageErrorModeled::BadRequestException(
-                BadRequestException {
-                    code: Some("BadRequest".to_string()),
-                    message: Some(format!(
-                        "the edited message would retain {request_bytes} bytes for its Content, Metadata and ContentType; this emulator's per-message retention budget is {}",
-                        crate::state::MAX_MESSAGE_BYTES
-                    )),
-                },
-            )
-            .into());
-        }
-
         let now = crate::state::now_millis();
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
@@ -278,6 +256,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // An edit REPLACES `Content`, `Metadata` and `ContentType` and leaves every other
+        // stored member where it is, so the per-message retention budget is applied to the
+        // footprint the EDITED RECORD would keep — the request's members plus the
+        // `MessageAttributes` and `Target` the message keeps — and never to the request's
+        // members alone, which would refuse on a smaller size than the store accounts for
+        // ([`crate::state::ChannelMessageRecord::stored_bytes`]).
+        let stored_bytes = crate::state::message_bytes(
+            &input.content,
+            input.metadata.as_deref(),
+            input.content_type.as_deref(),
+            message.message_attributes.as_ref(),
+            message.target.as_deref(),
+        );
+        if stored_bytes > crate::state::MAX_MESSAGE_BYTES {
+            return Err(UpdateChannelMessageErrorModeled::BadRequestException(
+                BadRequestException {
+                    code: Some("BadRequest".to_string()),
+                    message: Some(format!(
+                        "the edited message would retain {stored_bytes} bytes for its Content, Metadata, ContentType, MessageAttributes and Target; this emulator's per-message retention budget is {}",
+                        crate::state::MAX_MESSAGE_BYTES
+                    )),
+                },
+            )
+            .into());
+        }
 
         message.content = input.content;
         message.metadata = input.metadata;
@@ -285,6 +288,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         message.last_edited_millis = Some(now);
         message.last_updated_millis = now;
         let status = message.status_structure();
+        // The edited content is stored, so the channel's retention budget applies to it the
+        // way it applies to the content a send stores: an edit GROWS what the channel
+        // retains, and every path that grows it re-applies both bounds.
+        channel.enforce_message_retention_bounds();
 
         Ok(UpdateChannelMessageOutput {
             channel_arn: Some(channel_arn),

@@ -361,8 +361,12 @@ pub const MAX_STANDARD_MESSAGE_CONTENT_BYTES: usize = 4096;
 /// budget.
 const COLLECTION_ELEMENT_OVERHEAD: usize = std::mem::size_of::<String>();
 
-/// The caller-supplied footprint a `SendChannelMessage` request would store, which is
-/// what [`MAX_MESSAGE_BYTES`] refuses on and [`MAX_MESSAGE_BYTES_PER_CHANNEL`] budgets.
+/// The caller-supplied footprint a stored message's members occupy, which is what
+/// [`MAX_MESSAGE_BYTES`] refuses on and [`MAX_MESSAGE_BYTES_PER_CHANNEL`] budgets.
+///
+/// Every member of the record AS IT WOULD BE STORED is passed, so a handler that replaces
+/// only SOME of a stored message's members measures the members its request carries
+/// together with the ones the message keeps.
 ///
 /// One function so the size the handler refuses on and the size the store accounts for
 /// can never disagree, and it measures RETAINED FOOTPRINT rather than string lengths
@@ -2023,8 +2027,9 @@ impl ChannelRecord {
     /// taking the `message_idempotency` record that named the evicted message with it.
     ///
     /// One function for the budget, called by every path that GROWS what a channel retains —
-    /// the send that appends a message and the channel-flow callback that rewrites one — so
-    /// both bounds really do apply unconditionally and no retention path escapes them.
+    /// the send that appends a message, the edit that replaces one's content and the
+    /// channel-flow callback that rewrites one — so both bounds really do apply
+    /// unconditionally and no retention path escapes them.
     pub fn enforce_message_retention_bounds(&mut self) {
         while !self.messages.is_empty()
             && (self.messages.len() > MAX_MESSAGES_PER_CHANNEL
