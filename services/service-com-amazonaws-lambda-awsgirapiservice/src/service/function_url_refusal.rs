@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a request to a FUNCTION URL that the emulator's authentication layer turned away is
-//! worded.
+//! How a request to a FUNCTION URL, or to one of the presigned DOWNLOAD URLs, that the
+//! emulator's authentication layer turned away is worded.
 //!
 //! A function URL whose `AuthType` is `AWS_IAM` "restrict[s] access to authenticated users
 //! only", so the mounting that serves it declares the SigV4 scheme and the emulator refuses
@@ -35,6 +35,11 @@
 //! rather than being given Lambda's own sentence. Which of the two a refusal is, is read with
 //! the CORE's own classification of those headers ([`::emulator_server::classify_browser_request`]),
 //! so the two cannot disagree.
+//!
+//! The OTHER request space this definition restates a refusal for is a fetch of one of the
+//! presigned download URLs this service hands out, which is an object-store address rather
+//! than either this API or a function URL: that class, and the envelope it travels in, are
+//! [`super::download_refusal`]'s.
 
 use std::sync::Arc;
 
@@ -45,8 +50,8 @@ use smithy_server_runtime::{
     WireProtocol,
 };
 
-/// This service's generated definition with the function-URL refusal above stated in the
-/// words that endpoint answers.
+/// This service's generated definition with the refusals above stated in the words the
+/// endpoint each belongs to answers.
 pub struct FunctionUrlRefusals<Eng: Send + Sync + 'static> {
     /// The model-derived half of this service, which every other question is answered from.
     inner: crate::ServiceDefinition<Eng>,
@@ -102,13 +107,23 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for FunctionUrlRefusals
         chosen: Option<Refused>,
         req: &RtRequest,
     ) -> RtResponse {
-        // ONE refusal is restated: the caller the authentication layer did not admit, to an
-        // address that is a function URL of this store. Everything else — every refusal of
-        // the modelled API, the emulator's own cross-site guard, and every refusal a handler
-        // or this service worded itself — is the generated definition's.
+        // TWO refusals are restated, each for the request space it belongs to, and each only
+        // for the caller the authentication layer did not admit. Everything else — every
+        // refusal of the modelled API, the emulator's own cross-site guard, and every refusal
+        // a handler or this service worded itself — is the generated definition's.
         if let ProtocolError::Unauthenticated { code, .. } = &error {
-            if !sent_cross_site_by_a_browser(req) && self.addresses_function_url(req) {
-                return self.unadmitted(req, code);
+            if !sent_cross_site_by_a_browser(req) {
+                // A request FOLLOWING one of the presigned download URLs this service hands
+                // out is an object-store fetch, whose refusal every client of such a URL reads
+                // as an XML `<Error>` document (see [`super::download_refusal`]).
+                if super::download_refusal::addresses_a_download_object(req) {
+                    return super::download_refusal::credential_refusal(req, code);
+                }
+                // ... and an address that is a function URL of this store is answered in the
+                // words Lambda's own front door answers an unauthenticated caller with.
+                if self.addresses_function_url(req) {
+                    return self.unadmitted(req, code);
+                }
             }
         }
         self.inner.refusal_response(error, chosen, req)

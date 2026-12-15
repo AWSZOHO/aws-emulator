@@ -145,6 +145,11 @@ pub mod function_url;
 /// worded; see the module's own header.
 mod function_url_refusal;
 
+/// The envelope every refusal of a request following one of this service's presigned download
+/// URLs travels in, and which class an unusable presigned credential belongs to; see the
+/// module's own header.
+mod download_refusal;
+
 /// The MANAGEMENT leg of this front door: every control-plane call it serves is a management
 /// event of the account, recorded in the event history CloudTrail's `LookupEvents` reads; see
 /// the module's own header.
@@ -968,7 +973,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Downloads<Eng> {
             // An object is READ, so `GET` carries it and `HEAD` reports its metadata
             // without the bytes; anything else is refused as the method it is.
             if !matches!(req.method(), "GET" | "HEAD") {
-                return download_error(405, "MethodNotAllowed", METHOD_NOT_ALLOWED_MESSAGE);
+                return download_error(405, METHOD_NOT_ALLOWED_CODE, METHOD_NOT_ALLOWED_MESSAGE);
             }
             let Some(target) = request_target(req) else {
                 return download_error(404, "NoSuchKey", NO_SUCH_KEY_MESSAGE);
@@ -1021,7 +1026,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Downloads<Eng> {
 /// What this service's download message says for an object it does not hold.
 const NO_SUCH_KEY_MESSAGE: &str = "The specified key does not exist.";
 
-/// What it says for a method a download does not answer.
+/// The code and the sentence it answers a method a download does not serve with.
+const METHOD_NOT_ALLOWED_CODE: &str = "MethodNotAllowed";
+/// See [`METHOD_NOT_ALLOWED_CODE`].
 const METHOD_NOT_ALLOWED_MESSAGE: &str = "The specified method is not allowed against this resource.";
 
 /// The object a download request names, or `None` when it names none.
@@ -1068,22 +1075,19 @@ fn download_response(bytes: &[u8], with_body: bool) -> RtResponse {
     response
 }
 
-/// One refusal of a download request, in this service's own JSON error envelope: the
-/// path is not a modelled operation, so there is no modelled error to render.
+/// One refusal of a download request, in the `<Error>` document an object store answers with.
+///
+/// The path is not a modelled operation and the URL that led here is a presigned OBJECT
+/// address, so the refusal is worded in that store's envelope rather than in this service's
+/// restJson1 one — the same envelope a refusal of the credential such a URL carries travels
+/// in ([`download_refusal`]), so a client of one of these URLs reads every refusal of it the
+/// one way.
 fn download_error(code: u16, error_code: &str, message: &str) -> RtResponse {
-    let body = ::serde_json::json!({ "__type": error_code, "message": message }).to_string();
-    let mut response = RtResponse::new(download_status(code), SdkBody::from(body));
-    response
-        .headers_mut()
-        .insert("content-type", "application/json");
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", error_code.to_string());
-    response
+    download_refusal::object_error(code, error_code, message)
 }
 
-/// A status this plane answers with. Every call site passes a constant, so the conversion
-/// cannot fail.
+/// A status a served object is answered with. Every call site passes a constant, so the
+/// conversion cannot fail.
 fn download_status(code: u16) -> StatusCode {
     StatusCode::try_from(code).expect("the download plane's statuses are valid constants")
 }

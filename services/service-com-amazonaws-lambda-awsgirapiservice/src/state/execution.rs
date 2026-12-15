@@ -230,6 +230,11 @@ mod guest_interpreter_child;
 /// slice of its own budget.
 mod guest_thread;
 
+/// Which call a handler makes is an INVOCATION of a function this emulator then runs — the
+/// one call whose wait is another run's host time rather than this run's; see the module's
+/// own header.
+mod nested_invocation;
+
 /// The Amazon S3 half of that seam, whose own protocol binds a request per operation.
 mod aws_s3;
 

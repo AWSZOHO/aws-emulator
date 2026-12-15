@@ -2791,11 +2791,27 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             let access = access.addressed_by_client(
                 addressed.and_then(super::aws_api::ClientEndpoint::configured),
             );
-            let remaining = call_bounds.remaining_for_a_call();
+            // An INVOCATION of a function this emulator then runs is held for what this
+            // function's own `Timeout` has left and costs this run's own ceiling on host time
+            // nothing, because the invoked run spends that time under its own
+            // ([`super::nested_invocation`]).
+            let nested = super::nested_invocation::is_a_nested_invocation(&service, &operation);
+            let remaining = if nested {
+                call_bounds.remaining_for_a_nested_invocation()
+            } else {
+                call_bounds.remaining_for_a_call()
+            };
             if remaining.is_zero() {
                 return Err(vm.new_runtime_error(Stop::Deadline.reason().to_owned()));
             }
+            if nested {
+                call_bounds.opening_a_nested_invocation(remaining);
+            }
+            let made_at = ::std::time::Instant::now();
             let answered = access.call(&service, &operation, &region, &body, remaining);
+            if nested {
+                call_bounds.closing_a_nested_invocation(remaining, made_at.elapsed());
+            }
             Ok(vm.ctx.new_str(call_answer(&answered)).into())
         },
     );
@@ -3858,6 +3874,12 @@ pub struct Bounds {
     /// `Timeout` nor this host's ceiling on one run, and bounded by
     /// [`super::CALLBACK_SUSPENSION_CEILING`].
     suspended: AtomicU64,
+    /// How long this run has sat BLOCKED on an invocation of a Lambda function it made and
+    /// waited for ([`Self::opening_a_nested_invocation`]), in nanoseconds — a span charged to
+    /// the function's `Timeout`, as AWS charges a caller for the invocation it waits on, and
+    /// to this host's ceiling on one run NOT AT ALL, because what spends that host time is the
+    /// invoked run, under its own ceiling.
+    nested_invocations: AtomicU64,
     /// How much of [`super::INIT_PHASE_LIMIT`] the code OUTSIDE the handler has asked to wait
     /// for, in nanoseconds — the waits taken before the invoke phase began
     /// ([`Self::start`]).
@@ -3920,6 +3942,7 @@ impl Bounds {
             waived_waiting: AtomicU64::new(0),
             host_waiting: AtomicU64::new(0),
             suspended: AtomicU64::new(0),
+            nested_invocations: AtomicU64::new(0),
             init_waiting: AtomicU64::new(0),
             run: NEXT_RUN.fetch_add(1, Ordering::Relaxed),
         }
@@ -4096,6 +4119,9 @@ impl Bounds {
             .saturating_add(Duration::from_nanos(
                 self.waived_waiting.load(Ordering::Relaxed),
             ))
+            .saturating_add(Duration::from_nanos(
+                self.nested_invocations.load(Ordering::Relaxed),
+            ))
     }
 
     /// How much of the span this run's handler asked to WAIT for no host time passed over
@@ -4209,6 +4235,39 @@ impl Bounds {
             self.wait(charged);
         }
         true
+    }
+
+    /// Hold this run's deadline open for a nested INVOCATION it is about to make and wait for,
+    /// which it may be held inside for `granted`.
+    ///
+    /// A handler that invokes a Lambda function synchronously is BLOCKED while that function
+    /// runs: the host time the wait takes is spent by the INVOKED run, which this emulator
+    /// bounds on its own ceiling and in its own concurrency slot, so charging it to this run's
+    /// ceiling too would spend one span of host time twice — and would give up on a chain of
+    /// legitimately bounded invocations before the depth that bounds such a chain
+    /// (`crate::state::recursion`) is reached. So the deadline is held open for the span the
+    /// call may take, and [`Self::closing_a_nested_invocation`] settles it with the span the
+    /// call really took.
+    ///
+    /// The deadline moves BEFORE the call is made, for the same reason a suspension's does: the
+    /// host's own watch over this run must not read a deadline the wait has not been credited
+    /// to yet. What the handler is TOLD it has left does not move — an invocation's own span
+    /// runs down while it waits for the one it called, exactly as it does on AWS.
+    fn opening_a_nested_invocation(&self, granted: Duration) {
+        let mut deadline = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        *deadline += granted;
+    }
+
+    /// Settle the grant [`Self::opening_a_nested_invocation`] held open: the span the call
+    /// really took is charged to the function's own `Timeout` (which is what a caller waiting
+    /// on an invocation spends of its own span) and the rest of the grant is given back.
+    fn closing_a_nested_invocation(&self, granted: Duration, spent: Duration) {
+        {
+            let mut deadline = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+            *deadline -= granted.saturating_sub(spent.min(granted));
+        }
+        self.nested_invocations
+            .fetch_add(nanoseconds(spent), Ordering::Relaxed);
     }
 
     /// Spend a WAIT the code OUTSIDE the handler asked for: one taken while the execution
@@ -4374,6 +4433,22 @@ impl Bounds {
     /// another thread of the same invocation, which does not run while it waits.
     fn remaining_for_a_call(&self) -> Duration {
         super::guest_thread::held_inside_the_slice(self.remaining())
+    }
+
+    /// How long ONE nested INVOCATION the guest is making may be held for: what the function's
+    /// own `Timeout` has left, held inside a cooperative thread's own slice as every other
+    /// blocking seam is.
+    ///
+    /// A nested invocation is bounded by the span its CALLER has left of its own `Timeout`,
+    /// which is what bounds it on AWS — and not by what this run has left of this host's
+    /// ceiling on one run, because the host time the call takes is the invoked run's and
+    /// bounded there ([`Self::opening_a_nested_invocation`]). The two agree once the call has
+    /// answered: the span it took is charged to that same `Timeout`.
+    fn remaining_for_a_nested_invocation(&self) -> Duration {
+        super::guest_thread::held_inside_the_slice(
+            self.wall_clock
+                .saturating_sub(self.spent_against_the_timeout()),
+        )
     }
 }
 

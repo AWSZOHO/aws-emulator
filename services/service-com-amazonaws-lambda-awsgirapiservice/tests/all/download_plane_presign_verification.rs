@@ -10,12 +10,22 @@
 //! whose signature is absent or does not verify over the request presented serves nothing.
 //! A path alone is never a credential, however unguessable it looks.
 //!
+//! Such a fetch is an OBJECT STORE request, so a refusal of it is that store's XML `<Error>`
+//! document — `<Code>` and `<Message>` under `application/xml` — and WHICH class it names is
+//! what a client branches on: a query that asks for version 4 query-string authorization
+//! without stating every parameter that presentation requires is the malformed request it is
+//! (HTTP 400 `AuthorizationQueryParametersError`), a signature that does not verify over the
+//! request presented — one altered after it was issued, and one replayed against another
+//! object — is `SignatureDoesNotMatch`, and a URL presented after its own window has passed or
+//! with no credential at all is `AccessDenied`. Every sentence is fixed text for its class.
+//!
 //! The rows differ along what the rule generalises over: WHICH object is addressed (a
 //! function's deployment package and a layer version's archive, the two objects this plane
 //! publishes), and HOW the presented address differs from the one announced (the whole query
-//! dropped, the signature field dropped, one digit of the signature rewritten, the signed
-//! window widened, the signature presented over the OTHER object's path). The controls are
-//! each address exactly as announced, which must serve the stored bytes byte for byte.
+//! dropped, each required parameter dropped in turn, one digit of the signature rewritten, the
+//! signed window widened, the signing instant moved back past the window, the signature
+//! presented over the OTHER object's path). The controls are each address exactly as
+//! announced, which must serve the stored bytes byte for byte.
 //!
 //! Every row drives the production `MultiServiceRouter` with request authentication ON — the
 //! `--auth on` path a developer runs the emulator on — and follows the announced address the
@@ -51,9 +61,57 @@ const SIGNATURE_FIELD: &str = "X-Amz-Signature";
 /// The query field a presigned address states its signed window in.
 const EXPIRES_FIELD: &str = "X-Amz-Expires";
 
+/// The query field a presigned address states the instant it was signed at in.
+const DATE_FIELD: &str = "X-Amz-Date";
+
+/// Every query parameter version 4 query-string authorization is made of (AWS General
+/// Reference, *Authenticating requests: using query parameters*), each of which a presented
+/// address has to state for that presentation to be complete.
+const QUERY_AUTHORIZATION_FIELDS: [&str; 6] = [
+    "X-Amz-Algorithm",
+    "X-Amz-Credential",
+    SIGNATURE_FIELD,
+    DATE_FIELD,
+    "X-Amz-SignedHeaders",
+    EXPIRES_FIELD,
+];
+
+/// The media type an object store's refusal travels under.
+const ERROR_CONTENT_TYPE: &str = "application/xml";
+
+/// The class a request asking for query-string authorization it did not supply is refused as,
+/// and the fixed sentence beside it — written out here rather than imported, so the assertions
+/// pin the published text.
+const MALFORMED_QUERY_CODE: &str = "AuthorizationQueryParametersError";
+/// See [`MALFORMED_QUERY_CODE`].
+const MALFORMED_QUERY_MESSAGE: &str = "Query-string authentication version 4 requires the \
+     X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and \
+     X-Amz-Expires parameters.";
+
+/// The class a signature that does not verify over the request presented is refused as, and
+/// its fixed sentence.
+const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
+/// See [`SIGNATURE_MISMATCH_CODE`].
+const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not match \
+     the signature you provided. Check your key and signing method.";
+
+/// The class every other unusable credential is refused as, the sentence for one the store
+/// will not admit at all, and the sentence for an address presented after its window passed.
+const ACCESS_DENIED_CODE: &str = "AccessDenied";
+/// See [`ACCESS_DENIED_CODE`].
+const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
+/// See [`ACCESS_DENIED_CODE`].
+const REQUEST_EXPIRED_MESSAGE: &str = "Request has expired";
+
+/// A signing instant far enough in the past that no window a presigned address may state
+/// still contains it — stated as a STAMP rather than by waiting for a window to run out, so
+/// nothing here depends on how fast this host runs.
+const LONG_PAST_STAMP: &str = "20200102T030405Z";
+
 /// What a dispatched request answered.
 struct Answered {
     status: u16,
+    content_type: String,
     body: bytes::Bytes,
 }
 
@@ -64,6 +122,20 @@ impl Answered {
 
     fn summary(&self) -> String {
         format!("{} {}", self.status, String::from_utf8_lossy(&self.body))
+    }
+
+    /// The body as text, which an object store's refusal is an XML document of.
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+
+    /// The text of `<name>…</name>` the body states, or the empty string when it states none —
+    /// enough of an XML reading for the two-element `<Error>` document a store refuses with.
+    fn element(&self, name: &str) -> String {
+        self.text()
+            .split_once(&format!("<{name}>"))
+            .and_then(|(_before, rest)| rest.split_once(&format!("</{name}>")))
+            .map_or_else(String::new, |(text, _after)| text.to_string())
     }
 }
 
@@ -115,6 +187,7 @@ async fn control(router: &MultiServiceRouter, method: &str, uri: &str, body: &Va
     let (parts, body) = response.into_parts();
     Answered {
         status: parts.status.as_u16(),
+        content_type: content_type_of(&parts.headers),
         body,
     }
 }
@@ -137,8 +210,18 @@ async fn follow(router: &MultiServiceRouter, method: &str, url: &str) -> Answere
     let (parts, body) = response.into_parts();
     Answered {
         status: parts.status.as_u16(),
+        content_type: content_type_of(&parts.headers),
         body,
     }
+}
+
+/// The `content-type` a response announced, or the empty string for one announcing none.
+fn content_type_of(headers: &http::HeaderMap) -> String {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Deployment package / archive bytes of a given length, differing per `seed` so two
@@ -368,39 +451,86 @@ async fn a_download_is_served_only_to_the_presigned_address_it_was_announced_at(
             target_of(url).split_once('?').map_or("", |(_, query)| query)
         );
 
-        let presented: Vec<(String, String)> = vec![
-            (
-                "the whole query dropped".to_string(),
-                target_of(url)
-                    .split_once('?')
-                    .map(|(path, _)| path.to_string())
-                    .unwrap_or_default(),
-            ),
-            (
-                "the signature field dropped".to_string(),
-                without_field(url, SIGNATURE_FIELD),
-            ),
-            (
-                "one digit of the signature rewritten".to_string(),
-                with_field(url, SIGNATURE_FIELD, &flipped_signature(url)),
-            ),
-            (
-                "the signed window widened".to_string(),
-                with_field(url, EXPIRES_FIELD, "604800"),
-            ),
-            (
-                "this signature over the other object's address".to_string(),
-                retargeted,
-            ),
-        ];
+        let presented: Vec<(String, String, u16, &str, &str)> = QUERY_AUTHORIZATION_FIELDS
+            .iter()
+            .map(|dropped| {
+                (
+                    format!("the {dropped} field dropped"),
+                    without_field(url, dropped),
+                    400,
+                    MALFORMED_QUERY_CODE,
+                    MALFORMED_QUERY_MESSAGE,
+                )
+            })
+            .chain([
+                (
+                    "the whole query dropped".to_string(),
+                    target_of(url)
+                        .split_once('?')
+                        .map(|(path, _)| path.to_string())
+                        .unwrap_or_default(),
+                    403,
+                    ACCESS_DENIED_CODE,
+                    ACCESS_DENIED_MESSAGE,
+                ),
+                (
+                    "one digit of the signature rewritten".to_string(),
+                    with_field(url, SIGNATURE_FIELD, &flipped_signature(url)),
+                    403,
+                    SIGNATURE_MISMATCH_CODE,
+                    SIGNATURE_MISMATCH_MESSAGE,
+                ),
+                (
+                    "the signed window widened".to_string(),
+                    with_field(url, EXPIRES_FIELD, "604800"),
+                    403,
+                    SIGNATURE_MISMATCH_CODE,
+                    SIGNATURE_MISMATCH_MESSAGE,
+                ),
+                (
+                    "the signing instant moved back past the window".to_string(),
+                    with_field(url, DATE_FIELD, LONG_PAST_STAMP),
+                    403,
+                    ACCESS_DENIED_CODE,
+                    REQUEST_EXPIRED_MESSAGE,
+                ),
+                (
+                    "this signature over the other object's address".to_string(),
+                    retargeted,
+                    403,
+                    SIGNATURE_MISMATCH_CODE,
+                    SIGNATURE_MISMATCH_MESSAGE,
+                ),
+            ])
+            .collect();
 
-        for (how, address) in presented {
+        for (how, address, status, code, message) in presented {
             let refused = follow(&router, "GET", &address).await;
             assert_eq!(
                 refused.status,
-                403,
-                "case {case:?} with {how:?}: expected HTTP 403, got {}",
+                status,
+                "case {case:?} with {how:?}: expected HTTP {status}, got {}",
                 refused.summary()
+            );
+            // A client of a presigned URL reads the refusal as the object store's own XML
+            // document, so the envelope is asserted beside the class it names.
+            assert_eq!(
+                refused.content_type,
+                ERROR_CONTENT_TYPE,
+                "case {case:?} with {how:?}: expected an {ERROR_CONTENT_TYPE} document, got {}",
+                refused.summary()
+            );
+            assert!(
+                refused.text().contains("<Error>") && refused.text().contains("</Error>"),
+                "case {case:?} with {how:?}: expected an <Error> document, got {}",
+                refused.text()
+            );
+            assert_eq!(
+                (refused.element("Code"), refused.element("Message")),
+                (code.to_string(), message.to_string()),
+                "case {case:?} with {how:?}: expected the <Code>/<Message> {code:?}/{message:?}, \
+                 got {}",
+                refused.text()
             );
             assert_ne!(
                 refused.body.as_ref(),

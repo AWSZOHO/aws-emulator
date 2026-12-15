@@ -213,7 +213,8 @@ pub fn capacity_provider_already_exists_message(capacity_provider_arn: &str) -> 
 /// * the function HAS published versions and the invocation resolved to the unpublished one
 ///   anyway, or the call named it as its qualifier, which is a parameter of the request that
 ///   cannot be served — `InvalidParameterValueException` ([`LATEST_QUALIFIER_MESSAGE`], which
-///   names the version resolved rather than a qualifier the caller may not have carried).
+///   names the qualifier that cannot be served rather than one the caller may not have
+///   carried).
 ///
 /// `named_qualifier` is the qualifier the CALL named, which is what tells the two apart: a
 /// call that named the unpublished version asked for a version that cannot be invoked, while
@@ -258,22 +259,26 @@ pub enum CapacityProviderInvocationRefusal {
     UnpublishedVersion(String),
 }
 
-/// The sentence `NoPublishedVersionException` states for such a function: that it has no
-/// version to invoke, and what the caller has to do about it, which is the shape AWS states a
-/// conditional precondition of an invocation in (the tenancy one,
-/// [`super::ABSENT_TENANT_ID_MESSAGE`], is worded the same way). Fixed text: the request
-/// already names the function.
-pub const NO_PUBLISHED_VERSION_MESSAGE: &str = "The invoked function has no published \
-     version. Publish a version of the function and try again.";
+/// The sentence `NoPublishedVersionException` states for such a function: that there is no
+/// published version to invoke, and the two ways a caller reaches one — publishing a version
+/// to the published-version qualifier, or naming a published version itself.
+///
+/// Fixed text, interpolating nothing: the request already names the function, and the two
+/// remedies are properties of the capacity-provider configuration rather than of this call.
+pub const NO_PUBLISHED_VERSION_MESSAGE: &str = "The function can't be invoked because no \
+     published version exists. For functions with capacity provider configuration, either \
+     publish a version to $LATEST.PUBLISHED, or specify a published version qualifier.";
 
 /// The sentence a call that resolved to the UNPUBLISHED version of such a function is
 /// refused with.
 ///
-/// Fixed text, naming the version the invocation resolved to ([`super::VERSION_LATEST`] is
-/// the label the model gives it, whether or not the call spelled it as its qualifier) and what
-/// is invoked instead: a published version registered with the provider.
-pub const LATEST_QUALIFIER_MESSAGE: &str = "The $LATEST version of a function that runs on a \
-     capacity provider cannot be invoked. Invoke a published version of the function instead.";
+/// Fixed text, naming the qualifier that cannot be served ([`super::VERSION_LATEST`] is the
+/// label the model gives the unpublished configuration, whether or not the call spelled it as
+/// its qualifier) and the two qualifiers that can: a published version, or the
+/// published-version qualifier of the provider.
+pub const LATEST_QUALIFIER_MESSAGE: &str = "Functions configured with capacity provider \
+     configuration can't be invoked with $LATEST qualifier. To invoke this function, specify \
+     a published version qualifier or $LATEST.PUBLISHED.";
 
 /// The refusal a request whose `PropagateTags$ExplicitTags` map carries a key outside the
 /// modelled tag-key shape gets, or `None` when the request states no such map or every key of

@@ -10,9 +10,11 @@
 //! than served. AWS answers each of the two conditions that reach that point in its own
 //! modelled error: `NoPublishedVersionException` (HTTP 400) where the function has no
 //! published version to invoke at all, and `InvalidParameterValueException` (HTTP 400) where
-//! the call named the unpublished version of a function that has published ones. Nothing is
-//! reported as having executed for either, and an invocation that resolves to a published
-//! version — directly or through an alias — is served exactly as any other.
+//! the call named the unpublished version of a function that has published ones. Each carries
+//! AWS's own FIXED sentence for its class — naming the qualifiers such a function can be
+//! invoked at, and interpolating nothing from the request — nothing is reported as having
+//! executed for either, and an invocation that resolves to a published version — directly or
+//! through an alias — is served exactly as any other.
 //!
 //! The rows differ along what the rule generalises over: whether the function names a
 //! capacity provider, whether it has a published version, WHICH qualifier the call named (none,
@@ -54,6 +56,22 @@ const PROVIDER: &str = "invoke-fleet";
 const NO_PUBLISHED_VERSION: &str = "NoPublishedVersionException";
 /// See [`NO_PUBLISHED_VERSION`].
 const INVALID_PARAMETER: &str = "InvalidParameterValueException";
+
+/// The fixed sentence AWS words each of those two classes with — written out here rather than
+/// imported from the crate, so the assertions pin the published text.
+const NO_PUBLISHED_VERSION_SENTENCE: &str = "The function can't be invoked because no \
+     published version exists. For functions with capacity provider configuration, either \
+     publish a version to $LATEST.PUBLISHED, or specify a published version qualifier.";
+/// See [`NO_PUBLISHED_VERSION_SENTENCE`].
+const LATEST_QUALIFIER_SENTENCE: &str = "Functions configured with capacity provider \
+     configuration can't be invoked with $LATEST qualifier. To invoke this function, specify \
+     a published version qualifier or $LATEST.PUBLISHED.";
+
+/// The two refusals a row states, as the pair a client reads: the error code and the sentence
+/// beside it.
+const REFUSED_NO_VERSION: (&str, &str) = (NO_PUBLISHED_VERSION, NO_PUBLISHED_VERSION_SENTENCE);
+/// See [`REFUSED_NO_VERSION`].
+const REFUSED_LATEST: (&str, &str) = (INVALID_PARAMETER, LATEST_QUALIFIER_SENTENCE);
 
 /// The handler every function here runs, so a SERVED row is told from a refused one by what
 /// the function itself returned.
@@ -212,12 +230,13 @@ async fn invoke_streamed(
 }
 
 /// One row: which function is invoked, at which qualifier, and what the call must be
-/// answered — the error code of a refused row, and `None` for one that must be served.
+/// answered — the error code and sentence of a refused row, and `None` for one that must be
+/// served.
 struct Row {
     case: &'static str,
     function: &'static str,
     qualifier: Option<&'static str>,
-    refused_as: Option<&'static str>,
+    refused_as: Option<(&'static str, &'static str)>,
 }
 
 /// The `message` of a wire error, under either casing the JSON envelopes use.
@@ -228,9 +247,9 @@ fn message(answer: &Answer) -> String {
         .unwrap_or_default()
 }
 
-/// Assert `answer` is the refusal `code` names, carrying a sentence and reporting that
-/// nothing executed.
-fn assert_refused(case: &str, code: &str, answer: &Answer) {
+/// Assert `answer` is the refusal `code` names, carrying the sentence AWS words that class
+/// with and reporting that nothing executed.
+fn assert_refused(case: &str, (code, sentence): (&str, &str), answer: &Answer) {
     assert_eq!(
         (answer.status, answer.error_code().as_str()),
         (400, code),
@@ -238,9 +257,10 @@ fn assert_refused(case: &str, code: &str, answer: &Answer) {
         answer.status,
         String::from_utf8_lossy(&answer.body)
     );
-    assert!(
-        !message(answer).is_empty(),
-        "case {case:?}: expected a sentence with the refusal, got {}",
+    assert_eq!(
+        message(answer),
+        sentence,
+        "case {case:?}: expected the sentence {sentence:?}, got {}",
         String::from_utf8_lossy(&answer.body)
     );
     // Nothing ran: a refused invocation reports no version as having executed.
@@ -276,25 +296,25 @@ async fn an_invocation_of_a_capacity_provider_function_needs_a_published_version
             case: "a provider-managed function with no published version, no qualifier",
             function: "cp-unpublished",
             qualifier: None,
-            refused_as: Some(NO_PUBLISHED_VERSION),
+            refused_as: Some(REFUSED_NO_VERSION),
         },
         Row {
             case: "a provider-managed function with no published version, at $LATEST",
             function: "cp-unpublished",
             qualifier: Some("$LATEST"),
-            refused_as: Some(INVALID_PARAMETER),
+            refused_as: Some(REFUSED_LATEST),
         },
         Row {
             case: "a provider-managed function with a published version, at $LATEST",
             function: "cp-published",
             qualifier: Some("$LATEST"),
-            refused_as: Some(INVALID_PARAMETER),
+            refused_as: Some(REFUSED_LATEST),
         },
         Row {
             case: "a provider-managed function with a published version, no qualifier",
             function: "cp-published",
             qualifier: None,
-            refused_as: Some(INVALID_PARAMETER),
+            refused_as: Some(REFUSED_LATEST),
         },
         Row {
             case: "a provider-managed function at its published version",
@@ -326,7 +346,7 @@ async fn an_invocation_of_a_capacity_provider_function_needs_a_published_version
         let case = row.case;
         let answered = invoke(&router, row.function, row.qualifier).await;
         match row.refused_as {
-            Some(code) => assert_refused(case, code, &answered),
+            Some(refusal) => assert_refused(case, refusal, &answered),
             None => {
                 assert_eq!(
                     answered.status,
@@ -349,13 +369,13 @@ async fn an_invocation_of_a_capacity_provider_function_needs_a_published_version
     let unpublished = invoke_streamed(&router, "cp-unpublished", None).await;
     assert_refused(
         "a streamed invocation of a provider-managed function with no published version",
-        NO_PUBLISHED_VERSION,
+        REFUSED_NO_VERSION,
         &unpublished,
     );
     let latest = invoke_streamed(&router, "cp-published", Some("$LATEST")).await;
     assert_refused(
         "a streamed invocation of a provider-managed function at $LATEST",
-        INVALID_PARAMETER,
+        REFUSED_LATEST,
         &latest,
     );
     let served = invoke_streamed(&router, "cp-published", Some("1")).await;

@@ -1364,7 +1364,17 @@ fn install_host(
                             "this invocation was given no AWS SDK seam, so no call was made",
                         );
                     };
-                    let remaining = call_bounds.remaining();
+                    // An INVOCATION of a function this emulator then runs is held for what this
+                    // function's own `Timeout` has left and costs this run's own ceiling on
+                    // host time nothing, because the invoked run spends that time under its own
+                    // ([`super::nested_invocation`]).
+                    let nested =
+                        super::nested_invocation::is_a_nested_invocation(&service, &operation);
+                    let remaining = if nested {
+                        call_bounds.remaining_for_a_nested_invocation()
+                    } else {
+                        call_bounds.remaining()
+                    };
                     if remaining.is_zero() {
                         return refusal_answer("timed_out", "");
                     }
@@ -1386,7 +1396,18 @@ fn install_host(
                     let access = access.addressed_by_client(
                         super::aws_api::ClientEndpoint::configured(&endpoint),
                     );
-                    call_answer(&access.call(&service, &operation, &region, &body, remaining))
+                    call_answer(&{
+                        if nested {
+                            call_bounds.opening_a_nested_invocation(remaining);
+                        }
+                        let made_at = Instant::now();
+                        let answered =
+                            access.call(&service, &operation, &region, &body, remaining);
+                        if nested {
+                            call_bounds.closing_a_nested_invocation(remaining, made_at.elapsed());
+                        }
+                        answered
+                    })
                 },
             ),
         )
@@ -2094,6 +2115,12 @@ pub struct Bounds {
     built: Instant,
     /// How long that phase took, in microseconds, once the invoke phase has begun.
     init_micros: AtomicU64,
+    /// How long this run has sat BLOCKED on an invocation of a Lambda function it made and
+    /// waited for ([`Self::opening_a_nested_invocation`]), in nanoseconds — a span charged to
+    /// the function's `Timeout`, as AWS charges a caller for the invocation it waits on, and
+    /// to this host's ceiling on one run NOT AT ALL, because what spends that host time is the
+    /// invoked run, under its own ceiling.
+    nested_invocations: AtomicU64,
 }
 
 impl Bounds {
@@ -2134,6 +2161,7 @@ impl Bounds {
             held: Held::new(),
             built: Instant::now(),
             init_micros: AtomicU64::new(0),
+            nested_invocations: AtomicU64::new(0),
         }
     }
 
@@ -2320,6 +2348,60 @@ impl Bounds {
         self.deadline().saturating_duration_since(self.clock.now())
     }
 
+    /// How much of the span its `Timeout` allows the handler this run has spent: the host time
+    /// its own work has taken, plus the span the invocations it waited for took
+    /// ([`Self::closing_a_nested_invocation`]) — which a caller spends of its own span on AWS
+    /// as much as its own work does.
+    fn spent_against_the_timeout(&self) -> Duration {
+        self.host_span()
+            .saturating_sub(self.remaining())
+            .saturating_add(Duration::from_nanos(
+                self.nested_invocations.load(Ordering::Relaxed),
+            ))
+    }
+
+    /// How long ONE nested INVOCATION the guest is making may be held for: what the function's
+    /// own `Timeout` has left, which is what bounds such a call on AWS — and not what this run
+    /// has left of this host's ceiling on one run, because the host time the call takes is the
+    /// invoked run's and bounded there ([`Self::opening_a_nested_invocation`]).
+    fn remaining_for_a_nested_invocation(&self) -> Duration {
+        self.wall_clock
+            .saturating_sub(self.spent_against_the_timeout())
+    }
+
+    /// Hold this run's deadline open for a nested INVOCATION it is about to make and wait for,
+    /// which it may be held inside for `granted`.
+    ///
+    /// A handler that invokes a Lambda function synchronously is BLOCKED while that function
+    /// runs, and the host time the wait takes is spent by the INVOKED run, which this emulator
+    /// bounds on its own ceiling and in its own concurrency slot: charging it to this run's
+    /// ceiling too would spend one span of host time twice, and would give up on a chain of
+    /// legitimately bounded invocations before the depth that bounds such a chain is reached
+    /// ([`super::nested_invocation`]).
+    ///
+    /// The deadline moves BEFORE the call is made, so nothing reading this run's bounds while
+    /// it waits reads a deadline the wait has not been credited to yet. What the handler is
+    /// TOLD it has left does not move — an invocation's own span runs down while it waits for
+    /// the one it called, exactly as it does on AWS.
+    fn opening_a_nested_invocation(&self, granted: Duration) {
+        let mut deadline = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        *deadline += granted;
+    }
+
+    /// Settle the grant [`Self::opening_a_nested_invocation`] held open: the span the call
+    /// really took is charged to the function's own `Timeout`, and the rest of the grant is
+    /// given back.
+    fn closing_a_nested_invocation(&self, granted: Duration, spent: Duration) {
+        {
+            let mut deadline = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+            *deadline -= granted.saturating_sub(spent.min(granted));
+        }
+        self.nested_invocations.fetch_add(
+            u64::try_from(spent.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// WHICH bound ended a run whose deadline has fallen
     /// ([`super::stop_at_a_fallen_deadline`]): the function's own `Timeout` for a run that
     /// really had the whole span its configuration allows it, and the most of this host's time
@@ -2332,7 +2414,7 @@ impl Bounds {
     /// that clamp withheld nothing — and is otherwise one this emulator gave up on for host
     /// time rather than one that outlasted a span it never reached.
     fn deadline_stop(&self) -> Stop {
-        super::stop_at_a_fallen_deadline(self.host_span(), self.wall_clock)
+        super::stop_at_a_fallen_deadline(self.spent_against_the_timeout(), self.wall_clock)
     }
 }
 
@@ -3500,6 +3582,14 @@ mod tests {
                 "require('buffer').Buffer.from('hi', 'utf8').toString('base64')",
                 r#""aGk=""#,
             ),
+            // The command of a child is performed by the ONE bounded, in-process POSIX shell
+            // session this workspace performs caller-supplied shell programs with
+            // (`service_common::posix_shell_session`, reached through
+            // [`super::super::guest_child_process`]): its grammar reads the program and runs it
+            // over a tree held in this process's memory, so the arithmetic expansion below is
+            // evaluated THERE. No host process is started and no host path is opened by it —
+            // which is why the row beside this one, reaching for a host file through the same
+            // entry point, comes back with nothing of the host.
             (
                 "child_process",
                 "require('child_process').execSync('echo $((6*7))').toString().trim()",
