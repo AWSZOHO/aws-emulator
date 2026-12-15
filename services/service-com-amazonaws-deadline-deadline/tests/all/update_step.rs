@@ -17,9 +17,10 @@
 //!   the steps the ended one itself waited for — and every step not downstream of it — are
 //!   left exactly as they are;
 //! * a step is reached only through its own job, its queue and its farm, so each level this
-//!   emulator does not hold is a 404 `ResourceNotFoundException` naming that level, and a
-//!   job at the end of its life accepts no update of the work under it (409
-//!   `ConflictException`).
+//!   emulator does not hold is a 404 `ResourceNotFoundException` naming that level — a step
+//!   addressed through a SIBLING job is a step that job does not hold, so it is refused the
+//!   same way and nothing is written — and a job at the end of its life accepts no update of
+//!   the work under it (409 `ConflictException`).
 //!
 //! The harness (`Emulator`), the fleet helper and the wordings are the ones the other suites
 //! drive the service with, so these tests go through routing, deserialization, constraint
@@ -637,4 +638,82 @@ async fn an_update_of_a_step_this_service_cannot_reach_is_refused_as_that_level(
     // Nothing was written for the refused update: the step's tasks are where they were.
     let document = scheduled.get_step(archived_case, &job_id, &step_id).await;
     assert_step_untouched(archived_case, &document);
+}
+
+#[tokio::test]
+async fn an_update_of_a_step_addressed_through_another_job_is_refused() {
+    let scheduled = Scheduled::new("Step isolation").await;
+    // Two jobs of one queue from the same template, so each holds steps with the same names
+    // under ids of its own: a step is reachable only through its OWN job, so one job's id
+    // addresses none of the other's steps.
+    let first = scheduled.job("the first job", chain_steps()).await;
+    let second = scheduled.job("the second job", chain_steps()).await;
+    let first_ids = scheduled.step_ids("the first job", &first).await;
+    let second_ids = scheduled.step_ids("the second job", &second).await;
+
+    // The rows: every declared step of the first job, addressed through the second job's id,
+    // asking for each end of the status range an update can move a step's tasks to — so the
+    // refusal is the addressing's, not one status's.
+    for (name, target) in [
+        ("root", "SUSPENDED"),
+        ("mid", "CANCELED"),
+        ("leaf", "SUCCEEDED"),
+        ("solo", "READY"),
+    ] {
+        let case = format!("the step {name} through another job");
+        let step_id = first_ids
+            .get(name)
+            .unwrap_or_else(|| panic!("case {case:?}: the template declared {name:?}"));
+        let sibling = second_ids
+            .get(name)
+            .unwrap_or_else(|| panic!("case {case:?}: the template declared {name:?}"));
+
+        let (status, body) = scheduled.update_step(&second, step_id, target).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the missing-resource error, got {body}"
+        );
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(not_found_message("step", step_id).as_str()),
+            "case {case:?}: expected the sentence for a step this job does not hold, got {body}"
+        );
+        assert_eq!(
+            (
+                body.get("resourceType").and_then(Value::as_str),
+                body.get("resourceId").and_then(Value::as_str),
+            ),
+            (Some("step"), Some(step_id.as_str())),
+            "case {case:?}: expected the refusal to name the step it could not find, got {body}"
+        );
+
+        // The refused update left BOTH steps exactly as they were: the one it named under
+        // its own job, and the sibling of the same name under the job it was addressed to.
+        assert_step_untouched(&case, &scheduled.get_step(&case, &first, step_id).await);
+        assert_step_untouched(&case, &scheduled.get_step(&case, &second, sibling).await);
+    }
+
+    // Addressed through its own job, the same update lands: it was the address that was
+    // wrong, not the step.
+    let solo = first_ids
+        .get("solo")
+        .unwrap_or_else(|| panic!("the template declared a step named solo"));
+    scheduled
+        .update_step_ok("the step through its own job", &first, solo, "SUSPENDED")
+        .await;
+    let document = scheduled
+        .get_step("the step through its own job", &first, solo)
+        .await;
+    assert_step_moved(
+        "the step through its own job",
+        &document,
+        "SUSPENDED",
+        1,
+        &caller(),
+    );
 }

@@ -15,7 +15,10 @@
 //!   would meet: the options name the group and no stream, and `error` carries
 //!   `ResourceNotFoundException`. Deleting the group through CloudWatch Logs and creating it
 //!   again moves the report both ways, because the question is put to that service on every
-//!   read rather than remembered here.
+//!   read rather than remembered here;
+//! * a read of the session reports the WORKER's own destination too (`workerLog`): the log
+//!   group of the FLEET whose worker ran the session, under a stream named for that worker —
+//!   the destination every read of that worker names as its own `log`.
 //!
 //! The rows span the class: the configuration is read on a fresh session, after the group is
 //! deleted, after it is created again, and through the OTHER reader of a session's log
@@ -30,7 +33,7 @@ use service_com_amazonaws_deadline_deadline::state as deadline_state;
 use crate::farm_queue_job::{string_at, Emulator};
 use crate::fleet::create_fleet;
 use crate::get_session_action::template;
-use crate::worker::started_worker;
+use crate::worker::{expected_worker_log, get_worker_path, started_worker};
 
 /// How long a test waits for a condition the clock owes before it gives up.
 ///
@@ -127,15 +130,19 @@ impl Scheduled {
             fleet_id,
             worker_id,
         };
-        let (status, body) = scheduled
+        scheduled.associate(&scheduled.fleet_id).await;
+        scheduled
+    }
+
+    /// Schedule this fixture's queue's work onto `fleet_id`, so a job created on it is placed
+    /// rather than reconciled away as one no fleet can pick up.
+    async fn associate(&self, fleet_id: &str) {
+        let (status, body) = self
             .emulator
             .call(
                 "PUT",
-                &format!(
-                    "/2023-10-12/farms/{}/queue-fleet-associations",
-                    scheduled.farm_id
-                ),
-                Some(json!({"queueId": scheduled.queue_id, "fleetId": scheduled.fleet_id})),
+                &format!("/2023-10-12/farms/{}/queue-fleet-associations", self.farm_id),
+                Some(json!({"queueId": self.queue_id, "fleetId": fleet_id})),
                 None,
             )
             .await;
@@ -143,7 +150,6 @@ impl Scheduled {
             status, 200,
             "CreateQueueFleetAssociation: expected 200, got {status} with {body}"
         );
-        scheduled
     }
 
     /// The log group this fixture's queue publishes its sessions' logs to, as the one
@@ -177,13 +183,19 @@ impl Scheduled {
 
     /// One `UpdateWorkerSchedule` poll, which must succeed.
     async fn schedule(&self, case: &str) -> Value {
+        self.schedule_as(case, &self.fleet_id, &self.worker_id).await
+    }
+
+    /// [`Scheduled::schedule`] made as the worker `worker_id` of the fleet `fleet_id`, which
+    /// is how a fixture holding more than one worker polls each of them.
+    async fn schedule_as(&self, case: &str, fleet_id: &str, worker_id: &str) -> Value {
         let (status, response) = self
             .emulator
             .call(
                 "PATCH",
                 &format!(
-                    "/2023-10-12/farms/{}/fleets/{}/workers/{}/schedule",
-                    self.farm_id, self.fleet_id, self.worker_id
+                    "/2023-10-12/farms/{}/fleets/{fleet_id}/workers/{worker_id}/schedule",
+                    self.farm_id
                 ),
                 Some(json!({})),
                 None,
@@ -202,9 +214,20 @@ impl Scheduled {
     /// The job's creation and its first assignment are owed by the clock, so this waits for
     /// the CONDITION — a session in the answer — and never for a fixed time.
     async fn assigned_session(&self, case: &str) -> (String, Value) {
+        self.assigned_session_for(case, &self.fleet_id, &self.worker_id)
+            .await
+    }
+
+    /// [`Scheduled::assigned_session`] for the worker `worker_id` of the fleet `fleet_id`.
+    async fn assigned_session_for(
+        &self,
+        case: &str,
+        fleet_id: &str,
+        worker_id: &str,
+    ) -> (String, Value) {
         let deadline = ::std::time::Instant::now() + CONDITION_DEADLINE;
         loop {
-            let response = self.schedule(case).await;
+            let response = self.schedule_as(case, fleet_id, worker_id).await;
             if let Some(assigned) = response
                 .get("assignedSessions")
                 .and_then(Value::as_object)
@@ -232,6 +255,22 @@ impl Scheduled {
             .unwrap_or_else(|| {
                 panic!("case {case:?}: expected {session_id}'s log configuration in {response}")
             })
+    }
+
+    /// `GetSession` for one session of `job_id`, which must succeed.
+    async fn get_session(&self, case: &str, job_id: &str, session_id: &str) -> Value {
+        let (status, body) = self
+            .emulator
+            .get(&format!(
+                "/2023-10-12/farms/{}/queues/{}/jobs/{job_id}/sessions/{session_id}",
+                self.farm_id, self.queue_id
+            ))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetSession to answer 200, got {status} with {body}"
+        );
+        body
     }
 }
 
@@ -410,6 +449,114 @@ async fn every_session_of_a_queue_gets_its_own_stream_in_the_queues_group() {
         assert!(
             held.contains(session_id),
             "expected {group} to hold a stream for {session_id}, got {held:?}"
+        );
+    }
+}
+
+/// A read of a session reports the WORKER's own log destination beside the session's: the
+/// group of the fleet whose worker ran it, under a stream named for that worker.
+#[tokio::test]
+async fn get_session_reports_the_worker_log_of_the_fleet_whose_worker_ran_it() {
+    let scheduled = Scheduled::new("worker-log").await;
+    // A second fleet of the same farm, scheduling the same queue, with a worker of its own:
+    // the destination a session reports is its OWN worker's, so two fleets under one farm are
+    // what make the group name the session's fleet rather than the farm's only one.
+    let other_fleet_id = create_fleet(&scheduled.emulator, &scheduled.farm_id, "worker-log-2").await;
+    let other_worker_id =
+        started_worker(&scheduled.emulator, &scheduled.farm_id, &other_fleet_id).await;
+    scheduled.associate(&other_fleet_id).await;
+
+    // The rows differ along which fleet's worker is handed the session and how many tasks the
+    // job it runs holds, which is what the rule generalises over: the group is the worker's
+    // FLEET's and the stream the worker's own, whichever worker of whichever fleet ran it.
+    let second_worker_id =
+        started_worker(&scheduled.emulator, &scheduled.farm_id, &scheduled.fleet_id).await;
+    let rows: [(&str, &str, &str, i64); 3] = [
+        (
+            "the fleet created with the queue",
+            &scheduled.fleet_id,
+            &scheduled.worker_id,
+            1,
+        ),
+        (
+            "a second fleet of the same farm",
+            &other_fleet_id,
+            &other_worker_id,
+            3,
+        ),
+        (
+            "a second worker of the first fleet",
+            &scheduled.fleet_id,
+            &second_worker_id,
+            2,
+        ),
+    ];
+
+    for (case, fleet_id, worker_id, tasks) in rows {
+        // The work the row's worker is handed; which job's tasks the scheduler picks for it is
+        // the scheduler's to decide, so the session itself names the job it runs.
+        scheduled.job(case, tasks).await;
+        let (session_id, session) = scheduled
+            .assigned_session_for(case, fleet_id, worker_id)
+            .await;
+        let job_id = string_at(&session, "jobId");
+        let got = scheduled.get_session(case, &job_id, &session_id).await;
+
+        // The session was handed to the row's worker, which is what makes the destination
+        // below that worker's.
+        assert_eq!(
+            (
+                string_at(&got, "fleetId"),
+                string_at(&got, "workerId"),
+                string_at(&got, "sessionId"),
+            ),
+            (
+                fleet_id.to_string(),
+                worker_id.to_string(),
+                session_id.clone(),
+            ),
+            "case {case:?}: expected the session to name the worker that ran it, got {got}"
+        );
+
+        let want = expected_worker_log(&scheduled.farm_id, fleet_id, worker_id);
+        assert_eq!(
+            got.get("workerLog").cloned(),
+            Some(want.clone()),
+            "case {case:?}: expected the worker's own stream in its fleet's group, got {got}"
+        );
+
+        // One derivation: the destination a session reports for its worker is the one every
+        // read of that worker reports as its `log`.
+        let (status, worker) = scheduled
+            .emulator
+            .get(&get_worker_path(&scheduled.farm_id, fleet_id, worker_id))
+            .await;
+        assert_eq!(
+            (status, worker.get("log")),
+            (200, Some(&want)),
+            "case {case:?}: expected GetWorker to name the same destination, got {worker}"
+        );
+
+        // The session's OWN log is a stream of its own in the QUEUE's group, so the two
+        // destinations a read reports are different ones.
+        assert_eq!(
+            got.get("log").cloned(),
+            Some(json!({
+                "logDriver": "awslogs",
+                "options": {
+                    "logGroupName": scheduled.log_group(),
+                    "logStreamName": session_id,
+                },
+                "parameters": {},
+            })),
+            "case {case:?}: expected the session's own stream in the queue's group, got {got}"
+        );
+
+        // A read does not change what the next reader sees.
+        let again = scheduled.get_session(case, &job_id, &session_id).await;
+        assert_eq!(
+            again, got,
+            "case {case:?}: two reads of one session disagreed: {got} then {again}"
         );
     }
 }

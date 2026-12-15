@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchSteps
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchSteps`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchSteps::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the steps of a farm's jobs that a search's filters, ordering and page window
+//! select.
 //!
 //! ## Shape of an operation
 //!
@@ -84,6 +77,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How many records the matching walk gets through between yields to the runtime.
+///
+/// The walk runs with no store guard held and over a record set bounded by
+/// `crate::state::MAX_SEARCH_RESULTS`, so this only keeps a search of a full store from
+/// holding its worker: a timeout or a cancellation lands at the next batch boundary.
+const YIELD_EVERY: usize = 256;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -156,18 +156,208 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchSteps` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchStepsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchSteps"))
+        // A report: the only writes it makes are the status moves the clock already made due
+        // on the jobs whose steps it searches (see `crate::state::Job::settle`).
+        let _ = ctx;
+        // What the request asks for that this search cannot be answered with is decided from
+        // the request alone, before a single record is matched, so a page never silently
+        // ignores part of a search and no walk runs over a tree whose size nothing checked.
+        let sorts = input.sort_expressions.clone().unwrap_or_default();
+        match crate::state::search_refusal(input.filter_expressions.as_ref(), &sorts) {
+            Some(crate::state::SearchRefusal::NotPersisted(missing)) => {
+                return Err(crate::scaffolded::Scaffolded::not_implemented(missing))
+            }
+            Some(crate::state::SearchRefusal::TooLarge(message)) => {
+                return Err(SearchStepsErrorModeled::ValidationException(
+                    crate::state::field_validation_failed("filterExpressions", &message),
+                )
+                .into())
+            }
+            None => {}
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SearchStepsErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        // The store's guard is taken for the length of this ONE statement: what the search
+        // then matches, orders and pages is a snapshot of the records in scope, so the
+        // caller-driven work below runs with no other request's state access blocked.
+        let mut records = scoped_records(&mut state.lock(), &input).map_err(|refusal| *refusal)?;
+
+        if let Some(filters) = input.filter_expressions.as_ref() {
+            let mut kept = Vec::with_capacity(records.len());
+            for (examined, record) in records.into_iter().enumerate() {
+                // The store's guard is given up above, and the matching yields between
+                // batches, so a timeout or a cancellation can land in a search of a full
+                // store rather than waiting for it.
+                if examined % YIELD_EVERY == 0 {
+                    ::tokio::task::yield_now().await;
+                }
+                if crate::state::record_matches(&record.1, filters) {
+                    kept.push(record);
+                }
+            }
+            records = kept;
+        }
+        if !sorts.is_empty() {
+            // Stable, so records that tie on every expression keep the order the store
+            // reports them in.
+            records.sort_by(|(_, left), (_, right)| {
+                crate::state::compare_records(left, right, &sorts)
+            });
+        }
+
+        let page = crate::state::search_page(records.len(), input.item_offset, input.page_size);
+        let steps = records
+            .into_iter()
+            .skip(page.from)
+            .take(page.count)
+            .map(|(summary, _)| summary)
+            .collect();
+
+        Ok(SearchStepsOutput {
+            steps,
+            next_item_offset: page.next_item_offset,
+            total_results: page.total_results,
+        })
+    }
+}
+
+/// The records one step search runs over, read out of `store` under the scope `input` names.
+///
+/// Every step of every job of the queues the request names, with `jobId` — "the job ID to use
+/// in the step search" — narrowing them to the one job it names. A step is reached only
+/// through its own job, its queue and its farm, so each level the request names and the store
+/// does not hold is refused as that level, the rule every read of a step follows (`get_step`,
+/// `list_steps`); and a queue named twice is one queue searched once, in the order the request
+/// first named it.
+///
+/// The jobs of a queue are taken oldest first with the id breaking a tie, and each job's steps
+/// in the order its template declared them, so a search with no ordering of its own pages over
+/// a stable sequence. No more are taken than one search can report
+/// (`crate::state::MAX_SEARCH_RESULTS`), so what the matching and the ordering then run over is
+/// bounded whatever the store holds.
+///
+/// Takes the store rather than the engine, so the caller decides how long its guard is held:
+/// the guard is given up before anything the REQUEST sizes — the filter tree and the ordering
+/// — is run over these records.
+///
+/// The refusal is boxed, as every refusal of this crate is where it is returned: the modeled
+/// error shapes are far larger than the records this answers with, so a `Result` carrying one
+/// inline would size every search by its unhappy path.
+fn scoped_records(
+    store: &mut crate::state::ComAmazonawsDeadlineDeadlineState,
+    input: &SearchStepsInput,
+) -> Result<Vec<(StepSearchSummary, crate::state::SearchFields)>, Box<SearchStepsError>> {
+    if store.farm(&input.farm_id).is_none() {
+        return Err(Box::new(
+            SearchStepsErrorModeled::ResourceNotFoundException(crate::state::not_found(
+                crate::state::RESOURCE_TYPE_FARM,
+                &input.farm_id,
+            ))
+            .into(),
+        ));
+    }
+    let mut queue_ids: Vec<&String> = Vec::with_capacity(input.queue_ids.len());
+    for queue_id in &input.queue_ids {
+        if store.queue(&input.farm_id, queue_id).is_none() {
+            return Err(Box::new(
+                SearchStepsErrorModeled::ResourceNotFoundException(crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_QUEUE,
+                    queue_id,
+                ))
+                .into(),
+            ));
+        }
+        if !queue_ids.contains(&queue_id) {
+            queue_ids.push(queue_id);
+        }
+    }
+
+    let mut records: Vec<(StepSearchSummary, crate::state::SearchFields)> = Vec::new();
+    'queues: for queue_id in queue_ids {
+        // The jobs as they stand NOW: each clock-owed status move was owed at this instant
+        // whether or not anybody searched.
+        store.settle_jobs(&input.farm_id, queue_id);
+        let Some(queue) = store.queue(&input.farm_id, queue_id) else {
+            continue;
+        };
+        let mut ordered: Vec<(::std::time::SystemTime, String)> = queue
+            .jobs
+            .values()
+            .filter(|job| {
+                input
+                    .job_id
+                    .as_deref()
+                    .is_none_or(|job_id| job.job_id == job_id)
+            })
+            .map(|job| (job.created_at, job.job_id.clone()))
+            .collect();
+        ordered.sort();
+        for (_, job_id) in &ordered {
+            let Some(job) = store
+                .queue(&input.farm_id, queue_id)
+                .and_then(|queue| queue.jobs.get(job_id))
+            else {
+                continue;
+            };
+            for step in &job.steps {
+                if records.len() >= crate::state::MAX_SEARCH_RESULTS {
+                    break 'queues;
+                }
+                let summary = step_search_summary(queue_id, job, step);
+                let fields = crate::state::step_search_fields(&summary);
+                records.push((summary, fields));
+            }
+        }
+    }
+    Ok(records)
+}
+
+/// One step of `job` under the queue `queue_id`, as a step SEARCH reports it.
+///
+/// Every member is the one a read of that step reports (`get_step`, `list_steps`), built from
+/// the stored step and its job so a search and a read cannot drift apart on what they say
+/// about one step; the search's own summary adds the queue and the job the step belongs to,
+/// which is what makes a result addressable.
+fn step_search_summary(
+    queue_id: &str,
+    job: &crate::state::Job,
+    step: &crate::state::Step,
+) -> StepSearchSummary {
+    StepSearchSummary {
+        step_id: Some(step.step_id.clone()),
+        job_id: Some(job.job_id.clone()),
+        queue_id: Some(queue_id.to_string()),
+        name: Some(step.name.clone()),
+        lifecycle_status: Some(step.lifecycle_status.clone()),
+        // What the move into that lifecycle status did, as the step recorded it: a step no
+        // update has been applied to describes none.
+        lifecycle_status_message: step.lifecycle_status_message.clone(),
+        // The run this step's own tasks are in, and the counts of what they carry.
+        task_run_status: Some(step.run_status(&job.task_run_status)),
+        task_run_status_counts: Some(step.task_run_status_counts()),
+        task_failure_retry_count: step.task_failure_retry_count(),
+        // A step carries no target of its own: what the service is working its tasks towards
+        // is the job's target, reported only while the job's lifecycle says that work is in
+        // progress — the rule `get_step` and `list_steps` report it by.
+        target_task_run_status: job.reported_target_task_run_status(),
+        // The steps are minted when the job is created, by the call that created it, so that
+        // call is what created them.
+        created_at: Some(crate::state::timestamp(job.created_at)),
+        created_by: Some(job.created_by.clone()),
+        updated_at: step.updated_at.map(crate::state::timestamp),
+        // The principal of the update the step recorded: the caller that asked for it, or
+        // this service itself for one its own reconciliation made.
+        updated_by: step.updated_by.clone(),
+        started_at: step.started_at().map(crate::state::timestamp),
+        ended_at: step.ended_at().map(crate::state::timestamp),
+        // The parameter space an Open Job Description step declares is not among the work
+        // this emulator reads out of a job's template, so there is nothing stored to report
+        // for it — the same answer `get_step` gives.
+        parameter_space: None,
     }
 }

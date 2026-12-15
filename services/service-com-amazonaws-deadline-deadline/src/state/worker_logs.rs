@@ -5,9 +5,10 @@
 //! A worker runs the agent that reports it to this service, and that agent publishes its
 //! logs to CloudWatch Logs: one log group per FLEET, under a stream named for the worker
 //! itself. That destination is what every read of a worker reports as its `log`
-//! ([`super::Worker::log_configuration`]), and it is derived from the ids and nothing
-//! else, so a worker's log destination has one source the way a session's does
-//! ([`super::Session::log_configuration`]).
+//! ([`super::Worker::log_configuration`]) and what a read of a SESSION reports as its
+//! `workerLog` ([`super::Session::worker_log_configuration`]), and it is derived from the
+//! ids and nothing else, so a worker's log destination has one source the way a session's
+//! does ([`super::Session::log_configuration`]).
 //!
 //! The group is opened where CloudWatch Logs holds every log group the moment the fleet
 //! exists, exactly as a queue's session group is (`super::session_log_groups`): a
@@ -57,6 +58,27 @@ impl super::Worker {
     /// ([`super::awslogs_destination`]). Derived from the stored ids, so `GetWorker`,
     /// `ListWorkers` and `UpdateWorker` all report one destination.
     pub fn log_configuration(&self) -> crate::ops::types::LogConfiguration {
+        super::awslogs_destination(
+            worker_log_group_name(&self.farm_id, &self.fleet_id),
+            self.worker_id.clone(),
+        )
+    }
+}
+
+impl super::Session {
+    /// Where the agent of the worker that runs this session writes ITS own logs, as a read
+    /// of the session reports it (`workerLog`, "the worker log for the session").
+    ///
+    /// A session is run by one worker of one fleet, so the worker-side destination of a
+    /// session is that worker's own ([`super::Worker::log_configuration`]): the fleet's log
+    /// group and the stream named for the worker. Derived here from the ids the session is
+    /// stored under — the same ids every read of the worker derives it from — so the
+    /// destination a reader of a session is handed is the one a reader of that worker is
+    /// handed, and it stays reportable for a worker the fleet no longer holds.
+    ///
+    /// This is the worker's stream, NOT the session's own ([`super::Session::log_configuration`]):
+    /// the session's is one stream per session in the QUEUE's group, and a read reports both.
+    pub fn worker_log_configuration(&self) -> crate::ops::types::LogConfiguration {
         super::awslogs_destination(
             worker_log_group_name(&self.farm_id, &self.fleet_id),
             self.worker_id.clone(),

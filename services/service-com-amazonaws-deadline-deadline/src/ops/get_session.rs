@@ -223,9 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             host_properties: store
                 .worker(&input.farm_id, &session.fleet_id, &session.worker_id)
                 .and_then(crate::state::Worker::host_properties),
-            // The worker's own log is what `UpdateWorker` sets for the worker, which this
-            // service stores for no worker yet, so there is none to report.
-            worker_log: None,
+            // The worker's own log: a session is run by one worker of one fleet, so its
+            // worker-side destination is that worker's own stream in the fleet's group,
+            // derived from the session's stored ids exactly as every read of the worker
+            // derives it (`crate::state::Session::worker_log_configuration`).
+            worker_log: Some(session.worker_log_configuration()),
         };
         // THE STORE GUARD IS GIVEN UP HERE, before the destination the session's logs go to is
         // reached: that destination belongs to another service, and this service's guard is

@@ -94,6 +94,10 @@ pub use queue_role::*;
 mod license_endpoints;
 pub use license_endpoints::*;
 
+/// Matching, ordering and paging the records one SEARCH of this service's resources reports.
+mod search;
+pub use search::*;
+
 /// `QueueStatus` value a freshly created queue carries.
 ///
 /// From `smithy_query(query="shape", shape="QueueStatus")`: `IDLE`, `SCHEDULING`,
@@ -338,13 +342,16 @@ pub const SERVICE_PRINCIPAL: &str = "deadline.amazonaws.com";
 ///
 /// A created job is not where it ends up: the service places it against the queue's fleets
 /// after answering, so that move is owed by the clock rather than by any later call. AWS
-/// documents no duration for it, so this is the emulator's chosen span. It is the long one
-/// of this service's spans on purpose: a created job has to stay OBSERVABLE at the
-/// lifecycle status its creation settled it to — the status callers poll a fresh job for —
-/// for long enough that a client reading it every few seconds sees that status before this
-/// move takes the job past it. Nothing ever sleeps for it: the due instant is stored and
+/// documents no duration for it, so this is the emulator's chosen span — the one span every
+/// clock-owed move of this service takes, counted from the call that starts it
+/// ([`JOB_UPDATE_SUCCEEDED_AFTER`], [`QUEUE_FLEET_ASSOCIATION_STOPPED_AFTER`]). It sits past
+/// the shorter span the create itself converges over ([`JOB_CREATE_COMPLETE_AFTER`]), so a
+/// created job is still OBSERVABLE at the lifecycle status its creation settled it to — the
+/// status callers poll a fresh job for — before this move takes it past that status, and a
+/// client polling every couple of seconds sees where the job settled within seconds of the
+/// create rather than minutes. Nothing ever sleeps for it: the due instant is stored and
 /// compared on read.
-pub const JOB_RECONCILE_AFTER: Duration = Duration::from_secs(15);
+pub const JOB_RECONCILE_AFTER: Duration = Duration::from_secs(3);
 
 /// `QueueFleetAssociationStatus` a freshly created queue-fleet association carries.
 ///
