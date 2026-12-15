@@ -13,6 +13,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::ops::types::NetworkMigrationAnalysisResult;
 
 /// The most network migration mapping jobs this store holds at a time — per account AND
 /// in total.
@@ -55,6 +56,56 @@ pub const MAPPING_JOB_KIND: &str = "mapping";
 
 /// How the service names the stage's work an analysis job runs, likewise.
 pub const ANALYSIS_JOB_KIND: &str = "analysis";
+
+/// The `AnalyzerType` an analysis run analyses with: the model declares exactly one
+/// (`smithy_query(query="shape",shape="AnalyzerType")` → `REACHABILITY_ANALYZER`), so a
+/// run analyses with that one and every result it produces names it.
+pub const ANALYZER_TYPE_REACHABILITY: &str = analyzer_type("REACHABILITY_ANALYZER");
+
+/// The `NetworkMigrationAnalysisResultStatus` a result carries while the run that
+/// produces it is still running, taken from the model's own generated value list.
+pub const ANALYSIS_RESULT_STATUS_STARTED: &str = analysis_result_status("STARTED");
+
+/// The `NetworkMigrationAnalysisResultStatus` a result carries once that run's completion
+/// is owed, likewise.
+pub const ANALYSIS_RESULT_STATUS_SUCCEEDED: &str = analysis_result_status("SUCCEEDED");
+
+/// The `analysisResult` a result reports once its run has finished: the empty list of
+/// findings, the form this service reports a job's detail entries in
+/// ([`NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS`]).
+///
+/// A run this emulator carried to its due instant analysed the plan without raising a
+/// finding, and prose about connectivity nothing measured would be a claim rather than a
+/// finding, so the findings a completed run reports are none.
+pub const NETWORK_MIGRATION_ANALYSIS_NO_FINDINGS: &str = NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS;
+
+/// The `AnalyzerType` value the model spells `wanted`, resolved at compile time against
+/// `ops::types::ANALYZER_TYPE_VALUES` exactly as [`network_migration_job_status`] is: a
+/// name the model does not declare is a compile error, not a wire value no client would
+/// recognise.
+const fn analyzer_type(wanted: &str) -> &str {
+    declared(crate::ops::types::ANALYZER_TYPE_VALUES, wanted)
+}
+
+/// The `NetworkMigrationAnalysisResultStatus` value the model spells `wanted`, likewise.
+const fn analysis_result_status(wanted: &str) -> &str {
+    declared(
+        crate::ops::types::NETWORK_MIGRATION_ANALYSIS_RESULT_STATUS_VALUES,
+        wanted,
+    )
+}
+
+/// The entry of `declared` that spells `wanted`, resolved at compile time.
+const fn declared(declared: &[&'static str], wanted: &str) -> &'static str {
+    let mut index = 0;
+    while index < declared.len() {
+        if same_ascii(declared[index], wanted) {
+            return declared[index];
+        }
+        index += 1;
+    }
+    panic!("the model declares no such value")
+}
 
 /// One job of the network-migration pipeline that is still running at a given instant:
 /// which stage's work it runs ([`MAPPING_JOB_KIND`], [`ANALYSIS_JOB_KIND`]) and its id.
@@ -549,6 +600,47 @@ impl NetworkMigrationAnalysisJob {
             None
         } else {
             Some(self.completes_at)
+        }
+    }
+
+    /// What this run analysed, as the model's `NetworkMigrationAnalysisResult` structure —
+    /// the shape `ListNetworkMigrationAnalysisResults` lists — as of `now`.
+    ///
+    /// One result per analyzer the run analyses with, and the model declares exactly one
+    /// ([`ANALYZER_TYPE_REACHABILITY`]), so a run has one result: the outcome of that
+    /// analyzer on the execution this job runs the analysis stage of. Its `status` is read
+    /// from the stored instants exactly as [`Self::status`] is, so no read has to move it on
+    /// and two reads at the same instant answer the same result.
+    ///
+    /// `source` and `target` are absent, and so is `analysisResult` while the run is still
+    /// running: a result names the VPC and the subnet of the resources an analyzer compared,
+    /// and this service holds no network inventory of either environment — the definition
+    /// describes its source environments by the inventory they are exported from and its
+    /// target by CIDR blocks and a topology, neither of which names a VPC or a subnet. An id
+    /// that resolves to nothing is worse than no id, so nothing is reported for them.
+    pub fn to_result_shape(&self, now: SystemTime) -> NetworkMigrationAnalysisResult {
+        let running = self.is_running(now);
+        NetworkMigrationAnalysisResult {
+            job_id: Some(self.job_id.clone()),
+            network_migration_execution_id: Some(self.network_migration_execution_id.clone()),
+            network_migration_definition_id: Some(self.network_migration_definition_id.clone()),
+            analyzer_type: Some(ANALYZER_TYPE_REACHABILITY.to_string()),
+            // See the method's docs: no VPC and no subnet of either environment is a record
+            // this service keeps.
+            source: None,
+            target: None,
+            status: Some(
+                if running {
+                    ANALYSIS_RESULT_STATUS_STARTED
+                } else {
+                    ANALYSIS_RESULT_STATUS_SUCCEEDED
+                }
+                .to_string(),
+            ),
+            // A run still analysing has reported no findings yet; one the clock has carried
+            // to its due instant reported none.
+            analysis_result: (!running)
+                .then(|| NETWORK_MIGRATION_ANALYSIS_NO_FINDINGS.to_string()),
         }
     }
 }
