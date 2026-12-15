@@ -119,8 +119,11 @@ pub struct UpdatedSynchronizationConfiguration {
 /// [`agentcore_schema_and_serializer!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
 /// `@timestampFormat("date-time")`
-/// (`smithy_query(query="shape",shape="UpdateRegistryRecordResponse")`), and the derive
+/// (`smithy_query(query="operation",operation="UpdateRegistryRecord")`), and the derive
 /// does not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct UpdateRegistryRecordOutput {
     pub registry_arn: String,

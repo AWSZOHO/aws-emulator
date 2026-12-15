@@ -32,6 +32,9 @@ pub struct ListCodeInterpretersOutput {
 /// `DateTimestamp`, which carries `@timestampFormat("date-time")`
 /// (`smithy_query(query="shape",shape="CodeInterpreterSummary")`), and the derive does not
 /// put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct CodeInterpreterSummary {
     pub code_interpreter_id: String,

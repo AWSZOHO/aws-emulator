@@ -125,7 +125,11 @@ fn date_time_members() -> Vec<(&'static str, &'static Schema)> {
 /// The structure as the restJson1 codec writes it: the same codec and the same entry point
 /// the protocol's own response serializer uses, so the bytes are the ones a client would
 /// read.
-fn rendered(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Value {
+///
+/// `pub(crate)` so the sibling suite carrying the rows this one does not
+/// (`registry_and_payment_timestamp_wire_form`) renders through this one codec rather than
+/// standing up a second one.
+pub(crate) fn rendered(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Value {
     let mut serializer = JsonCodec::rest_json().create_serializer();
     serializer
         .write_struct(schema, value)
@@ -140,13 +144,13 @@ fn rendered(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Valu
 }
 
 /// The member at `member` of `body`, or `Value::Null` when the body carries none.
-fn at(body: &Value, member: &str) -> Value {
+pub(crate) fn at(body: &Value, member: &str) -> Value {
     body.get(member).cloned().unwrap_or(Value::Null)
 }
 
 /// Assert `value` is the RFC 3339 UTC rendering of `instant`: a JSON STRING, in UTC, that
 /// parses back to the very instant it was written from.
-fn assert_date_time(case: &str, member: &str, value: &Value, instant: DateTime) {
+pub(crate) fn assert_date_time(case: &str, member: &str, value: &Value, instant: DateTime) {
     assert!(
         !value.is_number(),
         "case {case:?}: {member} is a date-time member, which restJson1 renders as a string \
