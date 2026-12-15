@@ -795,6 +795,24 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// inner map is keyed by the minor version, so the version a request names is resolved
     /// directly and the versions enumerate in numeric order.
     pub role_templates: BTreeMap<String, BTreeMap<i32, RoleTemplateVersion>>,
+    /// The replacement values each role the account ACQUIRED from a role template was
+    /// rendered with: [`name_key`] of the role name -> the value every parameter of the
+    /// template version resolved to, by parameter name.
+    ///
+    /// What tells a second `AcquireRole` for the role a template version already created
+    /// apart from one asking for a DIFFERENT rendering of it: the role records the template
+    /// and the minor version it came from (`Role$SourceRoleTemplate`) but not the values
+    /// substituted into it (`smithy_query(query="shape", shape="Role")`), so the values the
+    /// rendering resolved to are kept here, beside the role, rather than re-derived from the
+    /// members they were rendered into. The values are the RESOLVED ones — what the request
+    /// supplied, and the template's own default for a parameter it supplied nothing for — so
+    /// two calls that render the template the same way are recorded the same way however
+    /// each of them addressed its parameters.
+    ///
+    /// Keyed by [`name_key`] of the role name exactly as
+    /// [`Self::role_inline_policies`] is, and emptied with the role: a record here belongs to
+    /// the role the account holds, not to the name.
+    pub acquired_role_values: BTreeMap<String, BTreeMap<String, String>>,
     /// The account's credential-report generation, or `None` while none has ever been
     /// asked for.
     ///
@@ -1047,6 +1065,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             delegation_requests: BTreeMap::new(),
             delegation_request_workflow_ids: BTreeMap::new(),
             role_templates: BTreeMap::new(),
+            acquired_role_values: BTreeMap::new(),
             credential_report: None,
             outbound_web_identity_federation: None,
             organization: None,

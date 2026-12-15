@@ -46,9 +46,12 @@
 //! * a rendered role name the account already holds a role OTHER than the one this template
 //!   version creates under: "the resulting role name conflicts with an existing role in the
 //!   account", `409` `<Code>NameConflict</Code>`. The role this call asks for is the one the
-//!   addressed template version creates under the rendered name (`Role$SourceRoleTemplate`),
-//!   so a second call for THAT role is answered with the role the account already holds and
-//!   creates nothing.
+//!   addressed template version creates under the rendered name (`Role$SourceRoleTemplate`)
+//!   from the values it renders with, so a second call for THAT role is answered with the
+//!   role the account already holds and creates nothing, while a call rendering that name
+//!   from OTHER values asks for a different role under a name the account holds and is the
+//!   same conflict, answered without changing the rendering the account holds
+//!   ([`crate::state::ROLE_ACQUIRED_WITH_DIFFERENT_VALUES`]).
 //! * the account's role quota, or a template naming more managed policies than a role may
 //!   carry: `409` `<Code>LimitExceeded</Code>`.
 //!
@@ -439,6 +442,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let render = |pattern: &str| crate::state::substitute_parameters(pattern, &rendered);
+        // The same values, kept for the role this call may create: they are what a LATER
+        // acquisition of the same role is compared against
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::acquired_role_values`),
+        // and they are the RESOLVED values rather than the request's own map, so a parameter
+        // filled from the template's default is recorded as the value it rendered with.
+        let acquired_values = rendered.clone();
 
         // "The pattern that is used to generate the name of a role that is created from
         // this template" — rendered, then held to `roleNameType`, which is the member the
@@ -747,6 +756,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 source.template_arn == input.template_arn
                     && source.template_minor_version == acquired_minor_version
             }) {
+                // The role of that template version is the role this call asks for only
+                // while the call renders it the SAME way: the role's configuration comes
+                // "from the role template version that you specify" together with "the
+                // values that the service substitutes into the role during creation"
+                // (`AcquireRole$ReplacementValues`), so values that differ from the ones
+                // the held role was rendered with ask for a DIFFERENT role under a name
+                // the account already holds — the modelled name conflict, answered
+                // without touching the rendering the account holds.
+                if store
+                    .acquired_role_values
+                    .get(&key)
+                    .is_some_and(|held_values| *held_values != acquired_values)
+                {
+                    ::tracing::info!(
+                        audit = true,
+                        operation = "AcquireRole",
+                        outcome = "refused_name_conflict",
+                        caller_akid = %caller_akid,
+                        template_arn = %input.template_arn,
+                        role_name = %role_name,
+                        "the role this name holds was rendered from other values"
+                    );
+                    return Err(AcquireRoleErrorModeled::NameConflictException(
+                        NameConflictException {
+                            message: Some(
+                                crate::state::ROLE_ACQUIRED_WITH_DIFFERENT_VALUES.to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
                 let held = held.clone();
                 ::tracing::info!(
                     audit = true,
@@ -841,6 +881,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         store.roles.insert(key.clone(), role.clone());
+        // The values the role was rendered with, kept beside it: what a later acquisition of
+        // this role is compared against, so acquiring it again with the same values is
+        // satisfied by this role and acquiring it with other values conflicts with it.
+        store
+            .acquired_role_values
+            .insert(key.clone(), acquired_values);
         // The account holds an entity at this ARN again, so a stored `Principal` that had been
         // reading back as the unique id of a DELETED entity there takes the ARN back
         // (`crate::state::relink_recreated_entity`, the same rule `CreateRole` follows).

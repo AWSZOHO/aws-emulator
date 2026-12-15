@@ -323,6 +323,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.roles.remove(&key);
         store.role_attached_policies.remove(&key);
         store.role_inline_policies.remove(&key);
+        // Everything the account kept BESIDE the role record goes with it, the same way
+        // `DeleteRole` drops it: a record describing a role the account no longer holds is
+        // not account state.
+        store.acquired_role_values.remove(&key);
         store.withdraw_provisioned_role(&key);
         if let Some((deleted_arn, deleted_role_id)) = deleted {
             store.record_deleted_entity(&deleted_arn, &deleted_role_id);

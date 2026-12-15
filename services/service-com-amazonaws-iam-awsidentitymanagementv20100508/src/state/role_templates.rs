@@ -14,6 +14,21 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// The message an acquisition of a role the account already holds under the rendered name,
+/// created from the SAME template version but with DIFFERENT replacement values, is refused
+/// with — the `NameConflictException` message, whose whole sentence pair is the error class's
+/// fixed text.
+///
+/// MEASURED wording, entirely fixed: it quotes neither the rendered name nor the values that
+/// differ, and tells the caller what to do instead — name a different role, which renders a
+/// name nothing holds. The modelled refusal is "the resulting role name conflicts with an
+/// existing role in the account" (`NameConflictException`), and this is the class of it the
+/// held role's own template version answers: the rendering the account holds stands, so the
+/// values that would have changed it are refused rather than written over it.
+pub const ROLE_ACQUIRED_WITH_DIFFERENT_VALUES: &str =
+    "A role with this name exists but was created with different parameters. Pass a unique \
+     roleName to create a new role.";
+
 /// The message a call that resolves no VERSION of a role template is refused with — the
 /// `NoSuchEntityException` message, whose fixed text is `Role template not found: ` followed
 /// by the ARN the request supplied, with no trailing stop.
@@ -231,6 +246,24 @@ const ROLE_TEMPLATE_ARN_RESOURCE: &str = "role-template";
 /// every reader and every run — rather than derived from a request or moved by a read.
 const PUBLISHED_ROLE_TEMPLATE_TIMESTAMP_SECS: i64 = 1_762_128_000;
 
+/// One inline policy a published role template embeds in the roles it creates
+/// ([`PublishedRoleTemplate::inline_policies`]), as `InlinePolicy` carries it.
+///
+/// Both members are PATTERNS: "the pattern can include `@{parameter}` placeholders that are
+/// replaced with the values you supply in the `ReplacementValues` parameter of AcquireRole",
+/// so an embedded policy whose permissions name the resource a parameter identifies is
+/// rendered per acquisition, through the one substitution every templated member goes through
+/// ([`substitute_parameters`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedInlinePolicyTemplate {
+    /// "The name of the policy" (`InlinePolicy$PolicyName`), which is the name the created
+    /// role holds the embedded policy under and the name `ListRolePolicies` reports.
+    pub policy_name: &'static str,
+    /// "The policy document" (`InlinePolicy$PolicyDocument`): the identity-based policy the
+    /// publishing service embeds in the role.
+    pub policy_document: &'static str,
+}
+
 /// One parameter a published role template version defines
 /// ([`PublishedRoleTemplate::parameters`]), as `ParameterDefinition` carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +374,16 @@ pub struct PublishedRoleTemplate {
     /// "A list of the parameters that are defined for this role template version"
     /// (`RoleTemplateVersion$ParametersDefinition`).
     pub parameters: &'static [PublishedTemplateParameter],
+    /// "A list of inline policy templates that the service embeds in roles that you create
+    /// from this template" (`RoleTemplateVersion$InlinePolicyTemplates`), empty where the
+    /// publishing service embeds none.
+    ///
+    /// Carried per entry, because whether a service grants the role it publishes its
+    /// permissions through policies it MAINTAINS (managed policies, shared by every account)
+    /// or through a policy whose permissions name the very resource the acquisition
+    /// parameterises (an inline policy, rendered per role) is a fact of the template rather
+    /// than of the catalog.
+    pub inline_policies: &'static [PublishedInlinePolicyTemplate],
 }
 
 impl PublishedRoleTemplate {
@@ -386,16 +429,28 @@ impl PublishedRoleTemplate {
             assume_role_policy_document_template: Some(
                 self.assume_role_policy_document_template.to_string(),
             ),
-            // A published service role takes its permissions from the managed policies the
-            // service maintains for it, so no catalog entry embeds an inline policy or
-            // sets a permissions boundary: a template that carries neither reports neither.
-            inline_policy_templates: None,
+            // The inline policies the publishing service embeds in the roles this template
+            // creates, and `None` for a template that embeds none — a template takes its
+            // permissions from the managed policies the service maintains for it unless it
+            // embeds a policy whose permissions name the resource the acquisition
+            // parameterises.
+            inline_policy_templates: (!self.inline_policies.is_empty()).then(|| {
+                self.inline_policies
+                    .iter()
+                    .map(|template| crate::ops::types::InlinePolicy {
+                        policy_name: template.policy_name.to_string(),
+                        policy_document: template.policy_document.to_string(),
+                    })
+                    .collect()
+            }),
             managed_policy_arns: Some(
                 self.managed_policy_arns
                     .iter()
                     .map(|arn| (*arn).to_string())
                     .collect(),
             ),
+            // No catalog entry sets a permissions boundary: a template that carries none
+            // reports none.
             permission_boundary_arn: None,
             parameters_definition: Some(
                 self.parameters
@@ -437,7 +492,10 @@ impl PublishedRoleTemplate {
 /// reserves for service roles and carrying the service's backup and restore policies, with
 /// the trust policy's source-account condition rendered for the account the service acts
 /// for. For `iam.amazonaws.com` it is the power-user role: `PowerUserAccess` at the account
-/// root, trusted by the service principal the request names.
+/// root, trusted by the service principal the request names. For [`RDS_SERVICE_PRINCIPAL`] it
+/// is the snapshot-export role: the export principal in the trust policy and, embedded in the
+/// role, the bucket permissions the "Exporting DB snapshot data to Amazon S3" page writes for
+/// the bucket the acquisition names.
 ///
 /// A service publishes a template so that every account can create that role without
 /// writing its trust policy by hand, so the entries here are the templates a client can
@@ -496,6 +554,9 @@ pub const PUBLISHED_ROLE_TEMPLATES: &[PublishedRoleTemplate] = &[
                 immutable: false,
             },
         ],
+        // AWS Backup grants its default service role its permissions through the two managed
+        // policies the service maintains for it, so the template embeds no inline policy.
+        inline_policies: &[],
     },
     PublishedRoleTemplate {
         managed_by_value: "iam.amazonaws.com",
@@ -533,6 +594,65 @@ pub const PUBLISHED_ROLE_TEMPLATES: &[PublishedRoleTemplate] = &[
                 immutable: false,
             },
         ],
+        // The power-user role's permissions are the AWS-managed `PowerUserAccess` policy, so
+        // the template embeds no inline policy.
+        inline_policies: &[],
+    },
+    PublishedRoleTemplate {
+        managed_by_value: RDS_SERVICE_PRINCIPAL,
+        template_name: "AmazonRDSExportToS3RoleTemplate",
+        major_version: 1,
+        minor_version: 0,
+        template_version_id: "AVTAQ3M7XKD2YR6BWJ5TN",
+        description: "Service role that lets Amazon RDS export DB snapshot data to an Amazon S3 bucket in your account on your behalf",
+        role_name_pattern: "@{RoleName}",
+        // The export role is one AWS files under the path it reserves for service roles, the
+        // path the "Exporting DB snapshot data to Amazon S3" page creates it under.
+        role_path_pattern: "/service-role/",
+        role_description_pattern: Some(
+            "Export role that lets Amazon RDS write snapshot data to @{bucketName}",
+        ),
+        // The export task is run by the snapshot-export principal RDS's own export page
+        // writes into the role's trust policy, narrowed to the account whose snapshots are
+        // exported.
+        assume_role_policy_document_template: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"export.rds.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"@{accountId}"}}}]}"#,
+        // The export role's permissions name the very bucket the acquisition parameterises,
+        // so they are published as an inline policy rather than as a managed one.
+        managed_policy_arns: &[],
+        max_session_duration: DEFAULT_MAX_SESSION_DURATION_SECONDS,
+        parameters: &[
+            PublishedTemplateParameter {
+                name: "RoleName",
+                parameter_type: "String",
+                description: "Name of the export role to create",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "accountId",
+                parameter_type: "String",
+                description: "Account whose DB snapshots the service exports",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "bucketName",
+                parameter_type: "String",
+                description: "Name of the Amazon S3 bucket the service exports snapshot data to",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+        ],
+        // The bucket policy AWS's "Providing access to an Amazon S3 bucket" step writes for a
+        // snapshot export: the object actions on the bucket's contents and the bucket's own
+        // listing and location, over the bucket and everything in it.
+        inline_policies: &[PublishedInlinePolicyTemplate {
+            policy_name: "RDSExportPolicy",
+            policy_document: r#"{"Version":"2012-10-17","Statement":[{"Sid":"ExportPolicy","Effect":"Allow","Action":["s3:PutObject*","s3:ListBucket","s3:GetObject*","s3:DeleteObject*","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::@{bucketName}","arn:aws:s3:::@{bucketName}/*"]}]}"#,
+        }],
     },
 ];
 

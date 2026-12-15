@@ -312,6 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // like it inherited the deleted one's policies.
         store.role_attached_policies.remove(&key);
         store.role_inline_policies.remove(&key);
+        // The values a role acquired from a template was rendered with go with it too: they
+        // describe this role's rendering, so leaving them behind would judge a later
+        // acquisition under the same name against a role the account no longer holds.
+        store.acquired_role_values.remove(&key);
         // Every stored `Principal` that NAMED this role now names an entity the account does
         // not hold, so what such a statement reads back as is the role's own unique id, until
         // an entity is created at that ARN again
