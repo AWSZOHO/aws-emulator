@@ -357,29 +357,16 @@ async fn an_ingested_object_is_tied_to_the_profile_its_keys_identify() {
 
 /// The unique key is derived from the object's own identity, so it is stable: the same
 /// identity is the same object and replaces it, a different identity is another object.
-/// Spanned over a type that defines a UNIQUE key (the identity is that key's value) and
-/// one that defines none (the identity is the object itself).
+///
+/// The rows span a type whose UNIQUE key value identifies its objects: the same value
+/// ingested twice, and two different values. A type declaring NO UNIQUE key cannot state a
+/// key map at all — a stated map declares exactly one such key — so that form of identity
+/// is covered where such a type is defined, in `tests/all/profile_object_type_capacity.rs`.
 #[tokio::test]
 async fn the_unique_key_follows_the_objects_identity() {
     let emulator = Emulator::new();
     emulator.create_domain("keydom", 90).await;
     put_contact_type(&emulator, "keydom", "Contact_Record", true).await;
-    // The same fields, with no key marked UNIQUE: nothing identifies an object but the
-    // object itself.
-    put_object_type(
-        &emulator,
-        "keydom",
-        "Unkeyed_Record",
-        json!({
-            "Description": "a record with no unique key",
-            "AllowProfileCreation": true,
-            "Fields": contact_fields(),
-            "Keys": {
-                "_phone": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["phone"] }],
-            },
-        }),
-    )
-    .await;
 
     let profile_id = emulator
         .create_profile("keydom", json!({ "PhoneNumber": "+15552220001" }))
@@ -399,20 +386,6 @@ async fn the_unique_key_follows_the_objects_identity() {
             "Contact_Record",
             contact("id-a", customer.clone(), json!({})),
             contact("id-b", customer.clone(), json!({})),
-            false,
-        ),
-        (
-            "no UNIQUE key, the same object twice",
-            "Unkeyed_Record",
-            contact("ignored", customer.clone(), json!({ "notes": "same" })),
-            contact("ignored", customer.clone(), json!({ "notes": "same" })),
-            true,
-        ),
-        (
-            "no UNIQUE key, two different objects",
-            "Unkeyed_Record",
-            contact("ignored", customer.clone(), json!({ "notes": "one" })),
-            contact("ignored", customer.clone(), json!({ "notes": "two" })),
             false,
         ),
     ];

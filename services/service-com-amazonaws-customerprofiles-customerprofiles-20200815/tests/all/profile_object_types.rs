@@ -46,10 +46,12 @@ fn fields() -> Value {
     })
 }
 
-/// A `Keys` map: one key whose `StandardIdentifiers` comes from the modelled
-/// `StandardIdentifier` enum.
+/// A `Keys` map: the key that identifies the object (`UNIQUE`, the one key a definition
+/// states exactly one of) and a key that ties it to a profile, with
+/// `StandardIdentifiers` out of the modelled `StandardIdentifier` enum.
 fn keys() -> Value {
     json!({
+        "phoneRef": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["phone"] }],
         "phoneKey": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["phone"] }],
     })
 }
@@ -292,12 +294,26 @@ async fn a_put_persists_the_definition_and_the_read_reports_it() {
             read.get("CreatedAt").is_some() && read.get("LastUpdatedAt").is_some(),
             "case {case:?}: expected CreatedAt and LastUpdatedAt, got {read:?}"
         );
-        // `MaxAvailableProfileObjectCount` is the unused part of the count assigned to
-        // the type, so a type with no assigned count reports neither member.
+        // `MaxAvailableProfileObjectCount` is the unused part of the allowance provisioned
+        // for the type: what the request assigned, or the service's default allowance when
+        // it assigned none, less the objects held under it — and no object has been
+        // ingested here.
+        let provisioned = body
+            .get("MaxProfileObjectCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(1000);
         assert_eq!(
-            read.get("MaxAvailableProfileObjectCount"),
-            body.get("MaxProfileObjectCount"),
-            "case {case:?}: expected the available count to follow the assigned one, \
+            read.get("MaxAvailableProfileObjectCount").and_then(Value::as_i64),
+            Some(provisioned),
+            "case {case:?}: expected the available count to follow the provisioned \
+             allowance, got {read:?}"
+        );
+        // An untagged object type reports the empty map rather than no map at all.
+        let expected_tags = body.get("Tags").cloned().unwrap_or_else(|| json!({}));
+        assert_eq!(
+            read.get("Tags"),
+            Some(&expected_tags),
+            "case {case:?}: expected the tags the put stored, empty for an untagged type, \
              got {read:?}"
         );
 

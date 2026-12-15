@@ -14,7 +14,9 @@
 //!    refused with HTTP 400 and the service's fixed sentence for it, and nothing is
 //!    persisted. `PutProfileObject` reports that as `BadRequestException`;
 //!    `BatchPutProfileObject` reports it per item, under the item's own `Id`, beside the
-//!    items that landed.
+//!    items that landed. Every type below declares the one `UNIQUE` key a stated key map
+//!    carries — a map stating none is refused when the type is DEFINED, which
+//!    `tests/all/profile_object_type_capacity.rs` covers.
 //! 2. `BatchPutProfileObjectRequestItem$Id` is "a unique identifier for this item in the
 //!    batch request. Used to correlate items in the response", so `Items` repeating one
 //!    `Id` leave the response ambiguous: the whole request is refused with
@@ -193,13 +195,15 @@ async fn an_object_missing_a_declared_key_role_is_refused() {
     });
     let unique_only =
         json!({ "visitKey": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["visit"] }] });
-    let profile_only =
-        json!({ "memberKey": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["member"] }] });
     let unique_and_secondary = json!({
         "visitKey": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["visit"] }],
         "mailKey": [{ "StandardIdentifiers": ["SECONDARY"], "FieldNames": ["mail"] }],
     });
+    // A profile-matching key over two field names, beside the one key that identifies the
+    // object: a definition states exactly one of those, which is why no row below declares
+    // a profile key on its own.
     let profile_over_two_fields = json!({
+        "visitKey": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["visit"] }],
         "pairKey": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["member", "mail"] }],
     });
 
@@ -247,18 +251,6 @@ async fn an_object_missing_a_declared_key_role_is_refused() {
             served: false,
         },
         Row {
-            case: "a type declaring only a profile key, carried",
-            keys: profile_only.clone(),
-            object: json!({ "customer": { "member": "M-8" } }).to_string(),
-            served: true,
-        },
-        Row {
-            case: "a type declaring only a profile key, not carried",
-            keys: profile_only.clone(),
-            object: json!({ "visit": "v-9" }).to_string(),
-            served: false,
-        },
-        Row {
             case: "a secondary key as the profile-matching one, carried",
             keys: unique_and_secondary.clone(),
             object: json!({ "visit": "v-10", "customer": { "mail": "ada@example.test" } })
@@ -274,7 +266,8 @@ async fn an_object_missing_a_declared_key_role_is_refused() {
         Row {
             case: "a key over two field names, one of them carried",
             keys: profile_over_two_fields.clone(),
-            object: json!({ "customer": { "mail": "grace@example.test" } }).to_string(),
+            object: json!({ "visit": "v-12", "customer": { "mail": "grace@example.test" } })
+                .to_string(),
             served: true,
         },
         Row {
@@ -481,13 +474,15 @@ async fn a_batch_repeating_one_item_id_is_refused_whole() {
 /// type only in case.
 #[tokio::test]
 async fn an_undefined_object_type_is_reported_by_its_input_member() {
-    let keys =
-        json!({ "memberKey": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["member"] }] });
+    let keys = json!({
+        "visitKey": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["visit"] }],
+        "memberKey": [{ "StandardIdentifiers": ["PROFILE"], "FieldNames": ["member"] }],
+    });
     let emulator = Emulator::new();
     let domain = "undefinedtypedom";
     emulator.create_domain(domain, 90).await;
     put_type(&emulator, domain, "Shipments", keys).await;
-    let object = json!({ "customer": { "member": "M-1" } }).to_string();
+    let object = json!({ "visit": "v-1", "customer": { "member": "M-1" } }).to_string();
 
     // (case, the ObjectTypeName the request carries). `typeName` is len 1..255 with
     // pattern ^[a-zA-Z_][a-zA-Z_0-9-]*$, so the last row sits on its maximum length.

@@ -100,8 +100,8 @@ pub use intent_definitions::{
 pub mod object_type_templates;
 
 pub use object_type_templates::{
-    invalid_object_type_template, object_type_template, object_type_template_not_found,
-    object_type_templates, ObjectTypeMapping, ObjectTypeTemplate,
+    invalid_object_type_template, object_type_template, object_type_template_catalog,
+    object_type_template_not_found, object_type_templates, ObjectTypeMapping, ObjectTypeTemplate,
 };
 
 /// The calculated attribute definitions the SERVICE provides: the catalog every domain is
@@ -334,6 +334,18 @@ pub const MAX_KEY_VALUES_PER_PROFILE: usize = 1_000;
 /// checked before the insert so repeated `PutProfileObjectType` calls cannot grow the
 /// store without bound.
 pub const MAX_OBJECT_TYPES_PER_DOMAIN: usize = 1_000;
+
+/// The profile object allowance the service provisions an object type whose definition
+/// assigns none: the number of profile objects a domain may hold under one object type
+/// before its remaining capacity
+/// ([`StoredObjectType::max_available_profile_object_count`]) is exhausted.
+///
+/// `MaxProfileObjectCount` is "the amount of profile object max count assigned to the
+/// object type", which only a request assigns, while
+/// `MaxAvailableProfileObjectCount` is "the amount of PROVISIONED profile object max count
+/// available" — so a type that assigns no count still has an allowance, and this is the one
+/// the service provisions by default.
+pub const DEFAULT_MAX_PROFILE_OBJECT_COUNT: i32 = 1_000;
 
 /// Emulator resource guard, NOT an AWS quota (the service publishes no per-domain
 /// profile object limit): the most profile objects this emulator stores for one domain,
@@ -868,14 +880,28 @@ pub struct StoredObjectType {
 
 impl StoredObjectType {
     /// `MaxAvailableProfileObjectCount` — "the amount of provisioned profile object max
-    /// count available": the count assigned to this type less the profile objects held
-    /// under it. A type with no assigned count reports none.
+    /// count available": the allowance provisioned for this type less the profile objects
+    /// held under it, never below zero. A type the request assigned no count is provisioned
+    /// the service's own default allowance ([`DEFAULT_MAX_PROFILE_OBJECT_COUNT`]), so the
+    /// remaining capacity is reported for every type — what is unset for such a type is
+    /// `MaxProfileObjectCount`, "the amount of profile object max count ASSIGNED to the
+    /// object type", which only a request assigns.
     ///
     /// `objects_held` is the number of profile objects the domain stores for this type,
     /// which the caller counts — see [`Domain::profile_object_count`].
-    pub fn max_available_profile_object_count(&self, objects_held: i32) -> Option<i32> {
+    pub fn max_available_profile_object_count(&self, objects_held: i32) -> i32 {
         self.max_profile_object_count
-            .map(|assigned| assigned.saturating_sub(objects_held).max(0))
+            .unwrap_or(DEFAULT_MAX_PROFILE_OBJECT_COUNT)
+            .saturating_sub(objects_held)
+            .max(0)
+    }
+
+    /// `Tags` as a read of this object type reports them — "the tags used to organize,
+    /// track, or control access for this resource": the tags it carries, and the EMPTY map
+    /// for one carrying none, so a caller that merges or diffs tags is never told the tags
+    /// are unknown where the service knows there are none.
+    pub fn reported_tags(&self) -> HashMap<String, String> {
+        self.tags.clone().unwrap_or_default()
     }
 }
 
@@ -2133,6 +2159,28 @@ pub const ATTRIBUTES_CONTAINER: &str = "Attributes";
 /// What separates the values of a multi-field UNIQUE key in the object identity derived
 /// from it: a character no modelled value of this service carries.
 const UNIQUE_VALUE_SEPARATOR: char = '\u{1f}';
+
+/// How many keys of a key map identify the OBJECT: the entries whose
+/// `StandardIdentifiers` carry `UNIQUE`, "which means that it can be used to uniquely
+/// identify an object".
+///
+/// "Each ProfileObject can have only 1 UNIQUE key but multiple PROFILE keys"
+/// (`ObjectTypeKey$StandardIdentifiers`), so a definition describes objects the service can
+/// tell apart only when this count is exactly one — which is what
+/// `PutProfileObjectType` checks before it writes a definition.
+pub fn unique_key_count(keys: Option<&HashMap<String, Vec<ObjectTypeKey>>>) -> usize {
+    keys.into_iter()
+        .flatten()
+        .flat_map(|(_, definitions)| definitions)
+        .filter(|definition| {
+            definition
+                .standard_identifiers
+                .iter()
+                .flatten()
+                .any(|identifier| identifier == IDENTIFIER_UNIQUE)
+        })
+        .count()
+}
 
 /// The values `PartyType` admits, as the model's enum spells them.
 const PARTY_TYPES: [&str; 3] = ["INDIVIDUAL", "BUSINESS", "OTHER"];

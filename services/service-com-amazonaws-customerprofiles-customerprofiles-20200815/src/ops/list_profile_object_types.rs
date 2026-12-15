@@ -169,14 +169,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     object_type_name: stored.name.clone(),
                     description: stored.description.clone(),
                     max_profile_object_count: stored.max_profile_object_count,
-                    // The unused part of the count assigned to this type: what it was
-                    // assigned, less the objects the domain holds under it.
-                    max_available_profile_object_count: stored
-                        .max_available_profile_object_count(objects_held),
+                    // The unused part of the allowance provisioned for this type: what it
+                    // was provisioned, less the objects the domain holds under it.
+                    max_available_profile_object_count: Some(
+                        stored.max_available_profile_object_count(objects_held),
+                    ),
                     source_priority: stored.source_priority,
                     created_at: Some(crate::state::to_date_time(stored.created_at)),
                     last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
-                    tags: stored.tags.clone(),
+                    // An untagged object type is listed with the empty map, not with no
+                    // map at all.
+                    tags: Some(stored.reported_tags()),
                 },
             )
         });

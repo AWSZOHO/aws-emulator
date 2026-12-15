@@ -16,10 +16,10 @@
 //!   its published value and one past it;
 //! * a template is PREDEFINED by the service — "a predefined ProfileObjectType, such as
 //!   'Salesforce-Account' or 'Salesforce-Contact'" — so the listing reports the published
-//!   catalogue, one page at a time in `TemplateId` order, and an identifier the catalogue
-//!   lists is served with the template's own mapping while one it does not list is
-//!   `ResourceNotFoundException` (404). Neither answer depends on any stored state: the
-//!   catalogue is the same for every caller.
+//!   catalogue, one page at a time in the SERVICE's own catalogue order, and an identifier
+//!   the catalogue lists is served with the template's own mapping while one it does not
+//!   list is `ResourceNotFoundException` (404). Neither answer depends on any stored state:
+//!   the catalogue is the same for every caller.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees — the body AND the `x-amzn-errortype` header an SDK keys its error classes
@@ -356,26 +356,24 @@ async fn the_template_listing_refuses_a_page_size_or_token_outside_its_modelled_
     .await;
 }
 
-/// RULE: the listing reports the published catalogue in `TemplateId` order, one page of at
-/// most `MaxResults` entries at a time, and the token a page hands back resumes at the
-/// entry that did not fit — so walking the pages reports every template exactly once,
-/// whatever the page size.
+/// RULE: the listing reports the published catalogue in the service's own order, one page
+/// of at most `MaxResults` entries at a time, and the token a page hands back resumes at
+/// the entry that did not fit — so walking the pages reports every template exactly once,
+/// in the same order, whatever the page size.
 ///
 /// The rows differ along the page size: the floor, a size in between, the modelled ceiling,
 /// and no `MaxResults` at all. The route is asked for with its trailing separator too, so
 /// both forms resolve to the listing rather than to the single-template read.
 #[tokio::test]
-async fn the_template_listing_pages_through_the_catalogue_in_template_id_order() {
+async fn the_template_listing_pages_through_the_catalogue_in_the_services_order() {
     let emulator = Emulator::new();
 
     let (whole, next_token) =
         listed_templates(&emulator, "the whole catalogue", "?max-results=100").await;
     let published = template_ids(&whole);
-    let mut ordered = published.clone();
-    ordered.sort();
-    assert_eq!(
-        published, ordered,
-        "expected the catalogue in TemplateId order, got {published:?}"
+    assert!(
+        published.len() > 1,
+        "expected the published catalogue to hold more than one template, got {published:?}"
     );
     assert_eq!(
         next_token, None,
@@ -383,12 +381,21 @@ async fn the_template_listing_pages_through_the_catalogue_in_template_id_order()
          got {next_token:?}"
     );
 
-    // Every entry carries the three members that identify a template.
+    // Every entry identifies its template, and reports the source it reads exactly when it
+    // HAS one: a standard object type the service defines reads no source application's
+    // object, which is what its leading underscore says.
     for item in &whole {
-        for member in ["TemplateId", "SourceName", "SourceObject"] {
-            assert!(
+        let template_id = item
+            .get("TemplateId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("expected a TemplateId on the listed item {item:?}"));
+        let connector = !template_id.starts_with('_');
+        for member in ["SourceName", "SourceObject"] {
+            assert_eq!(
                 item.get(member).and_then(Value::as_str).is_some(),
-                "expected {member} on the listed item {item:?}"
+                connector,
+                "case {template_id:?}: expected {member} to be reported only for a \
+                 connector template, got {item:?}"
             );
         }
     }

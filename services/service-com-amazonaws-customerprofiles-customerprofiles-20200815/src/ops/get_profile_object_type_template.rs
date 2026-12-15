@@ -173,8 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetProfileObjectTypeTemplateOutput {
             template_id: Some(template.template_id),
-            source_name: Some(template.source_name),
-            source_object: Some(template.source_object),
+            // A standard object type the service defines reads no source application's
+            // object, so it reports neither the source nor the object.
+            source_name: template.source_name,
+            source_object: template.source_object,
             // The provisioned object count a template sets as the default for the
             // definitions built from it is not part of the published catalog, so neither
             // it nor the instant it takes effect at is reported.

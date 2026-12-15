@@ -243,6 +243,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // "Each ProfileObject can have only 1 UNIQUE key but multiple PROFILE keys": a key
+        // map a definition STATES therefore declares exactly one key that identifies the
+        // object, and any other arrangement describes objects the service cannot tell
+        // apart. A definition built from a template states no keys of its own — the
+        // template's are what it inherits, and every published template declares exactly
+        // one. The refusal is the service's one fixed sentence for the class, so nothing of
+        // the request is interpolated into it, and it is raised HERE, before the write: the
+        // object type must not exist afterwards.
+        if let Some(keys) = &input.keys {
+            if crate::state::unique_key_count(Some(keys)) != 1 {
+                return Err(bad_request(UNIQUE_KEY_MESSAGE.to_string()));
+            }
+        }
+
         // The definition either replaces one the domain already holds — keeping the
         // instant that one was created at — or is a new record, which is what the cap
         // below bounds.
@@ -307,16 +321,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .source_last_updated_timestamp_format
                 .clone(),
             max_profile_object_count: stored.max_profile_object_count,
-            // The unused part of the count assigned to this type: what it was assigned,
-            // less the objects the domain holds under it.
-            max_available_profile_object_count: stored
-                .max_available_profile_object_count(objects_held),
+            // The unused part of the allowance provisioned for this type: what it was
+            // provisioned, less the objects the domain holds under it.
+            max_available_profile_object_count: Some(
+                stored.max_available_profile_object_count(objects_held),
+            ),
             source_priority: stored.source_priority,
             fields: stored.fields.clone(),
             keys: stored.keys.clone(),
             created_at: Some(crate::state::to_date_time(stored.created_at)),
             last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
-            tags: stored.tags.clone(),
+            // An untagged object type reports the empty map, not no map at all.
+            tags: Some(stored.reported_tags()),
         };
 
         domain
@@ -330,6 +346,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// whole conflict class, carrying no part of the request — the service does not name
 /// which member collided.
 const TEMPLATE_CONFLICT_MESSAGE: &str = "Can't specify fields or keys together with a templateId";
+
+/// The refusal for a definition whose keys do not identify its objects: one sentence for
+/// the whole class, naming no part of the request — the service reports neither how many
+/// such keys it counted nor which key map it read.
+const UNIQUE_KEY_MESSAGE: &str = "Need one and only one _unique identifier";
 
 /// Whether THIS request carries any of the members
 /// `PutProfileObjectTypeRequest$TemplateId`'s own documentation names as the ones a

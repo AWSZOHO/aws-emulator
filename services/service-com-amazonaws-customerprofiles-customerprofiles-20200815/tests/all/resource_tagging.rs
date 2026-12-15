@@ -437,24 +437,23 @@ async fn a_value_that_is_not_a_service_arn_is_a_bad_request() {
 
 /// A no-op untag writes nothing: a request naming keys the resource does not carry leaves
 /// the stored record exactly as it was, so another operation's read of that record cannot
-/// tell the untag happened — in particular a resource that reported NO tag map does not
-/// start reporting an empty one.
+/// tell the untag happened.
 #[tokio::test]
 async fn an_untag_that_removes_nothing_leaves_the_record_as_it_was() {
     let emulator = Emulator::new();
     emulator.create_domain("nooptag", 366).await;
     put_contact_type(&emulator, "nooptag", "Contact_Record", true).await;
 
-    // The object type was created with no `Tags`, and `GetProfileObjectType` omits the
-    // member for one that carries none.
+    // The object type was created with no `Tags`, and `GetProfileObjectType` reports the
+    // EMPTY map for one that carries none.
     let (status, before) = emulator
         .send("GET", "/domains/nooptag/object-types/Contact_Record", None)
         .await;
     assert_eq!(status, 200, "GetProfileObjectType: got {status} {before:?}");
     assert_eq!(
         before.get("Tags"),
-        None,
-        "expected an untagged object type to omit Tags, got {:?}",
+        Some(&json!({})),
+        "expected an untagged object type to report the empty tag map, got {:?}",
         before.get("Tags")
     );
 
@@ -470,7 +469,7 @@ async fn an_untag_that_removes_nothing_leaves_the_record_as_it_was() {
             .await;
         assert_eq!(
             (status, after.get("Tags")),
-            (200, None),
+            (200, Some(&json!({}))),
             "case {case:?}: expected the record to be untouched, got {status} {after:?}"
         );
         assert_eq!(

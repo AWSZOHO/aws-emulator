@@ -471,10 +471,11 @@ async fn detection_refuses_input_it_cannot_detect_a_mapping_from() {
     }
 }
 
-/// The detected mapping is a definition the service accepts: put as an object type it is
-/// stored and read back unchanged, and an object the detection was run on, ingested through
-/// it, ties to the profile the detected keys name and carries its data onto that profile's
-/// members.
+/// The detected mapping is a definition the service accepts: put as an object type \u2014 with
+/// the one key that identifies the object, which a stated key map declares exactly one of \u2014
+/// it is stored and read back unchanged, and an object the detection was run on, ingested
+/// through it, ties to the profile the detected keys name and carries its data onto that
+/// profile's members.
 #[tokio::test]
 async fn the_detected_mapping_is_an_object_type_the_service_ingests_through() {
     let emulator = Emulator::new();
@@ -499,6 +500,13 @@ async fn the_detected_mapping_is_an_object_type_the_service_ingests_through() {
             definition[member] = value.clone();
         }
     }
+    // The detection reports the keys that tie an object to a PROFILE; the key that
+    // identifies the OBJECT is the definition's own, so it is stated here, over a field the
+    // detection mapped.
+    definition["Keys"]["_detectedId"] = json!([{
+        "StandardIdentifiers": ["UNIQUE"],
+        "FieldNames": ["EmailAddress"],
+    }]);
     let (status, stored) = emulator
         .send(
             "PUT",
@@ -524,8 +532,9 @@ async fn the_detected_mapping_is_an_object_type_the_service_ingests_through() {
     );
     assert_eq!(
         read.get("Keys"),
-        detected.get("Keys"),
-        "case \"read the detected definition\": expected the detected Keys, got {read:?}"
+        definition.get("Keys"),
+        "case \"read the detected definition\": expected the detected keys beside the \
+         object's own, got {read:?}"
     );
 
     // Ingesting one of the objects the detection was run on: the detected keys claim no

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProfileObjectTypeTemplates
-//! Lists the object type TEMPLATES the service publishes: one page of the catalog in
-//! `TemplateId` order, with the cursor that resumes the next page.
+//! Lists the object type TEMPLATES the service publishes: one page of the catalog in the
+//! service's own order, with the cursor that resumes the next.
 //!
 //! A template is reference data the service publishes the same way for every account and
 //! Region — "a predefined ProfileObjectType" — so this listing reads the published catalog
@@ -152,11 +152,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's Region decides what it reports.
         let _ = (ctx, &self.engine);
 
-        // The templates are walked in `TemplateId` order, so one page's cursor resumes
-        // the next.
-        let listed = crate::state::object_type_templates()
+        // The templates are walked in the SERVICE's catalog order, and a page resumes at
+        // the position it stopped at rather than at an identifier, because that order is
+        // not the identifiers' own.
+        let listed = crate::state::object_type_template_catalog()
             .into_iter()
-            .map(|template| (template.template_id.clone(), template.listed()));
+            .map(|(cursor, template)| (cursor, template.listed()));
         let (items, next_token) =
             crate::state::paginate(listed, input.next_token.as_deref(), input.max_results);
 
