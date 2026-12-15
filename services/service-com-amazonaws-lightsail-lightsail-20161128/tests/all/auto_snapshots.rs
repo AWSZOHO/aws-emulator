@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 // The harness and the wire error code this test target already exposes: a
 // sibling suite drives the service through the same front door rather than
 // standing up a second one.
-use crate::instance_lifecycle::{error_code, Emulator};
+use crate::instance_lifecycle::Emulator;
 
 /// The zone every resource in this suite is created in: the automatic snapshot
 /// add-on is not regional, so one zone serves every case.
@@ -701,8 +701,9 @@ async fn one_name_held_by_both_an_instance_and_a_disk_answers_the_instance() {
 // ---------------------------------------------------------------------------
 
 /// A `resourceName` that is not an instance or a disk of this account is refused
-/// with the service's `DoesNotExist` envelope: a name nothing was created under,
-/// a resource of a kind no automatic snapshot is taken of, and a name whose
+/// with the add-on family's own refusal (pinned in
+/// `add_on_absent_resource_refusal.rs`): a name nothing was created under, a
+/// resource of a kind no automatic snapshot is taken of, and a name whose
 /// resource has since been deleted.
 #[tokio::test]
 async fn a_name_that_is_not_an_instance_or_disk_is_refused() {
@@ -747,19 +748,12 @@ async fn a_name_that_is_not_an_instance_or_disk_is_refused() {
         let (status, answered) = emulator
             .call("GetAutoSnapshots", json!({"resourceName": name}))
             .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected the DoesNotExist status, got {answered:?}"
-        );
-        assert_eq!(
-            error_code(&answered),
-            "NotFoundException",
-            "case {case:?}: expected the modelled NotFoundException, got {answered:?}"
-        );
-        assert_eq!(
-            answered["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case:?}: expected the DoesNotExist code, got {answered:?}"
+        crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case,
+            "GetAutoSnapshots",
+            status,
+            &answered,
+            name,
         );
     }
 }

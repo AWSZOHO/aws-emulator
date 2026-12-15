@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 // The harness, the wire error code and the minted-id check this test target already
 // exposes: a sibling suite drives the service through the same front door rather than
 // standing up a second one.
-use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use crate::instance_lifecycle::{is_uuid_shaped, Emulator};
 
 /// The zone every resource in this suite is created in; an add-on is not
 /// regional, so one zone serves every case.
@@ -484,9 +484,9 @@ async fn disabling_an_add_on_is_idempotent_and_reaches_only_the_named_resource()
 }
 
 /// RULE: a request this service cannot serve changes nothing — a name the
-/// account holds no add-on-carrying resource of is the service's `DoesNotExist`
-/// envelope, and an `addOnType` outside the modelled enum is refused by the
-/// constraint walk.
+/// account holds no add-on-carrying resource of is the add-on family's own
+/// refusal of an unresolvable `resourceName`, and an `addOnType` outside the
+/// modelled enum is refused by the constraint walk.
 #[tokio::test]
 async fn an_unservable_request_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
@@ -500,7 +500,8 @@ async fn an_unservable_request_is_refused_and_changes_nothing() {
     create(&emulator, &row).await;
 
     // A resource type that carries no add-ons at all is as absent to this call
-    // as a name nothing created: both are the `DoesNotExist` envelope.
+    // as a name nothing created: both are the family's unresolvable-name refusal
+    // (`add_on_absent_resource_refusal.rs`).
     emulator
         .ok("AllocateStaticIp", json!({"staticIpName": "no-add-ons-here"}))
         .await;
@@ -514,10 +515,12 @@ async fn an_unservable_request_is_refused_and_changes_nothing() {
                 json!({"resourceName": name, "addOnType": AUTO_SNAPSHOT}),
             )
             .await;
-        assert_eq!(
-            (status, error_code(&body).as_str(), body["code"].as_str()),
-            (400, "NotFoundException", Some("DoesNotExist")),
-            "case {case}: expected the DoesNotExist envelope, got {status} {body:?}"
+        crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case,
+            "DisableAddOn",
+            status,
+            &body,
+            name,
         );
     }
 

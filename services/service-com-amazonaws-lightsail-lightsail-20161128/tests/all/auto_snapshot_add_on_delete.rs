@@ -226,15 +226,6 @@ async fn wait_for_disk_state(emulator: &Emulator, row: &Row, want: &str) {
     }
 }
 
-/// The `message` of a failure body.
-fn message(body: &Value) -> String {
-    body["message"]
-        .as_str()
-        .or_else(|| body["Message"].as_str())
-        .unwrap_or("<no message>")
-        .to_string()
-}
-
 /// Assert that `answered` carries exactly one terminal entry of
 /// `operation_type` against `name`, located in `zone`.
 fn assert_one_terminal_operation(
@@ -278,8 +269,12 @@ fn assert_one_terminal_operation(
 }
 
 /// Assert that the name `name` addresses no automatic snapshots of this account:
-/// the service's `DoesNotExist` envelope from both doors that address a
-/// resource's copies, each deleting and reporting nothing.
+/// the refusal the add-on family answers an unresolvable `resourceName` with from
+/// both doors that address a resource's copies, each deleting and reporting
+/// nothing.
+///
+/// The class and the wording of that refusal are stated once for this test target,
+/// in `add_on_absent_resource_refusal.rs`.
 async fn assert_no_copies_are_addressed(emulator: &Emulator, case: &str, name: &str, date: &str) {
     for (door, request) in [
         ("GetAutoSnapshots", json!({"resourceName": name})),
@@ -289,18 +284,8 @@ async fn assert_no_copies_are_addressed(emulator: &Emulator, case: &str, name: &
         ),
     ] {
         let (status, body) = emulator.call(door, request).await;
-        assert_eq!(
-            (status, error_code(&body).as_str(), body["code"].as_str()),
-            (400, "NotFoundException", Some("DoesNotExist")),
-            "case {case:?}: expected {door} to refuse {name}, got {body:?}"
-        );
-        assert_eq!(
-            message(&body),
-            format!(
-                "resourceName '{name}' does not name a resource of this account that carries \
-                 add-ons"
-            ),
-            "case {case:?}: expected {door}'s shared add-on resolution sentence, got {body:?}"
+        crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case, door, status, &body, name,
         );
     }
 }

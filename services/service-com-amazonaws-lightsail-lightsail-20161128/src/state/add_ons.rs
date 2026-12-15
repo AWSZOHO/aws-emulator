@@ -48,15 +48,30 @@ pub const ADD_ON_REQUEST_MEMBER: AddOnMember = AddOnMember {
     entry: "addOnRequest",
 };
 
-/// The message an add-on operation's `DoesNotExist` rejection carries when
-/// `name` names no add-on-carrying resource of this account.
+/// The message an add-on operation refuses a request with when `name` names no
+/// add-on-carrying resource of this account.
 ///
 /// Built from the request, and shared by every operation that resolves a
 /// resource through
 /// [`super::ComAmazonawsLightsailLightsail20161128State::with_add_on_record`],
-/// so the one resolution rule is refused with one sentence. It names the
-/// request's own member rather than a resource type, because such a request
-/// names a resource without saying what kind it is.
+/// so the one resolution rule is refused with one sentence and one class: the
+/// family's recorded refusal states only that the identifier it was handed
+/// resolves to nothing — "Requested resource not found: {&lt;resourceName&gt;}",
+/// the braces part of the fixed text and the name copied verbatim from the
+/// request ([`crate::scaffolded::requested_resource_not_found_message`]) —
+/// closed by the envelope the SDK layer in front of Lightsail states around a
+/// failed call ([`crate::scaffolded::sdk_envelope_message`]), which is part of
+/// the message for this class of refusal. It names no resource type, because
+/// such a request names a resource without saying what kind it is.
+///
+/// The refusal that carries it is the modelled `InvalidInputException` — the
+/// class this family is recorded answering a resolution failure in, and the one
+/// the envelope above states — rather than the `NotFoundException` envelope the
+/// resource readers answer with.
 pub fn add_on_resource_not_found(name: &str) -> String {
-    format!("resourceName '{name}' does not name a resource of this account that carries add-ons")
+    crate::scaffolded::sdk_envelope_message(
+        &crate::scaffolded::requested_resource_not_found_message(name),
+        crate::scaffolded::INVALID_INPUT_STATUS,
+        crate::scaffolded::INVALID_INPUT_EXCEPTION_CODE,
+    )
 }

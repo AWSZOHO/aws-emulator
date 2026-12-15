@@ -18,7 +18,10 @@
 //! CONDITION and not to the operation: every call that mints a named resource
 //! reports it, whichever kind of resource that is and however many names the
 //! request carried, while a refusal of another class answered by the very same
-//! operation keeps its own class.
+//! operation keeps its own class. The one kind the recorded wire words
+//! differently is the CERTIFICATE, whose collision carries the certificate
+//! family's own sentence and the exception's own name as its class
+//! (`certificate_name_already_exists.rs`).
 //!
 //! The sibling `name_already_in_use_wording.rs` pins the sentence and
 //! `client_error_body_code.rs` the class of a plain input-validation refusal;
@@ -137,18 +140,6 @@ const ROWS: &[Row] = &[
         operation: "CreateDomain",
         names: &["class-held.example"],
         body: || json!({"domainName": "class-held.example"}),
-        created_status: 200,
-    },
-    Row {
-        case: "a certificate",
-        operation: "CreateCertificate",
-        names: &["class-held-certificate"],
-        body: || {
-            json!({
-                "certificateName": "class-held-certificate",
-                "domainName": "class-held-cert.example",
-            })
-        },
         created_status: 200,
     },
     Row {

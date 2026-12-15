@@ -218,18 +218,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No resource automatic snapshots are taken of is stored under that name:
-/// Lightsail's `DoesNotExist` rejection — HTTP 400, wire error
-/// `NotFoundException`, body `code` `DoesNotExist`, and a message built from the
-/// request.
+/// No resource automatic snapshots are taken of is stored under that name: the
+/// modelled `InvalidInputException` (HTTP 400) carrying the exception's own name
+/// in the body's `code` and the add-on family's own sentence for a name that
+/// resolves to nothing.
 ///
 /// The resources an automatic snapshot can be taken of are exactly the ones the
-/// automatic snapshot add-on can be enabled on, so this is the shared sentence
-/// every operation that resolves one refuses with: one resolution rule, one
-/// refusal. It names the request's own member rather than a resource type,
-/// because such a request names a resource without saying what kind it is.
+/// automatic snapshot add-on can be enabled on, so this is the shared refusal
+/// every operation that resolves one answers with: one resolution rule, one
+/// refusal — the class the family is recorded reporting an unresolvable
+/// `resourceName` in, rather than the `NotFoundException` envelope the resource
+/// readers answer with.
 fn not_found(name: &str) -> DeleteAutoSnapshotError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::add_on_resource_not_found(name))
+    DeleteAutoSnapshotErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::state::add_on_resource_not_found(name),
+    ))
+    .into()
 }
 
 /// The resource holds no copy taken on the requested date — a date its add-on

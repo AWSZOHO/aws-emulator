@@ -41,8 +41,10 @@
 
 use std::sync::Arc;
 
+use aws_smithy_runtime_api::http::Response as RtResponse;
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
+use service_common::query_error_envelope::{named_request_as, new_request_id, served_request_id};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries.
@@ -167,6 +169,17 @@ impl<Eng: Send + Sync + 'static> AuditedService for LightsailAudit<Eng> {
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         SENSITIVE_MEMBERS
+    }
+
+    fn names_the_request(&self, resp: RtResponse) -> (RtResponse, String) {
+        // The id this answer was DECIDED under, where this service decided one before the
+        // walk began ([`super::sdk_envelope`]) — a refusal whose own words state that id
+        // has to read it while they are being built, so the record of the call, the header
+        // the answer reports and those words all name one request. Outside such a scope the
+        // shared rule's own form is minted, exactly as the default does.
+        named_request_as(resp, || {
+            served_request_id().unwrap_or_else(new_request_id)
+        })
     }
 }
 

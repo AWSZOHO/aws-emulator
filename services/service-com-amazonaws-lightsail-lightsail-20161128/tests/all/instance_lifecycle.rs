@@ -34,6 +34,10 @@ const TARGET_PREFIX: &str = "Lightsail_20161128";
 /// support code carries.
 const ACCOUNT: &str = "000000000000";
 
+/// The header this protocol names the request a response answered in, as the wire
+/// carries it; HTTP header names are case-insensitive, so it is matched that way.
+const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
 /// One emulator with one Lightsail service mounted on one shared engine.
 ///
 /// `pub(crate)` so a sibling suite in this test target drives the service through the
@@ -101,6 +105,34 @@ impl Emulator {
         operation: &str,
         body: Value,
     ) -> (u16, Value) {
+        let (status, parsed, _request_id) = self.answer(host, region, operation, body).await;
+        (status, parsed)
+    }
+
+    /// Call `operation` with `body`, answering its HTTP status, its parsed body and the
+    /// id the response names the request it answered by — the `x-amzn-RequestId` header
+    /// this protocol reports one in, matched case-insensitively as HTTP header names
+    /// are.
+    ///
+    /// `pub(crate)` for the sibling suites about a refusal whose own WORDS state that id
+    /// (`add_on_absent_resource_refusal.rs`): the message and the header are one fact
+    /// about one call, so a case has to read both.
+    pub(crate) async fn call_naming_its_request(
+        &self,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value, Option<String>) {
+        self.answer(None, None, operation, body).await
+    }
+
+    /// The whole answer to one call: status, parsed body and the reported request id.
+    async fn answer(
+        &self,
+        host: Option<&str>,
+        region: Option<&str>,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value, Option<String>) {
         let mut builder = ::http::Request::builder()
             .method("POST")
             .uri("/")
@@ -123,12 +155,17 @@ impl Emulator {
             .expect("the request is well formed");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let request_id = response
+            .headers()
+            .iter()
+            .find(|(name, _)| name.as_str().eq_ignore_ascii_case(REQUEST_ID_HEADER))
+            .and_then(|(_, value)| value.to_str().ok().map(str::to_string));
         let parsed = if response.body().is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(response.body()).unwrap_or(Value::Null)
         };
-        (status, parsed)
+        (status, parsed, request_id)
     }
 
     /// Call `operation` and require success, answering the response body.

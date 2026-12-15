@@ -343,7 +343,8 @@ async fn deleting_a_dated_copy_removes_that_copy_and_keeps_every_other() {
 // ---------------------------------------------------------------------------
 
 /// Assert that `name`/`date` is refused with the service's `DoesNotExist`
-/// envelope, answering the message the refusal carried.
+/// envelope, answering the message the refusal carried — the refusal about the
+/// COPY a resolved resource does not hold.
 async fn assert_does_not_exist(
     emulator: &Emulator,
     case: &str,
@@ -379,10 +380,11 @@ async fn assert_does_not_exist(
 }
 
 /// A request that names no copy this account holds deletes nothing and is
-/// refused with the service's `DoesNotExist` envelope: a name that is no
-/// instance or disk of the account, and a resource that holds no copy for the
-/// date — one its add-on has taken nothing on, whether earlier, later or no day
-/// of the calendar at all, and one whose copy a previous call already deleted.
+/// refused: a name that is no instance or disk of the account — the add-on
+/// family's own refusal of an unresolvable `resourceName` — and a resource that
+/// holds no copy for the date, with the service's `DoesNotExist` envelope — one
+/// its add-on has taken nothing on, whether earlier, later or no day of the
+/// calendar at all, and one whose copy a previous call already deleted.
 #[tokio::test]
 async fn a_request_naming_no_copy_this_account_holds_is_refused() {
     let emulator = Emulator::new();
@@ -420,32 +422,41 @@ async fn a_request_naming_no_copy_this_account_holds_is_refused() {
     let the_day_before = utc_date_of((held_ms - DAY_MS as f64) / 1_000.0);
     let the_day_after = utc_date_of((held_ms + DAY_MS as f64) / 1_000.0);
 
-    // (case, resourceName, date)
-    let rows: &[(&str, &str, &str)] = &[
+    // (case, resourceName) — names that resolve to no add-on-carrying resource at
+    // all, which the add-on family refuses as an unresolvable `resourceName`
+    // (`add_on_absent_resource_refusal.rs`) rather than as a copy it does not hold.
+    let unresolvable: &[(&str, &str)] = &[
         (
             "a name nothing was created under",
             "del-auto-no-such-resource",
-            "2026-10-24",
         ),
-        (
-            "a static IP, which no copy is taken of",
-            "del-auto-ip",
-            "2026-10-24",
-        ),
-        (
-            "an instance that has been deleted",
-            "del-auto-gone",
-            "2026-10-24",
-        ),
-        (
-            "a resource whose add-on was never enabled",
-            "del-auto-no-add-on",
-            "2026-10-24",
-        ),
+        ("a static IP, which no copy is taken of", "del-auto-ip"),
+        ("an instance that has been deleted", "del-auto-gone"),
     ];
-    for (case, name, date) in rows {
-        assert_does_not_exist(&emulator, case, name, date).await;
+    for (case, name) in unresolvable {
+        let (status, answered) = emulator
+            .call(
+                "DeleteAutoSnapshot",
+                json!({"resourceName": name, "date": "2026-10-24"}),
+            )
+            .await;
+        crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case,
+            "DeleteAutoSnapshot",
+            status,
+            &answered,
+            name,
+        );
     }
+    // And a resource that DOES resolve but holds no copy for the date: the refusal
+    // is about the copy, so it is the resource-addressed one.
+    assert_does_not_exist(
+        &emulator,
+        "a resource whose add-on was never enabled",
+        "del-auto-no-add-on",
+        "2026-10-24",
+    )
+    .await;
     for (case, date) in [
         ("the day before the resource's own copy", &the_day_before),
         ("the day after the resource's own copy", &the_day_after),

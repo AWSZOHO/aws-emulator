@@ -17,7 +17,7 @@
 //! that member) — and every such operation resolves it the same way. So a name
 //! that is some OTHER kind of resource of this account, a name nothing was
 //! created under, or a name whose resource has since been deleted is refused by
-//! all of them alike, with one `DoesNotExist` envelope carrying one sentence,
+//! all of them alike, with one refusal class carrying one sentence,
 //! and nothing is written; while a name that IS one of those two resolves, and
 //! what the call then answers is about the call itself rather than about the
 //! name.
@@ -367,26 +367,28 @@ async fn reported_add_ons(
     resource["addOns"].as_array().cloned().unwrap_or_default()
 }
 
-/// Assert that every add-on-addressing operation refuses `name` with the service's
-/// `DoesNotExist` envelope, and that they all refuse it with the SAME sentence —
-/// one resolution rule, one refusal.
+/// Assert that every add-on-addressing operation refuses `name` as the modelled
+/// `InvalidInputException` the add-on family reports an unresolvable `resourceName` in,
+/// and that they all refuse it with the SAME sentence — one resolution rule, one
+/// refusal.
+///
+/// The WORDS of that refusal, and the SDK envelope their recorded form closes with, are
+/// pinned in `add_on_absent_resource_refusal.rs`; what this one asserts is that every
+/// operation of the family answers the same class and the same sentence for the same
+/// name, whichever kind of resource the name turned out to be.
 async fn assert_refused_by_every_add_on_operation(emulator: &Emulator, case: &str, name: &str) {
     let mut refusals: Vec<(&'static str, String)> = Vec::new();
     for (operation, request) in add_on_calls(name) {
         let (status, body) = emulator.call_at(None, Some(REGION), operation, request).await;
-        assert_eq!(
-            (status, error_code(&body).as_str(), body["code"].as_str()),
-            (400, "NotFoundException", Some("DoesNotExist")),
-            "case {case:?} through {operation}: expected the DoesNotExist envelope, got \
-             {status} {body:?}"
+        // The refusal's class and its whole wording but the per-call request id, stated
+        // once for this test target in `add_on_absent_resource_refusal.rs`.
+        let stated = crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case, operation, status, &body, name,
         );
         let message = body["message"].as_str().unwrap_or_default().to_string();
-        assert!(
-            message.contains("resourceName") && message.contains(name),
-            "case {case:?} through {operation}: expected the message to name the member the \
-             caller sent and the name asked for, got {body:?}"
-        );
-        refusals.push((operation, message));
+        // The sentence APART from the id, which belongs to the answer rather than to the
+        // condition: that is the part every operation of the family must word alike.
+        refusals.push((operation, message.replace(&stated, "<request id>")));
     }
     let (first_operation, first_message) = refusals
         .first()
@@ -517,7 +519,7 @@ async fn assert_served_for_a_carrier(emulator: &Emulator, kind: &Kind, carrier: 
 /// RULE: of every kind of resource an account can hold, the add-on operations
 /// admit exactly the two whose modelled shape carries an `addOns` member, and
 /// refuse every other kind — the snapshots taken OF those two included — with
-/// one `DoesNotExist` envelope and one sentence.
+/// one refusal class and one sentence.
 #[tokio::test]
 async fn an_add_on_operation_admits_exactly_the_add_on_carrying_kinds() {
     let emulator = Emulator::new();

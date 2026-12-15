@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this account already holds is refused rather than silently
             // replacing the record a distribution may already have attached.
             if store.certificate(&name).is_some() {
-                return Err(name_exists(&[name.as_str()]));
+                return Err(certificate_already_exists(&name));
             }
             if store.certificates.len() >= crate::state::MAX_CERTIFICATES {
                 return Err(invalid(format!(
@@ -296,14 +296,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The refusal of a call that would create a resource under a name this account
-/// already holds: the modelled `InvalidInputException` carrying the class a client
-/// branches on to retry under another name, built by the one owner of that class
-/// ([`crate::scaffolded::names_already_in_use`]).
-fn name_exists(names: &[&str]) -> CreateCertificateError {
-    CreateCertificateErrorModeled::InvalidInputException(
-        crate::scaffolded::names_already_in_use(names),
-    )
+/// The refusal of a request for a certificate under a name this account already
+/// holds: the modelled `InvalidInputException` carrying the certificate family's
+/// own sentence for that condition
+/// ([`crate::state::certificate_already_exists_message`]) and, as the class a
+/// client branches on, the exception's own name
+/// ([`crate::scaffolded::invalid_input_rule`]) — which is what the recorded
+/// refusal of a second request under a held certificate name carries, rather than
+/// the sentence and class the creates of the other resource kinds share
+/// (`crate::scaffolded::names_already_in_use`).
+fn certificate_already_exists(name: &str) -> CreateCertificateError {
+    CreateCertificateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::state::certificate_already_exists_message(name),
+    ))
     .into()
 }
 

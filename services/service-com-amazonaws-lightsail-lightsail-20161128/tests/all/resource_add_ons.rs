@@ -581,9 +581,10 @@ async fn enable_add_on_refuses_an_add_on_the_resource_cannot_carry() {
 }
 
 /// A `resourceName` that is not an add-on-carrying resource of this account is
-/// refused with the service's `DoesNotExist` envelope: a name nothing was ever
-/// created under, a resource of a kind that carries no add-ons, and a name whose
-/// resource has since been deleted.
+/// refused with the add-on family's own refusal (pinned in
+/// `add_on_absent_resource_refusal.rs`): a name nothing was ever created under, a
+/// resource of a kind that carries no add-ons, and a name whose resource has
+/// since been deleted.
 #[tokio::test]
 async fn enable_add_on_refuses_a_name_that_carries_no_add_ons() {
     let emulator = Emulator::new();
@@ -615,19 +616,12 @@ async fn enable_add_on_refuses_a_name_that_carries_no_add_ons() {
                 }),
             )
             .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected the DoesNotExist status, got {body:?}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "NotFoundException",
-            "case {case:?}: expected the modelled NotFoundException, got {body:?}"
-        );
-        assert_eq!(
-            body["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case:?}: expected the DoesNotExist code, got {body:?}"
+        crate::add_on_absent_resource_refusal::assert_unresolvable_resource(
+            case,
+            "EnableAddOn",
+            status,
+            &body,
+            name,
         );
     }
 }

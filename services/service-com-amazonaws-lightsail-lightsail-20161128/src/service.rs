@@ -106,6 +106,10 @@ pub mod refusal_class;
 /// service, recorded where CloudTrail's `LookupEvents` reads it.
 pub mod management_events;
 
+/// The ONE request id a response names its request by, for the refusals whose recorded
+/// message states it in words.
+pub mod sdk_envelope;
+
 /// The `com-amazonaws-lightsail-lightsail-20161128` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -201,10 +205,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the `Action` form field on a query protocol, say — is reachable here.
         //
         // Every request the generated routing table can serve is claimed for the
-        // wrapper that completes a refusal body ([`refusal_class::REFUSAL_BODY`]):
-        // it serves the very operation that table names — the AUDITED one, since
-        // the table it resolves from is this service's own — so the framework keeps
-        // the whole deserialize -> validate -> handle -> serialize walk and every
+        // layer that decides the ONE request id the answer is named by
+        // ([`sdk_envelope::SDK_ENVELOPE`]) and, inside it, the wrapper that
+        // completes a refusal body ([`refusal_class::REFUSAL_BODY`]): both serve
+        // the very operation that table names — the AUDITED one, since the table
+        // they resolve from is this service's own — so the framework keeps the
+        // whole deserialize -> validate -> handle -> serialize walk and every
         // status and code it answers with, and only the BODY of a refusal the
         // FRAMEWORK rendered is completed afterwards. A request that table cannot
         // serve is declined here, so the router answers it as the unroutable
@@ -212,7 +218,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // registry address among them, which [`Service::override_routing_error`]
         // serves.
         if service_common::restated_refusal::routes(self.definition(), req) {
-            return Some(&refusal_class::REFUSAL_BODY);
+            return Some(&sdk_envelope::SDK_ENVELOPE);
         }
         None
     }

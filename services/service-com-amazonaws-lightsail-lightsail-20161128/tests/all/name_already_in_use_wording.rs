@@ -13,11 +13,15 @@
 //! text followed by the conflicting name(s) taken from the request, unquoted, in
 //! the order the request carried them. It is a sentence about the CONDITION and not
 //! about any one resource kind, so it reads the same whichever kind of resource the
-//! call would create and whether the call names one name or several.
+//! call would create and whether the call names one name or several — with the one
+//! exception the recorded wire shows, the CERTIFICATE create, whose refusal of a
+//! held name carries the certificate family's own sentence and class
+//! (`certificate_name_already_exists.rs`, which pins that kind and contrasts it
+//! against this sentence).
 //!
 //! So the cases are a TABLE: one row per operation that mints a named resource,
 //! across the kinds this service serves (a static IP, a key pair, a disk, both
-//! snapshot kinds, a domain, a certificate, an instance, a container service, a
+//! snapshot kinds, a domain, an instance, a container service, a
 //! load balancer and that balancer's own certificate), each created and then asked
 //! for again; plus the list dimension the sentence's plural is about — a create
 //! naming two held names, and one naming a held name beside a free one, which
@@ -147,18 +151,6 @@ const ROWS: &[Row] = &[
         operation: "CreateDomain",
         name: "held.example",
         body: || json!({"domainName": "held.example"}),
-        created_status: 200,
-    },
-    Row {
-        case: "a certificate",
-        operation: "CreateCertificate",
-        name: "held-certificate",
-        body: || {
-            json!({
-                "certificateName": "held-certificate",
-                "domainName": "held-cert.example",
-            })
-        },
         created_status: 200,
     },
     Row {

@@ -157,6 +157,22 @@ pub fn validate_certificate_domain_name(name: &str) -> Result<(), String> {
 /// healthy.
 pub const CERTIFICATE_REQUEST_FAILURE_REASON_NONE: &str = "";
 
+/// How Lightsail words the refusal of a certificate request under a name this
+/// account already holds: "The resource &lt;certificateName&gt; already exist".
+///
+/// The fixed text is AWS's — "The resource " and " already exist", the singular
+/// "exist" included — and the one variable part is the name the request carried,
+/// copied verbatim and unquoted. The CERTIFICATE family words that condition this
+/// way rather than with the sentence the other creates of this service share
+/// ([`super::names_already_in_use_message`]), which is why the wording belongs to
+/// the resource kind and not to the condition alone; it is the sentence the
+/// recorded refusal of a second `CreateCertificate` of a held name carries,
+/// beside the exception's own name as the refusal's class
+/// ([`crate::scaffolded::invalid_input_rule`]).
+pub fn certificate_already_exists_message(name: &str) -> String {
+    format!("The resource {name} already exist")
+}
+
 /// The most alternate domains one certificate may carry.
 ///
 /// A DOCUMENTED limit, not a guard: the modelled

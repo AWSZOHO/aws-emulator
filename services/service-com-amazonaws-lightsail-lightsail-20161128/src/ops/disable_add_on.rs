@@ -228,17 +228,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No add-on-carrying resource of this account is stored under that name:
-/// Lightsail's `DoesNotExist` rejection — HTTP 400, wire error
-/// `NotFoundException`, body `code` `DoesNotExist`, and a message built from the
-/// request.
+/// No add-on-carrying resource of this account is stored under that name: the
+/// modelled `InvalidInputException` (HTTP 400) carrying the exception's own name
+/// in the body's `code` and the add-on family's own sentence for a name that
+/// resolves to nothing.
 ///
-/// The sentence is the shared one every operation that resolves an
-/// add-on-carrying resource refuses with, so the one resolution rule answers one
-/// refusal. It names the request's own member rather than one resource type,
-/// because the request names a resource without saying what kind it is.
+/// The refusal is the shared one every operation that resolves an
+/// add-on-carrying resource answers with, so the one resolution rule answers one
+/// refusal — in the class the family is recorded reporting an unresolvable
+/// `resourceName` in, rather than the `NotFoundException` envelope the resource
+/// readers answer with. It names no resource type, because the request names a
+/// resource without saying what kind it is.
 fn not_found(name: &str) -> DisableAddOnError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::add_on_resource_not_found(name))
+    DisableAddOnErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::state::add_on_resource_not_found(name),
+    ))
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

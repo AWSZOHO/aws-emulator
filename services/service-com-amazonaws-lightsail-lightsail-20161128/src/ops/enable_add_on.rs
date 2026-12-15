@@ -267,15 +267,21 @@ fn enabled_add_ons(
     )
 }
 
-/// No resource that carries add-ons is stored under that name: Lightsail's
-/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist`, and a message built from the request.
+/// No resource that carries add-ons is stored under that name: the modelled
+/// `InvalidInputException` (HTTP 400) carrying the exception's own name in the
+/// body's `code` and the add-on family's own sentence for a name that resolves to
+/// nothing.
 ///
-/// The sentence is the shared one every operation that resolves an
-/// add-on-carrying resource refuses with, so the one resolution rule answers one
-/// refusal.
+/// The refusal is the shared one every operation that resolves an
+/// add-on-carrying resource answers with, so the one resolution rule answers one
+/// refusal — in the class the family is recorded reporting an unresolvable
+/// `resourceName` in, rather than the `NotFoundException` envelope the resource
+/// readers answer with.
 fn resource_does_not_exist(name: &str) -> EnableAddOnError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::add_on_resource_not_found(name))
+    EnableAddOnErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::state::add_on_resource_not_found(name),
+    ))
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

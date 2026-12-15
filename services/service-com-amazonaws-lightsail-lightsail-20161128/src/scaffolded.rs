@@ -293,6 +293,13 @@ pub const NAME_EXISTS_CODE: &str = "NameExists";
 /// resource under a name the call would create", which belongs to no one resource
 /// kind, so every create of this crate that meets it refuses the request from here
 /// and none of them can answer the collision in another class.
+///
+/// The one exception is the one the recorded wire shows: the CERTIFICATE create, whose
+/// recorded refusal of a held name carries neither this sentence nor this class but the
+/// certificate family's own
+/// ([`crate::state::certificate_already_exists_message`], answered through
+/// [`invalid_input_rule`]) — so a create answers the collision from whichever of the two
+/// the service is recorded answering for the kind of resource it mints.
 pub fn names_already_in_use(names: &[&str]) -> crate::ops::types::InvalidInputException {
     crate::ops::types::InvalidInputException {
         code: Some(NAME_EXISTS_CODE.to_string()),
@@ -326,6 +333,53 @@ pub fn invalid_input_rule(message: impl Into<String>) -> crate::ops::types::Inva
         message: Some(message.into()),
         ..Default::default()
     }
+}
+
+/// The HTTP status the modelled `InvalidInputException` is answered with
+/// (`smithy_query(query="shape",shape="InvalidInputException")`: `@httpError` 400).
+///
+/// Named because a refusal of that class also STATES its status in words
+/// ([`sdk_envelope_message`]), and the status a message states is the status the
+/// response carries.
+pub const INVALID_INPUT_STATUS: u16 = 400;
+
+/// The name the SDK layer in front of Lightsail reports this service by in the
+/// envelope it states around a failed call — neither the endpoint prefix nor the
+/// signing name, but the `sdkId` as that layer spells it.
+const SDK_SERVICE_NAME: &str = "Lightsail";
+
+/// `sentence` closed by the envelope the SDK layer states around a failed call of this
+/// service: the service that answered, the status this answer carries, the class it is
+/// answered under, and the id this answer names its request by.
+///
+/// Some of this service's refusals carry that envelope INSIDE their message, because
+/// the words a client reads are the ones the service itself captured from its own SDK
+/// — the add-on family's missing-resource refusal is one
+/// ([`crate::state::add_on_resource_not_found`]). The rendering is not this crate's:
+/// it is the workspace's one statement of that envelope
+/// (`service_common::relayed_refusal::caught_exception_message`), so a client parses
+/// one form whichever emulated service stated it.
+///
+/// The id is the one THIS answer reports in its header — decided before the request was
+/// served and read back here
+/// (`service_common::query_error_envelope::served_request_id`, put in scope by
+/// [`crate::service::sdk_envelope`]) — so the message and the header of one answer can
+/// never name two ids. A sentence worded outside such a scope (a unit test of the
+/// wording alone) states an id of the same form rather than none.
+pub fn sdk_envelope_message(sentence: &str, status: u16, code: &str) -> String {
+    let request_id = ::service_common::query_error_envelope::served_request_id()
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
+    ::service_common::relayed_refusal::caught_exception_message(
+        "",
+        "",
+        sentence,
+        ::service_common::relayed_refusal::CaughtCall {
+            service: SDK_SERVICE_NAME,
+            status,
+            code,
+            request_id: &request_id,
+        },
+    )
 }
 
 /// The value Lightsail puts in the `code` member of an input refusal whose cause is
