@@ -166,12 +166,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.id.as_deref().filter(|id| !id.is_empty()),
             input.name.as_deref().filter(|name| !name.is_empty()),
         ) {
-            (Some(id), None) => state
-                .provisioned_product(id, now)
-                .ok_or_else(|| id.to_string()),
-            (None, Some(name)) => state
-                .provisioned_product_by_name(name, now)
-                .ok_or_else(|| name.to_string()),
+            (Some(id), None) => state.provisioned_product(id, now),
+            (None, Some(name)) => state.provisioned_product_by_name(name, now),
             (None, None) => {
                 return Err(
                     DescribeProvisionedProductErrorModeled::InvalidParametersException(
@@ -190,37 +186,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DescribeProvisionedProductErrorModeled::InvalidParametersException(
                         InvalidParametersException {
-                            message: Some(
-                                "Id and Name cannot both be provided: you must provide the name \
-                                 or ID, but not both."
-                                    .to_string(),
-                            ),
+                            // The one sentence this service refuses BOTH members of an
+                            // id/name pair with (`crate::state::both_specified_message`).
+                            message: Some(crate::state::both_specified_message("Id", "Name")),
                         },
                     )
                     .into(),
                 )
             }
         };
-        let provisioned = match provisioned {
-            Ok(provisioned) => provisioned,
-            Err(identifier) => {
-                // The refusal names the KIND of resource that did not resolve and
-                // echoes the identifier the request addressed it by — the one variable
-                // part — rather than a sentence that also asserts an access failure.
-                // A provisioned product that was terminated no longer exists, so it
-                // does not resolve either and takes exactly this refusal.
-                return Err(
-                    DescribeProvisionedProductErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(crate::state::not_found_message(
-                                crate::state::KIND_PROVISIONED_PRODUCT,
-                                &identifier,
-                            )),
-                        },
-                    )
-                    .into(),
+        let Some(provisioned) = provisioned else {
+            // The refusal names the KIND of resource that did not resolve and the member
+            // this read resolves a provisioned product BY — its `Id` — which is what
+            // Service Catalog states whichever member the caller actually supplied: a
+            // request that gave only `Name` left `Id` absent, and an absent member reads
+            // as `crate::state::ABSENT_MEMBER`. A provisioned product that was terminated
+            // no longer exists, so it does not resolve either and takes exactly this
+            // refusal.
+            return Err(
+                DescribeProvisionedProductErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::not_found_message(
+                            crate::state::KIND_PROVISIONED_PRODUCT,
+                            input
+                                .id
+                                .as_deref()
+                                .filter(|id| !id.is_empty())
+                                .unwrap_or(crate::state::ABSENT_MEMBER),
+                        )),
+                    },
                 )
-            }
+                .into(),
+            );
         };
 
         Ok(DescribeProvisionedProductOutput {

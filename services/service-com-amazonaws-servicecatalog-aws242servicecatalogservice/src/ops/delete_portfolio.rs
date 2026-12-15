@@ -183,9 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(kind) = in_use {
             return Err(DeletePortfolioErrorModeled::ResourceInUseException(
                 ResourceInUseException {
-                    message: Some(format!(
-                        "Portfolio {} still has associated {kind}",
-                        input.id
+                    message: Some(crate::state::still_has_associated_message(
+                        crate::state::RESOURCE_TYPE_PORTFOLIO,
+                        &input.id,
+                        kind,
                     )),
                 },
             )

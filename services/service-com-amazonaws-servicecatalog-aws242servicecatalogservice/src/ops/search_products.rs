@@ -147,6 +147,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolved against the account's identity records BEFORE this service's own store
         // is locked, so no two stores are held at once.
         let caller = crate::state::request_caller_principal(&*self.engine, ctx);
+        // Every paginated read of this service serves at most
+        // `crate::state::MAX_PAGE_SIZE` items per page, whichever of the model's two
+        // page-size shapes its member targets: a larger request is refused by request
+        // validation, before the store is read at all
+        // (`crate::state::page_size_violation`).
+        if let Some(refusal) = crate::state::page_size_violation(input.page_size) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
 

@@ -968,9 +968,7 @@ fn refusals() -> Vec<Refusal> {
             }),
             code: "InvalidParametersException",
             message: Box::new(|_| {
-                "ProductId and ProductName cannot both be provided: you must provide the name or \
-                 ID, but not both."
-                    .to_string()
+                "Product Id and Product Name cannot be both specified".to_string()
             }),
         },
         Refusal {
@@ -999,8 +997,7 @@ fn refusals() -> Vec<Refusal> {
             }),
             code: "InvalidParametersException",
             message: Box::new(|_| {
-                "ProvisioningArtifactId and ProvisioningArtifactName cannot both be provided: you \
-                 must provide the name or ID, but not both."
+                "Provisioning Artifact Id and Provisioning Artifact Name cannot be both specified"
                     .to_string()
             }),
         },
@@ -1086,7 +1083,10 @@ fn refusals() -> Vec<Refusal> {
             }),
             code: "ResourceNotFoundException",
             message: Box::new(|seed| {
-                format!("Provisioning artifact not found: {}", seed.two_path_version)
+                format!(
+                    "ProvisioningArtifact not found for id: {}",
+                    seed.two_path_version
+                )
             }),
         },
         Refusal {

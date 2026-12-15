@@ -35,10 +35,6 @@ use crate::harness::{
 /// path cannot be inferred. All fixed text: it carries no value from the request.
 const PATH_REQUIRED: &str = "Either Path Id or Path Name needs to be specified";
 
-/// One span of a provisioning operation, plus the margin a test waits past it: the
-/// emulator settles a record 3s after the request that starts it.
-const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_millis(3_500);
-
 /// How long a poll keeps looking for a condition the emulator's clock owes before it gives
 /// up. Far longer than any span this emulator settles on, so a loaded or slow host cannot
 /// fail a case a fast one passes: a loop that uses it waits for the CONDITION, never for a
@@ -116,6 +112,25 @@ async fn describe_provisioned(
         &json!({member: identifier}),
     )
     .await
+}
+
+/// Look at the provisioned product `id` until reading it is REFUSED, or the deadline
+/// passes — the termination the clock owes having fallen due. Waits for the CONDITION, so
+/// how fast the host runs decides nothing.
+async fn stops_resolving(router: &MultiServiceRouter, case: &str, id: &str) {
+    let started = std::time::Instant::now();
+    loop {
+        let (status, body) = describe_provisioned(router, "Id", id).await;
+        if status != 200 {
+            return;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected provisioned product {id} to stop existing, last reported \
+             {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Terminating a provisioned product records the termination, settles it on the clock
@@ -288,8 +303,11 @@ async fn a_terminated_provisioned_product_stops_existing_once_its_record_settles
         ));
     }
 
-    // The transition is owed by the CLOCK, not by any read: wait the span out once.
-    std::thread::sleep(SETTLE_WAIT);
+    // The transition is owed by the CLOCK, not by any read: look at each terminated
+    // provisioned product until it stops resolving.
+    for (row, stored) in &provisioned {
+        stops_resolving(&router, row.case, &stored.id).await;
+    }
 
     for (row, stored) in &provisioned {
         let case = row.case;
@@ -310,9 +328,13 @@ async fn a_terminated_provisioned_product_stops_existing_once_its_record_settles
                 "ResourceNotFoundException",
                 "case {case:?}: unexpected error reading by {member}: {refused}"
             );
+            // The sentence names the member this read resolves a provisioned product BY
+            // — its `Id` — whichever member the caller supplied, so a lookup by `Name`
+            // leaves that member absent and it reads as the literal `null`.
+            let stated = if member == "Id" { identifier } else { "null" };
             assert_eq!(
                 message(&refused),
-                format!("Provisioned product not found: {identifier}"),
+                format!("Provisioned product not found: {stated}"),
                 "case {case:?}: unexpected message reading by {member}: {refused}"
             );
         }
@@ -449,7 +471,7 @@ async fn a_provision_token_whose_provisioned_product_was_terminated_provisions_a
         status, 200,
         "expected the termination to be served, got {status} with {terminated}"
     );
-    std::thread::sleep(SETTLE_WAIT);
+    stops_resolving(&router, "after the termination settled", &first_id).await;
 
     let again = provision(&router, "after the termination settled", &request).await;
     let new_id = again["RecordDetail"]["ProvisionedProductId"]

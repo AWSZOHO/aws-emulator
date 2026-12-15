@@ -181,10 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .provisioning_artifacts
             .get(&input.provisioning_artifact_id)
         else {
-            return Err(not_found(crate::state::not_found_message(
-                crate::state::KIND_PROVISIONING_ARTIFACT,
-                &input.provisioning_artifact_id,
-            )));
+            return Err(not_found(
+                crate::state::provisioning_artifact_not_found_for_id_message(
+                    &input.provisioning_artifact_id,
+                ),
+            ));
         };
 
         // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no

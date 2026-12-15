@@ -101,7 +101,7 @@ use super::types::*;
 
 // The sentences this service refuses an unresolved resource with, shared with every
 // other operation that resolves the same launch.
-use crate::state::{KIND_LAUNCH_PATH, KIND_PROVISIONING_ARTIFACT};
+use crate::state::KIND_LAUNCH_PATH;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -274,9 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::template_source(&artifact.info),
                 ),
                 None => {
-                    return Err(not_found(
-                        KIND_PROVISIONING_ARTIFACT,
-                        &input.provisioning_artifact_id,
+                    return Err(artifact_not_found(
+                        crate::state::provisioning_artifact_not_found_for_id_message(
+                            &input.provisioning_artifact_id,
+                        ),
                     ))
                 }
             };
@@ -567,6 +568,17 @@ fn no_launch_paths(identifier: &str) -> CreateProvisionedProductPlanError {
 fn not_found(kind: &str, identifier: &str) -> CreateProvisionedProductPlanError {
     CreateProvisionedProductPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::not_found_message(kind, identifier)),
+    })
+    .into()
+}
+
+/// This operation's not-found error for the product VERSION the plan is of, which this
+/// request addresses by the required `ProvisioningArtifactId`: the sentence names that id
+/// lookup ([`crate::state::provisioning_artifact_not_found_for_id_message`]), so it is
+/// built by the caller rather than from a resource kind.
+fn artifact_not_found(message: String) -> CreateProvisionedProductPlanError {
+    CreateProvisionedProductPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
     })
     .into()
 }

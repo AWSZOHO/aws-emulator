@@ -146,6 +146,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // Every paginated read of this service serves at most
+        // `crate::state::MAX_PAGE_SIZE` items per page, whichever of the model's two
+        // page-size shapes its member targets: a larger request is refused by request
+        // validation, before the store is read at all
+        // (`crate::state::page_size_violation`).
+        if let Some(refusal) = crate::state::page_size_violation(input.page_size) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         // A pure read: reporting the shares this account accepted writes nothing, page

@@ -508,9 +508,17 @@ async fn describe_provisioned_product_names_the_provisioned_product_it_cannot_re
             "case {case:?}: unexpected error in {refused}"
         );
         let reported = message(&refused);
+        // The sentence names the member this read resolves a provisioned product BY —
+        // its `Id` — whichever member the caller supplied, so a lookup by `Name` leaves
+        // that member absent and it reads as the literal `null`.
+        let stated = if member == "Id" {
+            identifier.clone()
+        } else {
+            "null".to_string()
+        };
         assert_eq!(
             reported,
-            format!("Provisioned product not found: {identifier}"),
+            format!("Provisioned product not found: {stated}"),
             "case {case:?}: unexpected message, got {reported:?}"
         );
         assert!(

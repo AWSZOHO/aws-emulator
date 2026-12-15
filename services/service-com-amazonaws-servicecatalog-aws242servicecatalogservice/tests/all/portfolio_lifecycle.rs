@@ -355,7 +355,7 @@ async fn every_created_portfolio_reads_back_exactly_as_stored() {
     }
 
     // Every row is listed, exactly once each.
-    let (_, listed) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+    let (_, listed) = call(&router, "ListPortfolios", &json!({})).await;
     let listed_ids: BTreeSet<String> = listed["PortfolioDetails"]
         .as_array()
         .unwrap_or_else(|| panic!("ListPortfolios: expected a list, got {listed}"))
@@ -443,7 +443,7 @@ async fn a_repeated_idempotency_token_replays_the_same_portfolio() {
     }
 
     // One portfolio per distinct token, and no more: the repeats created nothing.
-    let (_, listed) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+    let (_, listed) = call(&router, "ListPortfolios", &json!({})).await;
     let listed_ids: BTreeSet<String> = listed["PortfolioDetails"]
         .as_array()
         .unwrap_or_else(|| panic!("ListPortfolios: expected a list, got {listed}"))
@@ -468,14 +468,14 @@ async fn a_repeated_idempotency_token_replays_the_same_portfolio() {
 #[tokio::test]
 async fn paging_walks_every_persisted_portfolio_exactly_once() {
     // Rows span count x page size, including a size above the count, a size equal
-    // to it, the smallest size, and the modelled maximum (100).
+    // to it, the smallest size, and the largest page this service serves (20).
     let cases = [
         ("empty catalog", 0_usize, 1_i64),
         ("one per page", 3, 1),
         ("two per page", 5, 2),
         ("page larger than the catalog", 3, 10),
         ("page size equals the count", 4, 4),
-        ("modelled maximum page size", 7, 100),
+        ("the largest page served", 7, 20),
     ];
 
     for (case, count, page_size) in cases {
@@ -962,7 +962,7 @@ async fn a_token_whose_portfolio_was_deleted_creates_a_new_one() {
         "the deleted portfolio cannot be replayed, so the new id must differ: got {second_id:?}"
     );
 
-    let (_, listed) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+    let (_, listed) = call(&router, "ListPortfolios", &json!({})).await;
     assert_eq!(
         listed["PortfolioDetails"],
         json!([second["PortfolioDetail"]]),
@@ -978,14 +978,14 @@ async fn reads_do_not_change_stored_state() {
     let id = create(&router, "stable", "tok-1").await;
 
     let (_, first_describe) = call(&router, "DescribePortfolio", &json!({"Id": id})).await;
-    let (_, first_list) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+    let (_, first_list) = call(&router, "ListPortfolios", &json!({})).await;
     for round in 0..3 {
         let (_, describe) = call(&router, "DescribePortfolio", &json!({"Id": id})).await;
         assert_eq!(
             describe, first_describe,
             "case {round}: DescribePortfolio must keep reporting {first_describe}, got {describe}"
         );
-        let (_, list) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+        let (_, list) = call(&router, "ListPortfolios", &json!({})).await;
         assert_eq!(
             list, first_list,
             "case {round}: ListPortfolios must keep reporting {first_list}, got {list}"
@@ -1054,7 +1054,7 @@ async fn creates_past_the_portfolio_quota_are_refused() {
     );
 
     // Nothing was stored by the refusal.
-    let (_, listed) = call(&router, "ListPortfolios", &json!({"PageSize": 100})).await;
+    let (_, listed) = call(&router, "ListPortfolios", &json!({})).await;
     let listed_ids: BTreeSet<String> = listed["PortfolioDetails"]
         .as_array()
         .unwrap_or_else(|| panic!("ListPortfolios: expected a list, got {listed}"))

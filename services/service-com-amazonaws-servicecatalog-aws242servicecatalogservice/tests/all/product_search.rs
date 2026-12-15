@@ -713,7 +713,7 @@ async fn a_search_pages_through_its_result() {
         ("two per page", 2),
         ("the page size equals the count", 3),
         ("a page larger than the result", 10),
-        ("the modelled maximum", 100),
+        ("the largest page served", 20),
     ] {
         let mut seen: Vec<String> = Vec::new();
         let mut token: Option<String> = None;

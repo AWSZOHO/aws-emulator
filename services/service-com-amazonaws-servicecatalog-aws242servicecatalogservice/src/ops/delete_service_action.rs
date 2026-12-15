@@ -148,9 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if state.service_action_in_use(&input.id) {
             return Err(DeleteServiceActionErrorModeled::ResourceInUseException(
                 ResourceInUseException {
-                    message: Some(format!(
-                        "Service action {} is associated with one or more provisioning artifacts",
-                        input.id
+                    message: Some(crate::state::still_has_associated_message(
+                        crate::state::KIND_ACTION,
+                        &input.id,
+                        crate::state::DEPENDENTS_PROVISIONING_ARTIFACTS,
                     )),
                 },
             )

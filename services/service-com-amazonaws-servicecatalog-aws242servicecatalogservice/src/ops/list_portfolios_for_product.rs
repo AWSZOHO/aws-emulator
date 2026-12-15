@@ -140,6 +140,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // Every paginated read of this service serves at most
+        // `crate::state::MAX_PAGE_SIZE` items per page, whichever of the model's two
+        // page-size shapes its member targets: a larger request is refused by request
+        // validation, before the store is read at all
+        // (`crate::state::page_size_violation`).
+        if let Some(refusal) = crate::state::page_size_violation(input.page_size) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         // A pure read: reporting the portfolios a product is associated with changes
@@ -150,16 +158,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The associations live ON the product, so a product this account does not hold
         // has no portfolio list to report: that is the not-found case, not an empty
-        // page. AWS words the refusal as a lookup that resolved nothing — the catalog
-        // holds no product, local or default, under the requested id.
+        // page. AWS words this operation's refusal as the PRODUCT lookup that resolved
+        // nothing, naming the id the request carried
+        // (`crate::state::product_not_found_message`); the administrator read of a
+        // product words its own refusal differently, and the two are not shared.
         let Some(product) = state.products.get(&input.product_id) else {
             return Err(
                 ListPortfoliosForProductErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "There are no local or default products with id {}",
-                            input.product_id
-                        )),
+                        message: Some(crate::state::product_not_found_message(&input.product_id)),
                     },
                 )
                 .into(),

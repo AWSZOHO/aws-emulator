@@ -76,6 +76,13 @@ mod product_search;
 
 pub use product_search::*;
 
+/// The page-size ceiling this service's request validation enforces: its own concern, in
+/// its own file, shared by every paginated read whose `PageSize` member the model lets
+/// reach past it.
+mod page_size;
+
+pub use page_size::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
@@ -336,10 +343,7 @@ pub fn addressed<'a>(
         id.filter(|value| !value.is_empty()),
         name.filter(|value| !value.is_empty()),
     ) {
-        (Some(_), Some(_)) => Err(format!(
-            "{id_member} and {name_member} cannot both be provided: you must provide the name or \
-             ID, but not both."
-        )),
+        (Some(_), Some(_)) => Err(both_specified_message(id_member, name_member)),
         (Some(id), None) => Ok(Some(Addressed::Id(id))),
         (None, Some(name)) => Ok(Some(Addressed::Name(name))),
         (None, None) => Ok(None),
@@ -351,6 +355,73 @@ pub fn addressed<'a>(
 pub fn either_required(id_member: &str, name_member: &str) -> String {
     format!("Either {id_member} or {name_member} must be provided.")
 }
+
+/// The sentence this service refuses a request that supplied BOTH members of one of its
+/// id/name pairs with.
+///
+/// Service Catalog states the two members it cannot be given together in WORDS — the
+/// modelled member name read as the words it is spelled out of, so `ProductName` is stated
+/// as "Product Name" — and the sentence carries nothing else: no value from the request,
+/// and no trailing period. One template for every such pair, so the product pair, the
+/// product-version pair and the launch-path pair cannot each word the one rule differently.
+pub fn both_specified_message(id_member: &str, name_member: &str) -> String {
+    format!(
+        "{} and {} cannot be both specified",
+        member_words(id_member),
+        member_words(name_member)
+    )
+}
+
+/// A modelled member name as the WORDS it is spelled out of: `ProvisioningArtifactName`
+/// reads "Provisioning Artifact Name". Each upper-case letter starts a new word, which is
+/// all the CamelCase member names of this service need.
+fn member_words(member: &str) -> String {
+    let mut words = String::with_capacity(member.len() + 2);
+    for (position, character) in member.char_indices() {
+        if position > 0 && character.is_uppercase() {
+            words.push(' ');
+        }
+        words.push(character);
+    }
+    words
+}
+
+/// How an ABSENT member reads where a refusal states the member it resolved a resource by:
+/// Service Catalog renders the member it looked the resource up by into the sentence
+/// whichever member the caller actually supplied, so a member the request left out reads as
+/// this literal.
+pub const ABSENT_MEMBER: &str = "null";
+
+/// The sentence a request that addresses a provisioning artifact BY ITS ID is refused with
+/// when this account holds no such version: the modelled shape's own name and the id the
+/// request carried, which is the only variable part.
+///
+/// Worded apart from the prose not-found every other read of a version uses
+/// ([`not_found_message`] with [`KIND_PROVISIONING_ARTIFACT`]) because this one states the
+/// ID lookup that failed — Service Catalog words a not-found for the lookup the request
+/// made, and a request that addressed the version by NAME made a different one.
+pub fn provisioning_artifact_not_found_for_id_message(provisioning_artifact_id: &str) -> String {
+    format!("ProvisioningArtifact not found for id: {provisioning_artifact_id}")
+}
+
+/// The sentence a delete is refused with while the resource it addresses still has
+/// dependents: the KIND of resource, the id the request carried, and the kind of dependent
+/// that is still there, written as the modelled shape's plural.
+///
+/// One template for every delete this service refuses that way, so a portfolio that still
+/// has products and a self-service action that still has versions read alike.
+pub fn still_has_associated_message(kind: &str, id: &str, dependents: &str) -> String {
+    format!("{kind} {id} still has associated {dependents}")
+}
+
+/// The resource kind a self-service action is, as the refusal of a delete that would leave
+/// a version carrying one names it: the shape's name with its "Service" qualifier dropped,
+/// which is how this one sentence writes it.
+pub const KIND_ACTION: &str = "Action";
+
+/// The dependents a self-service action still has when a version carries it, as that
+/// refusal names them: the modelled shape's plural.
+pub const DEPENDENTS_PROVISIONING_ARTIFACTS: &str = "ProvisioningArtifacts";
 
 /// The sentence this service refuses a request for a product that resolves no launch
 /// path with: the product sits in no portfolio, or nothing stored carries the

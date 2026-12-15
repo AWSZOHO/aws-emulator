@@ -158,20 +158,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             };
 
-            // The action whose parameters are reported, addressed by id alone, in the
-            // words every read of a self-service action reports a missing one with.
-            let Some(action) = state.service_actions.get(&input.service_action_id) else {
-                return Err(not_found(crate::state::service_action_not_found_message(
-                    &input.service_action_id,
-                )));
-            };
-
             // These are the parameters of the action "on a specific provisioned product",
             // and a self-service action is offered on a provisioned product through the
-            // product VERSION it was provisioned from: an action associated with none of
-            // them is not available there, so there is nothing of that name to report
-            // parameters for — the same reading `ExecuteProvisionedProductServiceAction`
-            // makes of the same pair (`crate::state::service_action_associated`).
+            // product VERSION it was provisioned from: what this read asks about is the
+            // ASSOCIATION, not the action's existence — an action nothing stored carries
+            // is associated with no version either, so it takes the same refusal, the
+            // same reading `ExecuteProvisionedProductServiceAction` makes of the same
+            // pair (`crate::state::service_action_associated`).
             if !state.service_action_associated(
                 &provisioned.product_id,
                 &provisioned.provisioning_artifact_id,
@@ -184,6 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
             }
+
+            // The association names an action this account holds, so the parameters
+            // reported are read from that stored action's definition.
+            let Some(action) = state.service_actions.get(&input.service_action_id) else {
+                return Err(not_found(crate::state::service_action_not_found_message(
+                    &input.service_action_id,
+                )));
+            };
 
             (
                 // The parameters the action DECLARES, read from the JSON list its

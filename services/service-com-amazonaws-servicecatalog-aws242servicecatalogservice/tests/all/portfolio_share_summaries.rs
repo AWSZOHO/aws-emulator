@@ -335,9 +335,9 @@ async fn the_share_summaries_are_paged_by_the_requested_page_size() {
     }
 
     // Rows: a page size smaller than the set, one that is exactly it, one larger, and the
-    // published bounds of the modelled `PageSizeMax100` range `0..100` — 0 asks for no
-    // caller-imposed bound.
-    for page_size in [None, Some(0), Some(1), Some(2), Some(5), Some(6), Some(100)] {
+    // bounds of the page this service serves — 0 asks for no caller-imposed bound, and 20
+    // is the largest page any paginated read of this service answers.
+    for page_size in [None, Some(0), Some(1), Some(2), Some(5), Some(6), Some(20)] {
         let case = format!("PageSize {page_size:?}");
         let summaries =
             share_summaries(&router, &case, &portfolio_id, ACCOUNT_SHARE_TYPE, page_size).await;

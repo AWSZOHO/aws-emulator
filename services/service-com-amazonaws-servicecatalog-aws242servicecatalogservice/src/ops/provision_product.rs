@@ -327,7 +327,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .values()
                 .find(|artifact| artifact.name.as_deref() == Some(name)),
         }
-        .ok_or_else(|| not_found(KIND_PROVISIONING_ARTIFACT, artifact.identifier()))?;
+        // The not-found states the LOOKUP that failed, which is the member the request
+        // addressed the version by: an id lookup names the shape and that id, and a name
+        // lookup names the version in prose.
+        .ok_or_else(|| match artifact {
+            Addressed::Id(id) => artifact_not_found(
+                crate::state::provisioning_artifact_not_found_for_id_message(id),
+            ),
+            Addressed::Name(name) => not_found(KIND_PROVISIONING_ARTIFACT, name),
+        })?;
         let artifact_id = artifact.id.clone();
         // Where the version's template is: the launch submits it to CloudFormation,
         // which is what reads whichever of the two sources the version names.
@@ -705,6 +713,17 @@ fn no_launch_paths(identifier: &str) -> ProvisionProductError {
 fn not_found(kind: &str, identifier: &str) -> ProvisionProductError {
     ProvisionProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::not_found_message(kind, identifier)),
+    })
+    .into()
+}
+
+/// This operation's not-found error for the product VERSION a launch addresses BY ID,
+/// whose sentence names that id lookup
+/// ([`crate::state::provisioning_artifact_not_found_for_id_message`]) rather than a
+/// resource kind, so it is built by the caller.
+fn artifact_not_found(message: String) -> ProvisionProductError {
+    ProvisionProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
     })
     .into()
 }

@@ -589,7 +589,16 @@ async fn an_unresolved_resource_is_refused_with_the_modelled_not_found() {
             .provisioned_product_id
             .unwrap_or(&launched.provisioned_product_id);
         let (service_action_id, expected) = match case.action {
-            ActionUnderTest::Unknown(id) => (id.to_string(), format!("Service action {id} not found")),
+            // An action nothing stores is associated with no version of the provisioned
+            // product either, so it takes the association's own refusal: what this read
+            // asks about is the ASSOCIATION, not the action's existence.
+            ActionUnderTest::Unknown(id) => (
+                id.to_string(),
+                format!(
+                    "ServiceAction: {id} is not associated with ProvisionedProduct \
+                     {provisioned_product_id}"
+                ),
+            ),
             ActionUnderTest::Unassociated => (
                 unassociated_id.clone(),
                 format!(

@@ -333,7 +333,7 @@ async fn paging_walks_every_associated_portfolio_exactly_once() {
         ("six portfolios, two per page", 6, 2),
         ("page size equals the count", 3, 3),
         ("page larger than the association set", 2, 10),
-        ("modelled maximum page size", 4, 100),
+        ("the largest page served", 4, 20),
     ];
 
     for (case, count, page_size) in cases {
@@ -523,7 +523,7 @@ async fn a_bad_token_and_an_unknown_product_take_their_own_refusals() {
         );
         assert_eq!(
             refused["Message"].as_str().or(refused["message"].as_str()),
-            Some(format!("There are no local or default products with id {unknown}").as_str()),
+            Some(format!("Product {unknown} not found.").as_str()),
             "case {case:?}: unexpected refusal wording in {refused}"
         );
     }
@@ -759,9 +759,7 @@ async fn a_held_product_cannot_be_deleted_and_takes_the_same_refusal_whichever_h
             );
             assert_eq!(
                 listed["Message"].as_str().or(listed["message"].as_str()),
-                Some(
-                    format!("There are no local or default products with id {product_id}").as_str()
-                ),
+                Some(format!("Product {product_id} not found.").as_str()),
                 "case {case:?}: unexpected refusal wording in {listed}"
             );
             continue;

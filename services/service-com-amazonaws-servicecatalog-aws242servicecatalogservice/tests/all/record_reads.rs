@@ -200,7 +200,10 @@ async fn stops_existing(router: &MultiServiceRouter, case: &str, name: &str) {
             );
             assert_eq!(
                 message(&body),
-                format!("Provisioned product not found: {name}"),
+                // The sentence names the member this read resolves a provisioned product
+                // BY — its `Id` — and the request gave only `Name`, so that member is
+                // absent and reads as the literal `null`.
+                "Provisioned product not found: null".to_string(),
                 "case {case:?}: unexpected not-found sentence, got {body}"
             );
             return;

@@ -342,10 +342,15 @@ fn resolve(
             .find(|artifact| artifact.name.as_deref() == Some(name)),
     }
     .ok_or_else(|| {
-        not_found_resource(crate::state::not_found_message(
-            KIND_PROVISIONING_ARTIFACT,
-            addressed_artifact.identifier(),
-        ))
+        // The not-found states the LOOKUP that failed, which is the member the request
+        // addressed the version by: an id lookup names the shape and that id, and a name
+        // lookup names the version in prose.
+        not_found_resource(match addressed_artifact {
+            Addressed::Id(id) => crate::state::provisioning_artifact_not_found_for_id_message(id),
+            Addressed::Name(name) => {
+                crate::state::not_found_message(KIND_PROVISIONING_ARTIFACT, name)
+            }
+        })
     })?;
 
     // "Information about the constraints used to provision the product": the

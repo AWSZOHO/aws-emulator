@@ -83,9 +83,11 @@ impl CatalogState {
         if artifact.service_action_ids.contains(service_action_id) {
             return Err(ServiceActionAssociationRefusal {
                 kind: ServiceActionAssociationRefusalKind::Duplicate,
-                message: format!(
-                    "Service action {service_action_id} is already associated with provisioning \
-                     artifact {provisioning_artifact_id}"
+                message: association_message(
+                    service_action_id,
+                    "is already associated with",
+                    product_id,
+                    provisioning_artifact_id,
                 ),
             });
         }
@@ -121,9 +123,11 @@ impl CatalogState {
     ) -> Result<(), ServiceActionAssociationRefusal> {
         let artifact = self.addressed_provisioning_artifact(product_id, provisioning_artifact_id)?;
         if !artifact.service_action_ids.remove(service_action_id) {
-            return Err(not_found(format!(
-                "Service action {service_action_id} is not associated with provisioning artifact \
-                 {provisioning_artifact_id}"
+            return Err(not_found(association_message(
+                service_action_id,
+                "is not associated with",
+                product_id,
+                provisioning_artifact_id,
             )));
         }
         Ok(())
@@ -144,12 +148,31 @@ impl CatalogState {
             .provisioning_artifacts
             .get_mut(provisioning_artifact_id)
             .ok_or_else(|| {
-                not_found(super::not_found_message(
-                    super::KIND_PROVISIONING_ARTIFACT,
+                not_found(super::provisioning_artifact_not_found_for_id_message(
                     provisioning_artifact_id,
                 ))
             })
     }
+}
+
+/// The sentence a refusal about the ASSOCIATION ITSELF states: an association IS the
+/// (action, product, version) triple, so a refusal about one names all three — the action
+/// first, then what is or is not the case of it, then the product and the version the
+/// association hangs off, each under the modelled shape's own name.
+///
+/// One template for both halves of the rule — a pair already stored and a pair that is not
+/// stored — so a caller reads the same triple back whichever way the request was refused,
+/// and the single-triple operations and the batch ones cannot word it differently.
+fn association_message(
+    service_action_id: &str,
+    state_of_it: &str,
+    product_id: &str,
+    provisioning_artifact_id: &str,
+) -> String {
+    format!(
+        "Service action {service_action_id} {state_of_it} Product {product_id} and \
+         ProvisioningArtifact {provisioning_artifact_id}"
+    )
 }
 
 /// The not-found refusal, worded by the caller: the action, the product, the version and

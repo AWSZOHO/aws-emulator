@@ -523,7 +523,9 @@ struct NotFoundCase {
 }
 
 /// An identifier that resolves to no stored resource is refused in that resource's own
-/// words, whichever of the two the request got wrong.
+/// words, whichever of the two the request got wrong — and for the ACTION that is the
+/// association this execution asks about: an action nothing stores is associated with no
+/// version of the provisioned product either.
 #[tokio::test]
 async fn an_execution_naming_a_resource_nothing_stores_is_refused_for_that_resource() {
     let cases = [
@@ -560,7 +562,10 @@ async fn an_execution_naming_a_resource_nothing_stores_is_refused_for_that_resou
         let service_action_id = case.service_action_id.unwrap_or(&action_id);
         let expected = match case.provisioned_product_id {
             Some(unknown) => format!("Provisioned product not found: {unknown}"),
-            None => format!("Service action {service_action_id} not found"),
+            None => format!(
+                "ServiceAction: {service_action_id} is not associated with ProvisionedProduct {}",
+                launched.provisioned_product_id
+            ),
         };
         let (status, refused) = execute(
             &router,

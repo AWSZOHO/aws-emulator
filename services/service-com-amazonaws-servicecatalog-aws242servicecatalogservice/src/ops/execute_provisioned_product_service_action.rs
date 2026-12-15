@@ -194,19 +194,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let provisioned = provisioned.clone();
 
-            // The action itself, addressed by id alone, in the words every read of a
-            // self-service action reports a missing one with.
-            let Some(action) = state.service_actions.get(&input.service_action_id) else {
-                return Err(not_found(crate::state::service_action_not_found_message(
-                    &input.service_action_id,
-                )));
-            };
-            let definition = action.definition.clone();
-
             // A self-service action is offered on a provisioned product through the
             // product VERSION it was provisioned from: the actions available on it are
-            // the ones associated with that version, so an action associated with none of
-            // them is not available there and there is nothing of that name to execute.
+            // the ones associated with that version. What this request asks about is
+            // therefore the ASSOCIATION, not the action's existence — an action nothing
+            // stored carries is associated with no version either, so it takes the same
+            // refusal, naming the action asked for and the provisioned product it was
+            // asked for on.
             if !state.service_action_associated(
                 &provisioned.product_id,
                 &provisioned.provisioning_artifact_id,
@@ -219,6 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
             }
+
+            // The association names an action this account holds, so WHAT the execution
+            // runs is read from that stored action's definition.
+            let Some(action) = state.service_actions.get(&input.service_action_id) else {
+                return Err(not_found(crate::state::service_action_not_found_message(
+                    &input.service_action_id,
+                )));
+            };
+            let definition = action.definition.clone();
 
             // The action is performed ON the provisioned product's resources, so that
             // provisioned product has to be in a state to take it: one whose last

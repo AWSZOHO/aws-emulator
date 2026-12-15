@@ -1048,7 +1048,7 @@ async fn a_plan_request_naming_an_unresolved_resource_is_refused() {
                 })
             },
             code: "ResourceNotFoundException",
-            message: "Provisioning artifact not found: pa-00000000nope",
+            message: "ProvisioningArtifact not found for id: pa-00000000nope",
         },
         RefusalCase {
             case: "a plan id nothing stored carries",
