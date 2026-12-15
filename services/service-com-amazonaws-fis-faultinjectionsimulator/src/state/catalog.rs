@@ -204,7 +204,8 @@ pub const FIS_ACTION_ID_CONDITION_KEY: &str = "ec2:FisActionId";
 ///   sentence), and it is the value a client that renders or snapshots `Action$description`
 ///   sees. The published strings follow no one pattern — some are imperative
 ///   (`aws:ec2:reboot-instances`, `aws:ec2:stop-instances`, `aws:ec2:terminate-instances`,
-///   `aws:rds:reboot-db-instances`, `aws:ssm:send-command`,
+///   `aws:rds:reboot-db-instances`, `aws:rds:failover-db-cluster`,
+///   `aws:s3:bucket-pause-replication`, `aws:ssm:send-command`,
 ///   `aws:ssm:start-automation-execution`, `aws:network:disrupt-vpc-endpoint` and
 ///   `aws:arc:start-zonal-autoshift` are published that way, which is why they read
 ///   differently from their neighbours), some open with `It ` and name the command or the
@@ -1326,11 +1327,11 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:network:transit-gateway-disrupt-cross-region-connectivity",
-        // The published string for this row is NOT established, so it keeps the text it has
-        // rather than being restated to look published (see this table's own convention
-        // above); the row the catalog publishes for its sibling
-        // `aws:network:route-table-disrupt-cross-region-connectivity` is not this row's text.
-        description: "Disrupts traffic between a set of transit gateways and another Region.",
+        // Published in terms of the attachments the fault acts on, and shaped like the
+        // catalog's `aws:network:disrupt-connectivity` row rather than like its sibling
+        // `aws:network:route-table-disrupt-cross-region-connectivity`, whose published
+        // string names the mechanism and closes with no period.
+        description: "Introduces connectivity issues in your Transit Gateway attachments.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1353,9 +1354,9 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:rds:failover-db-cluster",
-        // The published string for this row is NOT established; see
-        // `aws:network:transit-gateway-disrupt-cross-region-connectivity`.
-        description: "Fails over a set of Amazon Aurora DB clusters.",
+        // Published in the imperative, in the singular, and naming the replica the failover
+        // promotes rather than the cluster list the action is pointed at.
+        description: "Failover a DB Cluster to one of the replicas.",
         parameters: &[],
         targets: &[ActionCatalogTarget {
             name: "Clusters",
@@ -1379,9 +1380,9 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:s3:bucket-pause-replication",
-        // The published string for this row is NOT established; see
-        // `aws:network:transit-gateway-disrupt-cross-region-connectivity`.
-        description: "Pauses replication from a set of S3 buckets.",
+        // Published in the imperative and naming both ends of the replication the fault
+        // pauses, rather than only the buckets the action is pointed at.
+        description: "Pause object replication from source buckets to destination buckets.",
         parameters: &[ActionCatalogParameter {
             name: "duration",
             description: "The duration of the action, in ISO 8601 format.",

@@ -673,10 +673,14 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
     let unknown = [
         ("an id of the minted shape nothing holds", {
             let mut other = created.id.clone();
-            // Flip the last character of a real id, so the value has the shape this service
-            // mints and still names nothing.
-            other.pop();
-            format!("{other}0")
+            // Flip the last character of a real id to one it is NOT, so the value has the
+            // shape this service mints and still names nothing. The replacement is chosen
+            // against the character it replaces, because a minted body is base62 and a real
+            // id can itself end in the character a fixed flip would write — which would make
+            // this case name the connection function that IS there.
+            let last = other.pop().expect("a minted id carries a body");
+            other.push(if last == '0' { '1' } else { '0' });
+            other
         }),
         (
             "another id of the minted shape nothing holds",

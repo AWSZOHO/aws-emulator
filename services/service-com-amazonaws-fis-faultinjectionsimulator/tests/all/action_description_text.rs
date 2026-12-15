@@ -82,7 +82,19 @@ const OTHER_REGION: &str = "eu-west-1";
 ///   single function invocation);
 /// * how much of the mechanism the text spells out — nothing beyond the fault
 ///   (`aws:lambda:invocation-error`) or the whole replication topology the fault acts on
-///   (`aws:memorydb:multi-region-cluster-pause-replication`).
+///   (`aws:memorydb:multi-region-cluster-pause-replication`);
+/// * whether two ids that name the SAME fault for different resources are published alike —
+///   `aws:network:transit-gateway-disrupt-cross-region-connectivity` is published in the
+///   `Introduces connectivity issues in your …` form its unrelated-looking neighbour
+///   `aws:network:disrupt-connectivity` uses, while the sibling that shares its own
+///   `-disrupt-cross-region-connectivity` suffix names the mechanism instead, so a row
+///   cannot be derived from the id it most resembles;
+/// * the grammatical number and the spelling of the resource in the text — a singular,
+///   title-cased `DB Cluster` for `aws:rds:failover-db-cluster`, whose target is a list of
+///   clusters, and which names the replica the failover promotes rather than the target;
+/// * whether the text names only the target or BOTH ends of the relationship the fault
+///   acts on (`aws:s3:bucket-pause-replication` names the source and the destination
+///   buckets, and the object replication between them).
 ///
 /// The three `aws:lambda:invocation-*` rows differ only in the fault the invocation gets, so
 /// no one of them can be derived from its siblings either.
@@ -184,6 +196,18 @@ const PUBLISHED_ACTION_TEXT: &[(&str, &str)] = &[
     (
         "aws:network:route-table-disrupt-cross-region-connectivity",
         "Disrupts cross region connectivity via route tables",
+    ),
+    (
+        "aws:network:transit-gateway-disrupt-cross-region-connectivity",
+        "Introduces connectivity issues in your Transit Gateway attachments.",
+    ),
+    (
+        "aws:rds:failover-db-cluster",
+        "Failover a DB Cluster to one of the replicas.",
+    ),
+    (
+        "aws:s3:bucket-pause-replication",
+        "Pause object replication from source buckets to destination buckets.",
     ),
 ];
 
