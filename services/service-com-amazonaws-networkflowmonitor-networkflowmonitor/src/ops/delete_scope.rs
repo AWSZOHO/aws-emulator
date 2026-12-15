@@ -211,9 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stays bounded by the scopes that are still live and by their live work.
         state.scopes.remove(&input.scope_id);
         state.arn_index.remove(&scope_arn);
-        state
-            .scope_idempotency
-            .retain(|_, scope_id| scope_id != &input.scope_id);
+        crate::state::forget_created(&mut state.scope_idempotency, &input.scope_id);
         state.drop_scope_queries(&input.scope_id);
 
         // `DeleteScopeOutput` models no members: the answer is the 200 itself.

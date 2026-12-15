@@ -204,22 +204,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotent` replay, before anything else this request would change:
         // the same `clientToken` answers with the monitor it already minted, and a
-        // token reused with different parameters is a conflict. The token is
-        // resolved in the Region THIS request was made in, the Region whose segment
-        // the ARN a create mints carries: a token that minted a monitor in another
-        // Region names nothing here.
+        // token reused with different parameters is a conflict. What the request is
+        // compared against is the FINGERPRINT of the create the token is remembered
+        // with — what the token actually minted — rather than the monitor as it
+        // stands now, every member of which a later tag write or `UpdateMonitor`
+        // may legally have rewritten. The token is resolved in the Region THIS
+        // request was made in, the Region whose segment the ARN a create mints
+        // carries: a token that minted a monitor in another Region names nothing
+        // here.
+        let fingerprint = crate::state::monitor_create_fingerprint(&input);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(monitor) = state.monitor_minted_with(&region, token) {
-                if monitor.matches_create(&input) {
-                    return Ok(output(monitor));
+            match state.monitor_create_replay(&region, token, &fingerprint) {
+                Some(crate::state::CreateReplay::Replay(monitor)) => return Ok(output(monitor)),
+                Some(crate::state::CreateReplay::Mismatch(monitor)) => {
+                    return Err(CreateMonitorErrorModeled::ConflictException(
+                        crate::state::idempotency_conflict(
+                            crate::state::MONITOR_RESOURCE,
+                            &monitor.monitor_name,
+                        ),
+                    )
+                    .into());
                 }
-                return Err(CreateMonitorErrorModeled::ConflictException(
-                    crate::state::idempotency_conflict(
-                        crate::state::MONITOR_RESOURCE,
-                        &monitor.monitor_name,
-                    ),
-                )
-                .into());
+                None => {}
             }
         }
 
@@ -312,9 +318,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ResourceRef::Monitor(monitor_name.clone()),
         );
         if let Some(token) = input.client_token {
-            state.monitor_idempotency.insert(
-                crate::state::idempotency_key(&region, &token),
+            crate::state::remember_create(
+                &mut state.monitor_idempotency,
+                &region,
+                &token,
                 monitor_name.clone(),
+                fingerprint,
             );
         }
         state.monitors.insert(monitor_name.clone(), monitor);

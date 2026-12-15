@@ -190,24 +190,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotent` replay: the same `clientToken` answers with the scope
         // it already minted, and only when this request asks for the same scope —
-        // a token reused with different parameters is a conflict. A scope is a
-        // resource OF THE REGION its create was made in (its ARN's Region segment
-        // and the per-Region quota slot it claims both come from there), so the
-        // token is resolved in the Region of THIS request: a token that minted a
-        // scope elsewhere names nothing here, and the request goes on to mint the
-        // scope it asked for in its own Region.
+        // a token reused with different parameters is a conflict. What the request
+        // is compared against is the FINGERPRINT of the create the token is
+        // remembered with — what the token actually minted — rather than the scope
+        // as it stands now, whose `targets` and tags a later `UpdateScope` or tag
+        // write may legally have rewritten. A scope is a resource OF THE REGION its
+        // create was made in (its ARN's Region segment and the per-Region quota slot
+        // it claims both come from there), so the token is resolved in the Region of
+        // THIS request: a token that minted a scope elsewhere names nothing here,
+        // and the request goes on to mint the scope it asked for in its own Region.
+        let fingerprint = crate::state::scope_create_fingerprint(&input);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(scope) = state.scope_minted_with(&region, token) {
-                if scope.matches_create(&input) {
-                    return Ok(output(scope));
+            match state.scope_create_replay(&region, token, &fingerprint) {
+                Some(crate::state::CreateReplay::Replay(scope)) => return Ok(output(scope)),
+                Some(crate::state::CreateReplay::Mismatch(scope)) => {
+                    return Err(CreateScopeErrorModeled::ConflictException(
+                        crate::state::idempotency_conflict(
+                            crate::state::SCOPE_RESOURCE,
+                            &scope.scope_id,
+                        ),
+                    )
+                    .into());
                 }
-                return Err(CreateScopeErrorModeled::ConflictException(
-                    crate::state::idempotency_conflict(
-                        crate::state::SCOPE_RESOURCE,
-                        &scope.scope_id,
-                    ),
-                )
-                .into());
+                None => {}
             }
         }
 
@@ -272,9 +277,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .arn_index
             .insert(scope_arn, crate::state::ResourceRef::Scope(scope_id.clone()));
         if let Some(token) = input.client_token {
-            state.scope_idempotency.insert(
-                crate::state::idempotency_key(&region, &token),
+            crate::state::remember_create(
+                &mut state.scope_idempotency,
+                &region,
+                &token,
                 scope_id.clone(),
+                fingerprint,
             );
         }
         state.scopes.insert(scope_id.clone(), scope);

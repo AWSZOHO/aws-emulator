@@ -26,17 +26,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    AccessDeniedException, ConflictException, CreateMonitorInput, CreateScopeInput, FilterParameter,
-    InternalServerException, MonitorLocalResource, MonitorRemoteResource, ResourceNotFoundException,
+    AccessDeniedException, ConflictException, FilterParameter, InternalServerException,
+    MonitorLocalResource, MonitorRemoteResource, ResourceNotFoundException,
     ServiceQuotaExceededException, TargetId, TargetResource, UpdateMonitorInput, ValidationException,
 };
 
+mod create_tokens;
 mod page_tokens;
 mod performance_monitors;
 mod update_tokens;
 mod query_window;
 pub use query_window::*;
 
+pub use create_tokens::*;
 pub use page_tokens::*;
 pub use performance_monitors::*;
 pub use update_tokens::*;
@@ -325,22 +327,6 @@ impl Scope {
             self.status = ScopeStatus::Succeeded;
         }
     }
-
-    /// Whether this record is the one `CreateScope` would mint for `input` — the
-    /// comparison an idempotent replay makes before answering with it, so a
-    /// `clientToken` reused with DIFFERENT parameters conflicts instead of quietly
-    /// answering with the first call's scope ("Don't reuse the same client token
-    /// for other API requests").
-    /// The request's `targets` are compared in the form a create STORES them
-    /// (deduped, the way [`Monitor::matches_create`] compares a monitor's lists), so
-    /// a replay of a request naming one pair twice still matches the scope it minted.
-    /// The Region is not compared here because it is part of the LOOKUP
-    /// ([`IdempotencyKey`]): only a scope this very Region's token minted is ever
-    /// reached, so a request made elsewhere never compares against it.
-    pub fn matches_create(&self, input: &CreateScopeInput) -> bool {
-        same_entries(&self.targets, &deduped_entries(&input.targets))
-            && self.tags == tags_of(input.tags.as_ref())
-    }
 }
 
 /// A Network Flow Monitor monitor, as this emulator holds it.
@@ -452,24 +438,6 @@ impl Monitor {
         self.local_resources = local;
         self.remote_resources = remote;
         Ok(changed)
-    }
-
-    /// The monitor counterpart of [`Scope::matches_create`], including the scope:
-    /// a token reused under a different scope is a mismatch, not a replay. The
-    /// request's lists are compared in the form a create STORES them (deduped), so
-    /// a replay of a request carrying a duplicate entry still matches its monitor.
-    pub fn matches_create(&self, input: &CreateMonitorInput) -> bool {
-        self.monitor_name == input.monitor_name
-            && self.scope_arn == input.scope_arn
-            && same_entries(
-                &self.local_resources,
-                &deduped_entries(&input.local_resources),
-            )
-            && same_entries(
-                &self.remote_resources,
-                &deduped_entries(input.remote_resources.as_deref().unwrap_or_default()),
-            )
-            && self.tags == tags_of(input.tags.as_ref())
     }
 }
 
@@ -988,11 +956,21 @@ fn hash_list<T: MonitorResource>(hasher: &mut ::sha2::Sha256, list: &[T]) {
     let identities: BTreeSet<(&str, &str)> = list.iter().map(identity_ref).collect();
     hasher.update(identities.len().to_le_bytes());
     for (resource_type, identifier) in identities {
-        hasher.update(resource_type.len().to_le_bytes());
-        hasher.update(resource_type.as_bytes());
-        hasher.update(identifier.len().to_le_bytes());
-        hasher.update(identifier.as_bytes());
+        hash_field(hasher, resource_type);
+        hash_field(hasher, identifier);
     }
+}
+
+/// Feed one string into `hasher`, length-prefixed, so no value's own punctuation
+/// can make two different requests fingerprint alike. The one framing every digest
+/// of this store is built from, whether it describes an update's change
+/// ([`update_fingerprint`]) or the record a create would mint
+/// ([`monitor_create_fingerprint`]).
+fn hash_field(hasher: &mut ::sha2::Sha256, value: &str) {
+    use ::sha2::Digest;
+
+    hasher.update(value.len().to_le_bytes());
+    hasher.update(value.as_bytes());
 }
 
 /// A resource list entry's identity: the two members that say WHICH resource it
@@ -1093,19 +1071,21 @@ pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// performance monitor is its own resource with its own collection (`GET
     /// /performance-monitors/{monitorName}`) and its own name space.
     pub performance_monitors: BTreeMap<String, PerformanceMonitor>,
-    /// (Region, `clientToken`) -> `scopeId`, so an `@idempotent` `CreateScope`
-    /// replayed with the same token IN THE SAME REGION answers with the scope that
-    /// token already minted there ([`IdempotencyKey`]).
-    pub scope_idempotency: HashMap<IdempotencyKey, String>,
-    /// (Region, `clientToken`) -> `monitorName`, for the same reason. Kept separate
-    /// from `scope_idempotency` because the two creates are different operations:
-    /// one token reused across both must not make `CreateMonitor` answer with a
-    /// scope.
-    pub monitor_idempotency: HashMap<IdempotencyKey, String>,
-    /// (Region, `clientToken`) -> `monitorName` of a PERFORMANCE monitor, for the
-    /// same reason and kept separate for the same one: one token reused across the
-    /// two creates must not make either answer with the other's resource.
-    pub performance_monitor_idempotency: HashMap<IdempotencyKey, String>,
+    /// (Region, `clientToken`) -> the `scopeId` that token minted and the
+    /// FINGERPRINT of the create that minted it ([`MintedCreate`]), so an
+    /// `@idempotent` `CreateScope` replayed with the same token IN THE SAME REGION
+    /// answers with the scope that token already minted there ([`IdempotencyKey`]),
+    /// however the scope has been edited since.
+    pub scope_idempotency: HashMap<IdempotencyKey, MintedCreate>,
+    /// (Region, `clientToken`) -> the `monitorName` that token minted and its
+    /// create's fingerprint, for the same reason. Kept separate from
+    /// `scope_idempotency` because the two creates are different operations: one
+    /// token reused across both must not make `CreateMonitor` answer with a scope.
+    pub monitor_idempotency: HashMap<IdempotencyKey, MintedCreate>,
+    /// The same for the `monitorName` of a PERFORMANCE monitor, for the same reason
+    /// and kept separate for the same one: one token reused across the two creates
+    /// must not make either answer with the other's resource.
+    pub performance_monitor_idempotency: HashMap<IdempotencyKey, MintedCreate>,
     /// Every minted ARN -> the record it names, so an operation handed a
     /// `scopeArn` or a `resourceArn` resolves it without scanning the store. This
     /// is how `CreateMonitor` refuses a `scopeArn` that is not a stored scope.
@@ -1152,34 +1132,58 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
             .count()
     }
 
-    /// The scope the `clientToken` `token` already minted for a create made in
-    /// `region`, or `None` when this Region has no record of that token — which is
-    /// what a create made in another Region carries, and what a token whose scope
-    /// has since been deleted leaves behind. The replay comparison
-    /// ([`Scope::matches_create`]) is made against whatever this answers, so a
-    /// create that is not a replay in ITS Region goes on to mint there.
-    pub fn scope_minted_with(&self, region: &str, token: &str) -> Option<&Scope> {
-        self.scope_idempotency
-            .get(&idempotency_key(region, token))
-            .and_then(|scope_id| self.scopes.get(scope_id))
-    }
-
-    /// The monitor counterpart of [`Self::scope_minted_with`].
-    pub fn monitor_minted_with(&self, region: &str, token: &str) -> Option<&Monitor> {
-        self.monitor_idempotency
-            .get(&idempotency_key(region, token))
-            .and_then(|monitor_name| self.monitors.get(monitor_name))
-    }
-
-    /// The performance-monitor counterpart of [`Self::scope_minted_with`].
-    pub fn performance_monitor_minted_with(
+    /// What the `clientToken` `token` of a `CreateScope` made in `region` means for
+    /// this store, given the `fingerprint` of the request carrying it
+    /// ([`create_replay`]): the scope that token minted and whether THIS request is
+    /// the one it minted it for, or `None` when this Region has no record of the
+    /// token — which is what a create made in another Region carries, and what a
+    /// token whose scope has since been deleted leaves behind, so such a create goes
+    /// on to mint the scope it asked for.
+    pub fn scope_create_replay(
         &self,
         region: &str,
         token: &str,
-    ) -> Option<&PerformanceMonitor> {
-        self.performance_monitor_idempotency
-            .get(&idempotency_key(region, token))
-            .and_then(|monitor_name| self.performance_monitors.get(monitor_name))
+        fingerprint: &str,
+    ) -> Option<CreateReplay<'_, Scope>> {
+        create_replay(
+            &self.scope_idempotency,
+            &self.scopes,
+            region,
+            token,
+            fingerprint,
+        )
+    }
+
+    /// The monitor counterpart of [`Self::scope_create_replay`].
+    pub fn monitor_create_replay(
+        &self,
+        region: &str,
+        token: &str,
+        fingerprint: &str,
+    ) -> Option<CreateReplay<'_, Monitor>> {
+        create_replay(
+            &self.monitor_idempotency,
+            &self.monitors,
+            region,
+            token,
+            fingerprint,
+        )
+    }
+
+    /// The performance-monitor counterpart of [`Self::scope_create_replay`].
+    pub fn performance_monitor_create_replay(
+        &self,
+        region: &str,
+        token: &str,
+        fingerprint: &str,
+    ) -> Option<CreateReplay<'_, PerformanceMonitor>> {
+        create_replay(
+            &self.performance_monitor_idempotency,
+            &self.performance_monitors,
+            region,
+            token,
+            fingerprint,
+        )
     }
 
     /// The next sequence number: unique within this store for the life of the

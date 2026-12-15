@@ -171,9 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one, and the queries started under it, which no call can reach once their
         // owner is gone.
         state.arn_index.remove(&monitor.monitor_arn);
-        state
-            .performance_monitor_idempotency
-            .retain(|_, name| name != &monitor.monitor_name);
+        crate::state::forget_created(
+            &mut state.performance_monitor_idempotency,
+            &monitor.monitor_name,
+        );
         state.drop_queries(
             crate::state::QueryKind::PerformanceMonitor,
             &monitor.monitor_name,

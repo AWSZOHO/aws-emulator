@@ -19,8 +19,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::ops::types::{
-    ConflictException, CreatePerformanceMonitorInput, PerformanceMonitorTarget,
-    UpdatePerformanceMonitorInput,
+    ConflictException, PerformanceMonitorTarget, UpdatePerformanceMonitorInput,
 };
 
 /// The ARN resource type of a performance monitor.
@@ -108,19 +107,6 @@ impl PerformanceMonitor {
             self.monitor_status = MonitorStatus::Active;
             self.modified_at = self.active_at;
         }
-    }
-
-    /// Whether this record is the one `CreatePerformanceMonitor` would mint for
-    /// `input` — the comparison an idempotent replay makes before answering with
-    /// it, so a `clientToken` reused with DIFFERENT parameters conflicts instead of
-    /// quietly answering with the first call's monitor. The request's `targets` are
-    /// compared in the form a create STORES them (deduped), so a replay of a
-    /// request carrying a duplicate target still matches its monitor.
-    pub fn matches_create(&self, input: &CreatePerformanceMonitorInput) -> bool {
-        self.monitor_name == input.monitor_name
-            && self.scope_arn.as_deref() == input.scope_arn.as_deref()
-            && same_entries(&self.targets, &deduped_entries(&input.targets))
-            && self.tags == tags_of(input.tags.as_ref())
     }
 
     /// What `token` means for this monitor, given the change `fingerprint` the
