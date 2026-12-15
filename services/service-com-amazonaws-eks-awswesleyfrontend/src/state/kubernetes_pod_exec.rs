@@ -471,20 +471,41 @@ async fn carried(
     } else {
         None
     };
+    let performed_in = (
+        prepared.namespace.clone(),
+        prepared.pod_name.clone(),
+        prepared.container.clone(),
+    );
     let performed =
         ::tokio::task::spawn_blocking(move || prepared.performed(input, SystemTime::now())).await;
     // A fault of this process rather than of the request: the command could not be
     // performed at all, so nothing of an outcome is claimed for it.
-    let Ok((streams, left)) = performed else {
+    let Ok((streams, left, commands)) = performed else {
         return;
     };
     // What the command LEFT on the volumes the container mounts, stored on those
     // volumes: the files are the volume's own, so the next reader of the same claim
     // reads them ([`super::kubernetes_persistent_volumes`]).
-    if !left.is_empty() {
+    //
+    // Beside it, the WORK the command did INSIDE the container, recorded on the pod: a
+    // client drives load into a workload by running commands in its containers, and what
+    // the cluster measures of a container is the work it observed it do
+    // ([`super::kubernetes_container_usage`]).
+    if !left.is_empty() || commands > 0 {
+        let (namespace, pod_name, container) = performed_in;
+        let at = SystemTime::now();
         let mut store = state.lock();
         if let Some(plane) = store.kubernetes_api.get_mut(&key) {
             plane.objects.store_volume_writes(left);
+            if let Some(pod) = plane
+                .objects
+                .namespaces
+                .get_mut(&namespace)
+                .and_then(|held| held.pods.get_mut(&pod_name))
+            {
+                pod.work
+                    .performed_commands(&container, at, commands);
+            }
         }
     }
     channels.finished(&streams, terminal).await;
@@ -506,7 +527,11 @@ impl PreparedExec {
     /// projected tokens the container mounts takes the EKS Auth plane's lock and the
     /// command's own calls block this thread, exactly as a pod's container start does.
     #[must_use]
-    fn performed(self, input: Option<String>, now: SystemTime) -> (CommandStreams, Vec<WrittenVolume>) {
+    fn performed(
+        self,
+        input: Option<String>,
+        now: SystemTime,
+    ) -> (CommandStreams, Vec<WrittenVolume>, usize) {
         // The projected service account tokens the node's kubelet wrote into this
         // container, issued for the identity the pod runs as — the same minting the
         // container's own start performs, so a command reads the token its program
@@ -568,6 +593,9 @@ impl PreparedExec {
                 outcome,
             },
             left,
+            // The work this command did inside the container, which the caller records on
+            // the pod ([`super::kubernetes_container_usage`]).
+            command.performed_commands,
         )
     }
 }

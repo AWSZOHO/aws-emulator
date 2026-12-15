@@ -49,6 +49,16 @@ impl ResourceVersions {
     pub fn next(&self) -> u64 {
         self.0.fetch_add(1, Ordering::Relaxed).saturating_add(1)
     }
+
+    /// The revision the store STANDS at: the one the last write was stamped with.
+    ///
+    /// Read without drawing one, because reading a collection is not a write: it is
+    /// the revision a COLLECTION answer reports as the point in the store's history
+    /// it was read at, and the one a watch of that collection resumes from.
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// `version` as `metadata.resourceVersion` carries it.

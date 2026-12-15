@@ -59,19 +59,19 @@ const WATCH_SECONDS: u64 = 3;
 /// The connection is held open by the server, so the body is read in pieces rather than
 /// to the end: each read adds what has arrived, and the events are the lines of the
 /// chunked body that are JSON objects — the chunk sizes between them are not.
-struct Watching {
+pub(crate) struct Watching {
     stream: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
     /// Everything read off the connection so far.
-    read: String,
+    pub(crate) read: String,
     /// How much of it has already been taken apart into events.
     taken: usize,
     /// Whether the server has closed the stream.
-    closed: bool,
+    pub(crate) closed: bool,
 }
 
 impl Watching {
     /// Open the watch `path` names on the published address of `config`.
-    async fn open(config: &Kubeconfig, case: &str, path: &str) -> Self {
+    pub(crate) async fn open(config: &Kubeconfig, case: &str, path: &str) -> Self {
         let authority = config
             .endpoint
             .strip_prefix("https://")
@@ -100,7 +100,7 @@ impl Watching {
     }
 
     /// Read whatever has arrived since the last look, and answer the events it carries.
-    async fn events(&mut self, case: &str) -> Vec<Value> {
+    pub(crate) async fn events(&mut self, case: &str) -> Vec<Value> {
         let mut buffer = [0u8; 8192];
         match tokio::time::timeout(READ_PAUSE, self.stream.read(&mut buffer)).await {
             Ok(Ok(0)) => self.closed = true,
@@ -128,7 +128,7 @@ impl Watching {
     }
 
     /// The status line the watch was answered with, once the head has arrived.
-    fn status(&self) -> Option<u16> {
+    pub(crate) fn status(&self) -> Option<u16> {
         self.read
             .lines()
             .next()
@@ -139,7 +139,7 @@ impl Watching {
 
 /// Read the stream until an event satisfying `holds` has arrived, and answer every event
 /// read up to and including it.
-async fn until(
+pub(crate) async fn until(
     watching: &mut Watching,
     case: &str,
     what: &str,
@@ -277,7 +277,7 @@ async fn a_watched_deployment_reaches_the_state_its_rollout_converges_to() {
 const NODEGROUP: &str = "watchers";
 
 /// A cluster of this suite, with a node to run its pods on.
-async fn cluster_with_a_node(name: &str) -> Kubeconfig {
+pub(crate) async fn cluster_with_a_node(name: &str) -> Kubeconfig {
     let (router, engine, config) = published_cluster(name).await;
     active_nodegroup(&router, name, NODEGROUP).await;
     register_nodes(

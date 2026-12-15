@@ -30,6 +30,19 @@
 //! listed the collection asks for; one that names no revision reads the collection's
 //! current objects as `ADDED` first, as a watch opened without one does.
 //!
+//! # The collection ITSELF on the stream
+//!
+//! A client may ask for the collection on the stream rather than listing it first:
+//! `sendInitialEvents` asks the server to send "the objects that are currently in the
+//! collection" as `ADDED` events "followed by a `BOOKMARK` event", and that bookmark
+//! "will have the `k8s.io/initial-events-end` annotation set to true". The bookmark is
+//! the WHOLE of what tells such a client that the state it is building its cache from is
+//! complete: a stream that sends the objects and no bookmark leaves it waiting for a
+//! signal that never comes, so every command built on that cache — a rollout a client
+//! waits for, a condition it waits on — hangs rather than ending. So the first look of
+//! such a watch reports what is there and is followed by that bookmark, carrying the
+//! revision the collection was read at ([`super::kubernetes_lists`]) and no change at all.
+//!
 //! # What is real here
 //!
 //! Nothing is invented and nothing is retained: every event carries a document this
@@ -69,10 +82,25 @@ const WATCH_PARAMETER: &str = "watch";
 const RESOURCE_VERSION_PARAMETER: &str = "resourceVersion";
 const TIMEOUT_PARAMETER: &str = "timeoutSeconds";
 
-/// The `type` of each event: the three changes a watch reports.
+/// The parameter a client asks for the COLLECTION ITSELF to be sent on the stream with,
+/// rather than reading it off a list first: `sendInitialEvents` asks the server to "send
+/// the objects that are currently in the collection" as `ADDED` events "followed by a
+/// `BOOKMARK` event". A client that asks for it builds its cache from the stream alone, so
+/// that bookmark is the one signal it reads the end of the initial state off.
+const SEND_INITIAL_EVENTS_PARAMETER: &str = "sendInitialEvents";
+
+/// The `type` of each event: the three changes a watch reports, and the BOOKMARK with
+/// which it reports its own PROGRESS — an event carrying no change at all, only the
+/// revision the stream has reached.
 const EVENT_ADDED: &str = "ADDED";
 const EVENT_MODIFIED: &str = "MODIFIED";
 const EVENT_DELETED: &str = "DELETED";
+const EVENT_BOOKMARK: &str = "BOOKMARK";
+
+/// The annotation the bookmark ENDING the initial state carries: that bookmark "will have
+/// the `k8s.io/initial-events-end` annotation set to true", and a client reads the end of
+/// the state it is building its cache from off exactly that annotation.
+const INITIAL_EVENTS_END_ANNOTATION: &str = "k8s.io/initial-events-end";
 
 /// How long the server holds ONE watch open at most, whatever the client asked for.
 ///
@@ -165,6 +193,16 @@ impl WatchedRequest {
         }
     }
 
+    /// Whether the client asked for the COLLECTION ITSELF on the stream
+    /// ([`SEND_INITIAL_EVENTS_PARAMETER`]): such a watch reports what is already there
+    /// whatever revision it was opened at, and the bookmark that ends that state is
+    /// written after it.
+    #[must_use]
+    fn sends_initial_events(&self) -> bool {
+        parameter(self.query.as_deref(), SEND_INITIAL_EVENTS_PARAMETER)
+            .is_some_and(|value| value == "true" || value == "1")
+    }
+
     /// The revision the client asked to resume the watch FROM, and `None` for a request
     /// that named none or named the one that asks for the collection as it stands
     /// ("resourceVersion=0").
@@ -199,6 +237,10 @@ pub struct WatchStream {
     watched: WatchedRequest,
     /// What has already been REPORTED, which is what the next look is compared with.
     reported: ReportedObjects,
+    /// Whether this client asked for the collection itself on the stream, which is what
+    /// the bookmark ending the initial state is owed to
+    /// ([`WatchedRequest::sends_initial_events`]).
+    sends_initial_events: bool,
     /// The wait between looks, and when the stream closes.
     next_look: Pin<Box<::tokio::time::Sleep>>,
     closes_at: ::tokio::time::Instant,
@@ -295,12 +337,20 @@ impl WatchStream {
     ) -> Self {
         let held_open_for = watched.held_open_for();
         let now = ::tokio::time::Instant::now();
+        let sends_initial_events = watched.sends_initial_events();
         Self {
-            reported: ReportedObjects::new(watched.resumed_from().is_none()),
+            // A watch that asked for the collection itself reports what is already there
+            // whatever revision it was opened at, which is what that parameter asks for;
+            // one that named a revision and did not ask for it is told about what changes
+            // after that revision.
+            reported: ReportedObjects::new(
+                watched.resumed_from().is_none() || sends_initial_events,
+            ),
             state,
             auth,
             key,
             watched,
+            sends_initial_events,
             next_look: Box::pin(::tokio::time::sleep_until(now + WATCH_POLL_INTERVAL)),
             closes_at: now + held_open_for,
         }
@@ -343,7 +393,14 @@ impl WatchStream {
         if served.status != ::http::StatusCode::OK.as_u16() {
             return None;
         }
-        Some(self.reported.changes(&served.document))
+        // The FIRST look is the one that carries the collection as it stands, so the
+        // bookmark that ends the initial state belongs after the events of that look.
+        let first_look = !self.reported.opened;
+        let mut produced = self.reported.changes(&served.document);
+        if first_look && self.sends_initial_events {
+            produced.push(initial_events_end(&served.document));
+        }
+        Some(produced)
     }
 }
 
@@ -351,6 +408,43 @@ impl WatchStream {
 #[must_use]
 fn event(change: &str, object: &::serde_json::Value) -> ::serde_json::Value {
     ::serde_json::json!({ "type": change, "object": object })
+}
+
+/// The BOOKMARK that ends the initial state of a watch the client asked for the
+/// collection itself on: an object of the collection's own kind carrying NOTHING but the
+/// revision the stream has reached and the annotation that marks the end of that state
+/// ([`INITIAL_EVENTS_END_ANNOTATION`]).
+///
+/// Both values are the collection answer's own — the revision it was read at
+/// ([`super::kubernetes_lists::carry_collection_revision`]) and the kind its items are —
+/// so the bookmark says where the stream stands rather than carrying a value minted for
+/// it. A client that asked for the initial state reads its cache as complete off this one
+/// event, and waits for ever for a stream that never writes it.
+#[must_use]
+fn initial_events_end(collection: &::serde_json::Value) -> ::serde_json::Value {
+    let member = |name: &str| {
+        collection
+            .get(name)
+            .and_then(::serde_json::Value::as_str)
+            .unwrap_or_default()
+    };
+    let kind = super::kubernetes_lists::item_kind(collection).unwrap_or_else(|| member("kind"));
+    let revision = collection
+        .get("metadata")
+        .and_then(|metadata| metadata.get("resourceVersion"))
+        .cloned()
+        .unwrap_or_else(|| ::serde_json::json!(""));
+    event(
+        EVENT_BOOKMARK,
+        &::serde_json::json!({
+            "apiVersion": member("apiVersion"),
+            "kind": kind,
+            "metadata": {
+                "resourceVersion": revision,
+                "annotations": { INITIAL_EVENTS_END_ANNOTATION: "true" },
+            },
+        }),
+    )
 }
 
 /// The events `produced` as the bytes of the stream: one JSON document per event, each on

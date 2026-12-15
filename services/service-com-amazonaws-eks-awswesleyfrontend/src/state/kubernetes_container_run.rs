@@ -331,6 +331,12 @@ pub struct PodRunRecord {
     /// container is given is what was bound HERE, rather than what the same declarations
     /// would resolve to now.
     pub environments: Vec<(String, BTreeMap<String, String>)>,
+    /// How many COMMANDS each container's own program performed, by container name.
+    ///
+    /// The work the node observed that container do when it started it, which is what a
+    /// reading of its CPU usage counts ([`super::kubernetes_container_usage`]); a
+    /// container nothing was performed for has no entry.
+    pub commands: Vec<(String, usize)>,
 }
 
 /// The log file a node keeps for ONE container: what it holds, as the bytes a read of it
@@ -802,6 +808,13 @@ fn record_run(
         return RunRecorded::AlreadyRun;
     }
     let address = pod.address.as_ref().map(|held| held.address.clone());
+    // The WORK the node observed those containers do, recorded against the instant their
+    // programs were performed at — the instant the clock owed their start, so every caller
+    // reads the same work ([`super::kubernetes_container_usage`]).
+    let performed_at = pod.concludes_at.unwrap_or_else(SystemTime::now);
+    for (container, commands) in &record.commands {
+        pod.work.performed_commands(container, performed_at, *commands);
+    }
     pod.run = Some(record);
     // The servers this pod's containers started are LISTENING at the pod's own address, now
     // that this record is the pod's: what keeps each of them there is held on the record, so a
@@ -1214,12 +1227,13 @@ pub fn run_declared_program(
     aws: ContainerAwsDelivery<'_>,
     mounts: &[ClaimMount],
     materialized: &[MountedFile],
-) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
+) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>, usize) {
     let Some(line) = command_line(program, pod) else {
         return (
             ContainerRun::NotPerformed,
             ContainerLogFile::default(),
             Vec::new(),
+            0,
         );
     };
     // What this container STARTED is recorded where both the session and this function
@@ -1271,6 +1285,9 @@ pub fn run_declared_program(
             newline_terminated: newline_terminated || truncated,
         },
         left,
+        // The WORK the program did, which is what a reading of this container's CPU usage
+        // counts ([`super::kubernetes_container_usage`]).
+        session.performed_commands(),
     )
 }
 
@@ -1392,6 +1409,11 @@ pub struct ContainerCommand {
     /// The status the command exited with, and `None` for a command the container's
     /// session provides no program for — nothing ran, so no status is claimed.
     pub status: Option<i32>,
+    /// How many COMMANDS it performed inside the container, which is work the container
+    /// really did ([`super::kubernetes_container_usage`]): a client drives load into a
+    /// workload by running commands inside its containers, and this is what the cluster
+    /// observes of that load.
+    pub performed_commands: usize,
 }
 
 /// Run `program` inside a container of a pod whose containers the node has already
@@ -1438,6 +1460,7 @@ pub fn run_command(
         standard_output: written_bytes(session.output(), session.output_ends_with_newline()),
         standard_error: written_bytes(session.errors(), session.errors_end_with_newline()),
         status: Some(status),
+        performed_commands: session.performed_commands(),
     };
     (command, volume_writes(&session, mounts))
 }
@@ -1538,7 +1561,7 @@ fn attempt(
         let (outcome, file) = if run.shipped_software {
             (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            let (outcome, file, wrote) = run_declared_program(
+            let (outcome, file, wrote, commands) = run_declared_program(
                 &container.program,
                 &container.variables,
                 PodEnvironment {
@@ -1555,6 +1578,9 @@ fn attempt(
                 &container.materialized,
             );
             left.extend(wrote);
+            if commands > 0 {
+                record.commands.push((container.name.clone(), commands));
+            }
             (outcome, file)
         };
         match outcome {

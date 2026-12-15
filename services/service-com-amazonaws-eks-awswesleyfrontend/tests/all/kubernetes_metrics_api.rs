@@ -6,10 +6,12 @@
 //! The RULE under test: **the metrics API is served by the `metrics-server` add-on — a
 //! cluster that runs it serves the group, its discovery documents and the usage of its
 //! pods and nodes, and a cluster that does not serves no such path at all — and the
-//! figure reported for a container is the reservation it HOLDS on its node: the
-//! `resources.requests` of a container whose program is running, and nothing for one that
-//! has not been started or has ended. A node's usage is the usage of the pods placed on
-//! it, added up.**
+//! figures it reports are the ONE reading the cluster takes of a container: the MEMORY a
+//! running container occupies is the `resources.requests` of its spec, and the CPU it uses
+//! is the work the cluster observed it do, so an idle container reports no CPU however
+//! much it reserved and one performing commands reports the CPU that work amounts to. A
+//! container that has not been started or has ended reports neither. A node's usage is the
+//! usage of the pods placed on it, added up.**
 //!
 //! That is the path every autoscaling client walks before it creates a
 //! `HorizontalPodAutoscaler`: `kubectl top` and the metrics client read it, and a cluster
@@ -17,8 +19,8 @@
 //!
 //! The rows differ along what the rule generalises over: whether the cluster runs the
 //! add-on at all, which resource is addressed (the pods of one namespace, one pod, the
-//! nodes, one node), and what the measured container declares (both resources, one of
-//! them, none at all).
+//! nodes, one node), what the measured container declares (both resources, one of
+//! them, none at all) and whether it is doing any work.
 
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,32 @@ const GROUP_PATH: &str = "/apis/metrics.k8s.io/v1beta1";
 const BOTH_RESOURCES_POD: &str = "metered-both";
 const ONE_RESOURCE_POD: &str = "metered-cpu-only";
 const NOTHING_POD: &str = "metered-nothing";
+
+/// A server in the foreground, which is the program a container that serves runs: it
+/// keeps running and does the work of answering requests, of which these pods are asked
+/// none.
+const SERVER_PROGRAM: [&str; 3] = ["sh", "-c", "echo serving"];
+
+/// A loop with no end of its own, which performs commands inside the container until the
+/// session's own budget ends it — work the cluster observes.
+const LOADED_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do : ; done"];
+
+/// The most CPU, in thousandths of one, a container that only STARTED its program is
+/// reported to use: starting it is itself a command or two of work, so the figure is a few
+/// thousandths rather than none — far below any request such a container declares, which
+/// is what makes it an IDLE container to the autoscaler.
+const IDLE_CPU_CEILING: i64 = 10;
+
+/// The thousandths of a unit the quantity `value` states, which is how two CPU figures are
+/// compared and added: `0` for no quantity at all, `<n>m` for thousandths and a bare
+/// number for whole units.
+fn millicores(value: &serde_json::Value) -> i64 {
+    let text = value.as_str().unwrap_or("0");
+    match text.strip_suffix('m') {
+        Some(milli) => milli.parse::<i64>().unwrap_or_default(),
+        None => text.parse::<i64>().unwrap_or_default() * 1_000,
+    }
+}
 
 #[tokio::test]
 async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
@@ -174,24 +202,31 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
     );
 
     // The pods whose usage is read: a container that reserves both resources, one that
-    // reserves one of them, and one that reserves nothing at all. Each runs a server in
-    // the foreground, so its program is running when the figures are taken.
-    let rows: &[(&str, serde_json::Value, &str, &str)] = &[
+    // reserves one of them, and one that reserves nothing at all. Each runs a program of
+    // its own — a server in the foreground, which does the work of starting it and then
+    // waits for requests, or a loop that performs commands until its budget ends it,
+    // which is work the cluster observes.
+    //
+    // (the pod, its requests, the program it runs, the memory it reports, whether the
+    // cluster observed enough work for a CPU figure of its own)
+    let rows: &[(&str, serde_json::Value, [&str; 3], &str, bool)] = &[
         (
             BOTH_RESOURCES_POD,
             json!({ "requests": { "cpu": "250m", "memory": "64Mi" } }),
-            "250m",
+            SERVER_PROGRAM,
             "64Mi",
+            false,
         ),
         (
             ONE_RESOURCE_POD,
             json!({ "requests": { "cpu": "100m" } }),
-            "100m",
+            LOADED_PROGRAM,
             "0",
+            true,
         ),
-        (NOTHING_POD, json!({}), "0", "0"),
+        (NOTHING_POD, json!({}), SERVER_PROGRAM, "0", false),
     ];
-    for (pod, resources, _, _) in rows {
+    for (pod, resources, program, _, _) in rows {
         let created = dial(
             &config,
             pod,
@@ -203,7 +238,7 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
                     "containers": [{
                         "name": "app",
                         "image": "registry.example.com/probe:1",
-                        "command": ["httpd", "-f", "-p", "8080", "-h", "/www"],
+                        "command": program,
                         "resources": resources,
                     }],
                 },
@@ -217,7 +252,7 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
     }
     // The figures are read off the run state the pods report, so the cases wait for the
     // containers to be running — the condition, re-read until it holds.
-    for (pod, _, _, _) in rows {
+    for (pod, _, _, _, _) in rows {
         let running = pod_until(&config, pod, |read| {
             read.body["status"]["phase"] == json!("Running")
         })
@@ -270,7 +305,8 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
         "case \"the pods of a namespace\": the list is an object of its own group, got \
          {listed:?}"
     );
-    for (pod, _, cpu, memory) in rows {
+    let mut cpu_of_pods: i64 = 0;
+    for (pod, _, _, memory, works) in rows {
         let read = dial(
             &config,
             pod,
@@ -283,11 +319,21 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
             read.status, 200,
             "case {pod:?}: expected the pod's figures, got {read:?}"
         );
-        assert_eq!(
-            read.body["containers"][0]["usage"]["cpu"],
-            json!(cpu),
-            "case {pod:?}: expected cpu {cpu:?}, got {read:?}"
-        );
+        let cpu = millicores(&read.body["containers"][0]["usage"]["cpu"]);
+        cpu_of_pods += cpu;
+        if *works {
+            assert!(
+                cpu > IDLE_CPU_CEILING,
+                "case {pod:?}: a container the cluster observed working reports the CPU \
+                 that work amounts to, got {cpu}m"
+            );
+        } else {
+            assert!(
+                cpu <= IDLE_CPU_CEILING,
+                "case {pod:?}: a container that only started its program reports the few \
+                 thousandths of a CPU that start cost, got {cpu}m"
+            );
+        }
         assert_eq!(
             read.body["containers"][0]["usage"]["memory"],
             json!(memory),
@@ -305,14 +351,15 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         assert_eq!(
-            in_list["containers"][0]["usage"]["cpu"],
-            json!(cpu),
+            millicores(&in_list["containers"][0]["usage"]["cpu"]),
+            cpu,
             "case {pod:?}: the collection reports the same cpu figure, got {in_list:?}"
         );
     }
 
-    // The node's usage is the usage of the pods placed on it, added up: the two
-    // containers that reserve cpu, and the memory of the one that reserves it.
+    // The node's usage is the usage of the pods placed on it, added up: the work the
+    // cluster observed each of their containers do, and the memory of the one that
+    // reserves it.
     let node = format!("ip-{}.{REGION}.compute.internal", NODE_ADDRESS.replace('.', "-"));
     let read = dial(
         &config,
@@ -327,9 +374,9 @@ async fn the_metrics_api_is_served_by_the_add_on_that_serves_it() {
         "case \"one node\": expected the node's figures, got {read:?}"
     );
     assert_eq!(
-        read.body["usage"]["cpu"],
-        json!("350m"),
-        "case \"one node\": expected the pods' reservations added up, got {read:?}"
+        millicores(&read.body["usage"]["cpu"]),
+        cpu_of_pods,
+        "case \"one node\": expected the pods' own figures added up, got {read:?}"
     );
     assert_eq!(
         read.body["usage"]["memory"],

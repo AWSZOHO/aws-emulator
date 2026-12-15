@@ -752,6 +752,20 @@ impl Quantity {
         }
     }
 
+    /// The quantity `milli` thousandths of the resource's unit are, written in the
+    /// decimal form a compute quantity is written in.
+    ///
+    /// For a figure COMPUTED in those thousandths rather than parsed from a manifest —
+    /// the CPU a container was observed to use ([`super::kubernetes_container_usage`]) —
+    /// so such a figure is held and rendered exactly like a quantity a client wrote.
+    #[must_use]
+    pub fn from_milli_units(milli: i128) -> Self {
+        Self {
+            milli,
+            binary: false,
+        }
+    }
+
     /// The same, for a whole number a manifest stated as a JSON number.
     #[must_use]
     fn count_signed(value: i64) -> Self {

@@ -524,6 +524,14 @@ pub struct PodObject {
     /// state each of its containers is in, and the status each terminated container
     /// exited with are all read off this one recording.
     pub run: Option<PodRunRecord>,
+    /// The WORK the node observed each of this pod's containers do: the commands
+    /// performed inside it, with the instant each was performed at
+    /// ([`super::kubernetes_container_usage`]).
+    ///
+    /// What a reading of the pod's CPU usage is computed from, so it is held on the pod
+    /// beside the run its containers were started by: the work a container did is the
+    /// pod's own record of it, and a pod that is given up takes it with it.
+    pub work: super::kubernetes_container_usage::PodWork,
     /// When set, the instant at which the clock owes this pod the phase its containers'
     /// exit statuses decide. Cleared once that move is materialised, and `None` for a
     /// pod whose `restartPolicy` reaches no such phase at all
@@ -1555,6 +1563,10 @@ impl ClusterObjects {
                 // Run by the kubelet of the node that takes it, once that node has
                 // pulled its images ([`super::kubernetes_container_run`]).
                 run: None,
+                // Recorded as the node performs the work: the programs of its
+                // containers, and every command a client runs inside one of them
+                // ([`super::kubernetes_container_usage`]).
+                work: super::kubernetes_container_usage::PodWork::default(),
                 ends_at: None,
                 ended_at: None,
                 // Addressed by the node's networking plugin once the cluster has

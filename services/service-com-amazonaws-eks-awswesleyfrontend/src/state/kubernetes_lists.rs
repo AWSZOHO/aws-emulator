@@ -536,3 +536,51 @@ pub fn listed_in(
         "items": items,
     })
 }
+
+/// The suffix the `kind` of a collection answer carries: a collection of a kind is
+/// that kind's own `List`, so `PodList` carries `Pod`s.
+pub const COLLECTION_KIND_SUFFIX: &str = "List";
+
+/// The kind ONE item of the collection `document` is, for a document that IS a
+/// collection answer — `PodList` answers `Pod`s — and `None` for anything else.
+///
+/// Read off the answer's own `kind` rather than from the path, because the kind a
+/// collection carries is what a client deserialises its items as.
+#[must_use]
+pub fn item_kind(document: &::serde_json::Value) -> Option<&str> {
+    document
+        .get("kind")
+        .and_then(::serde_json::Value::as_str)
+        .and_then(|kind| kind.strip_suffix(COLLECTION_KIND_SUFFIX))
+        .filter(|item| !item.is_empty())
+}
+
+/// Carry on `document` the REVISION the collection was read at, where the document
+/// is a collection answer that does not already state one.
+///
+/// "metadata.resourceVersion: String that identifies the server's internal version
+/// of this object" — on a collection that is the point in the store's history the
+/// collection was read at, and a client reads exactly that member to decide where to
+/// WATCH the collection from, so an answer without it leaves a client that lists
+/// before it watches with no revision to resume at. It is the store's own counter
+/// ([`super::kubernetes_resource_versions::ResourceVersions::current`]), never a
+/// value minted for the answer.
+pub fn carry_collection_revision(document: &mut ::serde_json::Value, revision: u64) {
+    if item_kind(document).is_none() {
+        return;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return;
+    };
+    let metadata = object
+        .entry("metadata".to_string())
+        .or_insert_with(|| ::serde_json::Value::Object(::serde_json::Map::new()));
+    let Some(metadata) = metadata.as_object_mut() else {
+        return;
+    };
+    metadata
+        .entry("resourceVersion".to_string())
+        .or_insert_with(|| {
+            ::serde_json::json!(super::kubernetes_resource_versions::rendered(revision))
+        });
+}

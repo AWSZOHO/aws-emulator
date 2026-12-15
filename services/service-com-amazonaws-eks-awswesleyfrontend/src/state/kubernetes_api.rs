@@ -1430,10 +1430,26 @@ fn answered(
     command: Option<PreparedExec>,
     carried: Option<NegotiatedBody>,
 ) -> Served {
-    let (status, document) = match answer {
+    let (status, mut document) = match answer {
         Ok((status, document)) => (status, document),
         Err(refusal) => (refusal.status, refusal.to_status_json()),
     };
+    // WHERE IN THE STORE'S HISTORY a COLLECTION answer stands, carried on every one of
+    // them in the one place every answer of this API is written
+    // ([`super::kubernetes_lists::carry_collection_revision`]): a client that lists a
+    // collection resumes its WATCH of that collection from exactly that member, so a
+    // collection answered without it leaves such a client no revision to watch from.
+    if status == ::http::StatusCode::OK.as_u16() {
+        let revision = {
+            let store = state.lock();
+            plane(&store, key)
+                .ok()
+                .map(|plane| plane.objects.versions.current())
+        };
+        if let Some(revision) = revision {
+            super::kubernetes_lists::carry_collection_revision(&mut document, revision);
+        }
+    }
     // The body a request this routing CARRIED to a workload is answered with is that
     // workload's own ([`super::kubernetes_proxy`]), and only for the answer it really
     // carried: a request refused anywhere after it carries none.
@@ -2720,7 +2736,7 @@ fn route_metrics(
         }
         [resource] if *resource == metrics::NODE_METRICS_RESOURCE => Ok((
             200,
-            metrics::node_metrics_list(&nodes, &listing?, now, |node| objects.node_usage(node)),
+            metrics::node_metrics_list(&nodes, &listing?, now, |node| objects.node_usage(node, now)),
         )),
         [resource, name] if *resource == metrics::NODE_METRICS_RESOURCE => {
             if !nodes.iter().any(|held| held == name) {
@@ -2732,7 +2748,7 @@ fn route_metrics(
             }
             Ok((
                 200,
-                metrics::node_metrics(name, &objects.node_usage(name), now),
+                metrics::node_metrics(name, &objects.node_usage(name, now), now),
             ))
         }
         _ => Err(ApiRefusal::no_such_path(path)),

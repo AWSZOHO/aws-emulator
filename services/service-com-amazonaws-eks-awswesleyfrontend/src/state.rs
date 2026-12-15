@@ -4839,6 +4839,7 @@ pub mod kubernetes_container_aws_cli;
 pub mod kubernetes_container_http_client;
 pub mod kubernetes_container_run;
 pub mod kubernetes_container_sources;
+pub mod kubernetes_container_usage;
 pub mod kubernetes_deployment_rollout;
 pub mod kubernetes_endpoint_slices;
 pub mod kubernetes_endpoints;

@@ -124,7 +124,21 @@ pub struct StartedServer {
     /// other record of this store is, and a clone of a record must not un-listen the server the
     /// record it was copied from still reports.
     listening: Option<Arc<ServedAddressHandle>>,
+    /// The instants this server ANSWERED a request at, which is work the container really
+    /// did ([`super::kubernetes_container_usage`]).
+    ///
+    /// Shared with the handler published in the register, because that handler is what
+    /// answers a request while the record is what a read of the pod's usage is taken off:
+    /// both hold the same log, so a request answered at the pod's address is work the
+    /// cluster observed rather than a count kept nowhere.
+    answered: Arc<Mutex<Vec<SystemTime>>>,
 }
+
+/// How many answered requests ONE server's log keeps.
+///
+/// EMULATOR ceiling: the requests are a client's, and only the ones inside the usage
+/// window are ever read, so the log keeps the most recent and gives up the oldest.
+const MAX_ANSWERED_KEPT: usize = 1_024;
 
 impl StartedServer {
     /// The server's own name, as the catalog names it.
@@ -167,8 +181,23 @@ impl StartedServer {
             Arc::new(PodStaticServer {
                 server: self.server.clone(),
                 documents: self.documents.clone(),
+                answered: Arc::clone(&self.answered),
             }),
         )));
+    }
+
+    /// How many requests this server answered inside the window of `window` ending at
+    /// `now` — the work a reading of the container's CPU counts
+    /// ([`super::kubernetes_container_usage`]).
+    #[must_use]
+    pub fn answered_within(&self, now: SystemTime, window: ::std::time::Duration) -> usize {
+        let from = now.checked_sub(window).unwrap_or(SystemTime::UNIX_EPOCH);
+        self.answered.lock().map_or(0, |answered| {
+            answered
+                .iter()
+                .filter(|at| **at >= from && **at <= now)
+                .count()
+        })
     }
 }
 
@@ -321,6 +350,9 @@ impl ContainerServers {
                 // It is PUBLISHED where the pod's run is recorded, which is where the outcome
                 // that stands is decided ([`StartedServer::listen`]).
                 listening: None,
+                // Nothing has been answered yet: the log is written by the handler the
+                // publication registers, which holds this very log.
+                answered: Arc::new(Mutex::new(Vec::new())),
             });
         }
         Some((SERVER_STARTED, written))
@@ -389,6 +421,8 @@ struct PodStaticServer {
     server: GuestServer,
     /// The documents of that directory, as they stood when the server started.
     documents: BTreeMap<String, String>,
+    /// Where each request it answers is recorded ([`StartedServer::answered`]).
+    answered: Arc<Mutex<Vec<SystemTime>>>,
 }
 
 impl ServesHttp for PodStaticServer {
@@ -396,6 +430,16 @@ impl ServesHttp for PodStaticServer {
     /// request this workspace has.
     fn serve(&self, method: &str, path: &str) -> Option<AddressAnswer> {
         let answered = served_by(&self.server, &self.documents, method, path);
+        // ANSWERING is work the container did, so the instant it was answered at is
+        // recorded where a reading of that container's CPU usage reads it
+        // ([`super::kubernetes_container_usage`]).
+        if let Ok(mut log) = self.answered.lock() {
+            log.push(SystemTime::now());
+            if log.len() > MAX_ANSWERED_KEPT {
+                let over = log.len() - MAX_ANSWERED_KEPT;
+                log.drain(..over);
+            }
+        }
         Some(AddressAnswer {
             status: answered.status,
             content_type: answered.content_type,

@@ -33,24 +33,20 @@
 //!
 //! A resource metric is "the resource usage of the pods of the target", and the
 //! usage is compared with what those pods ASKED FOR: "the HPA … uses the pod's
-//! requests to compute the utilisation". So the measurement this cluster takes is
-//! the share of its request that a pod's containers HOLD:
+//! requests to compute the utilisation". So the measurement this cluster takes is the
+//! ONE reading it takes of a container anywhere ([`super::kubernetes_container_usage`],
+//! which the metrics API reports too, so the autoscaler and `kubectl top` cannot
+//! disagree): the memory a running container OCCUPIES is the memory its request
+//! reserved, and the CPU it CONSUMES is the work the cluster really observed it do inside
+//! the window — the commands run inside it and the requests its server answered.
 //!
-//! * a container the node has started and that has not terminated — a pod reporting
-//!   [`POD_PHASE_RUNNING`], which is the one phase in which a container of it is
-//!   running ([`super::kubernetes_container_run`]) — holds the whole of what its
-//!   `resources.requests` reserved for it on that node, because that reservation is
-//!   what the scheduler gave it and it occupies it for as long as it runs;
-//! * a pod whose containers have not been started, or have terminated, holds
-//!   nothing.
-//!
-//! Nothing here is sampled or invented: the usage of every pod is read off the run
-//! state that pod already reports and the request its own spec declares, so a client
-//! that reads the pods of a workload can add the same figures up and get the number
-//! the autoscaler acted on. A workload whose pods run therefore measures above a
-//! target utilisation under one hundred percent and is scaled OUT, and the same
-//! workload once its pods' containers have ended measures nothing and is scaled back
-//! IN — one rule, both directions.
+//! Nothing here is sampled or invented, and nothing is claimed for a container nothing
+//! performed: every figure is counted off work the cluster recorded, so a client that
+//! reads the pods of a workload and their metrics can add the same figures up and get the
+//! number the autoscaler acted on. A workload whose containers are doing work therefore
+//! measures above a target utilisation and is scaled OUT, and the same workload once that
+//! work has stopped — its load ended, its containers idle or terminated — measures
+//! nothing inside the window and is scaled back IN: one rule, both directions.
 //!
 //! A pod whose container declares no request for the resource has no utilisation to
 //! compute at all, which is exactly what Kubernetes reports as the autoscaler being
@@ -66,7 +62,7 @@ use super::kubernetes_lists::{listed, ListRequest};
 use super::kubernetes_metadata::ObjectMetadata;
 use super::kubernetes_objects::{
     deleted_status_json, manifest_name, new_object_uid, rfc3339_seconds, ApiRefusal,
-    ClusterObjects, PodObject, POD_PHASE_RUNNING,
+    ClusterObjects, PodObject,
 };
 use super::kubernetes_resource_quotas::{object_usage, Quantity};
 use super::kubernetes_resource_versions::admits_write;
@@ -883,7 +879,7 @@ impl ClusterObjects {
         else {
             return;
         };
-        let verdict = self.decide_autoscaler(namespace, &spec, capacity);
+        let verdict = self.decide_autoscaler(namespace, &spec, capacity, due_at);
         // The count the decision chose, written to the workload it scales exactly as
         // a client writing that workload's `spec.replicas` would.
         let scaled = match verdict.target.as_ref() {
@@ -969,11 +965,18 @@ impl ClusterObjects {
 
     /// Decide ONE autoscaler: the count the published algorithm chooses for the
     /// target it names, and what the cluster measured to choose it.
+    ///
+    /// `measured_at` is the instant the measurement is taken as of, which is the instant
+    /// the sync was OWED rather than the instant of the call that noticed it: the usage a
+    /// container is measured to have is the work the cluster observed inside the window
+    /// ending there ([`super::kubernetes_container_usage`]), so two callers that find the
+    /// same sync due read the same decision.
     fn decide_autoscaler(
         &self,
         namespace: &str,
         spec: &::serde_json::Value,
         capacity: &ClusterCapacity,
+        measured_at: SystemTime,
     ) -> AutoscalerVerdict {
         let minimum = spec
             .get("minReplicas")
@@ -1042,7 +1045,7 @@ impl ClusterObjects {
             .map(Vec::as_slice)
             .unwrap_or_default()
         {
-            match self.measured_metric(namespace, resource, &target_name, metric) {
+            match self.measured_metric(namespace, resource, &target_name, metric, measured_at) {
                 Some(Ok(metric)) => {
                     let proposal = scaled_count(current, metric.measured, metric.wanted);
                     recommended = Some(recommended.unwrap_or(0).max(proposal));
@@ -1097,6 +1100,7 @@ impl ClusterObjects {
         resource: WorkloadResource,
         target_name: &str,
         metric: &::serde_json::Value,
+        measured_at: SystemTime,
     ) -> Option<Result<MeasuredMetric, (&'static str, String)>> {
         let kind = metric
             .get("type")
@@ -1124,8 +1128,13 @@ impl ClusterObjects {
         let source = metric.get("resource")?;
         let measured_resource = source.get("name").and_then(::serde_json::Value::as_str)?;
         let target = source.get("target")?;
-        let taken =
-            match self.measured_resource(namespace, resource, target_name, measured_resource) {
+        let taken = match self.measured_resource(
+            namespace,
+            resource,
+            target_name,
+            measured_resource,
+            measured_at,
+        ) {
                 Ok(taken) => taken,
                 Err(failure) => {
                     return Some(Err((
@@ -1174,15 +1183,18 @@ impl ClusterObjects {
     /// workload `name` of `namespace` runs: the usage one of its pods averages, and
     /// the share of its request that is.
     ///
-    /// The usage of one pod is the request its RUNNING containers hold, and nothing
-    /// for a pod whose containers have not been started or have terminated — the one
-    /// measurement this cluster takes, read off the run state the pod itself reports.
+    /// The usage of one pod is the ONE reading this cluster takes of each of its
+    /// containers ([`super::kubernetes_container_usage`], which the metrics API reports
+    /// too): the memory a running container occupies, and the CPU the work the cluster
+    /// observed it do amounts to — nothing for a pod whose containers have not been
+    /// started or have terminated.
     fn measured_resource(
         &self,
         namespace: &str,
         workload: WorkloadResource,
         name: &str,
         resource: &str,
+        measured_at: SystemTime,
     ) -> Result<MeasuredResource, MetricFailure> {
         let pods = self.workload_pod_names(namespace, workload, name);
         let held = self
@@ -1196,7 +1208,8 @@ impl ClusterObjects {
             let Some(pod) = held.pods.get(&pod_name) else {
                 continue;
             };
-            let (held_usage, held_request) = pod_resource_usage(pod, &pod_name, resource)?;
+            let (held_usage, held_request) =
+                pod_resource_usage(pod, &pod_name, resource, measured_at)?;
             usage = usage.sum(&held_usage);
             requested = requested.sum(&held_request);
             counted = counted.saturating_add(1);
@@ -1212,8 +1225,9 @@ impl ClusterObjects {
     }
 }
 
-/// What one pod HOLDS of `resource`, and what it asked for: the request of every
-/// container of it, counted as held while the pod reports its containers running.
+/// What one pod USES of `resource` at `measured_at`, and what it asked for: the ONE
+/// reading of each of its containers ([`super::kubernetes_container_usage`]) beside the
+/// request each of them declared.
 ///
 /// A container that declares no request for the resource has no utilisation to
 /// compute at all, which is the failure the controller reports.
@@ -1221,8 +1235,8 @@ fn pod_resource_usage(
     pod: &PodObject,
     pod_name: &str,
     resource: &str,
+    measured_at: SystemTime,
 ) -> Result<(Quantity, Quantity), MetricFailure> {
-    let running = pod.phase == POD_PHASE_RUNNING;
     let mut usage = Quantity::ZERO;
     let mut requested = Quantity::ZERO;
     for (index, container) in pod
@@ -1257,9 +1271,12 @@ fn pod_resource_usage(
             });
         };
         requested = requested.sum(&request);
-        if running {
-            usage = usage.sum(&request);
-        }
+        usage = usage.sum(&super::kubernetes_container_usage::container_usage(
+            pod,
+            container,
+            resource,
+            measured_at,
+        ));
     }
     Ok((usage, requested))
 }

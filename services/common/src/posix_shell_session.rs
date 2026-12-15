@@ -1118,6 +1118,22 @@ impl ShellSession {
         self.slept
     }
 
+    /// How many COMMANDS this session performed: the commands of its budget
+    /// ([`Bounds::commands`]) it has spent.
+    ///
+    /// For a caller whose API reports the WORK a program did — a container runtime whose
+    /// cluster reports the CPU a container used — because the commands performed are what
+    /// this session really did for it, counted rather than timed: a figure read off the
+    /// host's own clock would make the same recorded program report a different cost on
+    /// every machine.
+    #[must_use]
+    pub fn performed_commands(&self) -> usize {
+        self.config
+            .bounds
+            .commands
+            .saturating_sub(self.commands_left)
+    }
+
     /// REPORT every wait of this session's program to `waits`, with the tree the program has
     /// written by then ([`ProgramWaits`]).
     ///

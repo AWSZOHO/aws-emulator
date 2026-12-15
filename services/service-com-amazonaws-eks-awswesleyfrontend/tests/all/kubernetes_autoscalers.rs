@@ -10,21 +10,22 @@
 //! currentMetricValue / desiredMetricValue )]`, held between the `minReplicas` and
 //! the `maxReplicas` the object states, and it is WRITTEN to the workload
 //! `scaleTargetRef` names, so the pods the target runs are the pods of that count.
-//! What the cluster measures of a pod is what its containers HOLD: a pod running its
-//! containers holds the whole of the request its spec declares for the resource, and
-//! a pod whose containers are not running holds none — so a target whose pods run
-//! measures above a target utilisation under one hundred percent and is scaled out,
-//! and the same target once its containers have ended measures nothing and is scaled
-//! back in. A manifest the bounds of the object cannot be read from is refused by
-//! admission, and a target the cluster cannot measure or cannot reach is reported on
-//! the object's own conditions rather than scaled.**
+//! What the cluster measures of a pod is the ONE reading it takes of each of its
+//! containers: the MEMORY a running container occupies is the request its spec declares,
+//! and the CPU it uses is the work the cluster observed it do inside the window — so a
+//! target whose containers are doing work measures above its target utilisation and is
+//! scaled out, an IDLE target measures nothing however much it reserved and is held at
+//! its lower bound, and a target whose work has stopped is scaled back in. A manifest the
+//! bounds of the object cannot be read from is refused by admission, and a target the
+//! cluster cannot measure or cannot reach is reported on the object's own conditions
+//! rather than scaled.**
 //!
 //! The rows differ along what the rule generalises over: the resource measured (CPU
 //! and memory), the kind of target stated (a share of the request and a quantity per
 //! pod), where the target value sits relative to what the pods hold (under, at and
 //! above it), which bound the count ends up held by (the lower one and the upper
-//! one), and — for the admission table — which member of the spec the manifest
-//! cannot be read from.
+//! one), whether the target's containers are doing work at all, and — for the admission
+//! table — which member of the spec the manifest cannot be read from.
 //!
 //! The client is the raw, kubeconfig-built one `kubernetes_api.rs` dials with, and
 //! the nodes the pods are scheduled onto are the ones
@@ -62,10 +63,15 @@ const IMAGE: &str = "registry.example.com/web:1";
 /// The container every pod of this suite declares.
 const CONTAINER: &str = "web";
 
-/// The program the target's container runs while it is under load, under the policy
-/// that starts a terminated container again — so the pod keeps reporting its
-/// containers running, which is what the cluster measures as holding the request.
-const RUNNING_PROGRAM: [&str; 3] = ["sh", "-c", "echo served"];
+/// The program the target's container runs while it is IDLE: it writes one line and
+/// ends, so the container is one the cluster observed almost no work from.
+const IDLE_PROGRAM: [&str; 3] = ["sh", "-c", "echo served"];
+
+/// The program the target's container runs while it is UNDER LOAD: a loop with no end of
+/// its own, which performs commands inside the container until the session's own budget
+/// ends it — work the cluster observes, and far more of it than the container's CPU
+/// request covers.
+const LOADED_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do : ; done"];
 
 /// The CPU and the memory one container of the target asks for.
 const CPU_REQUEST: &str = "100m";
@@ -81,10 +87,10 @@ fn deployments_path() -> String {
     format!("/apis/apps/v1/namespaces/{NAMESPACE}/deployments")
 }
 
-/// A Deployment of one replica whose container asks for CPU and memory and whose
-/// program keeps running (`keeps_running`) or ends (which is what stopping the load
-/// looks like to the cluster).
-fn deployment(name: &str, keeps_running: bool) -> Value {
+/// A Deployment of one replica whose container asks for CPU and memory, runs `program`
+/// and whose containers keep running (`keeps_running`) or end (which is what stopping the
+/// load looks like to the cluster).
+fn deployment(name: &str, keeps_running: bool, program: [&str; 3]) -> Value {
     json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -102,7 +108,7 @@ fn deployment(name: &str, keeps_running: bool) -> Value {
                     "containers": [{
                         "name": CONTAINER,
                         "image": IMAGE,
-                        "command": RUNNING_PROGRAM,
+                        "command": program,
                         "resources": {
                             "requests": { "cpu": CPU_REQUEST, "memory": MEMORY_REQUEST },
                         },
@@ -150,13 +156,19 @@ fn autoscaler(name: &str, target: &str, minimum: Option<u64>, maximum: Option<u6
 }
 
 /// Create the Deployment `name` and answer the cluster's answer.
-async fn create_deployment(config: &Kubeconfig, case: &str, name: &str, keeps_running: bool) -> ApiAnswer {
+async fn create_deployment(
+    config: &Kubeconfig,
+    case: &str,
+    name: &str,
+    keeps_running: bool,
+    program: [&str; 3],
+) -> ApiAnswer {
     dial(
         config,
         case,
         "POST",
         &deployments_path(),
-        Some(&deployment(name, keeps_running)),
+        Some(&deployment(name, keeps_running, program)),
     )
     .await
 }
@@ -367,7 +379,7 @@ async fn the_autoscaling_group_is_advertised_and_lists_its_resource() {
 #[tokio::test]
 async fn an_autoscaler_round_trips_and_a_spec_its_bounds_cannot_be_read_from_is_refused() {
     let (_router, _engine, config) = cluster_with_nodes("hpa-admission").await;
-    let created = create_deployment(&config, "the target", "web", true).await;
+    let created = create_deployment(&config, "the target", "web", true, IDLE_PROGRAM).await;
     assert_eq!(
         created.status, 201,
         "case the target: the target Deployment must be created, got {created:?}"
@@ -705,14 +717,16 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
     let (_router, _engine, config) = cluster_with_nodes("hpa-scaling").await;
 
     // (the case, the resource measured, the kind of target, its value, the lower
-    // bound, the upper bound, the count the target settles at) — the measurement is
-    // the whole of the request a running pod's containers hold, so a target under
-    // what they hold scales the workload out to the upper bound, one at it leaves
-    // the count alone, and one above it holds the workload at the lower bound.
-    let rows: [(&str, &str, &str, Value, u64, u64, u64); 7] = [
+    // bound, the upper bound, the count the target settles at) — the memory a running
+    // pod's containers occupy is the whole of the request they declared, so a target
+    // under what they hold scales the workload out to the upper bound, one at it leaves
+    // the count alone, and one above it holds the workload at the lower bound. The
+    // target's containers are IDLE here, so what the measurement computes is read off
+    // that reservation alone; the CPU the cluster observes them USE is the case below.
+    let rows: [(&str, &str, &str, Value, u64, u64, u64); 6] = [
         (
-            "a CPU share under what the pods hold",
-            "cpu",
+            "a memory share under what the pods hold",
+            "memory",
             "Utilization",
             json!(50),
             1,
@@ -720,8 +734,8 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
             4,
         ),
         (
-            "a CPU share at what the pods hold",
-            "cpu",
+            "a memory share at what the pods hold",
+            "memory",
             "Utilization",
             json!(100),
             1,
@@ -731,8 +745,8 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
         (
             // Within the tolerance the autoscaler is published with, so the
             // divergence asks for no move at all.
-            "a CPU share within the tolerance of what the pods hold",
-            "cpu",
+            "a memory share within the tolerance of what the pods hold",
+            "memory",
             "Utilization",
             json!(95),
             1,
@@ -740,8 +754,8 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
             1,
         ),
         (
-            "a CPU share above what the pods hold",
-            "cpu",
+            "a memory share above what the pods hold",
+            "memory",
             "Utilization",
             json!(200),
             2,
@@ -749,28 +763,19 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
             2,
         ),
         (
-            "a memory share under what the pods hold",
+            "a memory quantity per pod under what one pod holds",
             "memory",
-            "Utilization",
-            json!(50),
-            1,
-            3,
-            3,
-        ),
-        (
-            "a CPU quantity per pod under what one pod holds",
-            "cpu",
             "AverageValue",
-            json!("50m"),
+            json!("32Mi"),
             1,
             4,
             4,
         ),
         (
-            "a CPU quantity per pod above what one pod holds",
-            "cpu",
+            "a memory quantity per pod above what one pod holds",
+            "memory",
             "AverageValue",
-            json!("500m"),
+            json!("128Mi"),
             1,
             4,
             1,
@@ -781,7 +786,7 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
     {
         let target = format!("web-{index}");
         let name = format!("{target}-hpa");
-        let created = create_deployment(&config, case, &target, true).await;
+        let created = create_deployment(&config, case, &target, true, IDLE_PROGRAM).await;
         assert_eq!(
             created.status, 201,
             "case {case:?}: the target Deployment must be created, got {created:?}"
@@ -893,10 +898,10 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
 }
 
 #[tokio::test]
-async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_holding_the_request() {
+async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work() {
     let case = "the load stops";
     let (_router, _engine, config) = cluster_with_nodes("hpa-scale-in").await;
-    let created = create_deployment(&config, case, "web", true).await;
+    let created = create_deployment(&config, case, "web", true, LOADED_PROGRAM).await;
     assert_eq!(
         created.status, 201,
         "case {case:?}: the target Deployment must be created, got {created:?}"
@@ -920,7 +925,7 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_holding_the_
         "case {case:?}: expected 201 Created, got {created:?}"
     );
 
-    // OUT, while the target's containers run and hold the CPU they asked for.
+    // OUT, while the target's containers are doing the work the cluster observes.
     let scaled_out = autoscaler_until(
         &config,
         case,
@@ -934,14 +939,14 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_holding_the_
         "case {case:?}: a scale is reported with the instant it was taken at, got {scaled_out:?}"
     );
 
-    // THE LOAD STOPS: the target's containers end rather than keeping their
-    // reservation, which is what the cluster measures as holding nothing.
+    // THE LOAD STOPS: the target's containers end rather than going on working, which is
+    // what the cluster measures as doing nothing.
     let replaced = dial(
         &config,
         case,
         "PUT",
         &format!("{}/web", deployments_path()),
-        Some(&deployment("web", false)),
+        Some(&deployment("web", false, LOADED_PROGRAM)),
     )
     .await;
     assert_eq!(
@@ -949,7 +954,7 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_holding_the_
         "case {case:?}: the replacement must be served, got {replaced:?}"
     );
 
-    // AND BACK IN, to the lower bound: nothing is held, so the algorithm asks for
+    // AND BACK IN, to the lower bound: nothing is being done, so the algorithm asks for
     // nothing and the bound the object states is what is left.
     let scaled_in = autoscaler_until(
         &config,
@@ -967,13 +972,95 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_holding_the_
     assert_eq!(
         scaled_in.body["status"]["currentMetrics"][0]["resource"]["current"]["averageValue"],
         json!("0"),
-        "case {case:?}: pods that hold nothing measure nothing, got {scaled_in:?}"
+        "case {case:?}: pods that do nothing measure nothing, got {scaled_in:?}"
     );
     assert_eq!(
         deployment_replicas(&config, case, "web").await,
         json!(1),
         "case {case:?}: the count is written back to the target, got {scaled_in:?}"
     );
+}
+
+/// RULE: the CPU a target is measured to use is the WORK the cluster observed its
+/// containers do, not the request they reserved — so an idle target measures nothing and
+/// is held at its lower bound however much CPU it asked for, while a target whose
+/// containers are working measures above the share the autoscaler targets and is scaled
+/// out to its upper bound.
+#[tokio::test]
+async fn the_cpu_an_autoscaler_acts_on_is_the_work_its_target_was_observed_to_do() {
+    let (_router, _engine, config) = cluster_with_nodes("hpa-observed-cpu").await;
+    // (the case, the program its containers run, the count it settles at, whether the
+    // measurement is expected above the share targeted)
+    let rows: [(&str, [&str; 3], u64, bool); 2] = [
+        ("an idle target", IDLE_PROGRAM, 1, false),
+        ("a target under load", LOADED_PROGRAM, 4, true),
+    ];
+    for (index, (case, program, settles, under_load)) in rows.into_iter().enumerate() {
+        let target = format!("cpu-{index}");
+        let name = format!("{target}-hpa");
+        let created = create_deployment(&config, case, &target, true, program).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the target Deployment must be created, got {created:?}"
+        );
+        let created = dial(
+            &config,
+            case,
+            "POST",
+            &autoscalers_path(),
+            Some(&autoscaler(
+                &name,
+                &target,
+                Some(1),
+                Some(4),
+                vec![resource_metric("cpu", "Utilization", json!(50))],
+            )),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 Created, got {created:?}"
+        );
+        let settled = autoscaler_until(
+            &config,
+            case,
+            &name,
+            &format!("the autoscaler to settle at {settles} replicas"),
+            |read| {
+                read.body["status"]["currentReplicas"] == json!(settles)
+                    && read.body["status"]["desiredReplicas"] == json!(settles)
+                    && read.body["status"]["currentMetrics"][0]["resource"]["current"]
+                        ["averageUtilization"]
+                        .is_number()
+            },
+        )
+        .await;
+        let measured = settled.body["status"]["currentMetrics"][0]["resource"]["current"]
+            ["averageUtilization"]
+            .as_i64()
+            .unwrap_or_default();
+        assert_eq!(
+            under_load,
+            measured > 50,
+            "case {case:?}: expected the share measured to be {} the share targeted, got \
+             {measured}",
+            if under_load { "above" } else { "at or below" }
+        );
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(settles),
+            "case {case:?}: the count the measurement computes is written to the target, \
+             got {settled:?}"
+        );
+        let active = condition(&settled, "ScalingActive")
+            .unwrap_or_else(|| panic!("case {case:?}: expected conditions, got {settled:?}"));
+        assert_eq!(
+            active["reason"],
+            json!("ValidMetricFound"),
+            "case {case:?}: the CPU of an idle container is a metric that WAS found, got \
+             {active:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -997,7 +1084,7 @@ async fn an_autoscaler_reports_a_target_it_cannot_measure_or_cannot_reach() {
                     "containers": [{
                         "name": CONTAINER,
                         "image": IMAGE,
-                        "command": RUNNING_PROGRAM,
+                        "command": IDLE_PROGRAM,
                     }],
                 },
             },

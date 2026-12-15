@@ -21,15 +21,15 @@
 //!
 //! # What is measured, and what is not claimed
 //!
-//! The figures are the cluster's OWN, read off the state the pods already report: a
-//! container the node has started and that has not terminated HOLDS what its
-//! `resources.requests` reserved for it on that node, and a container whose program has
-//! not been started or has ended holds nothing. That is the one measurement this cluster
-//! takes — the same one the autoscaler's controller acts on
-//! ([`super::kubernetes_autoscaling`], which must additionally REFUSE to compute a
-//! utilisation for a container that declares no request, because a share of nothing is
-//! not a number) — so a client that reads a pod and a client that reads its metrics are
-//! told the same thing, and nothing here samples or invents a figure.
+//! The figures are the cluster's OWN, read off what it observed its containers do and
+//! hold — the ONE reading of a container's usage this cluster takes
+//! ([`super::kubernetes_container_usage`], which the autoscaler's own controller acts on,
+//! so a client that reads a container's metrics and a client that reads its autoscaler's
+//! `currentMetrics` are told the same thing): the memory a running container occupies is
+//! what its `resources.requests` reserved for it, and the CPU it uses is the work the
+//! cluster really performed for it inside the window — the commands run inside it and the
+//! requests its server answered. A container whose program has not been started or has
+//! ended uses nothing. Nothing here samples or invents a figure.
 //!
 //! A node's usage is the usage of the pods PLACED on it, added up, which is what a node's
 //! own metrics report about the containers running there.
@@ -37,9 +37,10 @@
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
 
+use super::kubernetes_container_usage::container_usage as container_resource_usage;
 use super::kubernetes_lists::{listed_in, ListRequest};
 use super::kubernetes_objects::{
-    rfc3339_seconds, ApiRefusal, ClusterObjects, PodObject, POD_PHASE_RUNNING,
+    rfc3339_seconds, ApiRefusal, ClusterObjects, PodObject,
 };
 use super::kubernetes_resource_quotas::Quantity;
 use super::ComAmazonawsEksAwswesleyfrontendState as ServiceStore;
@@ -167,27 +168,23 @@ pub fn cluster_serves_metrics(
     )
 }
 
-/// What ONE container of `pod` holds of each measured resource: the request it reserved
-/// on its node while its program runs, and nothing once it has ended — the one
-/// measurement this cluster takes (see this module's header).
-///
-/// A container that declares no request for a resource reserves nothing, so nothing is
-/// what it holds: the figure is `0` rather than a number nothing produced.
+/// What ONE container of `pod` holds of each measured resource: the ONE reading this
+/// cluster takes of a container's usage ([`super::kubernetes_container_usage`]) — the
+/// memory it occupies while it runs, and the CPU the work the cluster observed it do
+/// amounts to over the window.
 #[must_use]
-fn container_usage(pod: &PodObject, container: &::serde_json::Value) -> BTreeMap<String, Quantity> {
-    let running = pod.phase == POD_PHASE_RUNNING;
+fn container_usage(
+    pod: &PodObject,
+    container: &::serde_json::Value,
+    now: SystemTime,
+) -> BTreeMap<String, Quantity> {
     MEASURED_RESOURCES
         .into_iter()
         .map(|resource| {
-            let held = container
-                .get("resources")
-                .and_then(|resources| resources.get("requests"))
-                .and_then(|requests| requests.get(resource))
-                .and_then(::serde_json::Value::as_str)
-                .and_then(Quantity::parse)
-                .filter(|_| running)
-                .unwrap_or(Quantity::ZERO);
-            (resource.to_string(), held)
+            (
+                resource.to_string(),
+                container_resource_usage(pod, container, resource, now),
+            )
         })
         .collect()
 }
@@ -287,10 +284,10 @@ impl ClusterObjects {
         )
     }
 
-    /// The usage of the pods this cluster placed on the node `node`, added up — which is
-    /// what that node's own metrics report.
+    /// The usage of the pods this cluster placed on the node `node` at `now`, added up —
+    /// which is what that node's own metrics report.
     #[must_use]
-    pub fn node_usage(&self, node: &str) -> BTreeMap<String, Quantity> {
+    pub fn node_usage(&self, node: &str, now: SystemTime) -> BTreeMap<String, Quantity> {
         let mut usage: BTreeMap<String, Quantity> = BTreeMap::new();
         for held in self.namespaces.values() {
             for pod in held.pods.values() {
@@ -298,7 +295,7 @@ impl ClusterObjects {
                     continue;
                 }
                 for container in pod_containers(pod) {
-                    add_into(&mut usage, &container_usage(pod, &container));
+                    add_into(&mut usage, &container_usage(pod, &container, now));
                 }
             }
         }
@@ -338,7 +335,7 @@ fn pod_metrics(
                     .get("name")
                     .and_then(::serde_json::Value::as_str)
                     .unwrap_or_default(),
-                "usage": usage_json(&container_usage(pod, container)),
+                "usage": usage_json(&container_usage(pod, container, now)),
             })
         })
         .collect();
@@ -400,11 +397,19 @@ fn window() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::kubernetes_objects::POD_PHASE_RUNNING;
     use super::*;
 
     /// One pod of the rows below, in the phase `phase`, whose container declares
-    /// `requests`.
-    fn pod(phase: &str, requests: ::serde_json::Value) -> PodObject {
+    /// `requests` and which the node observed perform `commands` commands at `at`.
+    fn pod(
+        phase: &str,
+        requests: ::serde_json::Value,
+        commands: usize,
+        at: SystemTime,
+    ) -> PodObject {
+        let mut work = super::super::kubernetes_container_usage::PodWork::default();
+        work.performed_commands("app", at, commands);
         PodObject {
             uid: "uid".to_string(),
             created_at: SystemTime::UNIX_EPOCH,
@@ -424,6 +429,7 @@ mod tests {
             started_at: None,
             pull: None,
             run: None,
+            work,
             ends_at: None,
             ended_at: None,
             address: None,
@@ -431,37 +437,59 @@ mod tests {
         }
     }
 
-    /// RULE: the figure reported for a container is the request it reserved on its node
-    /// while its program runs, and nothing once it has ended or before it was started —
-    /// and nothing for a resource it declared no request for.
+    /// The instant the readings below are taken at, far enough from the epoch that a
+    /// window before it is a real span.
+    fn reading_instant() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(3_600)
+    }
+
+    /// RULE: the memory reported for a container is the request it reserved on its node
+    /// while its program runs, and the CPU reported is the work the cluster observed it do
+    /// inside the window — so an idle running container reports no CPU however much it
+    /// reserved, and a container that has not been started or has ended reports neither.
     #[test]
-    fn the_figure_reported_is_the_reservation_a_running_container_holds() {
-        let rows: &[(&str, &str, ::serde_json::Value, &str, &str)] = &[
+    fn the_figures_reported_are_the_reservation_held_and_the_work_observed() {
+        // (the case, the phase, the requests, the commands observed, the cpu, the memory)
+        let rows: &[(&str, &str, ::serde_json::Value, usize, &str, &str)] = &[
             (
-                "a running container that reserved both resources",
+                "a running container that reserved both resources and did nothing",
                 POD_PHASE_RUNNING,
                 ::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }),
-                "250m",
+                0,
+                "0",
                 "64Mi",
             ),
             (
-                "a running container that reserved whole units",
+                "a running container under load",
+                POD_PHASE_RUNNING,
+                ::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }),
+                // 1000 commands at 10ms each is ten CPU-seconds over a fifteen second
+                // window: two thirds of a CPU.
+                1_000,
+                "666m",
+                "64Mi",
+            ),
+            (
+                "a running container that reserved whole units of memory",
                 POD_PHASE_RUNNING,
                 ::serde_json::json!({ "cpu": "2", "memory": "1Gi" }),
-                "2",
+                0,
+                "0",
                 "1Gi",
             ),
             (
-                "a running container that reserved only one of them",
+                "a running container that reserved no memory",
                 POD_PHASE_RUNNING,
                 ::serde_json::json!({ "cpu": "100m" }),
-                "100m",
+                100,
+                "66m",
                 "0",
             ),
             (
                 "a container whose program has not been started",
                 "Pending",
                 ::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }),
+                1_000,
                 "0",
                 "0",
             ),
@@ -469,20 +497,23 @@ mod tests {
                 "a container whose program has ended",
                 "Succeeded",
                 ::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }),
+                1_000,
                 "0",
                 "0",
             ),
             (
-                "a container that reserved nothing at all",
+                "a container that reserved nothing at all and did nothing",
                 POD_PHASE_RUNNING,
                 ::serde_json::json!({}),
+                0,
                 "0",
                 "0",
             ),
         ];
-        for (case, phase, requests, cpu, memory) in rows {
-            let pod = pod(phase, requests.clone());
-            let reported = pod_metrics("team", "reader", &pod, SystemTime::UNIX_EPOCH);
+        for (case, phase, requests, commands, cpu, memory) in rows {
+            let now = reading_instant();
+            let pod = pod(phase, requests.clone(), *commands, now);
+            let reported = pod_metrics("team", "reader", &pod, now);
             let usage = &reported["containers"][0]["usage"];
             assert_eq!(
                 usage["cpu"],
@@ -502,32 +533,53 @@ mod tests {
         }
     }
 
+    /// RULE: work the cluster observed OUTSIDE the window is past, so a load that stopped
+    /// falls out of the figure the container reports.
+    #[test]
+    fn work_outside_the_window_is_no_longer_reported() {
+        let now = reading_instant();
+        let stopped = now - (METRIC_WINDOW + Duration::from_secs(1));
+        let pod = pod(
+            POD_PHASE_RUNNING,
+            ::serde_json::json!({ "cpu": "100m" }),
+            1_000,
+            stopped,
+        );
+        let reported = pod_metrics("team", "reader", &pod, now);
+        assert_eq!(
+            reported["containers"][0]["usage"]["cpu"],
+            ::serde_json::json!("0"),
+            "case \"a load that stopped before the window\": expected no cpu, got {reported:?}"
+        );
+    }
+
     /// RULE: a node's usage is the usage of the pods placed on it, added up — and nothing
     /// for a node no pod of the cluster was placed on.
     #[test]
     fn a_nodes_usage_is_the_usage_of_the_pods_placed_on_it() {
+        let now = reading_instant();
         let mut usage: BTreeMap<String, Quantity> = BTreeMap::new();
-        for requests in [
-            ::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }),
-            ::serde_json::json!({ "cpu": "500m", "memory": "64Mi" }),
+        for (requests, commands) in [
+            (::serde_json::json!({ "cpu": "250m", "memory": "64Mi" }), 100),
+            (::serde_json::json!({ "cpu": "500m", "memory": "64Mi" }), 200),
         ] {
-            let pod = pod(POD_PHASE_RUNNING, requests);
+            let pod = pod(POD_PHASE_RUNNING, requests, commands, now);
             for container in pod_containers(&pod) {
-                add_into(&mut usage, &container_usage(&pod, &container));
+                add_into(&mut usage, &container_usage(&pod, &container, now));
             }
         }
-        let reported = node_metrics("node-1", &usage, SystemTime::UNIX_EPOCH);
+        let reported = node_metrics("node-1", &usage, now);
         assert_eq!(
             reported["usage"]["cpu"],
-            ::serde_json::json!("750m"),
-            "case \"two pods on one node\": expected their requests added up, got {reported:?}"
+            ::serde_json::json!("199m"),
+            "case \"two pods on one node\": expected the work of both added up, got {reported:?}"
         );
         assert_eq!(
             reported["usage"]["memory"],
             ::serde_json::json!("128Mi"),
             "case \"two pods on one node\": expected their requests added up, got {reported:?}"
         );
-        let empty = node_metrics("node-2", &BTreeMap::new(), SystemTime::UNIX_EPOCH);
+        let empty = node_metrics("node-2", &BTreeMap::new(), now);
         assert_eq!(
             empty["usage"],
             ::serde_json::json!({}),
