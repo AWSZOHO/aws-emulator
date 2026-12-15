@@ -665,7 +665,7 @@ fn output_of(answer: &Answer) -> String {
 }
 
 /// RULE: a serializer names the FORMAT the gathered results are written in; one this engine
-/// does not write is refused, naming the ones it does.
+/// does not write is refused.
 #[tokio::test]
 async fn the_serializer_writes_the_results_in_the_format_it_names() {
     let Emulator { router, .. } = emulator();
@@ -720,15 +720,91 @@ async fn the_serializer_writes_the_results_in_the_format_it_names() {
     );
     assert_eq!(
         refused.error_code(),
-        "IllegalArgumentException",
-        "an argument that is not supported is an IllegalArgumentException, got {:?}",
+        "InvalidParameterException",
+        "a parameter value that is not valid is an InvalidParameterException, got {:?}",
         refused.text()
     );
-    for accepted in GREMLIN_RESULT_SERIALIZERS {
+}
+
+/// RULE: a serializer value this engine does not write is refused as an INVALID PARAMETER
+/// VALUE — HTTP 400 `InvalidParameterException` whose message is the fixed text
+/// `Unsupported serializer` followed by the rejected value exactly as the request sent it,
+/// with nothing after it, so a caller reads the offending value off the end of the message.
+#[tokio::test]
+async fn an_unsupported_serializer_is_an_invalid_parameter_naming_the_rejected_value() {
+    let Emulator { router, .. } = emulator();
+    seeded(&router).await;
+    let query = "g.V().limit(1)";
+
+    // Media types this engine does not write, differing in what makes each one unwritable:
+    // a binary GraphSON sibling, an older GraphSON version, a GraphSON parameter value that
+    // names no form, a type this endpoint never answers in, and an unknown type written in
+    // upper case (media types are folded before they are matched, so the case is not what
+    // makes it unwritable — the message still echoes the value exactly as it arrived).
+    // The formats this engine DOES write are `GREMLIN_RESULT_SERIALIZERS`, asserted below
+    // to hold none of these.
+    let cases: &[&str] = &[
+        "application/vnd.graphbinary-v1.0",
+        "application/vnd.gremlin-v2.0+json",
+        "application/vnd.gremlin-v3.0+json;types=maybe",
+        "text/csv",
+        "APPLICATION/X-UNKNOWN-FORMAT",
+    ];
+    for serializer in cases {
         assert!(
-            refused.detailed_message().contains(accepted),
-            "the refusal must name the formats this engine writes, got {:?}",
-            refused.detailed_message()
+            !GREMLIN_RESULT_SERIALIZERS.contains(serializer),
+            "case {serializer:?}: the case must name a format this engine does not write, \
+             and {GREMLIN_RESULT_SERIALIZERS:?} holds it"
+        );
+        let refused = profile(
+            &router,
+            json!({ "gremlin": query, "profile.serializer": serializer }),
+        )
+        .await;
+        assert_eq!(
+            refused.status,
+            400,
+            "case {serializer:?}: the request must be refused, got {} with {:?}",
+            refused.status,
+            refused.text()
+        );
+        assert_eq!(
+            refused.error_code(),
+            "InvalidParameterException",
+            "case {serializer:?}: expected InvalidParameterException, got {:?}",
+            refused.text()
+        );
+        let message = refused.detailed_message();
+        assert_eq!(
+            message,
+            format!("Unsupported serializer {serializer}"),
+            "case {serializer:?}: expected the fixed text and the rejected value, got \
+             {message:?}"
+        );
+        assert!(
+            message.starts_with("Unsupported serializer"),
+            "case {serializer:?}: the message must start with the fixed text, got {message:?}"
+        );
+        assert!(
+            message.ends_with(serializer),
+            "case {serializer:?}: the rejected value must be the message's trailing part, \
+             got {message:?}"
+        );
+    }
+
+    // The refusal is about the VALUE, so a serializer this engine does write is served.
+    for accepted in GREMLIN_RESULT_SERIALIZERS {
+        let answer = profile(
+            &router,
+            json!({ "gremlin": query, "profile.serializer": accepted }),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {accepted:?}: a format this engine writes must be served, got {} with {:?}",
+            answer.status,
+            answer.text()
         );
     }
 }

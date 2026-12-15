@@ -194,7 +194,6 @@ impl<Eng> ExecuteGremlinProfileQuery<Eng> {
 /// Source: smithy_query(query="operation", operation="ExecuteGremlinProfileQuery").
 const GREMLIN_QUERY_MEMBER: &str = "gremlin";
 const CHOP_MEMBER: &str = "profile.chop";
-const SERIALIZER_MEMBER: &str = "profile.serializer";
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ExecuteGremlinProfileQuery<Eng>
@@ -250,7 +249,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A serializer names the FORMAT the gathered results are written in, so one this
-        // engine does not write is refused with the formats it does.
+        // engine does not write cannot serve the request. What is wrong is the VALUE of a
+        // parameter, so the refusal is the invalid-parameter class naming the rejected
+        // media type, not the unsupported-argument one.
         let serializer = match input.serializer.as_deref() {
             None => None,
             Some(named) => match crate::state::result_serializer(named) {
@@ -258,12 +259,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     record_access(ctx, &input, "unsupported-serializer");
                     return Err(
-                        ExecuteGremlinProfileQueryErrorModeled::IllegalArgumentException(
-                            crate::state::unsupported_member_value(
-                                SERIALIZER_MEMBER,
-                                named,
-                                crate::state::GREMLIN_RESULT_SERIALIZERS,
-                            ),
+                        ExecuteGremlinProfileQueryErrorModeled::InvalidParameterException(
+                            crate::state::unsupported_serializer(named),
                         )
                         .into(),
                     );

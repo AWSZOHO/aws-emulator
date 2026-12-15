@@ -774,6 +774,21 @@ pub fn boolean_value_required(member: &str) -> InvalidParameterException {
     }
 }
 
+/// The `InvalidParameterException` payload for a request that named a result serializer
+/// this engine does not write.
+///
+/// The serializer is a PARAMETER VALUE the request cannot be served with — not an argument
+/// the operation does not support — so the refusal is the invalid-parameter class. The
+/// message states the fixed text and then the rejected media type as its TRAILING part,
+/// which is where a caller reads the offending value back out of it; nothing follows the
+/// value.
+pub fn unsupported_serializer(value: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        detailed_message: format!("Unsupported serializer {}", echoed(value)),
+        request_id: new_request_id(),
+    }
+}
+
 /// The `MissingParameterException` payload for a parameter this request had to carry and
 /// did not. `member` is the modelled member's wire name, so the caller can fix the
 /// request from the message alone.
