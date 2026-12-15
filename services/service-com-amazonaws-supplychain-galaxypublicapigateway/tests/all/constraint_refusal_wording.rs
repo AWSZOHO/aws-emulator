@@ -2884,3 +2884,281 @@ async fn inside_a_live_instance_dataset_labels_each_shape_admits_are_never_refus
         }
     }
 }
+
+/// An `instanceId` the modelled `UUID` shape refuses on BOTH its constraint classes: shorter
+/// than the declared length and outside the declared expression.
+const MALFORMED_INSTANCE: &str = "not-a-uuid";
+
+/// One call a refusal is asserted about, with the clauses its envelope must carry: the case,
+/// the HTTP method, the URI, the body, and those clauses in order.
+type RefusedCall = (String, &'static str, String, Option<Value>, Vec<String>);
+
+/// [`RefusedCall`] for a table whose cases are written out rather than built per route.
+type RefusedCase = (
+    &'static str,
+    &'static str,
+    String,
+    Option<Value>,
+    Vec<String>,
+);
+
+/// AWS's envelope over the clauses a refusal carries, counted the way the service counts them.
+fn counted(clauses: &[String]) -> String {
+    match clauses.len() {
+        1 => one_error(&clauses[0]),
+        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
+    }
+}
+
+/// The two clauses the boundary walk states for [`MALFORMED_INSTANCE`], in the order it
+/// collects them — the bound before the expression.
+fn malformed_instance_clauses() -> Vec<String> {
+    vec![
+        clause(
+            "instanceId",
+            "Member must have length greater than or equal to 36",
+        ),
+        clause("instanceId", &pattern_requirement(UUID_PATTERN)),
+    ]
+}
+
+/// RULE: a refusal that happens before any handler counts a clause for EVERY modelled
+/// constraint the request breaks, whichever walk judged the member — so a resource name label
+/// this service judges after authorizing the instance keeps its clause when the request also
+/// breaks a member the boundary walk judges, and the clauses are ordered by the input shape's
+/// own member order.
+///
+/// Driven over EVERY route of this service that holds a name label back, with the one
+/// companion every one of them carries — a malformed `instanceId`, which the walk refuses on
+/// both its constraint classes — so no route can lose its label's clause unnoticed. The rows
+/// cross the three label shapes and both label counts a URI carries (one label, and a
+/// dataset's namespace AND name together).
+#[tokio::test]
+async fn a_label_judged_after_authorization_keeps_its_clause_on_every_route_that_holds_one_back() {
+    let emulator = Emulator::new();
+
+    // Rows: (case, method, URI, body, the clauses the held-back labels add after the two the
+    // malformed instanceId states).
+    let mut rows: Vec<RefusedCall> = Vec::new();
+    for (operation, method, path, request, label) in
+        flow_name_routes(MALFORMED_INSTANCE, "orders_flow")
+    {
+        rows.push((
+            format!("{operation} with a flow name outside its expression"),
+            method,
+            path,
+            request,
+            vec![clause(label, &pattern_requirement(FLOW_NAME_PATTERN))],
+        ));
+    }
+    for (operation, method, path, request, label) in namespace_name_routes(MALFORMED_INSTANCE, "Orders") {
+        rows.push((
+            format!("{operation} with a namespace name outside its expression"),
+            method,
+            path,
+            request,
+            vec![clause(label, &pattern_requirement(NAMESPACE_NAME_PATTERN))],
+        ));
+    }
+    for (operation, method, path, request) in
+        dataset_namespace_label_routes(MALFORMED_INSTANCE, "Orders")
+    {
+        rows.push((
+            format!("{operation} with a dataset namespace label outside its expression"),
+            method,
+            path,
+            request,
+            vec![clause("namespace", &pattern_requirement(NAMESPACE_NAME_PATTERN))],
+        ));
+    }
+    for (operation, method, path, request) in
+        dataset_name_routes(MALFORMED_INSTANCE, "Orders", "Lines")
+    {
+        rows.push((
+            format!("{operation} with both dataset labels outside their expression"),
+            method,
+            path,
+            request,
+            vec![
+                clause("namespace", &pattern_requirement(NAMESPACE_NAME_PATTERN)),
+                clause("name", &pattern_requirement(DATASET_NAME_PATTERN)),
+            ],
+        ));
+    }
+
+    for (case, method, path, request, label_clauses) in rows {
+        let mut expected = malformed_instance_clauses();
+        expected.extend(label_clauses);
+        let (status, error_type, body) = emulator.send_detailed(method, &path, request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        assert!(
+            error_type.contains("ValidationException"),
+            "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+             {error_type:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message,
+            counted(&expected),
+            "case {case:?}: expected every clause the request's members break, got {message:?}"
+        );
+    }
+}
+
+/// RULE, the same parity against the OTHER classes of member a request can break beside a
+/// held-back label: another identifier label of the URI, a query parameter outside its
+/// modelled range, and a body member below its modelled length — each counted in one envelope
+/// with the label's clause, in the input shape's member order.
+///
+/// The last rows are the controls that nothing else moved: a label the shape ADMITS adds no
+/// clause, a label that is the only invalid value is still the handler's single-clause refusal
+/// under a live instance, and a well-formed `instanceId` naming no instance of this account is
+/// still the authorization failure with no clause at all.
+#[tokio::test]
+async fn a_label_judged_after_authorization_is_counted_with_whatever_else_the_request_breaks() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let flow_outside = clause("flowName", &pattern_requirement(FLOW_NAME_PATTERN));
+    let too_short = |path: &str| {
+        clause(
+            path,
+            &format!("Member must have length greater than or equal to {EVENT_GROUP_ID_MIN_LENGTH}"),
+        )
+    };
+    let absent = |path: &str| {
+        format!("Value null at '{path}' failed to satisfy constraint: Member must not be null")
+    };
+
+    // Rows: (case, method, URI, body, the clauses the one envelope must carry in order).
+    let rows: Vec<RefusedCase> = vec![
+        (
+            "a flow name outside its expression beside a malformed executionId",
+            "GET",
+            flow_execution_path(&instance_id, "orders_flow", MALFORMED_INSTANCE),
+            None,
+            vec![
+                flow_outside.clone(),
+                clause(
+                    "executionId",
+                    "Member must have length greater than or equal to 36",
+                ),
+                clause("executionId", &pattern_requirement(UUID_PATTERN)),
+            ],
+        ),
+        (
+            "a flow name outside its expression beside a page size past the modelled maximum",
+            "GET",
+            format!(
+                "{}?maxResults={}",
+                flow_executions_path(&instance_id, "orders_flow"),
+                MAX_RESULTS_MAX + 1
+            ),
+            None,
+            vec![
+                flow_outside.clone(),
+                clause(
+                    "maxResults",
+                    &format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
+                ),
+            ],
+        ),
+        (
+            "both dataset labels outside their expression beside an empty description",
+            "PUT",
+            dataset_path(&instance_id, "Orders", "Lines"),
+            Some(json!({ "schema": minimal_dataset_schema(), "description": "" })),
+            vec![
+                clause("namespace", &pattern_requirement(NAMESPACE_NAME_PATTERN)),
+                clause("name", &pattern_requirement(DATASET_NAME_PATTERN)),
+                too_short("description"),
+            ],
+        ),
+        (
+            "a namespace name outside its expression beside an empty description",
+            "PATCH",
+            namespace_path(&instance_id, "Orders"),
+            Some(json!({ "description": "" })),
+            vec![
+                clause("name", &pattern_requirement(NAMESPACE_NAME_PATTERN)),
+                too_short("description"),
+            ],
+        ),
+        (
+            // The one request no label can be restored into: a body that omits a `@required`
+            // member leaves no input built to read the label off at all, so the clause the
+            // walk states for that member stands alone — the shared collecting walk's own
+            // boundary, which every class of constraint judged outside it shares.
+            "a flow name outside its expression beside a required member the body omits",
+            "PUT",
+            flow_path(&instance_id, "orders_flow"),
+            Some(json!({})),
+            vec![absent("sources")],
+        ),
+        (
+            // The control: a label the shape admits contributes no clause, so the envelope
+            // counts exactly what the other member broke.
+            "a flow name the shape admits beside a malformed executionId",
+            "GET",
+            flow_execution_path(&instance_id, FLOW_NAME, MALFORMED_INSTANCE),
+            None,
+            vec![
+                clause(
+                    "executionId",
+                    "Member must have length greater than or equal to 36",
+                ),
+                clause("executionId", &pattern_requirement(UUID_PATTERN)),
+            ],
+        ),
+        (
+            // The control the ordering rests on: a label that is the ONLY invalid value is
+            // judged by the handler, after the instance it addresses is authorized — one
+            // clause, as before.
+            "a flow name that is the only invalid value of the request",
+            "GET",
+            flow_execution_path(&instance_id, "orders_flow", VALID_EXECUTION_ID),
+            None,
+            vec![flow_outside],
+        ),
+    ];
+
+    for (case, method, path, request, expected) in rows {
+        let (status, body) = emulator.send(method, &path, request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message,
+            counted(&expected),
+            "case {case:?}: expected every clause the request's members break, got {message:?}"
+        );
+    }
+
+    // And the control for the step the held-back labels exist for: an instanceId of the form
+    // the service mints that names no instance of this account is still the authorization
+    // failure, with no clause about the label at all.
+    let (status, body) = emulator
+        .send(
+            "GET",
+            &flow_execution_path(UNKNOWN_INSTANCE, "orders_flow", VALID_EXECUTION_ID),
+            None,
+        )
+        .await;
+    let message = error_message(&body);
+    assert_eq!(
+        (status, error_code(&body).as_str(), message.as_str()),
+        (
+            403,
+            "AccessDeniedException",
+            expected_authorization_failure(UNKNOWN_INSTANCE).as_str()
+        ),
+        "case \"an unknown instance beside a flow name outside its expression\": expected the \
+         gateway's authorization sentence, got {status} with {body}"
+    );
+}

@@ -53,6 +53,16 @@
 //! judged does not change what a caller is told when it is — the clause still names the
 //! member as the request spells it, which is why the refusal takes that path as an argument.
 //!
+//! Moving a label off that walk must not cost the caller the label's CLAUSE either. A request
+//! breaking a held-back label AND a member the walk still judges is refused by that walk, so
+//! the handler that would have stated the label's clause never runs; the clause is therefore
+//! RESTORED into that refusal, by the layer every operation of this service is served behind
+//! ([`super::modelled_patterns`]), which states it together with the walk's own clauses in the
+//! order the model declares the members. Which labels a route holds back, and the constraint
+//! each is held to, is [`name_labels_kept_off_the_walk`]. A request whose ONLY invalid values
+//! are those labels is not refused there at all — it is handed on, so the addressed instance is
+//! authorized before they are judged, which is the order this module exists for.
+//!
 //! The routes this covers are the ones that ask step 2 and address a resource of the
 //! authorized instance BY NAME: the four data-integration flow routes and the two
 //! flow-execution routes (`DataIntegrationFlowName`), the four data-lake namespace routes
@@ -283,6 +293,159 @@ fn at(path: &str, kind: ViolationKind) -> Violation {
     }
 }
 
+/// The name labels of ONE route that are kept off the boundary walk, in the order the model
+/// declares those members: the member path the REQUEST spells each label at, and the
+/// constraint the shape it targets declares.
+pub(crate) type HeldBackNameLabels = &'static [(&'static str, &'static ResourceNameConstraint)];
+
+/// One route whose name labels are kept off the boundary walk: the modelled operation name,
+/// its input schema, and those labels.
+type HeldBackRoute = (
+    &'static str,
+    &'static ::aws_smithy_schema::Schema,
+    HeldBackNameLabels,
+);
+
+/// Every route of this service whose resource NAME labels are judged AFTER the addressed
+/// instance is authorized, and so kept off the boundary walk (`skip_validation` on its input
+/// type) — the routes the module header lists, each with the labels its URI carries.
+///
+/// This is what lets the clauses of those labels be restored into a refusal that happens
+/// before any handler runs ([`name_label_violations`]): the walk cannot state a constraint
+/// that is not on the schema it reads, so the ones taken off it are named here instead. Each
+/// row is held against its own input schema by
+/// [`tests::every_restored_label_is_one_the_boundary_walk_does_not_judge`], so a label that
+/// got its traits back cannot stay listed here.
+const NAME_LABELS_KEPT_OFF_THE_WALK: &[HeldBackRoute] = &[
+    (
+        "CreateDataIntegrationFlow",
+        crate::ops::types::CREATE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+        &[("name", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "GetDataIntegrationFlow",
+        crate::ops::types::GET_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+        &[("name", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "UpdateDataIntegrationFlow",
+        crate::ops::types::UPDATE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+        &[("name", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "DeleteDataIntegrationFlow",
+        crate::ops::types::DELETE_DATA_INTEGRATION_FLOW_INPUT_SCHEMA,
+        &[("name", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "GetDataIntegrationFlowExecution",
+        crate::ops::types::GET_DATA_INTEGRATION_FLOW_EXECUTION_INPUT_SCHEMA,
+        &[("flowName", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "ListDataIntegrationFlowExecutions",
+        crate::ops::types::LIST_DATA_INTEGRATION_FLOW_EXECUTIONS_INPUT_SCHEMA,
+        &[("flowName", &DATA_INTEGRATION_FLOW_NAME)],
+    ),
+    (
+        "CreateDataLakeNamespace",
+        crate::ops::types::CREATE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+        &[("name", &DATA_LAKE_NAMESPACE_NAME)],
+    ),
+    (
+        "GetDataLakeNamespace",
+        crate::ops::types::GET_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+        &[("name", &DATA_LAKE_NAMESPACE_NAME)],
+    ),
+    (
+        "UpdateDataLakeNamespace",
+        crate::ops::types::UPDATE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+        &[("name", &DATA_LAKE_NAMESPACE_NAME)],
+    ),
+    (
+        "DeleteDataLakeNamespace",
+        crate::ops::types::DELETE_DATA_LAKE_NAMESPACE_INPUT_SCHEMA,
+        &[("name", &DATA_LAKE_NAMESPACE_NAME)],
+    ),
+    (
+        "ListDataLakeDatasets",
+        crate::ops::types::LIST_DATA_LAKE_DATASETS_INPUT_SCHEMA,
+        &[("namespace", &DATA_LAKE_NAMESPACE_NAME)],
+    ),
+    (
+        "CreateDataLakeDataset",
+        crate::ops::types::CREATE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+        &[
+            ("namespace", &DATA_LAKE_NAMESPACE_NAME),
+            ("name", &DATA_LAKE_DATASET_NAME),
+        ],
+    ),
+    (
+        "GetDataLakeDataset",
+        crate::ops::types::GET_DATA_LAKE_DATASET_INPUT_SCHEMA,
+        &[
+            ("namespace", &DATA_LAKE_NAMESPACE_NAME),
+            ("name", &DATA_LAKE_DATASET_NAME),
+        ],
+    ),
+    (
+        "UpdateDataLakeDataset",
+        crate::ops::types::UPDATE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+        &[
+            ("namespace", &DATA_LAKE_NAMESPACE_NAME),
+            ("name", &DATA_LAKE_DATASET_NAME),
+        ],
+    ),
+    (
+        "DeleteDataLakeDataset",
+        crate::ops::types::DELETE_DATA_LAKE_DATASET_INPUT_SCHEMA,
+        &[
+            ("namespace", &DATA_LAKE_NAMESPACE_NAME),
+            ("name", &DATA_LAKE_DATASET_NAME),
+        ],
+    ),
+];
+
+/// The name labels `operation` keeps off the boundary walk, empty for an operation that keeps
+/// none — every operation whose URI carries no resource name, and every one whose labels the
+/// walk still judges.
+pub(crate) fn name_labels_kept_off_the_walk(operation: &str) -> HeldBackNameLabels {
+    for (named, _, labels) in NAME_LABELS_KEPT_OFF_THE_WALK {
+        if *named == operation {
+            return labels;
+        }
+    }
+    &[]
+}
+
+/// Every constraint the held-back `labels` of one request break, as the violations a refusal
+/// states a clause per — empty when every one of them is admitted, and empty for a label the
+/// request did not carry a value for.
+///
+/// `submitted` is the (member path, value) pairs the request itself carried
+/// ([`::service_common::validation::submitted_request_leaves`]), so the value judged here is
+/// the one the handler would have judged, and the clauses are the ones
+/// [`resource_name_refusals`] would have stated for it: the same constraint, at the same member
+/// path, in the same order ([`name_violations`]).
+///
+/// A request the codec could build no input from — a body it cannot open, or one omitting a
+/// `@required` member — carries no such pairs, so nothing is judged here and the clauses that
+/// walk states for it stand alone. That is the shared collecting walk's own boundary, shared by
+/// every class of constraint judged outside it.
+pub(crate) fn name_label_violations(
+    labels: HeldBackNameLabels,
+    submitted: &[(String, String)],
+) -> Vec<Violation> {
+    let mut violations: Vec<Violation> = Vec::new();
+    for (path, constraint) in labels {
+        let Some((_, value)) = submitted.iter().find(|(at, _)| at == path) else {
+            continue;
+        };
+        name_violations(constraint, path, value, &mut violations);
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use ::aws_smithy_schema_server::constraints::{LengthTrait, PatternTrait};
@@ -303,6 +466,134 @@ mod tests {
             .copied()
             .find(|member| member.member_name() == Some(member_name))
             .unwrap_or_else(|| panic!("the reported shape declares a {member_name} member"))
+    }
+
+    /// RULE: every label whose clauses this module restores into a pre-handler refusal is
+    /// really one the boundary walk does not judge — its member carries neither of the
+    /// constraint traits that walk reads — so a restored clause can never be a second
+    /// statement of one the walk already made.
+    ///
+    /// One row per route that keeps a name label off the walk, each held against THAT
+    /// operation's own input schema, so a label that got its traits back (or a member path
+    /// the input does not declare) fails here.
+    #[test]
+    fn every_restored_label_is_one_the_boundary_walk_does_not_judge() {
+        for (operation, schema, labels) in NAME_LABELS_KEPT_OFF_THE_WALK {
+            assert!(
+                !labels.is_empty(),
+                "case {operation:?}: a listed route carries at least one held-back label"
+            );
+            for (path, _) in *labels {
+                let case = format!("{operation}${path}");
+                let member = reported_member(schema, path);
+                let judged = member.traits().is_some_and(|traits| {
+                    traits.get(&LengthTrait::TRAIT_ID).is_some()
+                        || traits.get(&PatternTrait::TRAIT_ID).is_some()
+                });
+                assert!(
+                    !judged,
+                    "case {case:?}: expected a member kept off the boundary walk, got one \
+                     carrying its constraint traits"
+                );
+            }
+        }
+    }
+
+    /// One row of [`a_restored_label_carries_the_clauses_the_handler_would_have_stated`]: the
+    /// case, the labels a route holds back, and the (member path, value) pairs the request
+    /// carried for them.
+    type RestoredCase = (
+        &'static str,
+        HeldBackNameLabels,
+        Vec<(&'static str, String)>,
+    );
+
+    /// RULE: the violations restored for a request's held-back labels are exactly the ones
+    /// [`resource_name_refusals`] states for the same values — same member paths, same
+    /// constraint classes, same order — so a clause a caller reads does not depend on which
+    /// of the two judged the label.
+    ///
+    /// Rows cross the label counts a route carries (one, two) and the ways the values can
+    /// stand: admitted, one outside its expression, one past its bound, and one breaking both
+    /// classes.
+    #[test]
+    fn a_restored_label_carries_the_clauses_the_handler_would_have_stated() {
+        let flow: HeldBackNameLabels = &[("flowName", &DATA_INTEGRATION_FLOW_NAME)];
+        let dataset: HeldBackNameLabels = &[
+            ("namespace", &DATA_LAKE_NAMESPACE_NAME),
+            ("name", &DATA_LAKE_DATASET_NAME),
+        ];
+        let namespace_max = DATA_LAKE_NAMESPACE_NAME.max_length as usize;
+        let rows: Vec<RestoredCase> = vec![
+            (
+                "one label the shape admits",
+                flow,
+                vec![("flowName", "orders-flow".to_string())],
+            ),
+            (
+                "one label outside its expression",
+                flow,
+                vec![("flowName", "orders_flow".to_string())],
+            ),
+            (
+                "one label breaking its bound and its expression",
+                flow,
+                vec![("flowName", String::new())],
+            ),
+            (
+                "two labels both shapes admit",
+                dataset,
+                vec![
+                    ("namespace", "orders".to_string()),
+                    ("name", "shipment_lines".to_string()),
+                ],
+            ),
+            (
+                "two labels both outside their expression",
+                dataset,
+                vec![
+                    ("namespace", "Orders".to_string()),
+                    ("name", "Lines".to_string()),
+                ],
+            ),
+            (
+                "a label past its bound beside one the shape admits",
+                dataset,
+                vec![
+                    ("namespace", "z".repeat(namespace_max + 1)),
+                    ("name", "shipment_lines".to_string()),
+                ],
+            ),
+            (
+                // The value the walk would never see at all: a label the request carries no
+                // value for contributes nothing.
+                "a label the request did not carry",
+                dataset,
+                vec![("namespace", "Orders".to_string())],
+            ),
+        ];
+        for (case, labels, submitted) in rows {
+            let carried: Vec<(String, String)> = submitted
+                .iter()
+                .map(|(path, value)| ((*path).to_string(), value.clone()))
+                .collect();
+            let restored = name_label_violations(labels, &carried);
+            let stated: Vec<NameLabel<'_>> = labels
+                .iter()
+                .filter_map(|(path, constraint)| {
+                    submitted
+                        .iter()
+                        .find(|(at, _)| at == path)
+                        .map(|(_, value)| (*constraint, *path, value.as_str()))
+                })
+                .collect();
+            let expected = resource_name_refusals(&stated);
+            let actual = super::super::validation::envelope(&restored);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the clauses the handler states, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: every bound and expression stated above is the one the MODEL declares, so a

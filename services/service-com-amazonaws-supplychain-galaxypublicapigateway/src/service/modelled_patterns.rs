@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The modelled `@pattern`s of this model the framework's boundary DECLARES and cannot
-//! APPLY, applied before any handler of this service runs.
+//! The constraints of this model the framework's boundary DECLARES and cannot APPLY, applied
+//! before any handler of this service runs: the `@pattern`s no boundary walk can evaluate, and
+//! the name labels this service deliberately keeps off that walk.
 //!
 //! # The rule
 //!
@@ -30,6 +31,18 @@
 //! service already states two clauses about one value in
 //! ([`super::instance_authorization::resource_name_refusal`]).
 //!
+//! # The other constraint a walk does not apply: a label taken off it
+//!
+//! A resource NAME label of this service is judged only once the addressed instance is
+//! authorized, so its modelled constraint is taken off the boundary walk and restated beside
+//! that authorization ([`super::instance_authorization`]). That moves WHEN the label is
+//! judged; it must not change WHICH clauses a refusal carries. A request breaking such a label
+//! AND a member the walk still judges is refused by the walk, before the handler that would
+//! have stated the label's clause runs — so this layer, which has both the request and the
+//! operation, restores that clause into the same envelope, counted and ordered with the walk's
+//! own. A request whose only invalid values are those labels is handed on untouched, which is
+//! what keeps the authorization ahead of them.
+//!
 //! # Why a wrapper
 //!
 //! [`smithy_server_runtime::Service::override_refusal`] is handed the violations ALONE — no
@@ -39,13 +52,14 @@
 //!
 //! Every operation of this service is served behind it, because which of them declare such an
 //! expression is read off their input schemas rather than listed anywhere. An operation whose
-//! input declares none pays almost nothing — the schema is read first, and a request it has
-//! nothing to say about is handed straight on — and a request the wrapper does not refuse is
-//! served by exactly the operation the generated table names, so every status, shape and
-//! message this service answers with is unchanged. The cost of the pass is the deliberate one
-//! every per-operation refusal layer pays: a request whose operation declares such an
-//! expression is read twice, here and in the operation's own sequence, because the framework
-//! hands no already-built input to an operation.
+//! input declares none and holds no label back pays almost nothing — the schema is read first,
+//! and a request it has nothing to say about is handed straight on — and a request the wrapper
+//! does not refuse is served by exactly the operation the generated table names, so every
+//! status, shape and message this service answers with is unchanged. The cost of the pass is
+//! the deliberate one every per-operation refusal layer pays: a request whose operation
+//! declares such an expression, or holds a label back, is read twice, here and in the
+//! operation's own sequence, because the framework hands no already-built input to an
+//! operation.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -55,15 +69,16 @@ use ::service_common::front_door::worded_rejection;
 use ::service_common::unapplied_patterns::{
     stated_together_keeping_clause_order, unapplied_violations,
 };
-use ::service_common::validation::refusing_violations;
+use ::service_common::validation::{refusing_violations, submitted_request_leaves};
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
     Service,
 };
 
 /// One modelled operation of this service, served so that every constraint its request
-/// breaks is stated — the ones the boundary validator applies and the ones it declares and
-/// cannot.
+/// breaks is stated — the ones the boundary validator applies, the ones it declares and
+/// cannot, and the name labels kept off its walk
+/// ([`super::instance_authorization::name_labels_kept_off_the_walk`]).
 ///
 /// It makes no routing decision and holds no state of its own: `served` is the operation the
 /// generated routing table names for this key, built from the SAME shared engine, and a
@@ -88,9 +103,17 @@ impl<Op> ApplyingEveryModelledPattern<Op> {
 }
 
 impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
-    /// How this service refuses `req` when it breaks an expression the boundary validator
-    /// will not apply, or `None` when it breaks none — which leaves the request to the
-    /// operation behind this one, whose refusals are unchanged.
+    /// How this service refuses `req` when it breaks a constraint the boundary validator
+    /// will not apply — an expression it cannot compile, or a name label this service judges
+    /// after the addressed instance is authorized and so keeps off that walk
+    /// ([`super::instance_authorization::name_labels_kept_off_the_walk`]) — or `None` when it
+    /// breaks none, which leaves the request to the operation behind this one, whose refusals
+    /// are unchanged.
+    ///
+    /// A held-back label is restored ONLY into a refusal that is happening anyway: a request
+    /// whose only invalid values are those labels is handed on, so the instance is authorized
+    /// before they are judged, and one that also breaks a member the walk judges carries both
+    /// the walk's clauses and theirs — the parity the module that holds those labels states.
     ///
     /// The protocol is read, used and dropped inside this one function, so nothing borrowed
     /// from the service definition is held across the caller's await.
@@ -102,19 +125,37 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
             .override_protocol()
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         // Read first, and for most requests the whole of this layer's work: an operation
-        // whose input declares no such expression, and a request whose values satisfy the
-        // ones it does, is handed straight on.
+        // whose input declares no such expression and holds no label back, and a request
+        // whose values satisfy the ones it does, is handed straight on.
         let unapplied = unapplied_violations::<Op>(protocol, req);
-        if unapplied.is_empty() {
+        let held_back = super::instance_authorization::name_labels_kept_off_the_walk(Op::NAME);
+        if unapplied.is_empty() && held_back.is_empty() {
             return None;
         }
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through, so a request breaking both classes is one
         // counted refusal stating a clause for each.
         let walked = refusing_violations::<Op>(protocol, req);
-        let violations = stated_together_keeping_clause_order(Op::INPUT_SCHEMA, walked, unapplied);
-        // `envelope` answers `None` only for an empty violation set, which the guard above
-        // has already left to the operation.
+        if walked.is_empty() && unapplied.is_empty() {
+            // Nothing refuses this request before a handler: whatever its held-back labels
+            // hold is the handler's to judge, after the instance is authorized.
+            return None;
+        }
+        let mut outside_the_walk = unapplied;
+        if !held_back.is_empty() {
+            outside_the_walk.extend(super::instance_authorization::name_label_violations(
+                held_back,
+                &submitted_request_leaves::<Op>(protocol, req),
+            ));
+        }
+        if outside_the_walk.is_empty() {
+            // Only clauses the walk itself found: its own refusal states them, unchanged.
+            return None;
+        }
+        let violations =
+            stated_together_keeping_clause_order(Op::INPUT_SCHEMA, walked, outside_the_walk);
+        // `envelope` answers `None` only for an empty violation set, which the guards above
+        // have already left to the operation or to the walk.
         let message = super::validation::envelope(&violations)?;
         Some(worded_rejection(
             svc,
