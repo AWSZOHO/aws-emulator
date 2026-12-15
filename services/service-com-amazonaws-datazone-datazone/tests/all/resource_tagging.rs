@@ -20,6 +20,9 @@
 //! refused with `ValidationException` (400) by the two operations whose model declares
 //! it, and with `ResourceNotFoundException` by `UntagResource`, which declares no
 //! client-input error at all (smithy_query operation="UntagResource").
+//!
+//! The status and the body of a tagging WRITE, and the sentences its refusals state, are
+//! asserted in [`crate::tagging_plane_answers`], which is about what those answers CARRY.
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -29,13 +32,13 @@ use crate::harness::{Answer, Emulator};
 
 /// The `/tags/{resourceArn}` URI for `arn` (smithy_query operation="TagResource":
 /// `resourceArn` is an `@httpLabel`, so it occupies exactly one path segment).
-fn tags_uri(arn: &str) -> String {
+pub(crate) fn tags_uri(arn: &str) -> String {
     format!("/tags/{}", urlencode(arn))
 }
 
 /// The `DELETE /tags/{resourceArn}?tagKeys=…` URI: `tagKeys` is an `@httpQuery` list,
 /// so one parameter per key.
-fn untag_uri(arn: &str, keys: &[&str]) -> String {
+pub(crate) fn untag_uri(arn: &str, keys: &[&str]) -> String {
     let query = keys
         .iter()
         .map(|key| format!("tagKeys={}", urlencode(key)))
@@ -44,8 +47,13 @@ fn untag_uri(arn: &str, keys: &[&str]) -> String {
     format!("{}?{query}", tags_uri(arn))
 }
 
+/// The status a tagging WRITE answers: `TagResource` and `UntagResource` declare no
+/// output member and no `@http` code, so their success carries no content
+/// ([`crate::tagging_plane_answers`] asserts the rule itself).
+pub(crate) const TAG_WRITE_STATUS: u16 = 204;
+
 /// A `tags` request member built from pairs, so a case can carry a computed key.
-fn tags_body(pairs: &[(String, String)]) -> Value {
+pub(crate) fn tags_body(pairs: &[(String, String)]) -> Value {
     let mut map = Map::new();
     for (key, value) in pairs {
         map.insert(key.clone(), Value::String(value.clone()));
@@ -70,7 +78,7 @@ fn reported_tags(answer: &Answer) -> BTreeMap<String, String> {
 impl Emulator {
     /// A settled domain plus the ARN its own `GetDomain` reports — the ARN every
     /// tagging call in this suite addresses it by.
-    async fn available_domain_arn(&self, name: &str) -> String {
+    pub(crate) async fn available_domain_arn(&self, name: &str) -> String {
         let id = self.available_domain(name).await;
         let got = self.call("GET", &format!("/v2/domains/{id}"), None).await;
         assert_eq!(
@@ -153,8 +161,8 @@ async fn tag_resource_merges_into_the_stored_set_and_every_reader_reports_it() {
             .call("POST", &tags_uri(&arn), Some(tags_body(&case.pairs)))
             .await;
         assert_eq!(
-            tagged.status, 200,
-            "case {:?}: expected 200 from TagResource, got {} {:?}",
+            tagged.status, TAG_WRITE_STATUS,
+            "case {:?}: expected {TAG_WRITE_STATUS} from TagResource, got {} {:?}",
             case.label, tagged.status, tagged.body
         );
         for (key, value) in &case.pairs {
@@ -270,8 +278,8 @@ async fn untag_resource_removes_exactly_the_named_keys() {
         .call("POST", &tags_uri(&arn), Some(tags_body(&seed)))
         .await;
     assert_eq!(
-        tagged.status, 200,
-        "seeding tags: expected 200, got {} {:?}",
+        tagged.status, TAG_WRITE_STATUS,
+        "seeding tags: expected {TAG_WRITE_STATUS}, got {} {:?}",
         tagged.status, tagged.body
     );
     let mut expected: BTreeMap<String, String> = seed.into_iter().collect();
@@ -291,8 +299,8 @@ async fn untag_resource_removes_exactly_the_named_keys() {
     for (label, keys) in cases {
         let untagged = dz.call("DELETE", &untag_uri(&arn, &keys), None).await;
         assert_eq!(
-            untagged.status, 200,
-            "case {label:?}: expected 200 from UntagResource, got {} {:?}",
+            untagged.status, TAG_WRITE_STATUS,
+            "case {label:?}: expected {TAG_WRITE_STATUS} from UntagResource, got {} {:?}",
             untagged.status, untagged.body
         );
         for key in &keys {
@@ -340,8 +348,8 @@ async fn a_tag_set_belongs_to_the_resource_its_arn_names() {
             .await;
         let answer = dz.call("POST", &tags_uri(&arn), Some(tags_body(pairs))).await;
         assert_eq!(
-            answer.status, 200,
-            "case {label:?}: expected 200 from TagResource, got {} {:?}",
+            answer.status, TAG_WRITE_STATUS,
+            "case {label:?}: expected {TAG_WRITE_STATUS} from TagResource, got {} {:?}",
             answer.status, answer.body
         );
         tagged.push((label, arn, pairs.iter().cloned().collect()));
@@ -363,8 +371,8 @@ async fn a_tag_set_belongs_to_the_resource_its_arn_names() {
         .call("DELETE", &untag_uri(first_arn, &["owner"]), None)
         .await;
     assert_eq!(
-        untagged.status, 200,
-        "untagging the first resource: expected 200, got {} {:?}",
+        untagged.status, TAG_WRITE_STATUS,
+        "untagging the first resource: expected {TAG_WRITE_STATUS}, got {} {:?}",
         untagged.status, untagged.body
     );
     for (label, arn, expected) in tagged.iter().skip(1) {
@@ -502,8 +510,8 @@ async fn tags_of_a_deleted_resource_are_gone_with_it() {
         )
         .await;
     assert_eq!(
-        tagged.status, 200,
-        "tagging the domain: expected 200, got {} {:?}",
+        tagged.status, TAG_WRITE_STATUS,
+        "tagging the domain: expected {TAG_WRITE_STATUS}, got {} {:?}",
         tagged.status, tagged.body
     );
 
@@ -513,8 +521,10 @@ async fn tags_of_a_deleted_resource_are_gone_with_it() {
         "deleting the domain: expected 202, got {} {:?}",
         deleted.status, deleted.body
     );
-    // The delete the clock owes finishes, and the resource is gone with its tags.
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    // The delete the clock owes finishes, and the resource is gone with its tags. The wait
+    // is for that CONDITION — the harness looks again until the domain's own read is
+    // refused — never for a fixed time.
+    dz.await_domain_gone(&id).await;
 
     for (operation, method, uri) in [
         ("ListTagsForResource", "GET", tags_uri(&arn)),
@@ -539,8 +549,8 @@ async fn a_reserved_tag_key_is_refused_and_stores_nothing() {
         .call("POST", &tags_uri(&arn), Some(tags_body(&kept)))
         .await;
     assert_eq!(
-        seeded.status, 200,
-        "seeding one tag: expected 200, got {} {:?}",
+        seeded.status, TAG_WRITE_STATUS,
+        "seeding one tag: expected {TAG_WRITE_STATUS}, got {} {:?}",
         seeded.status, seeded.body
     );
 
@@ -591,7 +601,7 @@ async fn a_reserved_tag_key_is_refused_and_stores_nothing() {
         .call("POST", &tags_uri(&arn), Some(tags_body(&allowed)))
         .await;
     assert_eq!(
-        answer.status, 200,
+        answer.status, TAG_WRITE_STATUS,
         "case {:?}: the prefix rule is on the START of the key only, got {} {:?}",
         "aws: inside the key", answer.status, answer.body
     );
@@ -611,8 +621,8 @@ async fn a_resource_carries_at_most_the_bounded_number_of_tags() {
         .call("POST", &tags_uri(&arn), Some(tags_body(&full)))
         .await;
     assert_eq!(
-        tagged.status, 200,
-        "case {max} tags: expected 200 from TagResource, got {} {:?}",
+        tagged.status, TAG_WRITE_STATUS,
+        "case {max} tags: expected {TAG_WRITE_STATUS} from TagResource, got {} {:?}",
         tagged.status, tagged.body
     );
     let expected: BTreeMap<String, String> = full.iter().cloned().collect();
@@ -626,8 +636,8 @@ async fn a_resource_carries_at_most_the_bounded_number_of_tags() {
         )
         .await;
     assert_eq!(
-        replaced.status, 200,
-        "case replace at the bound: expected 200, got {} {:?}",
+        replaced.status, TAG_WRITE_STATUS,
+        "case replace at the bound: expected {TAG_WRITE_STATUS}, got {} {:?}",
         replaced.status, replaced.body
     );
 

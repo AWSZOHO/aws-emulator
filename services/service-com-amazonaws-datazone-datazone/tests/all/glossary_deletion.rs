@@ -487,7 +487,8 @@ async fn a_delete_addresses_a_glossary_of_the_domain_in_the_request_path() {
         "expected {DOMAIN_NOT_FOUND:?}, got {:?}",
         orphan.s("message")
     );
-    // A 204 carries no members: the operation models no output members at all.
+    // A 204 carries no body: the operation models no output members at all, and the
+    // no-content status has nothing to carry them in.
     let (spare, _) = glossary_for(&dz, &domain, &project, "spare", &disabled).await;
     let removed = dz
         .call("DELETE", &format!("/v2/domains/{domain}/glossaries/{spare}"), None)
@@ -498,8 +499,8 @@ async fn a_delete_addresses_a_glossary_of_the_domain_in_the_request_path() {
         removed.status, removed.body
     );
     assert!(
-        removed.body.as_object().is_some_and(|members| members.is_empty()),
-        "expected a response with no members, got {:?}",
-        removed.body
+        removed.raw.is_empty(),
+        "expected a response with no body at all, got {:?}",
+        String::from_utf8_lossy(&removed.raw)
     );
 }

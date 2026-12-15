@@ -138,7 +138,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{is_service_arn, now_ms};
+        use crate::state::{is_service_arn, now_ms, UNKNOWN_TAGGED_RESOURCE_MESSAGE};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let stored = store.resource_tags(&input.resource_arn).ok_or_else(|| {
             ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: format!("Resource {} was not found", input.resource_arn),
+                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
             })
         })?;
 

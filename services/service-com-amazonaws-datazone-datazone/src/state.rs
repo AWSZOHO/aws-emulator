@@ -171,6 +171,13 @@ pub use search_query::*;
 mod types_search;
 pub use types_search::*;
 
+/// What the resource-TAGGING plane states about a request it refuses — the sentences
+/// `TagResource`, `UntagResource` and `ListTagsForResource` share. A concern of its own, so
+/// it lives in its own module beside this one; everything it declares is re-exported here, so
+/// a handler reaches it as `crate::state::…` like the rest of the store.
+mod tagging;
+pub use tagging::*;
+
 /// The asset TYPES of a domain: the named, revisioned schemas an asset is created against,
 /// and the forms each revision of one declares. A concern of its own, so it lives in its own
 /// module beside this one; everything it declares is re-exported here, so a handler reaches

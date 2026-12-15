@@ -128,7 +128,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// The model declares no `@http` code for this operation and its output declares no
+    /// member (`smithy_query(query="operation",operation="TagResource")`: `code` 200,
+    /// `codeDefaulted`, output `{}`), so the success carries nothing for a caller to parse
+    /// and is answered as the no-content status every such success of this service answers
+    /// (`::service_common::no_content_responses::NO_CONTENT_STATUS`), with no body at all —
+    /// which is where `crate::service` frames it.
+    const SUCCESS_STATUS: u16 = ::service_common::no_content_responses::NO_CONTENT_STATUS;
 
     async fn handle(
         &self,
@@ -136,7 +142,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{is_service_arn, now_ms, MAX_TAGS_PER_RESOURCE};
+        use crate::state::{
+            is_reserved_tag_key, is_service_arn, now_ms, MAX_TAGS_PER_RESOURCE,
+            RESERVED_TAG_KEY_MESSAGE, UNKNOWN_TAGGED_RESOURCE_MESSAGE,
+        };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServerException(InternalServerException {
@@ -163,21 +172,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service: a caller cannot set, change or remove one. The modelled `TagKey`
         // pattern (`^[\w \.:/=+@-]+$`) admits the prefix, so the refusal lives here,
         // and it is made BEFORE the resource is resolved so the whole request is
-        // refused without touching the store.
-        if let Some(reserved) = input
-            .tags
-            .keys()
-            .find(|key| key.to_ascii_lowercase().starts_with("aws:"))
-        {
+        // refused without touching the store. The sentence is the tagging plane's
+        // (`crate::state::tagging`) and names the rule alone.
+        if input.tags.keys().any(|key| is_reserved_tag_key(key)) {
             return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: format!("tag key {reserved} uses the reserved prefix aws:"),
+                message: RESERVED_TAG_KEY_MESSAGE.to_string(),
             })
             .into());
         }
 
         let stored = store.resource_tags_mut(&input.resource_arn).ok_or_else(|| {
             TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: format!("Resource {} was not found", input.resource_arn),
+                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
             })
         })?;
 

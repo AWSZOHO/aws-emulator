@@ -189,13 +189,12 @@ async fn deleting_an_unused_form_type_removes_every_revision_of_it() {
             "case {:?}: expected 204 from DeleteFormType, got {} {:?}",
             case.label, deleted.status, deleted.body
         );
-        assert_eq!(
-            deleted.body.as_object().map(Map::len),
-            Some(0),
-            "case {:?}: DeleteFormType models no output, so the answer carries no members, \
-             got {:?}",
+        assert!(
+            deleted.raw.is_empty(),
+            "case {:?}: DeleteFormType models no output and answers the no-content status, \
+             so the answer carries no body at all, got {:?}",
             case.label,
-            deleted.body
+            String::from_utf8_lossy(&deleted.raw)
         );
 
         // The whole record went: the latest read and every revision that was stored.

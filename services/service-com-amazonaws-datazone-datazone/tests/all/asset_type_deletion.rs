@@ -239,12 +239,11 @@ async fn deleting_an_unused_asset_type_removes_the_record() {
             "case {label:?}: expected 204 from DeleteAssetType, got {} {:?}",
             deleted.status, deleted.body
         );
-        assert_eq!(
-            deleted.body.as_object().map(Map::len),
-            Some(0),
-            "case {label:?}: DeleteAssetType models no output, so the answer carries no \
-             members, got {:?}",
-            deleted.body
+        assert!(
+            deleted.raw.is_empty(),
+            "case {label:?}: DeleteAssetType models no output and answers the no-content \
+             status, so the answer carries no body at all, got {:?}",
+            String::from_utf8_lossy(&deleted.raw)
         );
 
         let after = dz.get_asset_type_named(&domain, &case.name).await;
@@ -264,11 +263,11 @@ async fn deleting_an_unused_asset_type_removes_the_record() {
         // the same empty 204: the delete is idempotent over the type name.
         let again = dz.delete_asset_type_named(&domain, &case.name).await;
         assert_eq!(
-            (again.status, again.body.as_object().map(Map::len)),
-            (204, Some(0)),
+            (again.status, again.raw.is_empty()),
+            (204, true),
             "case {label:?}: expected a second delete to answer an empty 204, got {} {:?}",
             again.status,
-            again.body
+            String::from_utf8_lossy(&again.raw)
         );
         // It removed nothing further: the name is still not readable, and still
         // creatable.

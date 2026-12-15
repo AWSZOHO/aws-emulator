@@ -30,7 +30,8 @@
 //! renderer that owns it — the status, every header including `x-amzn-errortype`, request
 //! deserialization and the whole SUCCESS path are untouched here. (What a SUCCESS body
 //! carries is the neighbouring rule in [`super::recorded_response_members`], applied at the
-//! same protocol seam.)
+//! same protocol seam, and a success answered at the no-content status carries no body at
+//! all, which the shared `::service_common::no_content_responses` frames at that same seam.)
 //!
 //! One class of failure is left as the framework writes it: a refusal rendered BEFORE a
 //! handler runs (an absent required member, a value outside a modelled bound, an
@@ -157,8 +158,13 @@ impl ServerProtocol for DataZoneRestJson {
         let resp = self
             .inner
             .serialize_output(output, output_schema, operation_name, success_status)?;
-        Ok(super::recorded_response_members::with_served_success_body(
-            operation_name,
+        let resp = super::recorded_response_members::with_served_success_body(operation_name, resp);
+        // A success answered at the NO-CONTENT status carries no body at all: the renderer
+        // writes the empty JSON object for an output structure that declares no member, and
+        // that status has no content to carry it. The framing is the shared one
+        // (`::service_common::no_content_responses`), so every operation of this service whose
+        // success answers it is framed the same way.
+        Ok(::service_common::no_content_responses::without_content(
             resp,
         ))
     }

@@ -133,7 +133,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UntagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// The model declares no `@http` code for this operation and its output declares no
+    /// member (`smithy_query(query="operation",operation="UntagResource")`: `code` 200,
+    /// `codeDefaulted`, output `{}`), so the success carries nothing for a caller to parse
+    /// and is answered as the no-content status every such success of this service answers
+    /// (`::service_common::no_content_responses::NO_CONTENT_STATUS`), with no body at all —
+    /// which is where `crate::service` frames it.
+    const SUCCESS_STATUS: u16 = ::service_common::no_content_responses::NO_CONTENT_STATUS;
 
     async fn handle(
         &self,
@@ -141,7 +147,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::now_ms;
+        use crate::state::{now_ms, UNKNOWN_TAGGED_RESOURCE_MESSAGE};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::InternalServerException(InternalServerException {
@@ -158,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or merely unknown — is answered with the one refusal it does model.
         let stored = store.resource_tags_mut(&input.resource_arn).ok_or_else(|| {
             UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: format!("Resource {} was not found", input.resource_arn),
+                message: UNKNOWN_TAGGED_RESOURCE_MESSAGE.to_string(),
             })
         })?;
         for key in &input.tag_keys {
