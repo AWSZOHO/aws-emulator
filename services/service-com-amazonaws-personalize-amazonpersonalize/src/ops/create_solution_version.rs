@@ -221,16 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "An UPDATE processes only the data that has changed since the latest training.
         // Only solution versions created with the User-Personalization recipe can use
         // UPDATE" (`SolutionVersion$trainingMode`), so the recipe decides whether the
-        // mode this request asks for is available at all.
+        // mode this request asks for is available at all. The refusal is Amazon
+        // Personalize's one sentence for the class: it names the recipes the mode IS
+        // available for rather than the solution or the recipe this request happened to
+        // name ([`crate::state::pipeline::UPDATE_TRAINING_MODE_MESSAGE`]).
         if training_mode == UPDATE_TRAINING_MODE
             && !recipe(&recipe_arn).is_some_and(|entry| entry.supports_update)
         {
-            return Err(invalid_input(format!(
-                "Training mode {UPDATE_TRAINING_MODE} is only available for a solution created \
-                 with a recipe that supports incremental training; solution {} was created with \
-                 {recipe_arn}.",
-                input.solution_arn
-            )));
+            return Err(invalid_input(
+                crate::state::pipeline::UPDATE_TRAINING_MODE_MESSAGE,
+            ));
         }
 
         // The version's identity inside its solution, which is the last segment of its
@@ -325,6 +325,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 active_at: due_after(now, solution_active_at),
                 failure_reason,
                 trained,
+                // Nobody has asked for this version's creation to stop.
+                stopped_at: None,
                 tags: input.tags.clone().unwrap_or_default(),
             },
         );

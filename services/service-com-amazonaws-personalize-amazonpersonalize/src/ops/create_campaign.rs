@@ -245,6 +245,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.solution_version_arn
             )));
         }
+        // Neither is a version whose creation was STOPPED: "You cannot resume creating a
+        // solution version once it has been stopped" (`StopSolutionVersionCreation` doc),
+        // so its training never completed and there is no model behind it.
+        if version.stopped_at.is_some() {
+            return Err(invalid_input(format!(
+                "Solution version {} is in status {} and holds no trained model to deploy.",
+                input.solution_version_arn,
+                crate::state::STATUS_CREATE_STOPPED
+            )));
+        }
         // WHICH inference operation serves the campaign is the recipe's property, and a
         // recipe whose results are read in batch is not deployed in a campaign at all.
         let Some(served_by) = recipe(&version.recipe_arn).and_then(|entry| entry.served_by) else {

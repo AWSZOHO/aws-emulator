@@ -335,6 +335,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // but never before the dataset group whose data it trains on is due.
                 active_at: due_after(now, group_active_at),
                 versions_created: 0,
+                // "Provides a summary of the latest updates to the solution": a solution
+                // nobody has asked `UpdateSolution` for has no latest update to describe.
+                latest_update: None,
                 tags: input.tags.clone().unwrap_or_default(),
             },
         );

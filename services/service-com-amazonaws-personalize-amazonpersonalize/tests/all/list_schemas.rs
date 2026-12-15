@@ -25,7 +25,7 @@ use crate::dataset_group_lifecycle::{
     avro_schema, create_active_group, create_dataset, create_schema, error_code, list_all, Emulator,
     ACCOUNT, REGION,
 };
-use crate::event_trackers::{create_tracker, INTERACTIONS};
+use crate::event_trackers::create_tracker;
 
 /// One schema a row creates: its name, its Avro document, and the `Domain` it is created
 /// with (`None` for a schema outside a Domain dataset group).
@@ -338,6 +338,10 @@ fn reported_timestamps(value: &Value, path: &str, found: &mut Vec<(String, Numbe
 /// Amazon Personalize publishes.
 const TIMESTAMP_DATASET_TYPES: &[&str] = &["Interactions", "Items", "Users"];
 
+/// The dataset type the replacement below is applied to: one whose schema this service
+/// replaces, so the describe of it carries a `latestDatasetUpdate`.
+const REPLACEABLE_DATASET_TYPE: &str = "Users";
+
 #[tokio::test]
 async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
     let emulator = Emulator::new();
@@ -347,7 +351,7 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
     let group = create_active_group(&emulator, "reported-timestamps-dsg", "timestamps").await;
     let mut schema_arns: Vec<String> = Vec::new();
     let mut dataset_arns: Vec<String> = Vec::new();
-    let mut interactions_dataset = String::new();
+    let mut updated_dataset = String::new();
     for dataset_type in TIMESTAMP_DATASET_TYPES {
         let name = format!("reported-timestamps-{}", dataset_type.to_ascii_lowercase());
         let schema_arn = create_schema(
@@ -359,8 +363,8 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
         .await;
         let dataset_arn =
             create_dataset(&emulator, &group, &schema_arn, dataset_type, "timestamps").await;
-        if *dataset_type == INTERACTIONS {
-            interactions_dataset = dataset_arn.clone();
+        if *dataset_type == REPLACEABLE_DATASET_TYPE {
+            updated_dataset = dataset_arn.clone();
         }
         dataset_arns.push(dataset_arn);
         schema_arns.push(schema_arn);
@@ -376,21 +380,22 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
     )
     .await;
 
-    // And a schema replacement applied to the group's Item interactions dataset, so that
-    // dataset's describe also carries the NESTED timestamps of a `latestDatasetUpdate`.
-    // The replacement declares the same fields as the schema it replaces, which is what
-    // `UpdateDataset` requires of one.
+    // And a schema replacement applied to one of the group's datasets, so that dataset's
+    // describe also carries the NESTED timestamps of a `latestDatasetUpdate`. The
+    // replacement declares the same fields as the schema it replaces, which is what
+    // `UpdateDataset` requires of one, and the dataset is of a type whose schema this
+    // service replaces at all.
     let replacement = create_schema(
         &emulator,
         "reported-timestamps-replacement",
-        &avro_schema(INTERACTIONS),
+        &avro_schema(REPLACEABLE_DATASET_TYPE),
         "the schema replacement",
     )
     .await;
     let (status, body) = emulator
         .call(
             "UpdateDataset",
-            json!({"datasetArn": &interactions_dataset, "schemaArn": &replacement}),
+            json!({"datasetArn": &updated_dataset, "schemaArn": &replacement}),
         )
         .await;
     assert_eq!(
@@ -502,7 +507,7 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
     // could not quietly empty that row.
     let case = "the updated dataset's latestDatasetUpdate";
     let (status, body) = emulator
-        .call("DescribeDataset", json!({"datasetArn": interactions_dataset}))
+        .call("DescribeDataset", json!({"datasetArn": updated_dataset}))
         .await;
     assert_eq!(
         status, 200,

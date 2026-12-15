@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDataset
+//! IMPLEMENTED: replaces the schema of the dataset it names, for the dataset types whose
+//! schema this service replaces; a dataset of any other type keeps the schema it was
+//! created with.
 //!
 //! ## Shape of an operation
 //!
@@ -153,6 +156,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.dataset_arn,
             ));
         };
+        // A replacement is not applied to every kind of dataset: the item-interaction
+        // records of a group are what its models are fitted to and what the ingestion
+        // plane validates against one definition, so a dataset of a type this service does
+        // not replace the schema of is refused naming that type, and nothing about the
+        // dataset changes ([`crate::state::DATASET_TYPES_WITHOUT_SCHEMA_REPLACEMENT`]).
+        if crate::state::schema_replacement_unsupported(dataset) {
+            return Err(invalid_input(
+                crate::state::dataset_schema_replacement_unsupported_message(
+                    &input.dataset_arn,
+                    &dataset.dataset_type,
+                ),
+            ));
+        }
         // A dataset whose own create has not finished is in use by that create: its
         // schema is what that create is still associating, so a replacement cannot be
         // applied on top of it. Worded by the sentence the whole service words the

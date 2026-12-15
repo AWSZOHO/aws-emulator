@@ -34,9 +34,13 @@ use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state a
 
 use crate::ops::types::{
     Campaign, CampaignConfig, DataSource, DatasetImportJob, Filter, Recipe, RecipeSummary, Solution,
-    SolutionConfig, SolutionVersion, SolutionVersionSummary, Tag,
+    SolutionConfig, SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion,
+    SolutionVersionSummary, Tag,
 };
-use crate::state::{active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE};
+use crate::state::{
+    active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
+    STATUS_CREATE_STOPPED, STATUS_CREATE_STOPPING,
+};
 
 // ---------------------------------------------------------------------------
 // Recipes
@@ -569,7 +573,35 @@ pub struct SolutionRecord {
     /// How many solution versions have been created from this solution, which is what
     /// the next one's version id is minted from.
     pub versions_created: u32,
+    /// The latest configuration update `UpdateSolution` applied to this solution, or
+    /// `None` for a solution no update was ever asked for — "Provides a summary of the
+    /// latest updates to the solution" (`smithy_query(query="shape", shape="Solution")`),
+    /// so a solution nobody updated describes none.
+    pub latest_update: Option<SolutionUpdateRecord>,
     pub tags: Vec<Tag>,
+}
+
+/// What `UpdateSolution` records about the configuration change it applied, and what
+/// `DescribeSolution` reconstructs a [`SolutionUpdateSummary`] from.
+///
+/// `status` is NOT stored: the model documents the update's progression "CREATE PENDING >
+/// CREATE IN_PROGRESS > ACTIVE -or- CREATE FAILED", so it is a function of the clock and
+/// is derived from `active_at` on every read ([`creation_status`]).
+#[derive(Debug, Clone)]
+pub struct SolutionUpdateRecord {
+    /// "The new configuration details of the solution" exactly as the update submitted
+    /// them (`UpdateSolution$solutionUpdateConfig`), or an empty one for an update that
+    /// submitted none.
+    pub solution_update_config: SolutionUpdateConfig,
+    /// "Whether the solution automatically creates solution versions", as this update
+    /// asked for it, or `None` for an update that did not ask.
+    pub perform_auto_training: Option<bool>,
+    /// Whether incremental training updates are performed, as this update asked for it.
+    pub perform_incremental_update: Option<bool>,
+    pub creation_date_time: SystemTime,
+    pub last_updated_date_time: SystemTime,
+    /// The instant the clock owes this update its terminal status.
+    pub active_at: SystemTime,
 }
 
 /// What `CreateSolutionVersion` persists, and what `DescribeSolutionVersion`
@@ -602,6 +634,12 @@ pub struct SolutionVersionRecord {
     pub failure_reason: Option<String>,
     /// The catalog this version was trained on.
     pub trained: crate::state::training::TrainedCatalog,
+    /// The instant the clock owes this version its `CREATE STOPPED` status, for a version
+    /// whose creation `StopSolutionVersionCreation` ended, or `None` for one nobody
+    /// stopped: "You cannot resume creating a solution version once it has been stopped"
+    /// (`StopSolutionVersionCreation` doc), so this is a terminal state and the status it
+    /// decides takes precedence over the create's own outcome.
+    pub stopped_at: Option<SystemTime>,
     pub tags: Vec<Tag>,
 }
 
@@ -736,15 +774,33 @@ pub fn solution_of(record: &SolutionRecord, versions: &[&SolutionVersionRecord])
         creation_date_time: Some(timestamp_of(record.creation_date_time)),
         last_updated_date_time: Some(timestamp_of(record.last_updated_date_time)),
         latest_solution_version: latest.map(solution_version_summary_of),
-        // `UpdateSolution` is not implemented, so no solution has been updated and there
-        // is no latest update to describe.
-        latest_solution_update: None,
+        // "Provides a summary of the latest updates to the solution": present only for a
+        // solution an `UpdateSolution` really did change, so one nobody updated describes
+        // none.
+        latest_solution_update: record.latest_update.as_ref().map(solution_update_summary_of),
+    }
+}
+
+/// The `SolutionUpdateSummary` a solution's `latestSolutionUpdate` carries for a recorded
+/// configuration update.
+pub fn solution_update_summary_of(record: &SolutionUpdateRecord) -> SolutionUpdateSummary {
+    SolutionUpdateSummary {
+        solution_update_config: Some(record.solution_update_config.clone()),
+        status: Some(creation_status(record.active_at).to_string()),
+        perform_auto_training: record.perform_auto_training,
+        perform_incremental_update: record.perform_incremental_update,
+        creation_date_time: Some(timestamp_of(record.creation_date_time)),
+        last_updated_date_time: Some(timestamp_of(record.last_updated_date_time)),
+        // The update is carried out in full by the call that asks for it, so no update of
+        // this emulator fails: the member that gives "the reason behind the failure" has
+        // no reason to give.
+        failure_reason: None,
     }
 }
 
 /// The `SolutionVersionSummary` a solution's `latestSolutionVersion` carries.
 pub fn solution_version_summary_of(record: &SolutionVersionRecord) -> SolutionVersionSummary {
-    let status = terminal_status(record.active_at, record.failure_reason.as_deref());
+    let status = solution_version_status(record);
     SolutionVersionSummary {
         solution_version_arn: Some(record.solution_version_arn.clone()),
         status: Some(status.to_string()),
@@ -759,11 +815,42 @@ pub fn solution_version_summary_of(record: &SolutionVersionRecord) -> SolutionVe
     }
 }
 
+/// The status a read of a solution version reports.
+///
+/// A creation that was STOPPED is the last transition the version made: "You cannot resume
+/// creating a solution version once it has been stopped"
+/// (`StopSolutionVersionCreation` doc), so once the stop is due the version reports
+/// `CREATE STOPPED` and reports it for ever, and `CREATE STOPPING` while the stop the
+/// clock owes is still outstanding ("CREATE_IN_PROGRESS > CREATE_STOPPING >
+/// CREATE_STOPPED"). A version nobody stopped reports the status its own create's clock
+/// and outcome decide.
+///
+/// A pure function of the stored instants and the clock: a read reports the transition the
+/// clock has already made due and writes nothing.
+pub fn solution_version_status(record: &SolutionVersionRecord) -> &'static str {
+    match record.stopped_at {
+        Some(stopped_at) if SystemTime::now() >= stopped_at => STATUS_CREATE_STOPPED,
+        Some(_) => STATUS_CREATE_STOPPING,
+        None => terminal_status(record.active_at, record.failure_reason.as_deref()),
+    }
+}
+
+/// The `name` a read of a solution version reports: the version's identity INSIDE its
+/// solution — its solution's own name and the version's segment, joined by `/` — which is
+/// exactly the tail the version's ARN carries after the `solution/` resource prefix
+/// ([`solution_version_arn`]).
+pub fn solution_version_name(record: &SolutionVersionRecord) -> Option<String> {
+    record
+        .solution_version_arn
+        .split_once(":solution/")
+        .map(|(_, identity)| identity.to_string())
+}
+
 /// The `SolutionVersion` `DescribeSolutionVersion` returns for a stored record.
 pub fn solution_version_of(record: &SolutionVersionRecord) -> SolutionVersion {
-    let status = terminal_status(record.active_at, record.failure_reason.as_deref());
+    let status = solution_version_status(record);
     SolutionVersion {
-        name: record.name.clone(),
+        name: solution_version_name(record),
         solution_version_arn: Some(record.solution_version_arn.clone()),
         solution_arn: Some(record.solution_arn.clone()),
         perform_hpo: record.perform_hpo,
@@ -841,6 +928,13 @@ pub fn filter_of(record: &FilterRecord) -> Filter {
 pub fn not_active_yet_message(kind: &str, arn: &str, status: &str) -> String {
     format!("{kind} {arn} is in status {status}; wait until it is {STATUS_ACTIVE}.")
 }
+
+/// What a `CreateSolutionVersion` asking for a training mode its solution's recipe does
+/// not support answers: the whole sentence is fixed, naming the recipes `UPDATE` training
+/// IS available for rather than the solution or the recipe the request named — so a caller
+/// reads which recipes to use rather than which one it already asked for.
+pub const UPDATE_TRAINING_MODE_MESSAGE: &str = "Currently UPDATE is only supported for the \
+     User-Personalization recipe and HRNN-Coldstart (legacy) recipe.";
 
 /// What a create refused because a name is taken answers: the kind of resource and the
 /// name the request asked for.

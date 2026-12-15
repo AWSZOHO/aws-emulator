@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSolution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSolution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSolution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: applies the submitted configuration to the stored solution and records it
+//! as that solution's latest update, so the `DescribeSolution` that follows reports both
+//! the new `solutionConfig` and a `latestSolutionUpdate` for the change.
 //!
 //! ## Shape of an operation
 //!
@@ -94,6 +88,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -163,20 +159,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSolution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSolutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSolution"))
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateSolution",
+            ));
+        };
+
+        let mut state = state.lock();
+        let Some(solution) = state.solutions.get_mut(&input.solution_arn) else {
+            // The not-found class carries the wording Personalize uses for the KIND of
+            // resource that was looked up, with the ARN the caller asked about as its one
+            // variable part ([`crate::state::resource_not_found_message`]).
+            return Err(not_found(&input.solution_arn));
+        };
+        // A solution whose own create has not settled is in use by that create, so a
+        // configuration change cannot be applied on top of it. Worded by the sentence the
+        // whole service words the not-yet-active class with
+        // ([`crate::state::pipeline::not_active_yet_message`]).
+        let status = crate::state::creation_status(solution.active_at);
+        if status != crate::state::STATUS_ACTIVE {
+            return Err(UpdateSolutionErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::pipeline::not_active_yet_message(
+                        "Solution",
+                        &input.solution_arn,
+                        status,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let now = SystemTime::now();
+        let submitted = input.solution_update_config.clone().unwrap_or_default();
+        // "The new configuration details of the solution": the two members a solution
+        // update carries are two members of the solution's own configuration
+        // (`SolutionUpdateConfig` against `SolutionConfig`), so applying the update is
+        // writing each member it NAMES into the stored configuration — a member the update
+        // leaves out is not a member it changes, so the solution goes on reporting the
+        // value it already had.
+        if let Some(auto_training_config) = submitted.auto_training_config.clone() {
+            solution.solution_config.auto_training_config = Some(auto_training_config);
+        }
+        if let Some(events_config) = submitted.events_config.clone() {
+            solution.solution_config.events_config = Some(events_config);
+        }
+        // "Whether the solution uses automatic training to create new solution versions"
+        // and whether it performs incremental updates are the solution's own properties,
+        // so each is replaced when this update asks for it and left alone when it does
+        // not.
+        if let Some(perform_auto_training) = input.perform_auto_training {
+            solution.perform_auto_training = Some(perform_auto_training);
+        }
+        if let Some(perform_incremental_update) = input.perform_incremental_update {
+            solution.perform_incremental_update = Some(perform_incremental_update);
+        }
+        solution.last_updated_date_time = now;
+        // "To get the status of a solution update, call the DescribeSolution API operation
+        // and find the status in the latestSolutionUpdate": the change above is this
+        // call's whole work, so the update is due its terminal status the instant this
+        // call answers (`crate::state::CREATE_SPAN`) and the first `DescribeSolution`
+        // after it reports the update ACTIVE, carrying the configuration as submitted.
+        solution.latest_update = Some(crate::state::pipeline::SolutionUpdateRecord {
+            solution_update_config: submitted,
+            perform_auto_training: input.perform_auto_training,
+            perform_incremental_update: input.perform_incremental_update,
+            creation_date_time: now,
+            last_updated_date_time: now,
+            active_at: crate::state::active_at(now),
+        });
+
+        Ok(UpdateSolutionOutput {
+            // "The same solution Amazon Resource Name (ARN) as given in the request."
+            solution_arn: Some(input.solution_arn.clone()),
+        })
     }
+}
+
+/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
+/// solution words the class.
+fn not_found(arn: &str) -> UpdateSolutionError {
+    UpdateSolutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::Solution,
+            arn,
+        )),
+    })
+    .into()
 }

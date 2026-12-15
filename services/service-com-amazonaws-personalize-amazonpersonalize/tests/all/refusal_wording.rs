@@ -53,13 +53,18 @@ fn dataset_not_found_message(arn: &str) -> String {
     format!("The given dataset does not exist: {arn}")
 }
 
-/// The same, for an ARN that addresses no solution — and for one that addresses no
-/// VERSION of a solution, because a solution version's ARN is its solution's with the
-/// version id appended, so either is refused as the solution it names.
+/// The same, for an ARN that addresses no solution.
 ///
 /// Written out here rather than read from `crate::state` for the reason above.
 fn solution_not_found_message(arn: &str) -> String {
     format!("The given solution does not exist: {arn}")
+}
+
+/// The same, for an ARN that addresses no VERSION of a solution: Amazon Personalize words
+/// a version lookup with the Arn-generic sentence, naming neither the kind of resource nor
+/// the solution the version's ARN is nested in.
+fn solution_version_not_found_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
 }
 
 /// A row of the in-use table: the dataset types created against one schema in one group
@@ -628,12 +633,20 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
         ),
     ];
 
-    for (lookups, rows) in [
-        (SOLUTION_LOOKUPS, absent_solutions),
-        (SOLUTION_VERSION_LOOKUPS, absent_versions),
+    for (lookups, rows, not_found) in [
+        (
+            SOLUTION_LOOKUPS,
+            absent_solutions,
+            solution_not_found_message as fn(&str) -> String,
+        ),
+        (
+            SOLUTION_VERSION_LOOKUPS,
+            absent_versions,
+            solution_version_not_found_message as fn(&str) -> String,
+        ),
     ] {
         for (case, arn) in rows {
-            let expected = solution_not_found_message(arn);
+            let expected = not_found(arn);
             for (operation, member) in lookups {
                 assert_refused(
                     &emulator,
@@ -651,7 +664,7 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
     // `CreateCampaign` resolves a `solutionVersionArn` as well, and words it the same way
     // a read of that version would — whatever else the request carries.
     for (index, (case, arn)) in absent_versions.iter().enumerate() {
-        let expected = solution_not_found_message(arn);
+        let expected = solution_version_not_found_message(arn);
         let (status, body) = emulator
             .call(
                 "CreateCampaign",
@@ -729,7 +742,7 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
     let message = error_message(&body);
     assert_ne!(
         message,
-        solution_not_found_message(&version),
+        solution_version_not_found_message(&version),
         "case {case:?}: a version that exists must not be refused as one that does not, got \
          {body:?}"
     );

@@ -6,9 +6,11 @@
 //! request names, and a replacement may only ADD fields — a document that no longer
 //! declares a field the dataset's current schema declares is refused with the modelled
 //! `InvalidInputException` naming the fields it left out, leaving the dataset exactly as it
-//! was. An accepted replacement is what every later read of the dataset reports: its
-//! `schemaArn` is the named schema, its `latestDatasetUpdate` describes that replacement,
-//! and the columns the ingestion plane validates a record against are the new document's.
+//! was. A dataset of a type whose schema this service does not replace at all is refused
+//! naming that type, whatever the replacement declares. An accepted replacement is what
+//! every later read of the dataset reports: its `schemaArn` is the named schema, its
+//! `latestDatasetUpdate` describes that replacement, and the columns the ingestion plane
+//! validates a record against are the new document's.
 //!
 //! Every case drives the production `MultiServiceRouter` with a buffered awsJson1_1
 //! request (`POST /`, `X-Amz-Target: AmazonPersonalize.<Operation>`), so what is asserted
@@ -262,8 +264,9 @@ struct ReplacementRow {
     after: &'static [&'static str],
 }
 
-/// Replacements that only ADD, across the dataset types, across how many fields they add,
-/// and across the spelling and the order the surviving fields keep.
+/// Replacements that only ADD, across the dataset types this service replaces the schema
+/// of, across how many fields they add, and across the spelling and the order the surviving
+/// fields keep.
 const ACCEPTED: &[ReplacementRow] = &[
     // The shape the recorded unit set up, replaced the other way round: the dataset's
     // Users schema gains a field.
@@ -276,11 +279,11 @@ const ACCEPTED: &[ReplacementRow] = &[
     },
     // A schema that declared nothing but its required fields.
     ReplacementRow {
-        case: "an Interactions schema gains its first metadata field",
-        slug: "interactions-add",
-        dataset_type: "Interactions",
+        case: "an Action_Interactions schema gains its first metadata field",
+        slug: "action-interactions-add",
+        dataset_type: "Action_Interactions",
         before: &[],
-        after: &["EVENT_TYPE"],
+        after: &["IMPRESSION"],
     },
     // Several fields at once.
     ReplacementRow {
@@ -466,12 +469,12 @@ const REFUSED: &[DropRow] = &[
         dropped: &["GENRES"],
     },
     DropRow {
-        case: "an Interactions replacement drops its only metadata field",
-        slug: "interactions-drop",
-        dataset_type: "Interactions",
-        before: &["EVENT_TYPE"],
+        case: "an Actions replacement drops its only metadata field",
+        slug: "actions-drop",
+        dataset_type: "Actions",
+        before: &["VALUE"],
         after: &[],
-        dropped: &["EVENT_TYPE"],
+        dropped: &["VALUE"],
     },
 ];
 
@@ -520,6 +523,113 @@ async fn a_replacement_that_drops_a_field_is_refused_and_changes_nothing() {
 
         // Nothing moved: the dataset still uses the schema it was created with, has no
         // update to describe, and the data plane still validates against the old columns.
+        let after = describe(&emulator, &setup.dataset_arn, case).await;
+        assert_eq!(
+            after["schemaArn"].as_str(),
+            Some(setup.schema_arn.as_str()),
+            "case {case:?}: expected the refused replacement to leave the schema, got {after:?}"
+        );
+        assert_eq!(
+            after["latestDatasetUpdate"],
+            Value::Null,
+            "case {case:?}: expected no latestDatasetUpdate after a refusal, got {after:?}"
+        );
+        assert_eq!(
+            emulator.ingested_schema(&setup.dataset_arn),
+            Some(setup.schema_document.clone()),
+            "case {case:?}: expected the ingested columns to be unchanged"
+        );
+    }
+}
+
+/// One row of the unsupported-type table: the metadata fields the dataset's schema
+/// declares, and the ones the document it is pointed at declares.
+struct UnsupportedRow {
+    case: &'static str,
+    slug: &'static str,
+    before: &'static [&'static str],
+    after: &'static [&'static str],
+}
+
+/// The schema of a dataset of a type this service does not replace the schema of
+/// (`crate::state::DATASET_TYPES_WITHOUT_SCHEMA_REPLACEMENT`) is not replaced whatever the
+/// replacement document holds: one that adds a field, one identical to the current
+/// document, and one that drops a field — which would be refused for dropping it if the
+/// type were replaceable at all.
+const UNSUPPORTED: &[UnsupportedRow] = &[
+    UnsupportedRow {
+        case: "an Interactions replacement that adds a metadata field",
+        slug: "interactions-add",
+        before: &[],
+        after: &["EVENT_TYPE"],
+    },
+    UnsupportedRow {
+        case: "an Interactions replacement identical to the current document",
+        slug: "interactions-same",
+        before: &["EVENT_TYPE"],
+        after: &["EVENT_TYPE"],
+    },
+    UnsupportedRow {
+        case: "an Interactions replacement that drops a metadata field",
+        slug: "interactions-drop",
+        before: &["EVENT_TYPE"],
+        after: &[],
+    },
+];
+
+/// The dataset type the rows above are written for, in the spelling `CreateDataset` takes.
+const UNSUPPORTED_TYPE: &str = "Interactions";
+
+/// What a replacement asked for a dataset of a type this service does not replace the
+/// schema of answers. Written out here rather than read from `crate::state`: a test that
+/// asserted the handler's own helper would pass whatever that helper said.
+fn unsupported_message(dataset_arn: &str) -> String {
+    format!(
+        "Failed to update dataset: {dataset_arn}. Updates to {} dataset is not supported.",
+        UNSUPPORTED_TYPE.to_ascii_uppercase()
+    )
+}
+
+#[tokio::test]
+async fn a_dataset_of_an_unreplaceable_type_keeps_the_schema_it_was_created_with() {
+    let emulator = Emulator::new();
+
+    for row in UNSUPPORTED {
+        let case = row.case;
+        let setup = fixture(&emulator, row.slug, UNSUPPORTED_TYPE, row.before, case).await;
+        let (replacement_arn, _) = create_schema(
+            &emulator,
+            &format!("schema-{}-v2", row.slug),
+            UNSUPPORTED_TYPE,
+            row.after,
+            case,
+        )
+        .await;
+
+        let (status, body) = emulator
+            .call(
+                "UpdateDataset",
+                json!({"datasetArn": setup.dataset_arn, "schemaArn": replacement_arn}),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected UpdateDataset to refuse the replacement, got {status} \
+             {body:?}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {body:?}"
+        );
+        let expected = unsupported_message(&setup.dataset_arn);
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {body:?}"
+        );
+
+        // Nothing moved: the dataset still uses the schema it was created with, has no
+        // update to describe, and the data plane still validates against those columns.
         let after = describe(&emulator, &setup.dataset_arn, case).await;
         assert_eq!(
             after["schemaArn"].as_str(),

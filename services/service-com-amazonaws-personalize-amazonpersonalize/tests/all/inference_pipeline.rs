@@ -3344,6 +3344,283 @@ fn absent_solution_message(arn: &str) -> String {
     format!("The given solution does not exist: {arn}")
 }
 
+/// The same for a `solutionVersionArn` resolving to nothing, which Amazon Personalize words
+/// Arn-generically — naming neither the kind of resource nor the solution the version's ARN
+/// is nested in.
+fn absent_solution_version_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
+}
+
+/// What a solution delete a campaign still deploys a version of is refused with: one fixed
+/// sentence for the class, naming neither the solution nor the campaigns holding it.
+const SOLUTION_IN_USE_MESSAGE: &str =
+    "The provided solution is being referenced by one or more campaigns";
+
+/// The terminal status of a solution version whose creation was stopped. Source:
+/// `smithy_query(query="doc", shape="SolutionVersion", member="status")`, which lists
+/// `CREATE STOPPED` among the states a solution version can be in.
+const CREATE_STOPPED: &str = "CREATE STOPPED";
+
+/// The columns the interactions schema of the suite below declares.
+const MUTATION_COLUMNS: &[&str] = &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"];
+
+/// RULE: a mutation this control plane ACCEPTS is applied to the stored resource before it
+/// answers, so the next read of that resource serves the mutated state and nothing else: a
+/// deleted solution and every version of it stop resolving, a version whose creation was
+/// stopped reports `CREATE STOPPED` and can no longer be deployed, and an updated solution
+/// reports both the configuration the update submitted and a summary of that update. A
+/// mutation it REFUSES changes nothing at all.
+///
+/// Driven on a real pipeline — a dataset group whose interactions an import actually read,
+/// so each solution version here trained successfully and each campaign deploys a model —
+/// which is what makes the in-use refusal and the undeployable stopped version reachable.
+#[tokio::test]
+async fn every_accepted_solution_mutation_reaches_the_following_read() {
+    let emulator = Pipeline::new();
+    let case = "solution mutations over a provisioned pipeline";
+    let group = emulator.active_group(case, "mutations").await;
+    emulator
+        .import_dataset(
+            case,
+            "mutations",
+            &group,
+            "Interactions",
+            MUTATION_COLUMNS,
+            &interactions_csv(CATALOG_ITEMS),
+        )
+        .await;
+
+    // Three solutions of the one group: one deployed in a campaign, one to delete, and one
+    // whose version's creation is stopped.
+    let (deployed, deployed_version, _) = emulator
+        .train(case, "mutations-deployed", &group, RANKING_RECIPE)
+        .await;
+    let campaign = emulator
+        .deploy(case, "mutations-deployed", &deployed_version, false)
+        .await;
+    let (doomed, doomed_version, _) = emulator
+        .train(case, "mutations-deleted", &group, RANKING_RECIPE)
+        .await;
+    let (stopped_solution, stopped_version, reported) = emulator
+        .train(case, "mutations-stopped", &group, RANKING_RECIPE)
+        .await;
+    assert_eq!(
+        reported["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the version to train before it is stopped, got {reported}"
+    );
+
+    // A solution a campaign deploys a version of cannot be deleted: "before deleting a
+    // solution, you must delete all campaigns based on the solution".
+    let (status, body) = emulator
+        .control("DeleteSolution", &json!({"solutionArn": deployed}))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected a deployed solution's delete to be refused, got {status} {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ResourceInUseException",
+        "case {case:?}: expected the in-use class, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        SOLUTION_IN_USE_MESSAGE,
+        "case {case:?}: expected the in-use wording, got {body}"
+    );
+    let still_there = emulator
+        .describe_once("DescribeSolution", "solutionArn", "solution", &deployed, case)
+        .await;
+    assert_eq!(
+        still_there["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the refused delete to leave the solution, got {still_there}"
+    );
+
+    // The solution nothing deploys goes, and takes its versions with it.
+    emulator
+        .control_ok("DeleteSolution", &json!({"solutionArn": doomed}), case)
+        .await;
+    for (lookup, member, arn, expected) in [
+        (
+            "DescribeSolution",
+            "solutionArn",
+            doomed.clone(),
+            absent_solution_message(&doomed),
+        ),
+        (
+            "ListSolutionVersions",
+            "solutionArn",
+            doomed.clone(),
+            absent_solution_message(&doomed),
+        ),
+        (
+            "DescribeSolutionVersion",
+            "solutionVersionArn",
+            doomed_version.clone(),
+            absent_solution_version_message(&doomed_version),
+        ),
+    ] {
+        let (status, body) = emulator.control(lookup, &json!({ member: arn })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {lookup} to refuse the deleted resource, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the missing-resource class from {lookup}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected {expected:?} from {lookup}, got {body}"
+        );
+    }
+    // The delete reached what it named and nothing beside it.
+    emulator
+        .describe_once(
+            "DescribeSolutionVersion",
+            "solutionVersionArn",
+            "solutionVersion",
+            &deployed_version,
+            case,
+        )
+        .await;
+    let serving = emulator
+        .describe_once("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    assert_eq!(
+        serving["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the campaign of another solution to be untouched, got {serving}"
+    );
+
+    // A stopped creation is terminal: the version reports `CREATE STOPPED`, under the name
+    // its ARN carries inside its solution, and holds no model a campaign could deploy.
+    emulator
+        .control_ok(
+            "StopSolutionVersionCreation",
+            &json!({"solutionVersionArn": stopped_version}),
+            case,
+        )
+        .await;
+    let after_stop = emulator
+        .describe_once(
+            "DescribeSolutionVersion",
+            "solutionVersionArn",
+            "solutionVersion",
+            &stopped_version,
+            case,
+        )
+        .await;
+    assert_eq!(
+        after_stop["status"].as_str().unwrap_or(""),
+        CREATE_STOPPED,
+        "case {case:?}: expected the stopped version to report {CREATE_STOPPED}, got {after_stop}"
+    );
+    let expected_name = stopped_version
+        .split_once(":solution/")
+        .map(|(_, identity)| identity.to_string())
+        .unwrap_or_default();
+    assert_eq!(
+        after_stop["name"].as_str().unwrap_or(""),
+        expected_name,
+        "case {case:?}: expected the version to report the name {expected_name:?}, got \
+         {after_stop}"
+    );
+    assert_eq!(
+        after_stop["solutionConfig"],
+        json!({}),
+        "case {case:?}: expected the configuration of a solution created without one, got \
+         {after_stop}"
+    );
+    let (status, body) = emulator
+        .control(
+            "CreateCampaign",
+            &json!({
+                "name": "campaign-from-a-stopped-version",
+                "solutionVersionArn": stopped_version,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected a campaign deploying a stopped version to be refused, got \
+         {status} {body}"
+    );
+    // Its solution is untouched: the stop reached the version it named.
+    let owner = emulator
+        .describe_once(
+            "DescribeSolution",
+            "solutionArn",
+            "solution",
+            &stopped_solution,
+            case,
+        )
+        .await;
+    assert_eq!(
+        owner["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the stopped version's solution to stay ACTIVE, got {owner}"
+    );
+
+    // An accepted update is what the next read of the solution reports.
+    let submitted = json!({
+        "eventsConfig": {
+            "eventParametersList": [
+                {"eventType": "click", "eventValueThreshold": 1.0, "weight": 0.5},
+            ],
+        },
+    });
+    emulator
+        .control_ok(
+            "UpdateSolution",
+            &json!({
+                "solutionArn": deployed,
+                "performAutoTraining": false,
+                "solutionUpdateConfig": submitted,
+            }),
+            case,
+        )
+        .await;
+    let updated = emulator
+        .describe_once("DescribeSolution", "solutionArn", "solution", &deployed, case)
+        .await;
+    assert_eq!(
+        updated["latestSolutionUpdate"]["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the update to report ACTIVE, got {updated}"
+    );
+    assert_eq!(
+        updated["latestSolutionUpdate"]["solutionUpdateConfig"], submitted,
+        "case {case:?}: expected the update to carry the configuration it submitted, got {updated}"
+    );
+    assert_eq!(
+        updated["latestSolutionUpdate"]["performAutoTraining"],
+        json!(false),
+        "case {case:?}: expected the update to carry the performAutoTraining it submitted, got \
+         {updated}"
+    );
+    assert_eq!(
+        updated["solutionConfig"]["eventsConfig"], submitted["eventsConfig"],
+        "case {case:?}: expected the solution's own configuration to hold the update's \
+         eventsConfig, got {updated}"
+    );
+    // And the campaign deploying a version of it still serves: the update reached the
+    // solution and nothing below it.
+    let serving = emulator
+        .describe_once("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    assert_eq!(
+        serving["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the deployed campaign to be untouched by the update, got \
+         {serving}"
+    );
+}
+
 #[tokio::test]
 async fn list_solution_versions_refuses_an_unknown_solution_and_a_token_it_did_not_issue() {
     let emulator = Pipeline::new();

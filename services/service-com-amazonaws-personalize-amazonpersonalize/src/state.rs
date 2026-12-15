@@ -17,6 +17,8 @@
 pub mod export;
 pub mod import;
 pub mod ingested;
+#[cfg(test)]
+mod mutations_reach_the_next_read;
 pub mod pipeline;
 #[cfg(test)]
 mod reported_timestamps;
@@ -323,15 +325,13 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::Schema => arn_generic_not_found_message(arn),
         MissingResource::DatasetGroup => format!("The given dataset group does not exist: {arn}"),
         MissingResource::Dataset => format!("The given dataset does not exist: {arn}"),
-        // A solution and a version of one are addressed inside the SAME `solution/...`
-        // ARN — a version's ARN is its solution's with the version id appended — so an
-        // ARN of either that resolves to nothing is refused as the solution it names.
-        MissingResource::Solution | MissingResource::SolutionVersion => {
-            format!("The given solution does not exist: {arn}")
-        }
+        MissingResource::Solution => format!("The given solution does not exist: {arn}"),
         // Every other kind this service addresses by ARN reads the same sentence: the
-        // ARN the caller named is its one variable part.
-        MissingResource::DatasetImportJob
+        // ARN the caller named is its one variable part. A solution VERSION is among
+        // them — Amazon Personalize words a version lookup Arn-generically even though
+        // the version's ARN is its solution's with the version id appended.
+        MissingResource::SolutionVersion
+        | MissingResource::DatasetImportJob
         | MissingResource::DatasetExportJob
         | MissingResource::Campaign
         | MissingResource::Filter
@@ -391,6 +391,13 @@ pub const FILTER_INTERACTIONS_REQUIRED_MESSAGE: &str = "Dataset group must conta
 pub const DATASET_GROUP_IN_USE_MESSAGE: &str =
     "The provided dataset-group is being referenced by one or more datasets";
 
+/// What a solution delete that a campaign still deploys a version of answers — fixed in the
+/// same way, naming neither the solution nor the campaigns deploying it, however many
+/// there are: "Before deleting a solution, you must delete all campaigns based on the
+/// solution" (`DeleteSolution` doc).
+pub const SOLUTION_IN_USE_MESSAGE: &str =
+    "The provided solution is being referenced by one or more campaigns";
+
 /// What an operation whose dataset group must ALREADY hold a dataset of one type answers
 /// when the group holds none of it: the sentence names the type, in the upper-case spelling
 /// the service identifies a dataset type by, and the group ARN the request asked for —
@@ -398,6 +405,20 @@ pub const DATASET_GROUP_IN_USE_MESSAGE: &str =
 pub fn missing_dataset_message(dataset_type: &str, dataset_group_arn: &str) -> String {
     format!(
         "Missing {} dataset with datasetgroup: [{dataset_group_arn}]",
+        dataset_type.to_ascii_uppercase()
+    )
+}
+
+/// What a schema replacement asked for a dataset whose schema this service does not
+/// replace answers ([`DATASET_TYPES_WITHOUT_SCHEMA_REPLACEMENT`]): the dataset ARN the
+/// request named and the type it is of, in the upper-case spelling the service identifies a
+/// dataset type by, are the sentence's only variable parts.
+pub fn dataset_schema_replacement_unsupported_message(
+    dataset_arn: &str,
+    dataset_type: &str,
+) -> String {
+    format!(
+        "Failed to update dataset: {dataset_arn}. Updates to {} dataset is not supported.",
         dataset_type.to_ascii_uppercase()
     )
 }
@@ -417,6 +438,15 @@ pub const STATUS_ACTIVE: &str = "ACTIVE";
 /// no data for. The model documents it as the alternative terminal state of those
 /// progressions ("CREATE PENDING > CREATE IN_PROGRESS > ACTIVE -or- CREATE FAILED").
 pub const STATUS_CREATE_FAILED: &str = "CREATE FAILED";
+/// `CREATE STOPPING`: a solution version whose creation a caller asked to stop, while the
+/// stop is still outstanding. One of the states the model documents for a solution version
+/// (`smithy_query(query="doc", shape="SolutionVersion", member="status")`), reached only
+/// through `StopSolutionVersionCreation`.
+pub const STATUS_CREATE_STOPPING: &str = "CREATE STOPPING";
+/// `CREATE STOPPED`: the terminal status of a solution version whose creation was stopped
+/// — "You cannot resume creating a solution version once it has been stopped"
+/// (`StopSolutionVersionCreation` doc).
+pub const STATUS_CREATE_STOPPED: &str = "CREATE STOPPED";
 
 /// How long after a create this emulator withholds the new resource's terminal status:
 /// no time at all, because the create has already done that resource's work.
@@ -720,6 +750,24 @@ pub fn is_dataset_type(record: &DatasetRecord, value: &str) -> bool {
 /// The dataset type whose records are a user's interactions with the items of a group:
 /// "Interactions", one of [`DATASET_TYPE_VALUES`].
 pub const INTERACTIONS_DATASET_TYPE: &str = "Interactions";
+
+/// The dataset types whose schema Amazon Personalize does not replace: an `UpdateDataset`
+/// naming a dataset of one of them is refused rather than applied
+/// ([`dataset_schema_replacement_unsupported_message`]).
+///
+/// The item-interaction records are what every model of the group is fitted to and what
+/// the real-time ingestion plane validates against one definition, so their columns are
+/// not a thing a later call redefines; the schema of the datasets that merely DESCRIBE
+/// items, actions and users may gain fields ("Update a dataset to replace its schema with a
+/// new or existing one", `UpdateDataset` doc).
+pub const DATASET_TYPES_WITHOUT_SCHEMA_REPLACEMENT: &[&str] = &[INTERACTIONS_DATASET_TYPE];
+
+/// Whether `record` is a dataset whose schema this service does not replace.
+pub fn schema_replacement_unsupported(record: &DatasetRecord) -> bool {
+    DATASET_TYPES_WITHOUT_SCHEMA_REPLACEMENT
+        .iter()
+        .any(|dataset_type| is_dataset_type(record, dataset_type))
+}
 
 /// Whether the dataset group `dataset_group_arn` holds a dataset of the type `dataset_type`
 /// names, whatever that dataset holds.

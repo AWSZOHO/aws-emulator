@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSolution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSolution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSolution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the solution this call names and every version of it from the
+//! store, so the reads that addressed them stop resolving; refuses while a campaign still
+//! deploys one of those versions, or while a version's own creation is outstanding.
 //!
 //! ## Shape of an operation
 //!
@@ -157,20 +151,98 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSolution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSolutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSolution"))
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteSolution",
+            ));
+        };
+
+        let mut state = state.lock();
+        if !state.solutions.contains_key(&input.solution_arn) {
+            // The not-found class carries the wording Personalize uses for the KIND of
+            // resource that was looked up, with the ARN the caller asked about as its one
+            // variable part ([`crate::state::resource_not_found_message`]).
+            return Err(not_found(&input.solution_arn));
+        }
+
+        // "Before deleting a solution, you must delete all campaigns based on the
+        // solution": a campaign deploying any version of it serves the model that version
+        // trained, so the delete is refused and leaves every record in place rather than
+        // orphaning the deployment. However many campaigns hold it, the refusal carries
+        // the one constant sentence this service words for the class
+        // ([`crate::state::SOLUTION_IN_USE_MESSAGE`]).
+        let versions: ::std::collections::BTreeSet<&str> = state
+            .solution_versions
+            .values()
+            .filter(|version| version.solution_arn == input.solution_arn)
+            .map(|version| version.solution_version_arn.as_str())
+            .collect();
+        if state
+            .campaigns
+            .values()
+            .any(|campaign| versions.contains(campaign.solution_version_arn.as_str()))
+        {
+            return Err(in_use(crate::state::SOLUTION_IN_USE_MESSAGE.to_string()));
+        }
+        // "You can't delete a solution if an associated SolutionVersion is in the CREATE
+        // PENDING or IN PROGRESS state": a version whose own creation has not settled is
+        // work in flight, so its solution stays in use until it has. Worded by the
+        // sentence the whole service words the not-yet-settled class with
+        // ([`crate::state::pipeline::not_active_yet_message`]).
+        let outstanding = state
+            .solution_versions
+            .values()
+            .filter(|version| version.solution_arn == input.solution_arn)
+            .map(|version| {
+                (
+                    version.solution_version_arn.clone(),
+                    crate::state::pipeline::solution_version_status(version),
+                )
+            })
+            .find(|(_, status)| {
+                *status == crate::state::STATUS_CREATE_PENDING
+                    || *status == crate::state::STATUS_CREATE_IN_PROGRESS
+            });
+        if let Some((arn, status)) = outstanding {
+            return Err(in_use(crate::state::pipeline::not_active_yet_message(
+                "Solution version",
+                &arn,
+                status,
+            )));
+        }
+
+        // "Deletes all versions of a solution and the Solution object itself": both go, so
+        // the `DescribeSolution` and `DescribeSolutionVersion` that follow answer
+        // `ResourceNotFoundException` and neither listing reports them any more.
+        state.solutions.remove(&input.solution_arn);
+        state
+            .solution_versions
+            .retain(|_, version| version.solution_arn != input.solution_arn);
+
+        Ok(DeleteSolutionOutput)
     }
+}
+
+/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
+/// solution words the class.
+fn not_found(arn: &str) -> DeleteSolutionError {
+    DeleteSolutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::Solution,
+            arn,
+        )),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceInUseException`, carrying `message`.
+fn in_use(message: String) -> DeleteSolutionError {
+    DeleteSolutionErrorModeled::ResourceInUseException(ResourceInUseException {
+        message: Some(message),
+    })
+    .into()
 }

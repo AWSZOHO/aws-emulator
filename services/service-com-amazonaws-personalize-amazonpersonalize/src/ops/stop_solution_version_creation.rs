@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopSolutionVersionCreation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopSolutionVersionCreation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: ends the creation of the solution version this call names — the version
+//! settles terminally in `CREATE STOPPED`, keeps no trained model, and can never be
+//! resumed or deployed.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopSolutionVersionCreation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Amazon Personalize stops a creation that "is in a state of CREATE_PENDING or CREATE
+//! IN_PROGRESS". This emulator carries out a version's whole training run inside the
+//! create that starts it (`crate::state::CREATE_SPAN`), so a caller never observes a
+//! version mid-training and a stop it asks for is always one of a creation this store has
+//! already settled: the stop is therefore taken on the version it names rather than
+//! refused for a transient state no caller can see, and what it leaves behind — no model,
+//! and a status no later read moves — is what a stopped creation leaves behind.
 //!
 //! ## Shape of an operation
 //!
@@ -70,6 +72,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -158,20 +162,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopSolutionVersionCreation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopSolutionVersionCreationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopSolutionVersionCreation"))
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "StopSolutionVersionCreation",
+            ));
+        };
+
+        let mut state = state.lock();
+        let Some(version) = state
+            .solution_versions
+            .get_mut(&input.solution_version_arn)
+        else {
+            // The not-found class carries the wording Personalize uses for the KIND of
+            // resource that was looked up, with the ARN the caller asked about as its one
+            // variable part ([`crate::state::resource_not_found_message`]).
+            return Err(
+                StopSolutionVersionCreationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::MissingResource::SolutionVersion,
+                            &input.solution_version_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The version's creation ENDS here: "CREATE_PENDING > CREATE_STOPPED or
+        // CREATE_IN_PROGRESS > CREATE_STOPPING > CREATE_STOPPED", so the stop is due the
+        // instant this call answers (`crate::state::CREATE_SPAN`) and from then on every
+        // read of the version reports `CREATE STOPPED`
+        // ([`crate::state::pipeline::solution_version_status`]). A version already stopped
+        // keeps the instant its first stop settled at, so this operation is idempotent as
+        // the model declares it.
+        let now = SystemTime::now();
+        if version.stopped_at.is_none() {
+            version.stopped_at = Some(crate::state::active_at(now));
+            version.last_updated_date_time = now;
+            // "You are billed for all of the training completed up until you stop the
+            // solution version creation. You cannot resume creating a solution version
+            // once it has been stopped": the training run never finished, so the version
+            // holds no model for a campaign to deploy and keeps no catalog resident.
+            version.trained = crate::state::training::TrainedCatalog::default();
+        }
+
+        Ok(StopSolutionVersionCreationOutput)
     }
 }
