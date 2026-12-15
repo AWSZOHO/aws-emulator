@@ -9,14 +9,19 @@
 //!
 //! The rule these cases pin: a domain identity is verified by records published in
 //! that domain's own DNS zone, so every read of one reports where the search for
-//! those records stands — when it last ran, when it last succeeded, and, while they
-//! have not been found, which of the model's two readings of a failed lookup applies:
-//! `HOST_NOT_FOUND` ("the queried hostname does not exist") for a name no DNS zone can
-//! cover, `TYPE_NOT_FOUND` ("the queried hostname exists but does not have the
-//! requested type of DNS record") for a name under a zone that may exist. A name no
-//! zone can cover never finishes verifying, however long the caller waits. Every
-//! identity has a verification state to report, so the object itself is always there;
-//! an identity no zone was searched for carries it with every member unset.
+//! those records stands — when it last ran and when it last succeeded. The reason a
+//! failure happened is reported only once the verification HAS failed: `ErrorType` is
+//! "the reason for the failure describing why Amazon SES was not able to successfully
+//! verify the identity", so a verification that has not been initiated, is still
+//! running or has completed reports none. A name no DNS zone can cover never finishes
+//! verifying — the search keeps answering "no such name" — so its verification fails
+//! once the window SES searches in runs out, and the read then carries which of the
+//! model's two readings of a failed lookup applies: `HOST_NOT_FOUND` ("the queried
+//! hostname does not exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the
+//! queried hostname exists but does not have the requested type of DNS record") for a
+//! name under a zone that may exist. Every identity has a verification state to
+//! report, so the object itself is always there; an identity no zone was searched for
+//! carries it with every member unset.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -210,8 +215,8 @@ const DOMAIN_CASES: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn a_failed_search_reports_which_reading_the_name_answers() {
-    for (identity, expected) in DOMAIN_CASES {
+async fn a_verification_that_has_not_failed_reports_no_reason_for_a_failure() {
+    for (identity, _) in DOMAIN_CASES {
         let ses = Ses::new();
         let created = ses.create(identity).await;
         assert_eq!(
@@ -227,11 +232,13 @@ async fn a_failed_search_reports_which_reading_the_name_answers() {
             "case {identity:?}: expected the identity to be readable, got {} {:?}",
             read.status, read.body
         );
+        // The verification is still running, so nothing has failed and there is no
+        // reason for a failure to report.
         assert_eq!(
-            read.error_type(),
-            *expected,
-            "case {identity:?}: expected VerificationInfo.ErrorType {expected}, got {:?}",
-            read.info()
+            (read.text("VerificationStatus"), read.error_type()),
+            ("PENDING".to_string(), String::new()),
+            "case {identity:?}: expected no VerificationInfo.ErrorType while the verification is still running, got {:?}",
+            read.body
         );
         // "An object that contains information about the start of authority (SOA)
         // record associated with the identity" is read out of the zone, and nothing
@@ -270,10 +277,11 @@ async fn a_failed_search_reports_which_reading_the_name_answers() {
 }
 
 #[tokio::test]
-async fn a_name_no_zone_can_cover_never_finishes_verifying() {
+async fn a_name_no_zone_can_cover_fails_its_verification_and_says_why() {
     // The verification transition the clock owes is materialised — its due instant is
-    // brought into the past — and the identity still reports the failed search,
-    // because the records it is waiting for cannot be published under that name.
+    // brought into the past — and the identity's verification FAILS rather than
+    // completing, because the records it is waiting for cannot be published under that
+    // name: the read reports the failure and the reason the lookup failed.
     for (identity, expected) in DOMAIN_CASES {
         if *expected != "HOST_NOT_FOUND" {
             continue;
@@ -292,8 +300,8 @@ async fn a_name_no_zone_can_cover_never_finishes_verifying() {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
             ),
-            ("PENDING".to_string(), expected.to_string(), false),
-            "case {identity:?}: expected the identity to stay unverified with the failed search reported, got {:?}",
+            ("FAILED".to_string(), expected.to_string(), false),
+            "case {identity:?}: expected the verification to have failed with the failed search reported, got {:?}",
             read.body
         );
     }
@@ -412,10 +420,15 @@ async fn an_address_identity_reports_the_search_of_the_domain_that_covers_it() {
         child.info(),
         parent.info()
     );
+
+    // And once that domain's verification has failed, the reason it failed is what the
+    // address reports too.
+    ses.make_verification_due("covered.invalid");
+    let failed = ses.get("user@mail.covered.invalid").await;
     assert_eq!(
-        child.error_type(),
+        failed.error_type(),
         "HOST_NOT_FOUND",
         "case covered: expected the covering domain's reading of the failed lookup, got {:?}",
-        child.info()
+        failed.info()
     );
 }

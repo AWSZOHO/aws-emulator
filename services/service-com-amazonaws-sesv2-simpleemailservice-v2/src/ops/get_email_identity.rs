@@ -202,8 +202,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             dkim_attributes: Some(store.dkim_attributes_of(record)),
             // The custom MAIL FROM configuration
             // `PutEmailIdentityMailFromAttributes` persisted, or — for an identity
-            // with none — the behaviour that applies to it anyway, with no domain
-            // and no MX search to report
+            // with none — the behaviour that applies to it anyway, with no custom
+            // domain and no MX search to report
             // ([`crate::state::unconfigured_mail_from_view`]).
             mail_from_attributes: Some(
                 record
@@ -217,7 +217,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             verification_status: Some(record.verification_status.as_str().to_string()),
             // What the search of that same DNS zone found, and when it last ran.
             // Reported for every identity the account holds: an identity no search
-            // has run for reports the object with its members unset.
+            // has run for reports the object with its members unset, and one whose
+            // verification has not failed reports no reason for a failure.
             verification_info: Some(store.verification_info_of(record)),
         })
     }

@@ -206,8 +206,8 @@ pub fn dns_zone_can_exist(domain: &str) -> bool {
     !top_level.is_empty() && !UNDELEGATED_TOP_LEVEL_DOMAINS.contains(&top_level)
 }
 
-/// The `VerificationError` a search for `domain`'s DKIM records reports while they
-/// have not been found.
+/// The `VerificationError` a FAILED search for `domain`'s DKIM records reports as the
+/// reason it failed.
 ///
 /// The model's own two readings of a failed lookup: `HOST_NOT_FOUND` is "the queried
 /// hostname does not exist or was not reachable at the time of the request", which is

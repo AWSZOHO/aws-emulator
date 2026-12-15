@@ -40,11 +40,11 @@ pub struct GetEmailIdentityOutput {
 /// model_path="services/service-com-amazonaws-sesv2-simpleemailservice-v2/smithy-model/com-amazonaws-sesv2-simpleemailservice-v2.json")`),
 /// which the derive reads as "always on the wire": it refuses an `Option<T>` field for
 /// such a member ("Field 'mail_from_domain' is @required or @default in Smithy, so it
-/// must not be Option<T>."). The fields stay optional HERE so this one type can hold a
-/// value under construction, but every value this service reports fills all three —
-/// `crate::state::unconfigured_mail_from_view` fills them for an identity with no custom
-/// domain too, because a response that omits a `@required` member is one no strict client
-/// can read: an SDK refuses to build the object and fails the whole read.
+/// must not be Option<T>."). The fields stay optional HERE because the two of them report
+/// a CUSTOM MAIL FROM domain and the search for ITS MX record, which an identity that has
+/// none has nothing to report for: the serializer below writes each of them only when it
+/// is set, so such an identity carries the behaviour alone
+/// (`crate::state::unconfigured_mail_from_view`) rather than a domain nobody configured.
 ///
 /// The three member schemas below are the model's, member for member: same shape ids,
 /// same wire names, same order, same shape types (`MailFromDomainStatus` and

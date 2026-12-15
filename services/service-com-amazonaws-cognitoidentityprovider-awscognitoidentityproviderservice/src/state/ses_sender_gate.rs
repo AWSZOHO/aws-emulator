@@ -174,8 +174,8 @@ pub async fn email_sender_verdict(
     let Some(client) = sesv2_client(ctx, region) else {
         return EmailSender::Usable;
     };
-    let held = match client
-        .get_email_identity()
+    let policies = match client
+        .get_email_identity_policies()
         .email_identity(identity)
         .send()
         .await
@@ -184,7 +184,7 @@ pub async fn email_sender_verdict(
         Err(error) => {
             if error
                 .as_service_error()
-                .is_some_and(::aws_sdk_sesv2::operation::get_email_identity::GetEmailIdentityError::is_not_found_exception)
+                .is_some_and(::aws_sdk_sesv2::operation::get_email_identity_policies::GetEmailIdentityPoliciesError::is_not_found_exception)
             {
                 // The account holds no such identity, so no sending-authorization
                 // policy of it grants this service anything: the same verdict as an
@@ -205,18 +205,76 @@ pub async fn email_sender_verdict(
             return EmailSender::Usable;
         }
     };
-    if withholds_sending(held.policies(), source_arn, user_pool_arn) {
+    if withholds_sending(policies.policies(), source_arn, user_pool_arn) {
         return EmailSender::WithholdsSending;
     }
     // "The ARN of a VERIFIED email address or an address from a VERIFIED domain in
     // Amazon SES" (`EmailConfigurationType.SourceArn` in this service's model): an
-    // identity Amazon SES has not verified for sending could never deliver.
-    if !held.verified_for_sending_status() {
+    // identity Amazon SES has not verified for sending could never deliver. An answer
+    // Amazon SES did not give establishes nothing, so it refuses nothing.
+    if sends_mail(&client, identity, source_arn).await == Some(false) {
         return EmailSender::Unverified {
             identity_arn: source_arn.to_string(),
         };
     }
     EmailSender::Usable
+}
+
+/// How many pages of the account's identities are walked looking for one, so a lookup
+/// terminates whatever the listing answers. The listing pages the whole directory in one
+/// page unless a page size is asked for, which this walk does not, so a further page is
+/// already the unusual case.
+const MAX_IDENTITY_PAGES: usize = 16;
+
+/// Whether Amazon SES lets mail be sent from `identity` — "indicates whether or not you
+/// can send email from the identity", which is what it reports of an identity it has
+/// verified for sending — or `None` where Amazon SES stated nothing about it.
+///
+/// Asked of the listing of the account's identities rather than of the identity read: the
+/// read's answer carries the identity's `MailFromAttributes`, whose `MailFromDomain` and
+/// `MailFromDomainStatus` report a CUSTOM MAIL FROM domain, so Amazon SES leaves both out
+/// for an identity that has none — and a typed client cannot take an answer that omits
+/// them, which would leave this gate unable to read the one fact it is asking for. The
+/// listing reports that fact for every identity of the Region and omits nothing a client
+/// requires.
+///
+/// Names are compared the way Amazon SES holds them, ignoring letter case: a domain is a
+/// DNS name and an address's domain is too, so the identity an ARN spells in one case is
+/// the identity the listing reports in another.
+async fn sends_mail(
+    client: &::aws_sdk_sesv2::Client,
+    identity: &str,
+    source_arn: &str,
+) -> Option<bool> {
+    let mut next_token: Option<String> = None;
+    for _ in 0..MAX_IDENTITY_PAGES {
+        let page = match client
+            .list_email_identities()
+            .set_next_token(next_token)
+            .send()
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                ::tracing::debug!(
+                    email_identity = ?source_arn,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "Amazon SES stated nothing about whether the email identity this write names \
+                     can send, so the identity's verification is not applied to it"
+                );
+                return None;
+            }
+        };
+        if let Some(held) = page.email_identities().iter().find(|info| {
+            info.identity_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(identity))
+        }) {
+            return Some(held.sending_enabled());
+        }
+        next_token = page.next_token().map(str::to_string);
+        next_token.as_ref()?;
+    }
+    None
 }
 
 /// The email identity `source_arn` names, or `None` when it names no email identity

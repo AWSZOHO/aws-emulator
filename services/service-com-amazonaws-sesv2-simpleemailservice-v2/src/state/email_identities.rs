@@ -82,6 +82,18 @@ impl SesStatus {
             Self::TemporaryFailure => "TEMPORARY_FAILURE",
         }
     }
+
+    /// Whether the process this status is about has FAILED.
+    ///
+    /// The two states the model states a failure in: `FAILED` ("the verification
+    /// process failed") and `TEMPORARY_FAILURE` ("a temporary issue is preventing
+    /// Amazon SES from determining the verification status"). A process that has not
+    /// been initiated, one still running and one that completed have all failed at
+    /// nothing, so what a read reports about a failure is reported for these two
+    /// states alone.
+    pub fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::TemporaryFailure)
+    }
 }
 
 /// How DKIM was configured for an identity (`DkimSigningAttributesOrigin`).
@@ -187,19 +199,6 @@ pub const DKIM_BASE_SIGNING_KEY_LENGTH: &str = "RSA_1024_BIT";
 /// rather than refusing it.
 pub const BEHAVIOR_ON_MX_FAILURE_DEFAULT: &str = "USE_DEFAULT_VALUE";
 
-/// The MAIL FROM domain in force for an identity with no CUSTOM one configured.
-///
-/// `BehaviorOnMxFailure`'s own documentation names it: under `USE_DEFAULT_VALUE`
-/// "the mail is sent using amazonses.com as the MAIL FROM domain".
-pub const DEFAULT_MAIL_FROM_DOMAIN: &str = "amazonses.com";
-
-/// The `MailFromDomainStatus` of that default domain.
-///
-/// It is Amazon SES's own domain, so the MX record the status is about is the one
-/// SES publishes for it: there is no search left pending, which is `SUCCESS` —
-/// "Amazon SES detected the required MX record for the MAIL FROM domain".
-pub const DEFAULT_MAIL_FROM_DOMAIN_STATUS: &str = "SUCCESS";
-
 /// The custom MAIL FROM configuration stored for one identity.
 #[derive(Debug, Clone)]
 pub struct MailFromState {
@@ -255,19 +254,21 @@ impl MailFromState {
 /// SES reports the object for every identity, because `BehaviorOnMxFailure` states what
 /// sending does when the required MX record cannot be found whether or not a custom
 /// domain was ever configured: with none configured the documented default applies
-/// ([`BEHAVIOR_ON_MX_FAILURE_DEFAULT`], under which "the mail is sent using
-/// amazonses.com as the MAIL FROM domain").
+/// ([`BEHAVIOR_ON_MX_FAILURE_DEFAULT`], under which the mail is sent using Amazon SES's
+/// own domain, which is the FALLBACK rather than a configured custom domain).
 ///
-/// All THREE members are `@required`, so all three are reported: the domain in force is
-/// the default one that behaviour names ([`DEFAULT_MAIL_FROM_DOMAIN`]) and its status is
-/// the status of that domain's own MX record ([`DEFAULT_MAIL_FROM_DOMAIN_STATUS`]).
-/// Omitting either leaves a response no strict client can read — an SDK refuses to build
-/// `MailFromAttributes` without them, so the whole read fails rather than the two members
-/// being absent from it.
+/// The other two members report a CUSTOM domain and nothing else: `MailFromDomain` is
+/// "the name of a domain that an email identity uses as a custom MAIL FROM domain", and
+/// `MailFromDomainStatus` is where the search for THAT domain's MX record stands. An
+/// identity on which `PutEmailIdentityMailFromAttributes` has never been called uses no
+/// custom domain and has had no MX record searched for, so neither member has a value to
+/// report and both are left out — a client reading `MailFromDomain` to decide whether it
+/// still has to configure (and publish an MX record for) a custom domain is answered that
+/// it does.
 pub fn unconfigured_mail_from_view() -> crate::ops::types::MailFromAttributes {
     crate::ops::types::MailFromAttributes {
-        mail_from_domain: Some(DEFAULT_MAIL_FROM_DOMAIN.to_string()),
-        mail_from_domain_status: Some(DEFAULT_MAIL_FROM_DOMAIN_STATUS.to_string()),
+        mail_from_domain: None,
+        mail_from_domain_status: None,
         behavior_on_mx_failure: BEHAVIOR_ON_MX_FAILURE_DEFAULT.to_string(),
     }
 }
@@ -493,7 +494,9 @@ pub struct EmailIdentityRecord {
     pub policies: BTreeMap<String, String>,
     /// When the identity was created.
     pub created_at: SystemTime,
-    /// When the `PENDING` -> `SUCCESS` verification transition falls due.
+    /// When the `PENDING` -> `SUCCESS` verification transition falls due — or, for an
+    /// identity whose verification cannot complete, when it fails instead
+    /// ([`Self::settle`]).
     pub verification_due_at: SystemTime,
     /// When the last search of this identity's DNS records was made, which
     /// `VerificationInfo$LastCheckedTimestamp` reports. `None` until the first one
@@ -768,13 +771,22 @@ impl EmailIdentityRecord {
         if self.verification_status == SesStatus::Pending
             && self.verification_move_owed
             && now >= self.verification_due_at
-            && self.verification_can_complete()
         {
-            self.verification_status = SesStatus::Success;
-            self.verified_for_sending = true;
-            self.last_success_at = Some(now);
-            if self.dkim.status == SesStatus::Pending {
-                self.dkim.status = SesStatus::Success;
+            if self.verification_can_complete() {
+                self.verification_status = SesStatus::Success;
+                self.verified_for_sending = true;
+                self.last_success_at = Some(now);
+                if self.dkim.status == SesStatus::Pending {
+                    self.dkim.status = SesStatus::Success;
+                }
+            } else {
+                // The records this identity is waiting on can never be published
+                // ([`Self::verification_can_complete`]), so the window SES searches for
+                // them in runs out with them not found and the verification ENDS there:
+                // "if the required DNS records aren't detected" within the window the
+                // verification fails, which is the state a read then reports, with the
+                // reason the lookup failed beside it ([`Self::verification_info`]).
+                self.verification_status = SesStatus::Failed;
             }
         }
         if let Some(mail_from) = self.mail_from.as_mut() {
@@ -789,11 +801,10 @@ impl EmailIdentityRecord {
     /// A domain identity is verified by records published in that domain's own DNS
     /// zone, so one whose name no DNS zone can cover ([`dns_zone_can_exist`]) can
     /// never be verified however long the caller waits: the search keeps answering
-    /// "no such name", and the identity stays in the state it started in with
-    /// `VerificationInfo` saying why (SES gives up on it after days, a span this
-    /// emulator does not model). An email-address identity is verified by the
-    /// recipient following the link in the verification message, which no DNS name
-    /// decides.
+    /// "no such name", so the identity waits the search window out and the
+    /// verification then fails ([`Self::settle`]), with `VerificationInfo` saying
+    /// why. An email-address identity is verified by the recipient following the link
+    /// in the verification message, which no DNS name decides.
     pub(super) fn verification_can_complete(&self) -> bool {
         self.identity_kind != IdentityKind::Domain || dns_zone_can_exist(identity_domain(&self.name))
     }
@@ -802,17 +813,21 @@ impl EmailIdentityRecord {
     /// records: when it last ran, when it last succeeded, and the reason the last one
     /// failed while it is failing.
     ///
-    /// `ErrorType` is reported only while the records have not been found —
-    /// "the reason for the failure describing why Amazon SES was not able to
-    /// successfully verify the identity" — and is which of the model's two readings
-    /// of a failed lookup applies to this name ([`dkim_lookup_error`]). No
+    /// `ErrorType` is "the reason for the failure describing why Amazon SES was not
+    /// able to successfully verify the identity", so it is reported only once the
+    /// verification has FAILED ([`SesStatus::is_failure`]) and never while it has not
+    /// been initiated, is still running or has completed — a verification nothing has
+    /// failed at has no reason for a failure to report. Which reason it is is the
+    /// reading of a failed lookup this name answers ([`dkim_lookup_error`]). No
     /// `SOARecord`: SES reports the start-of-authority record it read out of the
     /// zone, and nothing here reads a zone.
     pub fn verification_info(&self) -> crate::ops::types::VerificationInfo {
         crate::ops::types::VerificationInfo {
             last_checked_timestamp: self.last_checked_at.map(::aws_smithy_types::DateTime::from),
             last_success_timestamp: self.last_success_at.map(::aws_smithy_types::DateTime::from),
-            error_type: (self.verification_status != SesStatus::Success)
+            error_type: self
+                .verification_status
+                .is_failure()
                 .then(|| dkim_lookup_error(identity_domain(&self.name)).to_string()),
             soa_record: None,
         }

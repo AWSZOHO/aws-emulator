@@ -16,7 +16,8 @@
 //! state the MX search starts in, and a request that names no domain disables the
 //! configuration — after which the read reports the object with the default behaviour
 //! alone, because `BehaviorOnMxFailure` applies to an identity whether or not a custom
-//! domain was ever configured. The tables below span what the rule generalises over: both
+//! domain was ever configured while the other two members report a custom domain that is
+//! no longer there. The tables below span what the rule generalises over: both
 //! identity kinds and their spellings, subdomains several labels deep, the identity's
 //! own domain, the domains that merely resemble one, the values not spelled as a
 //! domain name at all and each published DNS length bound, each modelled behaviour
@@ -84,16 +85,13 @@ impl Reply {
 }
 
 /// What a read reports for an identity with NO custom MAIL FROM domain: the behaviour
-/// that applies anyway — `USE_DEFAULT_VALUE`, under which "the mail is sent using
-/// amazonses.com as the MAIL FROM domain" — beside that default domain and the status of
-/// its own MX record. All three members are modelled `@required`, so all three are
-/// reported: a response that omits one is a response no strict client can read.
+/// that applies anyway — `USE_DEFAULT_VALUE`, under which the mail is sent using Amazon
+/// SES's own domain — and nothing else. `MailFromDomain` is "the name of a domain that an
+/// email identity uses as a CUSTOM MAIL FROM domain" and `MailFromDomainStatus` is where
+/// the search for that domain's MX record stands, so an identity with no custom domain
+/// configured reports neither.
 fn unconfigured_attributes() -> Value {
-    json!({
-        "MailFromDomain": "amazonses.com",
-        "MailFromDomainStatus": "SUCCESS",
-        "BehaviorOnMxFailure": "USE_DEFAULT_VALUE",
-    })
+    json!({ "BehaviorOnMxFailure": "USE_DEFAULT_VALUE" })
 }
 
 /// The emulated service behind its router, plus the shared engine so a case can
