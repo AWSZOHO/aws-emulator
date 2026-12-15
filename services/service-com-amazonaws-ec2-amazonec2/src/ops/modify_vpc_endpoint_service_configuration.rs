@@ -156,6 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        use crate::scaffolded::Scaffolded;
         use crate::state;
 
         // The service id's form first: an id that is not a VPC endpoint service id at all is
@@ -197,11 +198,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration" and the three members beside it: a value that is not a load balancer's
         // ARN names no load balancer, whether it is being put behind the service or taken from
         // behind it.
-        for (member, arns) in [
-            ("AddNetworkLoadBalancerArn", &lists.add_network),
-            ("RemoveNetworkLoadBalancerArn", &lists.remove_network),
-            ("AddGatewayLoadBalancerArn", &lists.add_gateway),
-            ("RemoveGatewayLoadBalancerArn", &lists.remove_gateway),
+        for (member, type_code, malformed_code, arns) in [
+            (
+                "AddNetworkLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_NETWORK,
+                state::INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED,
+                &lists.add_network,
+            ),
+            (
+                "RemoveNetworkLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_NETWORK,
+                state::INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED,
+                &lists.remove_network,
+            ),
+            (
+                "AddGatewayLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_GATEWAY,
+                state::INVALID_GATEWAY_LOAD_BALANCER_ARN_MALFORMED,
+                &lists.add_gateway,
+            ),
+            (
+                "RemoveGatewayLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_GATEWAY,
+                state::INVALID_GATEWAY_LOAD_BALANCER_ARN_MALFORMED,
+                &lists.remove_gateway,
+            ),
         ] {
             if let Some(malformed) = arns
                 .iter()
@@ -211,6 +232,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Value ({malformed}) for parameter {member} is invalid. \
                      This is not the ARN of a load balancer."
                 )));
+            }
+            // And each member names load balancers of ONE kind, which the ARN itself states:
+            // a load balancer of any other kind serves neither the interface endpoint a
+            // Network Load Balancer is reached through nor the Gateway Load Balancer endpoint
+            // a Gateway Load Balancer is, so it names no load balancer this member can carry
+            // ([`crate::state::load_balancer_arn_names_type`]) and is refused under that
+            // member's own malformed-ARN code, changing nothing.
+            if arns
+                .iter()
+                .any(|arn| !state::load_balancer_arn_names_type(arn, type_code))
+            {
+                return Err(Scaffolded::code_only_error(malformed_code, 400));
             }
         }
 

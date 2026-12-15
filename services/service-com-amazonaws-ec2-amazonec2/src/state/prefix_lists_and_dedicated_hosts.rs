@@ -4435,12 +4435,20 @@ pub fn private_dns_name_verification(
 /// `$GatewayLoadBalancerArns`). A load balancer is a resource of ANOTHER service, which this
 /// store holds none of, so a value is held to the form of a load balancer ARN and no further: the
 /// account is not held to this emulator's own, for the reason [`iam_role_arn_is_well_formed`]
-/// gives, and WHICH kind of load balancer one is stays the business of the member it was given
-/// in, since the two members are exactly how the request says which kind it means.
+/// gives. WHICH kind of load balancer one is, however, the ARN itself states
+/// ([`load_balancer_arn_type_code`]), so a member documented for one kind is held to that kind
+/// as well.
 pub fn load_balancer_arn_is_well_formed(arn: &str) -> bool {
+    load_balancer_arn_resource_name(arn).is_some()
+}
+
+/// The resource NAME of a load balancer's ARN — everything after `loadbalancer/` — for an `arn`
+/// of the form [`load_balancer_arn_is_well_formed`] describes, and nothing for a value that is
+/// not one.
+fn load_balancer_arn_resource_name(arn: &str) -> Option<&str> {
     let fields: Vec<&str> = arn.splitn(6, ':').collect();
     let [prefix, partition, service, region, account, resource] = fields.as_slice() else {
-        return false;
+        return None;
     };
     let labelled = |value: &str| -> bool {
         !value.is_empty()
@@ -4448,16 +4456,71 @@ pub fn load_balancer_arn_is_well_formed(arn: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     };
-    *prefix == "arn"
-        && labelled(partition)
-        && *service == ELASTIC_LOAD_BALANCING_ARN_SERVICE
-        && labelled(region)
-        && !account.is_empty()
-        && account.bytes().all(|byte| byte.is_ascii_digit())
-        && resource
-            .strip_prefix(LOAD_BALANCER_ARN_RESOURCE_PREFIX)
-            .is_some_and(|name| !name.is_empty())
+    if *prefix != "arn"
+        || !labelled(partition)
+        || *service != ELASTIC_LOAD_BALANCING_ARN_SERVICE
+        || !labelled(region)
+        || account.is_empty()
+        || !account.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    resource
+        .strip_prefix(LOAD_BALANCER_ARN_RESOURCE_PREFIX)
+        .filter(|name| !name.is_empty())
 }
+
+/// The type code an Application Load Balancer's ARN carries.
+pub const LOAD_BALANCER_TYPE_CODE_APPLICATION: &str = "app";
+
+/// The type code a Network Load Balancer's ARN carries.
+pub const LOAD_BALANCER_TYPE_CODE_NETWORK: &str = "net";
+
+/// The type code a Gateway Load Balancer's ARN carries.
+pub const LOAD_BALANCER_TYPE_CODE_GATEWAY: &str = "gwy";
+
+/// Which KIND of load balancer `arn` names, as the ARN itself states it, and nothing for a value
+/// that is no load balancer ARN or carries no type code at all.
+///
+/// An Elastic Load Balancing v2 load balancer's ARN names its type in the first segment of its
+/// resource name — `loadbalancer/app/<name>/<id>` for an Application Load Balancer,
+/// `loadbalancer/net/<name>/<id>` for a Network Load Balancer and `loadbalancer/gwy/<name>/<id>`
+/// for a Gateway Load Balancer — so the kind of a load balancer this store holds none of is
+/// still a fact about the value the request carried, and not something only the owning service
+/// could answer.
+pub fn load_balancer_arn_type_code(arn: &str) -> Option<&str> {
+    let name = load_balancer_arn_resource_name(arn)?;
+    let code = name.split('/').next()?;
+    [
+        LOAD_BALANCER_TYPE_CODE_APPLICATION,
+        LOAD_BALANCER_TYPE_CODE_NETWORK,
+        LOAD_BALANCER_TYPE_CODE_GATEWAY,
+    ]
+    .into_iter()
+    .find(|known| *known == code)
+}
+
+/// Whether `arn` names a load balancer of the kind `type_code` is the code of.
+///
+/// A member that names load balancers of ONE kind — the Network Load Balancers a PrivateLink
+/// endpoint service is reached through, the Gateway Load Balancers a Gateway Load Balancer
+/// endpoint is reached through, the Network Load Balancer a Traffic Mirror target sends to —
+/// carries only ARNs of that kind: a load balancer of any other kind serves none of those
+/// paths, so naming one asks for a resource that could not exist. A value whose ARN carries no
+/// type code at all names no v2 load balancer either, and is refused with it.
+pub fn load_balancer_arn_names_type(arn: &str, type_code: &str) -> bool {
+    load_balancer_arn_type_code(arn) == Some(type_code)
+}
+
+/// The code EC2 refuses a value in a `NetworkLoadBalancerArn` member with when that value
+/// names no Network Load Balancer — the member's own malformed-ARN code, which EC2 answers
+/// on its own, with no message beside it (recorded behaviour).
+pub const INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED: &str =
+    "InvalidNetworkLoadBalancerArn.Malformed";
+
+/// The same code for a `GatewayLoadBalancerArn` member, which names the other kind.
+pub const INVALID_GATEWAY_LOAD_BALANCER_ARN_MALFORMED: &str =
+    "InvalidGatewayLoadBalancerArn.Malformed";
 
 /// The ARN service namespace of Elastic Load Balancing, which a load balancer's ARN sits in.
 pub(super) const ELASTIC_LOAD_BALANCING_ARN_SERVICE: &str = "elasticloadbalancing";

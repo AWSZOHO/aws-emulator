@@ -148,11 +148,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             idempotent_parameter_mismatch, invalid_id_message,
             invalid_network_interface_id_malformed, invalid_network_interface_id_not_found,
             invalid_parameter_combination, invalid_vpc_endpoint_id_not_found,
-            load_balancer_arn_is_well_formed, network_interface_id_is_well_formed,
+            load_balancer_arn_is_well_formed, load_balancer_arn_names_type,
+            network_interface_id_is_well_formed,
             require_service_state, tags_from_specifications,
             traffic_mirror_target_limit_exceeded, vpc_endpoint_id_is_well_formed,
-            TrafficMirrorTargetRoom, INVALID_VPC_ENDPOINT_ID_MALFORMED,
-            MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
+            TrafficMirrorTargetRoom, INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED,
+            INVALID_VPC_ENDPOINT_ID_MALFORMED,
+            LOAD_BALANCER_TYPE_CODE_NETWORK, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
             TRAFFIC_MIRROR_TARGET_TAGGABLE_RESOURCE,
             TRAFFIC_MIRROR_TARGET_TYPE_GATEWAY_LOAD_BALANCER_ENDPOINT,
             TRAFFIC_MIRROR_TARGET_TYPE_NETWORK_INTERFACE,
@@ -239,6 +241,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Value ({network_load_balancer_arn}) for parameter networkLoadBalancerArn \
                      is invalid. This is not the ARN of a load balancer."
                 )));
+            }
+            // And the member names ONE kind of load balancer — "the Network Load Balancer that
+            // is associated with the Traffic Mirror target" — which the ARN itself states, so
+            // a load balancer of another kind, which mirrors no traffic, names no load balancer
+            // this member can carry (`crate::state::load_balancer_arn_names_type`) and is
+            // refused under the member's own malformed-ARN code, leaving no target behind.
+            if !load_balancer_arn_names_type(
+                network_load_balancer_arn,
+                LOAD_BALANCER_TYPE_CODE_NETWORK,
+            ) {
+                return Err(Scaffolded::code_only_error(
+                    INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED,
+                    400,
+                ));
             }
         }
 

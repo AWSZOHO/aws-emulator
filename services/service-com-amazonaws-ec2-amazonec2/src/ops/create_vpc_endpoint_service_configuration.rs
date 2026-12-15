@@ -161,9 +161,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let gateway_load_balancer_arns = state::deduplicate_ids(
             input.gateway_load_balancer_arns.as_deref().unwrap_or_default(),
         );
-        for (member, arns) in [
-            ("networkLoadBalancerArn", &network_load_balancer_arns),
-            ("gatewayLoadBalancerArn", &gateway_load_balancer_arns),
+        for (member, type_code, malformed_code, arns) in [
+            (
+                "networkLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_NETWORK,
+                state::INVALID_NETWORK_LOAD_BALANCER_ARN_MALFORMED,
+                &network_load_balancer_arns,
+            ),
+            (
+                "gatewayLoadBalancerArn",
+                state::LOAD_BALANCER_TYPE_CODE_GATEWAY,
+                state::INVALID_GATEWAY_LOAD_BALANCER_ARN_MALFORMED,
+                &gateway_load_balancer_arns,
+            ),
         ] {
             if arns.len() > state::MAX_RESOURCE_IDS {
                 return Err(state::invalid_parameter_value(format!(
@@ -183,6 +193,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Value ({malformed}) for parameter {member} is invalid. \
                      This is not the ARN of a load balancer."
                 )));
+            }
+            // And the KIND of load balancer each member names is the kind of endpoint
+            // consumers reach the service through — "A Network Load Balancer. Service
+            // consumers connect to your service using an interface endpoint. A Gateway Load
+            // Balancer. Service consumers connect to your service using a Gateway Load
+            // Balancer endpoint." A load balancer of any other kind serves neither path, so
+            // an ARN whose own type code names another kind names no load balancer this
+            // member can carry ([`crate::state::load_balancer_arn_names_type`]) and is
+            // refused under that member's own malformed-ARN code, which EC2 answers with no
+            // message beside it — leaving no configuration behind a load balancer that could
+            // never serve it.
+            if arns
+                .iter()
+                .any(|arn| !state::load_balancer_arn_names_type(arn, type_code))
+            {
+                return Err(Scaffolded::code_only_error(malformed_code, 400));
             }
         }
 

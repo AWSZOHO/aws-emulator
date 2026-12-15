@@ -129,6 +129,14 @@ pub use condition_regex::{
     CONDITION_VALUE_CHARS, CONDITION_WILDCARDS_PER_RULE, HTTP_HEADER_NAME_CHARS,
 };
 
+/// The two value lists one rule-condition configuration declares, of which exactly one may
+/// be filled.
+pub mod condition_value_lists;
+
+pub use condition_value_lists::{
+    check_condition_value_lists, exactly_one_condition_value_list_message,
+};
+
 /// The FORM a rule condition's values are written in: the characters each field admits, and
 /// the shape it gives the value it matches on.
 pub mod condition_value_syntax;
@@ -2156,53 +2164,78 @@ pub fn check_subnet_mapping(
     mapping: &SubnetMapping,
 ) -> Result<(), String> {
     let internal = scheme == INTERNAL_SCHEME;
-    // (how a refusal about the SCHEME names what the member pins — the opening of that
-    // sentence, so it is capitalised — how a refusal about the load balancer's TYPE names
-    // it, whether the request pins it, and whether this load balancer carries it).
-    let pinned: [(&str, &str, bool, bool); 4] = [
+    // (how the refusal names what the member pins — the opening of that sentence, so it is
+    // capitalised — whether the request pins it, and whether this load balancer carries it).
+    let pinned: [(&str, bool, bool); 4] = [
         (
             "Elastic IPs",
-            "Elastic IP addresses",
             mapping.allocation_id.is_some(),
             family == LoadBalancerFamily::Network && !internal,
         ),
         (
             "Private IPv4 addresses",
-            "private IP addresses",
             mapping.private_i_pv4_address.is_some(),
             family == LoadBalancerFamily::Network && internal,
         ),
         (
-            "IPv6 addresses",
             "IPv6 addresses",
             mapping.i_pv6_address.is_some(),
             family == LoadBalancerFamily::Network && !internal,
         ),
         (
             "IPv6 source NAT prefixes",
-            "IPv6 source NAT prefixes",
             mapping.source_nat_ipv6_prefix.is_some(),
             family == LoadBalancerFamily::Network,
         ),
     ];
-    for (by_scheme, by_type, requested, carried) in pinned {
+    for (pinned_addresses, requested, carried) in pinned {
         if !requested || carried {
             continue;
         }
         // WHICH of the two the caller has to fix: a family that carries the member for no
-        // scheme at all, or the scheme of a family that carries it for the other one.
-        // The scheme half is worded as AWS words it — what is not supported, and the
+        // scheme at all, or the scheme of a family that carries it for the other one. Both
+        // halves are worded as AWS words them — what is not supported, and the type or the
         // scheme of the load balancer it was asked for.
-        return Err(if family == LoadBalancerFamily::Network {
-            format!("{by_scheme} are not supported for load balancers with scheme '{scheme}'")
-        } else {
-            format!(
-                "You cannot specify {by_type} with a load balancer of type '{}'",
-                family_type_name(family)
-            )
-        });
+        return Err(unsupported_subnet_mapping_message(
+            pinned_addresses,
+            if family == LoadBalancerFamily::Network {
+                UnsupportedBy::Scheme(scheme)
+            } else {
+                UnsupportedBy::Type(family_type_name(family))
+            },
+        ));
     }
     Ok(())
+}
+
+/// WHICH property of the load balancer does not carry the addresses a `SubnetMapping` pins:
+/// its type, for a family that carries them under no scheme at all, or its scheme, for a
+/// family that carries them under the other one.
+#[derive(Debug, Clone, Copy)]
+pub enum UnsupportedBy<'a> {
+    /// `LoadBalancer$Type`, as the create's own `Type` member spells it.
+    Type(&'a str),
+    /// `LoadBalancer$Scheme`, as the create's own `Scheme` member spells it.
+    Scheme(&'a str),
+}
+
+/// The words Elastic Load Balancing refuses a `SubnetMapping` member the addressed load
+/// balancer does not carry with: the ADDRESSES the member pins, and the property of the load
+/// balancer that does not carry them, quoted as the request spelled it.
+///
+/// One sentence for both halves of the rule — the type and the scheme — because Elastic Load
+/// Balancing states them alike: what is not supported, and what it is not supported for.
+/// Fixed text around the two, which is what the caller has to fix the request from.
+#[must_use]
+pub fn unsupported_subnet_mapping_message(pinned_addresses: &str, by: UnsupportedBy) -> String {
+    match by {
+        UnsupportedBy::Type(value) => {
+            format!("{pinned_addresses} are not supported for load balancers with type '{value}'")
+        }
+        UnsupportedBy::Scheme(value) => {
+            format!("{pinned_addresses} are not supported for load balancers with scheme '{value}'")
+        }
+    }
 }
 
 /// The words Elastic Load Balancing refuses an address a `SubnetMapping` pins OUTSIDE the
@@ -3731,6 +3764,13 @@ pub fn check_rule_conditions(conditions: &[RuleCondition]) -> Result<(), String>
         {
             return Err(unsupported_condition_member_message("RegexValues", field));
         }
+        // And the two value lists one configuration declares are ALTERNATIVES: the literals a
+        // request is compared against and the expressions it is matched by are two readings of
+        // the one thing the condition matches on, so a configuration filling both is refused
+        // rather than stored as a rule carrying two of them
+        // ([`condition_value_lists`]). Judged before anything READS a value, because a
+        // configuration that states both lists is a request to correct whatever is in them.
+        check_condition_value_lists(condition)?;
         values += condition_values(condition);
     }
     // How many VALUES the whole rule matches on is judged next, and before anything READS

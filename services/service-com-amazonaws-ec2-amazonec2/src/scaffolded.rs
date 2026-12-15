@@ -228,7 +228,8 @@ pub struct ServiceError {
     pub code: &'static str,
     /// Why the request was refused. Says what was wrong and names the member or the
     /// resource, so the caller can fix the request from this text alone; built from
-    /// the request, never from a recording.
+    /// the request, never from a recording. EMPTY for a code EC2 answers on its own,
+    /// which renders no `<Message>` element at all ([`SerializableStruct`] below).
     pub message: String,
     /// The HTTP status the real service answers this code with.
     pub status: u16,
@@ -250,6 +251,13 @@ impl ServiceError {
             message,
             status,
         }
+    }
+
+    /// One service error stated by its CODE alone, for a refusal EC2 answers with no
+    /// `<Message>` element in the envelope: the message is empty, which is what
+    /// [`SerializableStruct`] writes no element for.
+    pub fn code_only(code: &'static str, status: u16) -> Self {
+        Self::new(code, status, String::new())
     }
 
     /// `TagLimitExceeded` (HTTP 400) as the service error ITSELF: the refusal a write past
@@ -461,7 +469,13 @@ impl std::error::Error for ServiceError {}
 
 impl SerializableStruct for ServiceError {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(&SERVICE_ERROR_MESSAGE, self.message.as_str())?;
+        // Some refusals EC2 states by their CODE alone, answering the error envelope with no
+        // `<Message>` element in it — which is a different answer from an empty one, since a
+        // client reads an absent element as no message rather than as the empty string. So an
+        // empty message writes no element at all.
+        if !self.message.is_empty() {
+            s.write_string(&SERVICE_ERROR_MESSAGE, self.message.as_str())?;
+        }
         Ok(())
     }
 }
@@ -524,6 +538,16 @@ impl<E> Scaffolded<E> {
     /// across every operation.
     pub fn service_error(code: &'static str, status: u16, message: impl Into<String>) -> Self {
         Self::ServiceError(ServiceError::new(code, status, message.into()))
+    }
+
+    /// Refuse the request with one of this service's own error codes AND NOTHING ELSE: a code
+    /// EC2 states on its own, whose envelope carries no `<Message>` element at all.
+    ///
+    /// The explicit form of a message-less refusal, so a call site that means "this code says
+    /// it all" says so, and a call site that simply has nothing to put in its sentence cannot
+    /// suppress the element by accident ([`ServiceError::code_only`]).
+    pub fn code_only_error(code: &'static str, status: u16) -> Self {
+        Self::ServiceError(ServiceError::code_only(code, status))
     }
 
     /// `InvalidInstanceID.NotFound` (HTTP 400): the request named an instance id this
