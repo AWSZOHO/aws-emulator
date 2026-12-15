@@ -651,10 +651,7 @@ pub struct DefaultBrandProfileAttribute {
 /// evidences would be a default attribute the service does not define, which every
 /// reader of a profile would then report and every writer could then address.
 /// `attributesCreated` therefore always equals this table's length rather than a
-/// number of its own, and one further default attribute the service's answer reports
-/// between `Sample Message 1` and `State` is left out because its name, type and
-/// category are not evidenced anywhere; completing it is tracked by
-/// `issues/.../endusermessaging-createbrandprofile-attributescreated-undercounts-the-service-default-attribute.md`.
+/// number of its own.
 pub const DEFAULT_BRAND_PROFILE_ATTRIBUTES: &[DefaultBrandProfileAttribute] = &[
     DefaultBrandProfileAttribute {
         name: "Address Line 2",
@@ -740,6 +737,11 @@ pub const DEFAULT_BRAND_PROFILE_ATTRIBUTES: &[DefaultBrandProfileAttribute] = &[
         name: "Sample Message 1",
         attribute_type: "TEXT",
         category: "MESSAGE_CONTENT",
+    },
+    DefaultBrandProfileAttribute {
+        name: "Sender ID",
+        attribute_type: "TEXT",
+        category: "MESSAGING_USE_CASE",
     },
     DefaultBrandProfileAttribute {
         name: "State",

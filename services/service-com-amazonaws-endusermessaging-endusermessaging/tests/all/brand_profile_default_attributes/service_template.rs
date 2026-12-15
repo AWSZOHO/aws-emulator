@@ -28,7 +28,10 @@
 //!   lifecycle: readable right after the create, deleted by that name, then refused
 //!   to the reader with `ResourceNotFoundException` worded over the attribute
 //!   resource type, and creatable again under the same name with a type and value
-//!   the caller supplies.
+//!   the caller supplies;
+//! * the listing reports that whole template slot for slot in `attributeName` order,
+//!   so the entry at every position is the service's own attribute for that position
+//!   — a template missing a slot would shift every later one.
 
 use serde_json::{json, Value};
 
@@ -37,7 +40,8 @@ use service_com_amazonaws_endusermessaging_endusermessaging::state::{
 };
 
 use super::{
-    accepted_names, is_modelled_attribute_name, requested_names, Emulator, ATTRIBUTE_TYPES,
+    accepted_names, attribute_name, is_modelled_attribute_name, requested_names, Emulator,
+    ATTRIBUTE_TYPES,
 };
 
 /// The service's default attribute template: the `attributeName` of a default
@@ -53,11 +57,6 @@ use super::{
 /// `BrandProfileAttributeName`'s pattern admits for a default name (one word, several
 /// words separated by spaces, a hyphenated word, and a name ending in a digit) as well
 /// as every category the template classifies its attributes under.
-///
-/// One further default attribute the service's answer reports, between
-/// `Sample Message 1` and `State` in this order, is not written here: its name, type
-/// and category are not evidenced, and a row invented for it would assert a default
-/// attribute the service does not define.
 pub(crate) const SERVICE_DEFAULT_TEMPLATE: &[(&str, &str, &str)] = &[
     ("Address Line 2", "TEXT", "BUSINESS_ADDRESS"),
     ("Business Type", "TEXT", "BUSINESS_IDENTITY"),
@@ -76,6 +75,7 @@ pub(crate) const SERVICE_DEFAULT_TEMPLATE: &[(&str, &str, &str)] = &[
     ("Opt-In Type", "TEXT", "OPT_IN_CONSENT"),
     ("Postal Code", "TEXT", "BUSINESS_ADDRESS"),
     ("Sample Message 1", "TEXT", "MESSAGE_CONTENT"),
+    ("Sender ID", "TEXT", "MESSAGING_USE_CASE"),
     ("State", "TEXT", "BUSINESS_ADDRESS"),
     ("Tax ID", "TEXT", "BUSINESS_IDENTITY"),
     ("Tax ID Country", "TEXT", "BUSINESS_IDENTITY"),
@@ -293,5 +293,65 @@ async fn a_default_attribute_is_addressed_by_its_service_name_for_its_whole_life
             "case {case}: the stored value is the one supplied, got {:?}",
             read.body
         );
+    }
+}
+
+/// The ways a caller walks the listing: unpaged, one slot at a time, a page size that
+/// splits the template unevenly, the whole template in one page, one page larger than
+/// the template, and `maxResults`' modelled maximum (`smithy_query(query="operation",
+/// operation="ListBrandProfileAttributes")`: range 1..100). Positions must come out the
+/// same however the walk was asked for.
+fn walks() -> Vec<Option<usize>> {
+    vec![
+        None,
+        Some(1),
+        Some(7),
+        Some(SERVICE_DEFAULT_TEMPLATE.len()),
+        Some(SERVICE_DEFAULT_TEMPLATE.len() + 1),
+        Some(100),
+    ]
+}
+
+#[tokio::test]
+async fn the_listing_reports_the_service_template_slot_for_slot_in_attribute_name_order() {
+    let em = Emulator::new();
+    let created = em.create_named("template-slot-order").await;
+    let id = created.string("brandProfileId");
+
+    // What the listing must report, position by position: the service's whole default
+    // template in `attributeName` order, which is the order the list pages it in. A
+    // template holding one slot fewer than the service's would shift every entry from
+    // that name onward and drop the last one, which is what this compares against.
+    let mut expected: Vec<(&str, &str, &str)> = SERVICE_DEFAULT_TEMPLATE.to_vec();
+    expected.sort_unstable_by_key(|(name, _, _)| *name);
+
+    for page_size in walks() {
+        let case = format!("maxResults={page_size:?}");
+        let listed = em.all_attributes(&case, &id, page_size).await;
+        let reported: Vec<(String, String, String)> = listed
+            .iter()
+            .map(|item| {
+                (
+                    attribute_name(&case, item),
+                    attribute_type(&case, item),
+                    category(&case, item),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported.len(),
+            expected.len(),
+            "case {case}: the listing reports one entry per slot of the service's default \
+             template, got {reported:?}"
+        );
+        for (index, (slot, got)) in expected.iter().zip(reported.iter()).enumerate() {
+            let (name, expected_type, expected_category) = *slot;
+            assert_eq!(
+                (got.0.as_str(), got.1.as_str(), got.2.as_str()),
+                (name, expected_type, expected_category),
+                "case {case}: slot {index} of the listing must be \
+                 ({name:?}, {expected_type:?}, {expected_category:?}), got {got:?}"
+            );
+        }
     }
 }
