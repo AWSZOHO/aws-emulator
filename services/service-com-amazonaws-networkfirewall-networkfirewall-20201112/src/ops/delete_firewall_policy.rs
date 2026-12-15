@@ -210,9 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when it carries no tags (see `state::projected_resource_tags`).
         record.tags = crate::state::projected_resource_tags(record.tags.take());
         let consumed = state.consumed_policy_capacity(&record.policy);
+        let errors = state.firewall_policy_errors(&record.policy);
 
         Ok(DeleteFirewallPolicyOutput {
-            firewall_policy_response: record.to_response(consumed),
+            firewall_policy_response: record.to_response(consumed, errors),
         })
     }
 }

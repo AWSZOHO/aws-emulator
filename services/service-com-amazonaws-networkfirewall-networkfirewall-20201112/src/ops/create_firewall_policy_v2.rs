@@ -312,9 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // used by no firewall yet — which is what the firewall store answers for
         // its ARN.
         let associations = state.firewall_policy_associations(&record.policy_arn);
+        let errors = state.firewall_policy_v2_errors(&record.policy);
         let output = CreateFirewallPolicyV2Output {
             update_token: record.update_token.clone(),
-            firewall_policy_v2_response: record.to_response(consumed, associations),
+            firewall_policy_v2_response: record.to_response(consumed, associations, errors),
         };
 
         // `DryRun` asks the service to check the request rather than run it, so

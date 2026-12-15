@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     Address, AnalysisResult, Attachment, EncryptionConfiguration, Firewall, FirewallMetadata,
-    FirewallPolicy, FirewallPolicyMetadata, FirewallPolicyResponse, FirewallStatus, FlowFilter,
+    FirewallPolicy, FirewallPolicyError, FirewallPolicyMetadata, FirewallPolicyResponse,
+    FirewallStatus, FlowFilter,
     FlowOperation, FlowOperationMetadata, LogDestinationConfig, LoggingConfiguration,
     MatchAttributes, PerObjectStatus, PortRange, RuleGroup, RuleGroupMetadata, RuleGroupResponse,
     SourceMetadata, StatelessRule, SubnetMapping, SummaryConfiguration, SyncState, Tag,
@@ -21,7 +22,10 @@ pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;
 pub mod packet_inspection;
+pub mod policy_errors;
 pub mod stateful_rules;
+
+pub use policy_errors::*;
 
 /// The ARN namespace (and SigV4 signing name) this service's ARNs carry, from the
 /// model's `aws.api#service` trait: `arnNamespace: network-firewall`
@@ -2741,11 +2745,18 @@ pub struct FirewallPolicyRecord {
 impl FirewallPolicyRecord {
     /// The `FirewallPolicyResponse` shape for this record.
     ///
-    /// `consumed` is the capacity the rule groups this policy references reserve;
-    /// it is read from the rule-group store, so it is passed in rather than held
-    /// on the record (see
+    /// `consumed` is the capacity the rule groups this policy references reserve
+    /// and `errors` the configuration errors the stored document and those rule
+    /// groups add up to
+    /// ([`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::firewall_policy_errors`]);
+    /// both are read from the rule-group store, so they are passed in rather
+    /// than held on the record (see
     /// [`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::consumed_policy_capacity`]).
-    pub fn to_response(&self, consumed: ConsumedPolicyCapacity) -> FirewallPolicyResponse {
+    pub fn to_response(
+        &self,
+        consumed: ConsumedPolicyCapacity,
+        errors: Option<Vec<FirewallPolicyError>>,
+    ) -> FirewallPolicyResponse {
         FirewallPolicyResponse {
             firewall_policy_name: self.policy_name.clone(),
             firewall_policy_arn: self.policy_arn.clone(),
@@ -2759,6 +2770,11 @@ impl FirewallPolicyRecord {
             consumed_stateless_rule_capacity: Some(consumed.stateless),
             consumed_stateful_rule_capacity: Some(consumed.stateful),
             consumed_stateful_domain_capacity: Some(consumed.stateful_domain),
+            errors,
+            // `StatusMessage` is "additional information about the current
+            // status": a policy this service accepted is ACTIVE with nothing
+            // further to say about its status, so the member carries no invented
+            // text.
             ..FirewallPolicyResponse::default()
         }
     }

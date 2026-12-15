@@ -245,6 +245,32 @@ fn loaded_rule(rule: &str) -> String {
     format!("{written}{terminator} {assigned}{closes}")
 }
 
+/// Whether any rule of the Suricata flat-format rules string `rules` states the
+/// option `keyword`.
+///
+/// The rules are read with the same scanner the load checks above use
+/// ([`scan`]), so an option is recognised where Suricata's own grammar
+/// recognises one — a `keyword` spelled inside another option's value, in a
+/// message or in a comment line, states no option and is not one.
+pub fn rules_string_states_option(rules: &str, keyword: &str) -> bool {
+    super::suricata_rule_lines(rules).any(|rule| states_option(rule, keyword))
+}
+
+/// Whether the single rule `rule` states the option `keyword`. See
+/// [`rules_string_states_option`].
+fn states_option(rule: &str, keyword: &str) -> bool {
+    for event in RuleScanner::new(rule) {
+        match event {
+            Ok(RuleScanEvent::Option { name, .. }) if name.trim() == keyword => return true,
+            Ok(_) => {}
+            // A rule the scanner cannot tokenize says nothing beyond the point it
+            // failed at, the same way [`scan`] stops reading one.
+            Err(_) => break,
+        }
+    }
+    false
+}
+
 /// What one rule's text says, as far as the scanner could read it.
 #[derive(Debug, Default)]
 struct ScannedRule {

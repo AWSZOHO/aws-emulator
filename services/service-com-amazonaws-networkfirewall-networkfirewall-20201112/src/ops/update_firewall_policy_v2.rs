@@ -317,9 +317,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let consumed = state.consumed_policy_v2_capacity(&updated.policy);
         let associations = state.firewall_policy_associations(&updated.policy_arn);
+        let errors = state.firewall_policy_v2_errors(&updated.policy);
         Ok(UpdateFirewallPolicyV2Output {
             update_token: updated.update_token.clone(),
-            firewall_policy_v2_response: updated.to_response(consumed, associations),
+            firewall_policy_v2_response: updated.to_response(consumed, associations, errors),
         })
     }
 }

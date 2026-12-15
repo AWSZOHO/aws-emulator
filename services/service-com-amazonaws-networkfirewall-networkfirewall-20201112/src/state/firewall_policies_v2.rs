@@ -31,8 +31,8 @@ use super::{
     ARN_TYPE_FIREWALL_POLICY, REFERENCED_RULE_GROUP, RULE_GROUP_ENGINE_TYPES,
 };
 use crate::ops::types::{
-    EncryptionConfiguration, FirewallPolicyV2, FirewallPolicyV2Metadata, FirewallPolicyV2Response,
-    Tag,
+    EncryptionConfiguration, FirewallPolicyError, FirewallPolicyV2, FirewallPolicyV2Metadata,
+    FirewallPolicyV2Response, Tag,
 };
 
 mod documents;
@@ -76,14 +76,18 @@ pub struct FirewallPolicyV2Record {
 impl FirewallPolicyV2Record {
     /// The `FirewallPolicyV2Response` shape for this record.
     ///
-    /// `consumed` is the capacity this policy's sections consume and
-    /// `associations` how many firewalls use it; both are read from other stores,
-    /// so they are passed in rather than held on the record — the same way a
-    /// first-generation policy's consumed capacity is.
+    /// `consumed` is the capacity this policy's sections consume, `associations`
+    /// how many firewalls use it and `errors` the configuration errors its
+    /// document and the rule groups it names add up to
+    /// ([`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::firewall_policy_v2_errors`]);
+    /// all three are read from other stores, so they are passed in rather than
+    /// held on the record — the same way a first-generation policy's consumed
+    /// capacity is.
     pub fn to_response(
         &self,
         consumed: ConsumedPolicyV2Capacity,
         associations: i32,
+        errors: Option<Vec<FirewallPolicyError>>,
     ) -> FirewallPolicyV2Response {
         FirewallPolicyV2Response {
             firewall_policy_v2_name: self.policy_name.clone(),
@@ -98,11 +102,11 @@ impl FirewallPolicyV2Record {
             number_of_associations: Some(associations),
             encryption_configuration: self.encryption_configuration.clone(),
             last_modified_time: Some(as_date_time(self.last_modified_time)),
+            errors,
             // `StatusMessage` is "additional information about the current
-            // status" and `Errors` are configuration errors "Network Firewall
-            // detects ... asynchronously, after you create or update the
-            // policy": a policy this service accepted is ACTIVE with nothing
-            // further to report, so neither member carries invented text.
+            // status": a policy this service accepted is ACTIVE with nothing
+            // further to say about its status, so the member carries no invented
+            // text.
             ..FirewallPolicyV2Response::default()
         }
     }

@@ -79,6 +79,7 @@ pub struct NatGatewayCreateMapping {
 pub struct ContainerMonitoringConfiguration {
     pub cluster_arn: String,
     pub attribute_filters: Option<Vec<ContainerAttribute>>,
+    pub attribute_filter_groups: Option<Vec<ContainerAttributeFilterGroup>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkfirewall#ContainerAttribute")]
@@ -86,6 +87,20 @@ pub struct ContainerMonitoringConfiguration {
 pub struct ContainerAttribute {
     pub key: String,
     pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkfirewall#ContainerAttributeFilterGroup")]
+#[derive(Debug, Clone, Default)]
+pub struct ContainerAttributeFilterGroup {
+    pub attribute_filters: Option<Vec<ContainerAttributePredicate>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkfirewall#ContainerAttributePredicate")]
+#[derive(Debug, Clone, Default)]
+pub struct ContainerAttributePredicate {
+    pub key: String,
+    pub value: String,
+    pub negated: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkfirewall#Tag")]

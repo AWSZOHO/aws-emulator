@@ -186,7 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let consumed = state.consumed_policy_capacity(&record.policy);
-        let mut firewall_policy_response = record.to_response(consumed);
+        let errors = state.firewall_policy_errors(&record.policy);
+        let mut firewall_policy_response = record.to_response(consumed, errors);
         // The response projects the stored record rather than echoing a request,
         // so the policy's tag collection is reported as a list — empty when it
         // carries no tags (see `state::projected_resource_tags`).

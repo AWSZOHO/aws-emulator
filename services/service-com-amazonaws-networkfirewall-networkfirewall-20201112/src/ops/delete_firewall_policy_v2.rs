@@ -226,9 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.tags = crate::state::projected_resource_tags(record.tags.take());
         let consumed = state.consumed_policy_v2_capacity(&record.policy);
         let associations = state.firewall_policy_associations(&record.policy_arn);
+        let errors = state.firewall_policy_v2_errors(&record.policy);
 
         Ok(DeleteFirewallPolicyV2Output {
-            firewall_policy_v2_response: record.to_response(consumed, associations),
+            firewall_policy_v2_response: record.to_response(consumed, associations, errors),
         })
     }
 }
