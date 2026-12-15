@@ -460,10 +460,12 @@ async fn each_entry_reports_what_the_evaluators_own_read_reports() {
             "case {case:?}: expected the entry to carry no evaluatorConfig, got {entry}"
         );
 
-        // Every member the entry reports is the one the evaluator's own read reports. The two
-        // instants are left out of this comparison: the nested entry renders them as epoch
-        // seconds where the read renders the `Timestamp` as an RFC 3339 string, which is the
-        // generated schema of a nested shape and not this listing.
+        // Every member the entry reports is the one the evaluator's own read reports, in the
+        // same wire form: `EvaluatorSummary`'s instants target the prelude
+        // `smithy.api#Timestamp` with no `@timestampFormat`
+        // (`smithy_query(query="shape",shape="EvaluatorSummary")`), as `GetEvaluatorResponse`'s
+        // do, so both faces render restJson1's default epoch-seconds number for them — the
+        // form belongs to the member, never to the operation reporting it.
         let read = send(&router, "GET", &format!("/evaluators/{id}"), None).await;
         assert_eq!(
             read.status, 200,
@@ -479,6 +481,8 @@ async fn each_entry_reports_what_the_evaluators_own_read_reports() {
             "provider",
             "level",
             "status",
+            "createdAt",
+            "updatedAt",
             "lockedForModification",
             "kmsKeyArn",
         ] {

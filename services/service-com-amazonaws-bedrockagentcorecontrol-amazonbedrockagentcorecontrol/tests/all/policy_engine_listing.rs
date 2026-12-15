@@ -9,7 +9,8 @@
 //! The rule under test, read off the Smithy model rather than off any one recorded request
 //! (`smithy_query(query="operation",operation="ListPolicyEngines")`): the listing reports
 //! "an array of policy engine objects that exist in the account", each entry carrying the
-//! members that engine's own read reports, paged — "if not specified, the default is 10
+//! members that engine's own read reports, in the wire form each member's own target fixes,
+//! paged — "if not specified, the default is 10
 //! policy engines per page, with a maximum of 100 per page" — with a `nextToken` only while
 //! results are left; an engine the clock has already removed is not among them, and a token
 //! this service did not issue is the modelled `ValidationException` (HTTP 400).
@@ -34,6 +35,16 @@ const REGION: &str = "us-east-1";
 /// How many engines a page holds when no `maxResults` is named: the documented default
 /// (`smithy_query(query="doc",shape="ListPolicyEnginesRequest",member="maxResults")`).
 const DEFAULT_PAGE_SIZE: usize = 10;
+
+/// The provider ID of the guardrail provider every policy engine of an account carries,
+/// whatever its create registered.
+const BUILT_IN_PROVIDER: &str = "BedrockGuardrails";
+
+/// A customer managed key ARN `encryptionKeyArn` admits
+/// (`smithy_query(query="operation",operation="CreatePolicyEngine")`: pattern
+/// `^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$`).
+const ENCRYPTION_KEY_ARN: &str =
+    "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -255,12 +266,58 @@ async fn the_listing_pages_over_every_engine_the_account_holds() {
 async fn each_entry_reports_what_the_engines_own_read_reports() {
     let router = router();
     let case = "an entry beside the read of the same engine";
-    let engine_id = create_engine(&router, "Reported_engine").await;
+    // Created with every optional member this operation takes a value for, so the comparison
+    // below compares values rather than two absences: `description` and `encryptionKeyArn`
+    // are optional on `PolicyEngine` (`smithy_query(query="shape",shape="PolicyEngine")`), and
+    // an entry that dropped either would otherwise read as equal to a read that dropped it too.
+    let created = send(
+        &router,
+        "POST",
+        "/policy-engines",
+        Some(&json!({
+            "name": "Reported_engine",
+            "description": "the engine this row lists and reads back",
+            "encryptionKeyArn": ENCRYPTION_KEY_ARN,
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 202,
+        "case {case:?}: expected HTTP 202 from CreatePolicyEngine, got {} ({})",
+        created.status, created.body
+    );
+    let engine_id = text(&created.body, "policyEngineId");
     let listed = list(&router, "").await;
     let entry = listed.body["policyEngines"][0].clone();
+    for member in ["description", "encryptionKeyArn"] {
+        assert!(
+            entry.get(member).is_some_and(|value| value.is_string()),
+            "case {case:?}: expected the entry to report the {member} the create carried, got \
+             {entry}"
+        );
+    }
     assert!(
         !entry["createdAt"].is_null() && !entry["updatedAt"].is_null(),
         "case {case:?}: expected the entry to report both instants of the engine, got {entry}"
+    );
+    // The guardrail providers are a member of the element structure, and that map always
+    // carries the built-in provider with the checks it offers — "the guardrail providers
+    // registered on this policy engine, keyed by provider ID, including the built-in
+    // BedrockGuardrails provider" (`smithy_query(query="doc",shape="PolicyEngine",
+    // member="policyInformationProviderConfiguration")`) — so an entry that reports no
+    // provider map leaves a client unable to learn which provider methods a policy may name.
+    let built_in = &entry["policyInformationProviderConfiguration"][BUILT_IN_PROVIDER];
+    assert!(
+        built_in.is_object(),
+        "case {case:?}: expected the entry to carry the built-in guardrail provider, got \
+         {entry}"
+    );
+    assert!(
+        built_in["providerCapabilities"]
+            .as_object()
+            .is_some_and(|checks| !checks.is_empty()),
+        "case {case:?}: expected the built-in provider to publish the checks it offers, got \
+         {built_in}"
     );
     let read = send(&router, "GET", &format!("/policy-engines/{engine_id}"), None).await;
     assert_eq!(
@@ -269,18 +326,24 @@ async fn each_entry_reports_what_the_engines_own_read_reports() {
         read.status, read.body
     );
     // `PolicyEngine` declares the same members as `GetPolicyEngineResponse`
-    // (`smithy_query(query="shape",shape="PolicyEngine")`), so every member the read reports
-    // is the one the entry reports. The two timestamps are left out of this comparison: the
-    // nested entry renders the instant as epoch seconds where the read renders it as the
-    // RFC 3339 string `DateTimestamp` fixes, which is the generated schema of a nested shape
-    // and not this listing — `ListPolicies`, implemented before it, renders them the same
-    // way, and its own suite leaves them out for the same reason.
+    // (`smithy_query(query="shape",shape="PolicyEngine")`), so EVERY member the read reports
+    // is the one the entry reports, in the same wire form: the form a timestamp takes is the
+    // member's own — `createdAt`/`updatedAt` target `DateTimestamp`, so both faces render the
+    // RFC 3339 string it fixes — and the provider map is as much a member of the element
+    // structure as the identifiers are, so a listing that drops it or renders a member
+    // differently from the read is a difference no stored state justifies. `status` alone is
+    // left out: it is the clock's, so these two calls may straddle the transition the create
+    // owes — what the entry reports it as is pinned by the deletion row below.
     for member in [
         "policyEngineId",
         "name",
+        "createdAt",
+        "updatedAt",
         "policyEngineArn",
-        "status",
+        "encryptionKeyArn",
+        "description",
         "statusReasons",
+        "policyInformationProviderConfiguration",
     ] {
         assert_eq!(
             entry.get(member),

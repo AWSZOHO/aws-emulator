@@ -501,10 +501,19 @@ async fn each_entry_is_what_the_read_of_that_policy_reports() {
              ({})",
             read.status, read.body
         );
+        // `Policy` declares the same members as `GetPolicyResponse`
+        // (`smithy_query(query="shape",shape="Policy")`), so each entry reports what the
+        // read of the same policy reports, in the same wire form: `createdAt`/`updatedAt`
+        // target `DateTimestamp`, whose `@timestampFormat("date-time")` is the member's own
+        // and not the operation's, so a listing cannot render them as another JSON type.
+        // `status` alone is left out: it is the clock's, so the two calls may straddle the
+        // transition the create owes.
         for member in [
             "policyId",
             "name",
             "policyEngineId",
+            "createdAt",
+            "updatedAt",
             "policyArn",
             "enforcementMode",
             "definition",
