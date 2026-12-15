@@ -114,13 +114,16 @@ const SORT_ORDER_DESCENDING: &str = "DESC";
 /// What the service answers for text that is no search criterion over the game session
 /// attributes: which of the two expressions it could not read, the text the request spelled
 /// it with, and the part of that text it could not read — `Invalid Filter Expression:
-/// <expression>. <what it could not read>`.
+/// <expression>. Error is <fault>`.
 ///
-/// The leading sentence is the service's own: a filter expression it cannot read is answered
-/// `Invalid Filter Expression: <expression>`. What follows it NAMES THE TOKEN at fault, in
-/// wording this module chooses — no source states those words — so the caller sees which part
-/// of the expression to fix; every one of them takes its variable part from the request's own
-/// text and none of them from any one recorded call.
+/// The sentence and its trailer are the service's own: an expression it cannot read is
+/// answered `Invalid <member> Expression: <expression>`, and what it could not read about that
+/// text follows after the fixed words `. Error is `, as `Invalid <what> <token>` — the fault
+/// and then the one token of the expression at fault, which is what a caller needs to fix it.
+/// The operand clause (`Invalid operand <operand>`) is the one of those the service is seen to
+/// answer with; the value, comparator and order clauses are this module's reading of the same
+/// form for the other faults the two members document. Every variable part is taken from the
+/// request's own text.
 ///
 /// `reason`, when there is one, names the ONE token of the expression that is no search
 /// criterion and ends the sentence with it; text whose structure the service could not read at
@@ -132,7 +135,7 @@ fn invalid_search_expression(
 ) -> SearchExpressionRefusal {
     let member = member.name();
     SearchExpressionRefusal::of(match reason {
-        Some(reason) => format!("Invalid {member} Expression: {expression}. {reason}"),
+        Some(reason) => format!("Invalid {member} Expression: {expression}. Error is {reason}"),
         None => format!("Invalid {member} Expression: {expression}"),
     })
 }
@@ -161,7 +164,7 @@ fn unknown_operand(
     invalid_search_expression(
         member,
         expression,
-        Some(format!("Unknown operand: {operand}")),
+        Some(format!("Invalid operand {operand}")),
     )
 }
 
@@ -173,7 +176,7 @@ fn invalid_value(expression: &str, literal: &str) -> SearchExpressionRefusal {
     invalid_search_expression(
         SearchExpressionMember::Filter,
         expression,
-        Some(format!("Invalid value: {literal}")),
+        Some(format!("Invalid value {literal}")),
     )
 }
 
@@ -184,7 +187,7 @@ fn invalid_comparator(expression: &str, comparator: &str) -> SearchExpressionRef
     invalid_search_expression(
         SearchExpressionMember::Filter,
         expression,
-        Some(format!("Invalid comparator: {comparator}")),
+        Some(format!("Invalid comparator {comparator}")),
     )
 }
 
@@ -543,7 +546,7 @@ impl SessionSort {
                 return Err(invalid_search_expression(
                     SearchExpressionMember::Sort,
                     expression,
-                    Some(format!("Invalid order: {order}")),
+                    Some(format!("Invalid order {order}")),
                 ))
             }
         };
@@ -1047,7 +1050,7 @@ mod tests {
                 invalid_search_expression(
                     sort,
                     "creationTimeMillis UP",
-                    Some("Invalid order: UP".to_string()),
+                    Some("Invalid order UP".to_string()),
                 )
                 .message()
                 .to_string(),
@@ -1114,6 +1117,70 @@ mod tests {
                 stored.len(),
                 "case {expression:?}: a sort reports every session it was given, got {}",
                 ordered.len()
+            );
+        }
+    }
+
+    /// The whole refusal sentence, written out here rather than read from the code that
+    /// composes it, so the words themselves are pinned: the expression the service could not
+    /// read, then the fixed `. Error is `, then the fault and the one token at fault. One row
+    /// per element the sentence varies over — which fault the expression carries, where in the
+    /// text the offending token sits, and which token of the request's own text is named.
+    #[test]
+    fn a_refused_filter_expression_names_the_fault_after_the_fixed_trailer() {
+        let cases: [(&str, &str); 8] = [
+            (
+                "playerLimit = 8",
+                "Invalid Filter Expression: playerLimit = 8. Error is Invalid operand \
+                 playerLimit",
+            ),
+            // The offending operand is one of several conditions, and the whole expression is
+            // still the text the refusal names.
+            (
+                "gameSessionName = 'alpha' AND fleetId = 'fleet-1'",
+                "Invalid Filter Expression: gameSessionName = 'alpha' AND fleetId = 'fleet-1'. \
+                 Error is Invalid operand fleetId",
+            ),
+            (
+                "gameSessionProperties = 'novice'",
+                "Invalid Filter Expression: gameSessionProperties = 'novice'. Error is Invalid \
+                 operand gameSessionProperties",
+            ),
+            (
+                "maximumSessions >= 'ten'",
+                "Invalid Filter Expression: maximumSessions >= 'ten'. Error is Invalid value \
+                 'ten'",
+            ),
+            (
+                "gameSessionName = 7",
+                "Invalid Filter Expression: gameSessionName = 7. Error is Invalid value 7",
+            ),
+            (
+                "hasAvailablePlayerSessions = 'true'",
+                "Invalid Filter Expression: hasAvailablePlayerSessions = 'true'. Error is \
+                 Invalid value 'true'",
+            ),
+            (
+                "gameSessionName > 'alpha'",
+                "Invalid Filter Expression: gameSessionName > 'alpha'. Error is Invalid \
+                 comparator >",
+            ),
+            // Text that is no condition at all names no token of its own, so the sentence is
+            // the expression alone, with no trailer to introduce.
+            (
+                "gameSessionName",
+                "Invalid Filter Expression: gameSessionName",
+            ),
+        ];
+        for (expression, expected) in cases {
+            let refusal = SessionFilter::parse(expression).err().unwrap_or_else(|| {
+                panic!("case {expression:?}: expected a refusal, got a search criterion")
+            });
+            assert_eq!(
+                refusal.message(),
+                expected,
+                "case {expression:?}: expected {expected:?}, got {:?}",
+                refusal.message()
             );
         }
     }

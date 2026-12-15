@@ -2310,7 +2310,7 @@ async fn a_game_session_search_refuses_a_request_it_cannot_search_on() {
         .await;
     assert_eq!(
         error_message(&body),
-        "Invalid Filter Expression: playerCount >= 2. Unknown operand: playerCount",
+        "Invalid Filter Expression: playerCount >= 2. Error is Invalid operand playerCount",
         "case the refusal wording: got {body}"
     );
     let (_, body) = gamelift
@@ -2321,7 +2321,7 @@ async fn a_game_session_search_refuses_a_request_it_cannot_search_on() {
         .await;
     assert_eq!(
         error_message(&body),
-        "Invalid Sort Expression: playerCount ASC. Unknown operand: playerCount",
+        "Invalid Sort Expression: playerCount ASC. Error is Invalid operand playerCount",
         "case the sort refusal wording: got {body}"
     );
 }
