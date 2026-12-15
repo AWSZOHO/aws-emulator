@@ -14,6 +14,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
+/// The Region every request of this harness is addressed to unless a case names
+/// another one: the Region this service reports an ARN in when a request carries
+/// no SigV4 credential scope, so the calls that name none and the calls that name
+/// this one are made in the same Region.
+pub(crate) const DEFAULT_REGION: &str = "us-east-1";
+
 /// One emulator with one CodeDeploy service mounted on one shared engine.
 ///
 /// `pub(crate)` because the other suites in this test target drive the service
@@ -656,7 +662,23 @@ impl Emulator {
     /// what routes it to the `lambda` signing name; the suite verifies no
     /// signature. Only meaningful on an [`Emulator::with_lambda`].
     pub(crate) async fn lambda(&self, method: &str, uri: &str, body: Value) -> (u16, Value) {
-        let response = self.lambda_response(method, uri, body, &[]).await;
+        self.lambda_in(DEFAULT_REGION, method, uri, body).await
+    }
+
+    /// [`Emulator::lambda`] addressed to `region`'s endpoint and signed for it.
+    ///
+    /// A Lambda function is a REGIONAL resource — it is reachable only through the
+    /// endpoint of the Region it was created in — so a case about a deployment of a
+    /// function in some other Region than this harness's default creates and reads
+    /// that function through here.
+    pub(crate) async fn lambda_in(
+        &self,
+        region: &str,
+        method: &str,
+        uri: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let response = self.lambda_response(region, method, uri, body, &[]).await;
         let status = response.status().as_u16();
         let parsed = if response.body().is_empty() {
             Value::Null
@@ -674,20 +696,24 @@ impl Emulator {
     /// reads the body send the same request.
     async fn lambda_response(
         &self,
+        region: &str,
         method: &str,
         uri: &str,
         body: Value,
         headers: &[(&str, &str)],
     ) -> ::http::Response<bytes::Bytes> {
+        let host = format!("lambda.{region}.amazonaws.com");
         let mut builder = ::http::Request::builder()
             .method(method)
-            .uri(format!("https://lambda.us-east-1.amazonaws.com{uri}"))
-            .header("host", "lambda.us-east-1.amazonaws.com")
+            .uri(format!("https://{host}{uri}"))
+            .header("host", host)
             .header("content-type", "application/json")
             .header(
                 "authorization",
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/lambda/\
-                 aws4_request, SignedHeaders=host, Signature=0000",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/lambda/\
+                     aws4_request, SignedHeaders=host, Signature=0000"
+                ),
             );
         for (name, value) in headers {
             builder = builder.header(*name, *value);
@@ -708,11 +734,25 @@ impl Emulator {
         body: Value,
         expected: u16,
     ) -> Value {
-        let (status, parsed) = self.lambda(method, uri, body).await;
+        self.lambda_ok_in(case, DEFAULT_REGION, method, uri, body, expected)
+            .await
+    }
+
+    /// [`Emulator::lambda_ok`] addressed to `region`; see [`Emulator::lambda_in`].
+    pub(crate) async fn lambda_ok_in(
+        &self,
+        case: &str,
+        region: &str,
+        method: &str,
+        uri: &str,
+        body: Value,
+        expected: u16,
+    ) -> Value {
+        let (status, parsed) = self.lambda_in(region, method, uri, body).await;
         assert_eq!(
             status, expected,
-            "setup {case:?}: expected HTTP {expected} from {method} {uri}, got {status} with \
-             {parsed:?}"
+            "setup {case:?}: expected HTTP {expected} from {method} {uri} in {region}, got \
+             {status} with {parsed:?}"
         );
         parsed
     }
@@ -732,6 +772,7 @@ impl Emulator {
         let uri = format!("/2015-03-31/functions/{function}:{alias}/invocations");
         let response = self
             .lambda_response(
+                DEFAULT_REGION,
                 "POST",
                 &uri,
                 serde_json::json!({}),

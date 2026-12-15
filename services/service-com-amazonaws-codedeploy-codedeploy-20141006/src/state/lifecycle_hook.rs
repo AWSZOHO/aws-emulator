@@ -305,6 +305,11 @@ fn traffic_has_moved(deployment: &Deployment) -> bool {
 pub struct Dispatch {
     /// The deployment the hook belongs to.
     pub deployment_id: String,
+    /// The Region that deployment was created in, which is the Region the
+    /// validation function its AppSpec names by name belongs to: a Lambda function
+    /// is reachable only through the Region's endpoint it was created through (see
+    /// [`super::hook_invocation`]).
+    pub region: String,
     /// The lifecycle event it is for, which is what a failure names.
     pub lifecycle_event_name: String,
     /// The validation function to invoke.
@@ -339,12 +344,14 @@ pub fn claim_due_hooks(
         let Some(deployment) = state.deployments.get_mut(&deployment_id) else {
             continue;
         };
+        let region = deployment.region.clone();
         let Some(hook) = deployment.hook_executions.get_mut(index) else {
             continue;
         };
         hook.lifecycle_event_hook_execution_id = Some(execution_id.clone());
         claimed.push(Dispatch {
             deployment_id,
+            region,
             lifecycle_event_name: hook.lifecycle_event_name.clone(),
             function_name: hook.function_name.clone(),
             lifecycle_event_hook_execution_id: execution_id,

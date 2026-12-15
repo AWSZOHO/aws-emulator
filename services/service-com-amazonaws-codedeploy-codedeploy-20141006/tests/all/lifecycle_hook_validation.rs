@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::codedeploy_lifecycle::{error_code, terminal_deployment_within, Emulator};
+use crate::codedeploy_lifecycle::{
+    error_code, terminal_deployment_within, Emulator, DEFAULT_REGION,
+};
 
 /// The service role every deployment group here is created with.
 const SERVICE_ROLE: &str = "arn:aws:iam::123456789012:role/CodeDeployRole";
@@ -100,9 +102,23 @@ fn validation_function_source(status: &str, delay_seconds: f64) -> String {
 /// Create the function `name` running `source`, and bring the activation Lambda's
 /// own clock owes it forward so no case here waits for that window.
 async fn given_function(emulator: &Emulator, case: &str, name: &str, source: &str) {
+    given_function_in(emulator, case, DEFAULT_REGION, name, source).await;
+}
+
+/// [`given_function`] in `region`: a Lambda function belongs to the Region it was
+/// created through, so a case about a deployment in another Region creates its
+/// functions there.
+async fn given_function_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+    source: &str,
+) {
     emulator
-        .lambda_ok(
+        .lambda_ok_in(
             case,
+            region,
             "POST",
             FUNCTIONS_URI,
             json!({
@@ -121,6 +137,35 @@ async fn given_function(emulator: &Emulator, case: &str, name: &str, source: &st
     activate(emulator);
 }
 
+/// Create the function `name` running `source` and leave its activation where
+/// Lambda put it, then hold it back to `pending_for` from now.
+///
+/// AWS Lambda reports a function it is still provisioning as `Pending` and runs
+/// nothing for it until that provisioning is over, so this is the window in which
+/// a deployment's hook is dispatched to a validation function the client created
+/// moments earlier. The window is a due INSTANT in Lambda's own store, moved the
+/// way [`activate`] moves one, so it holds on any host and nothing here sleeps.
+async fn given_function_pending_for(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+    source: &str,
+    pending_for: Duration,
+) {
+    given_function(emulator, case, name, source).await;
+    let state = emulator
+        .engine
+        .state::<service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState>();
+    let mut store = state.lock();
+    let function = store
+        .functions
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("case {case:?}: Lambda holds the function it created"));
+    function.state =
+        service_com_amazonaws_lambda_awsgirapiservice::state::STATE_PENDING.to_string();
+    function.active_due = std::time::SystemTime::now() + pending_for;
+}
+
 /// Bring every function's activation forward: the transition is owed by Lambda's
 /// CLOCK, so nothing here sleeps on the emulator's behalf.
 fn activate(emulator: &Emulator) {
@@ -137,10 +182,22 @@ fn activate(emulator: &Emulator) {
 /// Publish `versions` versions of `name`, so the versions an AppSpec may target
 /// exist, and create the alias [`ALIAS`] invoking version 1.
 async fn given_versions_and_alias(emulator: &Emulator, case: &str, name: &str, versions: usize) {
+    given_versions_and_alias_in(emulator, case, DEFAULT_REGION, name, versions).await;
+}
+
+/// [`given_versions_and_alias`] in `region`; see [`given_function_in`].
+async fn given_versions_and_alias_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+    versions: usize,
+) {
     for version in 1..=versions {
         emulator
-            .lambda_ok(
+            .lambda_ok_in(
                 case,
+                region,
                 "POST",
                 &format!("{FUNCTIONS_URI}/{name}/versions"),
                 json!({"Description": format!("snapshot {version}")}),
@@ -149,8 +206,9 @@ async fn given_versions_and_alias(emulator: &Emulator, case: &str, name: &str, v
             .await;
     }
     emulator
-        .lambda_ok(
+        .lambda_ok_in(
             case,
+            region,
             "POST",
             &format!("{FUNCTIONS_URI}/{name}/aliases"),
             json!({"Name": ALIAS, "FunctionVersion": "1"}),
@@ -161,9 +219,20 @@ async fn given_versions_and_alias(emulator: &Emulator, case: &str, name: &str, v
 
 /// The version the alias of `function` invokes.
 async fn alias_version(emulator: &Emulator, case: &str, function: &str) -> String {
+    alias_version_in(emulator, case, DEFAULT_REGION, function).await
+}
+
+/// [`alias_version`] read through `region`'s endpoint; see [`given_function_in`].
+async fn alias_version_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    function: &str,
+) -> String {
     emulator
-        .lambda_ok(
+        .lambda_ok_in(
             case,
+            region,
             "GET",
             &format!("{FUNCTIONS_URI}/{function}/aliases/{ALIAS}"),
             Value::Null,
@@ -177,12 +246,23 @@ async fn alias_version(emulator: &Emulator, case: &str, function: &str) -> Strin
 
 /// A Lambda application with one deployment group on it, carrying `members`.
 async fn given_lambda_group(emulator: &Emulator, application: &str, members: Value) -> String {
-    emulator
-        .ok(
-            "CreateApplication",
-            json!({"applicationName": application, "computePlatform": "Lambda"}),
-        )
-        .await;
+    given_lambda_group_in(emulator, DEFAULT_REGION, application, members).await
+}
+
+/// [`given_lambda_group`] created by a client working in `region`.
+async fn given_lambda_group_in(
+    emulator: &Emulator,
+    region: &str,
+    application: &str,
+    members: Value,
+) -> String {
+    ok_in(
+        emulator,
+        region,
+        "CreateApplication",
+        json!({"applicationName": application, "computePlatform": "Lambda"}),
+    )
+    .await;
     let group = format!("{application}-dg");
     let mut request = json!({
         "applicationName": application,
@@ -195,8 +275,22 @@ async fn given_lambda_group(emulator: &Emulator, application: &str, members: Val
             request[name] = value.clone();
         }
     }
-    emulator.ok("CreateDeploymentGroup", request).await;
+    ok_in(emulator, region, "CreateDeploymentGroup", request).await;
     group
+}
+
+/// One CodeDeploy call a client in `region` makes, which has to succeed: the
+/// credential scope is where this service reads the Region a deployment is created
+/// in from.
+async fn ok_in(emulator: &Emulator, region: &str, operation: &str, body: Value) -> Value {
+    let (status, parsed) = emulator
+        .call_in_region(Some(region), operation, body)
+        .await;
+    assert_eq!(
+        status, 200,
+        "{operation} in {region} must succeed, got {status} with {parsed:?}"
+    );
+    parsed
 }
 
 /// The AppSpec of a Lambda deployment shifting the alias from version 1, which is
@@ -304,19 +398,32 @@ fn app_spec_cased(
 /// Create a deployment of `content` as an `appSpecContent` revision, answering its
 /// minted id.
 async fn deploy(emulator: &Emulator, application: &str, group: &str, content: &str) -> String {
-    emulator
-        .ok(
-            "CreateDeployment",
-            json!({
-                "applicationName": application,
-                "deploymentGroupName": group,
-                "revision": {
-                    "revisionType": "AppSpecContent",
-                    "appSpecContent": {"content": content},
-                },
-            }),
-        )
-        .await["deploymentId"]
+    deploy_in(emulator, DEFAULT_REGION, application, group, content).await
+}
+
+/// [`deploy`] created by a client working in `region`, which is the Region the
+/// deployment — and the function its AppSpec names — belongs to.
+async fn deploy_in(
+    emulator: &Emulator,
+    region: &str,
+    application: &str,
+    group: &str,
+    content: &str,
+) -> String {
+    ok_in(
+        emulator,
+        region,
+        "CreateDeployment",
+        json!({
+            "applicationName": application,
+            "deploymentGroupName": group,
+            "revision": {
+                "revisionType": "AppSpecContent",
+                "appSpecContent": {"content": content},
+            },
+        }),
+    )
+    .await["deploymentId"]
         .as_str()
         .unwrap_or_default()
         .to_string()
@@ -1309,5 +1416,254 @@ async fn an_app_spec_whose_keys_are_in_any_case_runs_the_hook_it_declares() {
             "1",
         )
         .await;
+    }
+}
+
+/// One row of [`a_hook_is_invoked_at_the_function_of_the_deployments_own_region`]:
+/// the Region a client does all of its work in, and how that client's AppSpec
+/// names the validation function.
+struct Regional {
+    /// What a failure names this row by.
+    case: &'static str,
+    /// The Region the functions are created in and the deployment is made in.
+    region: &'static str,
+    /// Whether the AppSpec names the hook by its full ARN rather than by name,
+    /// which is the one documented form that carries a Region of its own.
+    by_arn: bool,
+}
+
+/// RULE: a Lambda function is reachable only through the endpoint of the Region it
+/// was created in, so the validation function a deployment's AppSpec names is
+/// invoked in the Region that function belongs to — the one its own ARN names when
+/// the AppSpec spells one, and otherwise the Region the deployment itself was
+/// created in — and the result it reports there completes the lifecycle event.
+#[tokio::test]
+async fn a_hook_is_invoked_at_the_function_of_the_deployments_own_region() {
+    // Rows differ along the Region the client works in — two that are not this
+    // harness's default and the default itself — and along which of the two
+    // documented forms the AppSpec names the hook in.
+    let cases: &[Regional] = &[
+        Regional {
+            case: "a deployment made in eu-west-2, its hook named by name",
+            region: "eu-west-2",
+            by_arn: false,
+        },
+        Regional {
+            case: "a deployment made in ap-southeast-1, its hook named by ARN",
+            region: "ap-southeast-1",
+            by_arn: true,
+        },
+        Regional {
+            case: "a deployment made in this harness's default Region",
+            region: DEFAULT_REGION,
+            by_arn: false,
+        },
+    ];
+
+    for (index, case) in cases.iter().enumerate() {
+        let emulator = Emulator::with_lambda();
+        let application = format!("regional-{index:02}");
+        let function = format!("regional-target{index:02}");
+        let hook_function = format!("regional-validator{index:02}");
+        let group = given_lambda_group_in(&emulator, case.region, &application, json!({})).await;
+        given_function_in(
+            &emulator,
+            case.case,
+            case.region,
+            &function,
+            "def lambda_handler(e, c):\n    return e\n",
+        )
+        .await;
+        given_versions_and_alias_in(&emulator, case.case, case.region, &function, 2).await;
+        given_function_in(
+            &emulator,
+            case.case,
+            case.region,
+            &hook_function,
+            &validation_function_source("Succeeded", 0.0),
+        )
+        .await;
+
+        // The full-ARN form is
+        // `arn:<partition>:lambda:<region>:<account>:function:<name>`, which is the
+        // only documented form of a `FunctionName` that names a Region.
+        let declared = if case.by_arn {
+            format!(
+                "arn:aws:lambda:{}:{}:function:{hook_function}",
+                case.region,
+                engine::emulator_account_id()
+            )
+        } else {
+            hook_function.clone()
+        };
+        let content = app_spec(&function, "2", &[("BeforeAllowTraffic", declared.as_str())]);
+        let deployment_id =
+            deploy_in(&emulator, case.region, &application, &group, &content).await;
+
+        let info =
+            terminal_deployment_within(&emulator, &deployment_id, case.case, HOOKED_DEADLINE).await;
+        assert_eq!(
+            (
+                info["status"].as_str(),
+                info["errorInformation"]["message"].as_str(),
+            ),
+            (Some("Succeeded"), None),
+            "case {:?}: expected the deployment to end Succeeded on its hook's own report, got \
+             {info:?}",
+            case.case
+        );
+        let moved = alias_version_in(&emulator, case.case, case.region, &function).await;
+        assert_eq!(
+            moved, "2",
+            "case {:?}: expected the alias to invoke version 2, got {moved}",
+            case.case
+        );
+        let reported =
+            lifecycle_event_status(&emulator, case.case, &deployment_id, "BeforeAllowTraffic")
+                .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some("Succeeded"),
+            "case {:?}: expected the BeforeAllowTraffic lifecycle event to read what the \
+             function reported, got {reported:?}",
+            case.case
+        );
+    }
+}
+
+///
+/// Comfortably longer than the lead-in a deployment takes to start and the pass
+/// that dispatches its hook, so the dispatch lands inside the window on any host,
+/// and short enough that the case does not sit out a provisioning span a client
+/// would call stuck.
+const PENDING_FOR: Duration = Duration::from_secs(2);
+
+/// RULE: a lifecycle event completes with the result its validation function
+/// reports whenever that function can be run at all — a function AWS Lambda is
+/// still provisioning when the hook is dispatched is invoked once it can run, so
+/// the deployment waits in flight for the report rather than failing as though
+/// none would ever come.
+#[tokio::test]
+async fn a_hook_dispatched_while_its_function_is_still_provisioned_runs_once_it_can() {
+    // Rows differ along which lifecycle event the hook is declared for — one
+    // before traffic moves, one after — and the result the function reports once
+    // it runs, which is what the deployment and the alias come to.
+    let cases: &[Hooked] = &[
+        Hooked {
+            case: "a BeforeAllowTraffic hook whose function is still being provisioned",
+            lifecycle_event: "BeforeAllowTraffic",
+            reports: "Succeeded",
+            delay_seconds: 0.0,
+            status: "Succeeded",
+            alias: "2",
+        },
+        Hooked {
+            case: "an AfterAllowTraffic hook whose function is still being provisioned",
+            lifecycle_event: "AfterAllowTraffic",
+            reports: "Succeeded",
+            delay_seconds: 0.0,
+            status: "Succeeded",
+            alias: "2",
+        },
+        Hooked {
+            // The verdict is still the function's own: a deployment that waited
+            // for the report fails on a reported failure, not on one invented
+            // for it.
+            case: "a provisioning function that reports a failure once it runs",
+            lifecycle_event: "BeforeAllowTraffic",
+            reports: "Failed",
+            delay_seconds: 0.0,
+            status: "Failed",
+            alias: "1",
+        },
+    ];
+
+    for (index, case) in cases.iter().enumerate() {
+        let emulator = Emulator::with_lambda();
+        let application = format!("provisioning-{index:02}");
+        let function = format!("target{index:02}");
+        let hook_function = format!("pending{index:02}");
+        let group = given_lambda_group(&emulator, &application, json!({})).await;
+        given_function(
+            &emulator,
+            case.case,
+            &function,
+            "def lambda_handler(e, c):\n    return e\n",
+        )
+        .await;
+        given_versions_and_alias(&emulator, case.case, &function, 2).await;
+        given_function_pending_for(
+            &emulator,
+            case.case,
+            &hook_function,
+            &validation_function_source(case.reports, case.delay_seconds),
+            PENDING_FOR,
+        )
+        .await;
+
+        let content = app_spec(
+            &function,
+            "2",
+            &[(case.lifecycle_event, hook_function.as_str())],
+        );
+        let deployment_id = deploy(&emulator, &application, &group, &content).await;
+
+        let info =
+            terminal_deployment_within(&emulator, &deployment_id, case.case, HOOKED_DEADLINE).await;
+        assert_eq!(
+            info["status"].as_str(),
+            Some(case.status),
+            "case {:?}: expected the deployment to end {}, got {info:?}",
+            case.case,
+            case.status
+        );
+        if case.status == "Failed" {
+            // The failure is the one the function REPORTED, so its sentence names
+            // the hook execution that reported it rather than a run that reported
+            // nothing.
+            let message = info["errorInformation"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert_eq!(
+                info["errorInformation"]["code"].as_str(),
+                Some("HOOK_EXECUTION_FAILURE"),
+                "case {:?}: expected the hook-execution-failure error code, got {info:?}",
+                case.case
+            );
+            assert!(
+                message.contains(case.lifecycle_event) && !message.contains("reported no result"),
+                "case {:?}: expected the message to report the function's own verdict, got \
+                 {message:?}",
+                case.case
+            );
+        } else {
+            assert!(
+                info["errorInformation"].is_null(),
+                "case {:?}: expected no error information, got {info:?}",
+                case.case
+            );
+        }
+
+        let moved = alias_version(&emulator, case.case, &function).await;
+        assert_eq!(
+            moved, case.alias,
+            "case {:?}: expected the alias to invoke version {}, got {moved}",
+            case.case, case.alias
+        );
+
+        // The lifecycle event reads what the function reported for it, which is
+        // the whole point of waiting for the run.
+        let reported =
+            lifecycle_event_status(&emulator, case.case, &deployment_id, case.lifecycle_event)
+                .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(case.reports),
+            "case {:?}: expected the {} lifecycle event to read {}, got {reported:?}",
+            case.case,
+            case.lifecycle_event,
+            case.reports
+        );
     }
 }

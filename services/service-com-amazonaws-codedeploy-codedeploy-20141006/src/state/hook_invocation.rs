@@ -37,7 +37,7 @@
 //! what came of the run.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -60,21 +60,63 @@ const EVENT_HOOK_EXECUTION_ID: &str = "LifecycleEventHookExecutionId";
 /// in this process and far below a span a client would call stuck.
 const HOOK_RUN_BUDGET: Duration = Duration::from_secs(60);
 
+/// How long this service waits before asking AWS Lambda AGAIN for a validation
+/// function it refused to run because the function was still being provisioned.
+///
+/// A function AWS Lambda is provisioning runs nothing yet, and the refusal it
+/// answers with says to wait for it and make the call again — so the invocation
+/// has not happened and the lifecycle event has no result YET, which is not the
+/// same as a run that reported none. The span is this emulator's own, chosen
+/// short enough that a function becoming invocable is invoked close to the instant
+/// it does, and long enough that waiting costs a handful of calls rather than a
+/// spin; the whole wait is still bounded by [`HOOK_RUN_BUDGET`] above.
+const HOOK_INVOCATION_RETRY: Duration = Duration::from_millis(50);
+
+/// The failures of an invocation AWS Lambda has NOT run the function for and that
+/// its own documentation answers by telling the caller to wait and make the call
+/// again: the function or its code artifact is still being provisioned
+/// ("wait for the function's State to become Active and try the request again",
+/// "wait for Lambda to provision a new code artifact user", "Lambda is
+/// initializing your function"), its network attachment is not ready yet ("wait a
+/// few moments and try the request again", "wait for the VPC connection to
+/// reestablish and try again"), the request was throttled, or Lambda answered an
+/// internal error — each from `Invoke`'s own modelled errors
+/// (`smithy_query(query="operation",operation="Invoke")` of the AWS Lambda model).
+///
+/// None of them is a verdict on the validation function, so a hook refused with
+/// one is invoked again rather than settled as a lifecycle event with no result.
+const WAIT_AND_RETRY_FAILURES: &[&str] = &[
+    "ResourceConflictException",
+    "ResourceNotReadyException",
+    "SnapStartNotReadyException",
+    "SnapStartRegenerationFailureException",
+    "CodeArtifactUserPendingException",
+    "ENINotReadyException",
+    "EC2ThrottledException",
+    "TooManyRequestsException",
+    "ServiceException",
+];
+
 /// AWS Lambda's ARN namespace, for reading the Region out of a hook the AppSpec
 /// names by ARN.
 const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 
 /// The Region one hook's invocation is addressed to: the one the function's own
-/// ARN names, when the AppSpec names it that way.
+/// ARN names when the AppSpec names it that way, and otherwise the DEPLOYMENT's
+/// own.
 ///
-/// A Lambda function is a regional resource, and the full-ARN form is the only one
-/// that names a Region, so a hook named by ARN is invoked through that Region's
-/// endpoint and one named by name through this service's default. The transport is
-/// in process either way: the label selects the endpoint the client is configured
-/// for, and the invocation is served by the Lambda this emulator mounts.
-fn invocation_region(function_name: &str) -> &str {
+/// A Lambda function is a regional resource — it lives in the Region it was
+/// created in and is reachable only through that Region's endpoint — and the
+/// full-ARN form is the only one that names a Region. So a hook the AppSpec names
+/// by bare name is a function of the Region the deployment itself was created in
+/// ([`super::Deployment::region`]), which is the Region whose endpoint the client
+/// that wrote that AppSpec created the function through; addressing it anywhere
+/// else names no function at all. The transport is in process either way: the
+/// label selects the endpoint the client is configured for, and the invocation is
+/// served by the Lambda this emulator mounts.
+fn invocation_region<'a>(function_name: &'a str, deployment_region: &'a str) -> &'a str {
     ::service_common::arn::region_of(function_name, LAMBDA_ARN_NAMESPACE)
-        .unwrap_or(super::DEFAULT_REGION)
+        .unwrap_or(deployment_region)
 }
 
 /// Dispatch the lifecycle event hook of every deployment that is due one now.
@@ -111,6 +153,13 @@ pub fn dispatch_due_hooks<Eng: Send + Sync + 'static>(
 /// function that could not be invoked, that raised, or that returned without
 /// reporting leaves its lifecycle event with no result, and a deployment never
 /// reports success for a validation that did not happen.
+///
+/// An invocation AWS Lambda has not RUN the function for, and answers by telling
+/// the caller to wait and ask again ([`WAIT_AND_RETRY_FAILURES`] — a function it is
+/// still provisioning, most of all), is not such a case: the validation has not
+/// happened yet, so it is asked for again until the function runs or this
+/// service's budget for the lifecycle event runs out. The deployment stays in
+/// flight throughout, which is the window its hook is holding it in.
 async fn run_hook<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
@@ -120,41 +169,83 @@ async fn run_hook<Eng: Send + Sync + 'static>(
         EVENT_DEPLOYMENT_ID: dispatch.deployment_id,
         EVENT_HOOK_EXECUTION_ID: dispatch.lifecycle_event_hook_execution_id,
     });
-    let invoked = client(callback, invocation_region(&dispatch.function_name))
-        .invoke()
-        .function_name(&dispatch.function_name)
-        .invocation_type(::aws_sdk_lambda::types::InvocationType::RequestResponse)
-        .payload(::aws_sdk_lambda::primitives::Blob::new(
-            event.to_string().into_bytes(),
-        ))
-        .send();
-    match ::tokio::time::timeout(HOOK_RUN_BUDGET, invoked).await {
-        Ok(Ok(output)) => {
-            if let Some(function_error) = output.function_error() {
+    let client = client(
+        callback,
+        invocation_region(&dispatch.function_name, &dispatch.region),
+    );
+    let payload = event.to_string().into_bytes();
+    let deadline = Instant::now() + HOOK_RUN_BUDGET;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            ::tracing::warn!(
+                deployment = %dispatch.deployment_id,
+                lifecycle_event = %dispatch.lifecycle_event_name,
+                function = %dispatch.function_name,
+                "the validation function did not run inside this service's budget"
+            );
+            break;
+        }
+        let invoked = client
+            .invoke()
+            .function_name(&dispatch.function_name)
+            .invocation_type(::aws_sdk_lambda::types::InvocationType::RequestResponse)
+            .payload(::aws_sdk_lambda::primitives::Blob::new(payload.clone()))
+            .send();
+        match ::tokio::time::timeout(left, invoked).await {
+            Ok(Ok(output)) => {
+                if let Some(function_error) = output.function_error() {
+                    ::tracing::warn!(
+                        deployment = %dispatch.deployment_id,
+                        lifecycle_event = %dispatch.lifecycle_event_name,
+                        function = %dispatch.function_name,
+                        function_error,
+                        "the validation function raised, so this lifecycle event has no result"
+                    );
+                }
+                break;
+            }
+            Ok(Err(error)) if not_run_yet(&error) => {
+                // Nothing ran, and the refusal says to ask again: the lifecycle
+                // event is still waiting for its validation, not short of one.
+                ::tokio::time::sleep(HOOK_INVOCATION_RETRY.min(
+                    deadline.saturating_duration_since(Instant::now()),
+                ))
+                .await;
+            }
+            Ok(Err(error)) => {
                 ::tracing::warn!(
                     deployment = %dispatch.deployment_id,
                     lifecycle_event = %dispatch.lifecycle_event_name,
                     function = %dispatch.function_name,
-                    function_error,
-                    "the validation function raised, so this lifecycle event has no result"
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the validation function could not be invoked, so this lifecycle event has \
+                     no result"
                 );
+                break;
+            }
+            Err(_elapsed) => {
+                ::tracing::warn!(
+                    deployment = %dispatch.deployment_id,
+                    lifecycle_event = %dispatch.lifecycle_event_name,
+                    function = %dispatch.function_name,
+                    "the validation function did not finish inside this service's budget"
+                );
+                break;
             }
         }
-        Ok(Err(error)) => ::tracing::warn!(
-            deployment = %dispatch.deployment_id,
-            lifecycle_event = %dispatch.lifecycle_event_name,
-            function = %dispatch.function_name,
-            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-            "the validation function could not be invoked, so this lifecycle event has no result"
-        ),
-        Err(_elapsed) => ::tracing::warn!(
-            deployment = %dispatch.deployment_id,
-            lifecycle_event = %dispatch.lifecycle_event_name,
-            function = %dispatch.function_name,
-            "the validation function did not finish inside this service's budget"
-        ),
     }
     settle_unreported(engine, dispatch);
+}
+
+/// Whether `error` says AWS Lambda has not run the function at all and the call is
+/// to be made again; see [`WAIT_AND_RETRY_FAILURES`].
+fn not_run_yet<E, R>(error: &::aws_sdk_lambda::error::SdkError<E, R>) -> bool
+where
+    E: ::aws_sdk_lambda::error::ProvideErrorMetadata,
+{
+    ::aws_sdk_lambda::error::ProvideErrorMetadata::code(error)
+        .is_some_and(|code| WAIT_AND_RETRY_FAILURES.contains(&code))
 }
 
 /// Fail `dispatch`'s deployment when its hook execution reported nothing.
