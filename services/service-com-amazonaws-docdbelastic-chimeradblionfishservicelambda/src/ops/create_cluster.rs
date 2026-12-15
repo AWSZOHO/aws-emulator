@@ -354,11 +354,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            let mut record = state::ClusterRecord {
+            let record = state::ClusterRecord {
                 cluster_name: cluster_name.clone(),
                 cluster_arn: cluster_arn.clone(),
-                // `begin_mint_transition` below sets the status and how long the transition
-                // it starts stays in flight.
+                // `register_minted_cluster` below starts the transition this mint owes the
+                // cluster, which is what sets the status and how long it stays in flight.
                 status: String::new(),
                 change_in_flight_until: None,
                 cluster_endpoint,
@@ -385,18 +385,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // for the cluster, which no request does.
                 pending_maintenance_actions: Vec::new(),
             };
-            // This response reports the new cluster CREATING; the clock owes it ACTIVE from
-            // the moment this call answers, so the next caller to look sees it settled.
-            record.begin_mint_transition(state::STATUS_CREATING);
-
-            let cluster = record.as_cluster();
-            guard
-                .cluster_names
-                .insert(cluster_name, cluster_arn.clone());
-            guard.clusters.insert(cluster_arn.clone(), record);
-            // The socket is held beside the record, because dropping the handle closes the
-            // port: it lives exactly as long as the cluster does.
-            guard.cluster_planes.insert(&cluster_arn, plane);
+            // The three collections a minted cluster occupies are written together, by the
+            // one site that enumerates them: the name index, the record map and the socket
+            // map. It also starts the transition this mint owes the cluster, so the cluster
+            // this response carries reports CREATING and the next caller to look sees it
+            // settled.
+            let cluster = guard.register_minted_cluster(record, plane);
             // The token this create was sent with is what a retry of it carries, so it is
             // remembered against the cluster it minted. A create addresses no cluster of its
             // own, so the record's key carries none either — the retry is looked up the same

@@ -51,6 +51,12 @@ const SETTLE_AFTER: Duration = Duration::from_secs(3);
 pub struct ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// Every live elastic cluster, keyed by its `clusterArn`. `BTreeMap` so
     /// `ListClusters` pages in a stable, total order without sorting on every call.
+    ///
+    /// This map, [`cluster_names`](Self::cluster_names) and
+    /// [`cluster_planes`](Self::cluster_planes) are the three collections one minted
+    /// cluster occupies, and are written together by
+    /// [`register_minted_cluster`](Self::register_minted_cluster) — the one site that
+    /// enumerates them for a mint, as `DeleteCluster` is the one site that undoes it.
     pub clusters: BTreeMap<String, ClusterRecord>,
     /// `clusterName` -> `clusterArn`, so a duplicate name is refused with
     /// `ConflictException` instead of minting a second cluster with the same name.
@@ -155,6 +161,43 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
             })
             .map(|record| record.data.documents.bytes())
             .sum()
+    }
+
+    /// Register `record` as a cluster this store has just MINTED, and project the cluster
+    /// the minting call answers with.
+    ///
+    /// A minted cluster occupies three of this store's collections AT ONCE, each held for
+    /// its own reason: the cluster-name index, which is what makes a second cluster of
+    /// that name a conflict; the record map, which every reader renders its response
+    /// from; and the socket map, whose entry is the open port the record's `@required`
+    /// `clusterEndpoint` publishes — so a cluster missing from any one of them is a
+    /// cluster this emulator reports but cannot serve. The set is therefore enumerated
+    /// HERE, once, for every call that mints a cluster, as `DeleteCluster` is the single
+    /// site that undoes it.
+    ///
+    /// The transition a mint owes the cluster is started here too
+    /// ([`ClusterRecord::begin_mint_transition`]), so what this returns is the projection
+    /// that reports the transient status to the minting call's own caller, taken from the
+    /// very record that was stored.
+    pub fn register_minted_cluster(
+        &mut self,
+        mut record: ClusterRecord,
+        plane: cluster_data_plane::ClusterDataPlane,
+    ) -> Cluster {
+        // The minting response reports the new cluster CREATING; the clock owes it the
+        // settled status from the moment that call answers, so the next caller to look
+        // sees it settled.
+        record.begin_mint_transition(STATUS_CREATING);
+
+        let cluster = record.as_cluster();
+        let cluster_arn = record.cluster_arn.clone();
+        self.cluster_names
+            .insert(record.cluster_name.clone(), cluster_arn.clone());
+        self.clusters.insert(cluster_arn.clone(), record);
+        // The socket is held beside the record, because dropping the handle closes the
+        // port: it lives exactly as long as the cluster does.
+        self.cluster_planes.insert(&cluster_arn, plane);
+        cluster
     }
 }
 

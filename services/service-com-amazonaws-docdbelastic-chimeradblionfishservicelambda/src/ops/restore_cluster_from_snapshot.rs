@@ -321,11 +321,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what the service uses when that member is absent: such a member takes its
             // documented default, not the source's value. The members
             // `RestoreClusterFromSnapshot` models are the ones a restore may change.
-            let mut record = state::ClusterRecord {
-                cluster_name: cluster_name.clone(),
-                cluster_arn: cluster_arn.clone(),
-                // `begin_mint_transition` below sets the status and how long the transition
-                // it starts stays in flight.
+            let record = state::ClusterRecord {
+                cluster_name,
+                cluster_arn,
+                // `register_minted_cluster` below starts the transition this mint owes the
+                // cluster, which is what sets the status and how long it stays in flight.
                 status: String::new(),
                 change_in_flight_until: None,
                 cluster_endpoint,
@@ -361,19 +361,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing is pending for a cluster that has only just been restored.
                 pending_maintenance_actions: Vec::new(),
             };
-            // This response reports the restored cluster CREATING; the clock owes it ACTIVE
-            // from the moment this call answers, so the next caller to look sees it settled.
-            record.begin_mint_transition(state::STATUS_CREATING);
-
-            let cluster = record.as_cluster();
-            guard
-                .cluster_names
-                .insert(cluster_name, cluster_arn.clone());
-            guard.clusters.insert(cluster_arn.clone(), record);
-            // The socket is held beside the record, because dropping the handle closes the
-            // port: it lives exactly as long as the restored cluster does.
-            guard.cluster_planes.insert(&cluster_arn, plane);
-            cluster
+            // The three collections a minted cluster occupies are written together, by the
+            // one site that enumerates them: the name index, the record map and the socket
+            // map. It also starts the transition this mint owes the cluster, so the cluster
+            // this response carries reports CREATING and the next caller to look sees it
+            // settled.
+            guard.register_minted_cluster(record, plane)
         };
 
         Ok(RestoreClusterFromSnapshotOutput { cluster })
