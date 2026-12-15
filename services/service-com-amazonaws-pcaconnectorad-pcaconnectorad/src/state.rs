@@ -608,6 +608,20 @@ impl ComAmazonawsPcaconnectoradPcaconnectoradState {
         ))
     }
 
+    /// [`access_control_entry`](Self::access_control_entry) for the handler that CHANGES
+    /// the entry it finds, so an update writes through the same key the create wrote
+    /// under instead of a second lookup spelled its own way.
+    pub fn access_control_entry_mut(
+        &mut self,
+        template_arn: &str,
+        group_security_identifier: &str,
+    ) -> Option<&mut AccessControlEntryRecord> {
+        self.access_control_entries.get_mut(&(
+            template_arn.to_string(),
+            group_security_identifier.to_string(),
+        ))
+    }
+
     /// How many group access control entries `template_arn` already carries, against
     /// [`MAX_ACCESS_CONTROL_ENTRIES_PER_TEMPLATE`].
     pub fn access_control_entry_count(&self, template_arn: &str) -> usize {

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTemplateGroupAccessControlEntry
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTemplateGroupAccessControlEntry`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTemplateGroupAccessControlEntry::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates one group access control entry a create recorded under a template: the
+//! group's display name and the enroll/autoenroll permissions it holds.
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +181,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTemplateGroupAccessControlEntry` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTemplateGroupAccessControlEntryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTemplateGroupAccessControlEntry"))
+        // IAM decides before anything is read or written. The call is judged against
+        // the template the entry hangs off — the resource the request addresses, since
+        // an access control entry has no ARN of its own; a refused call writes nothing
+        // and tells the caller nothing about the template it named.
+        if let Some(message) =
+            crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.template_arn)
+        {
+            return Err(
+                UpdateTemplateGroupAccessControlEntryErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into(),
+            );
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateTemplateGroupAccessControlEntryErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the pca-connector-ad state store is unavailable".to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The template is this entry's parent — the label of the path — so it is
+        // resolved first: a request naming a template this service does not hold is
+        // refused for that, whatever else it carries, in this service's one not-found
+        // wording, and nothing is written. An update is never an upsert, so the
+        // template the refusal names stays absent and so does the entry.
+        if !store.templates.contains_key(&input.template_arn) {
+            return Err(
+                UpdateTemplateGroupAccessControlEntryErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::not_found_message(
+                            crate::state::RESOURCE_TYPE_TEMPLATE,
+                            &input.template_arn,
+                        ),
+                        resource_id: input.template_arn.clone(),
+                        resource_type: crate::state::RESOURCE_TYPE_TEMPLATE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // This operation updates "a group access control entry you created using
+        // CreateTemplateGroupAccessControlEntry": the template exists and carries no
+        // entry for that group, so the resource the request addressed is the ENTRY,
+        // named by the group security identifier it supplied — the same refusal
+        // `GetTemplateGroupAccessControlEntry` answers for it.
+        let Some(record) = store
+            .access_control_entry_mut(&input.template_arn, &input.group_security_identifier)
+        else {
+            return Err(
+                UpdateTemplateGroupAccessControlEntryErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::not_found_message(
+                            crate::state::RESOURCE_TYPE_ACCESS_CONTROL_ENTRY,
+                            &input.group_security_identifier,
+                        ),
+                        resource_id: input.group_security_identifier.clone(),
+                        resource_type: crate::state::RESOURCE_TYPE_ACCESS_CONTROL_ENTRY.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A PATCH of the two members the request may carry: each one supplied replaces
+        // what the entry held, each one omitted leaves it as it was — the entry is
+        // addressed by the pair in the path, which no update can change. `AccessRights`
+        // is replaced WHOLE, not merged member by member: it is one modelled structure
+        // the request either states or does not, so a request stating it states the
+        // permissions the group is left with, and a right it leaves out of that
+        // structure is a right the entry no longer carries.
+        if let Some(group_display_name) = input.group_display_name {
+            record.group_display_name = group_display_name;
+        }
+        if let Some(access_rights) = input.access_rights {
+            record.access_rights = access_rights;
+        }
+        record.updated_at = now;
+
+        // The modelled output is `Unit`: the updated entry is read back through
+        // `GetTemplateGroupAccessControlEntry` and
+        // `ListTemplateGroupAccessControlEntries`.
+        Ok(UpdateTemplateGroupAccessControlEntryOutput)
     }
 }

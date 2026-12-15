@@ -2234,6 +2234,362 @@ async fn the_group_entry_store_is_bounded_per_template_and_refuses_past_its_quot
     );
 }
 
+/// `UpdateTemplateGroupAccessControlEntry`: the modelled `PATCH` of one entry, at the
+/// same path the read is served from, since the pair in the path is what addresses it.
+async fn update_entry(
+    router: &MultiServiceRouter,
+    template_arn: &str,
+    group_security_identifier: &str,
+    body: &Value,
+) -> (u16, Value) {
+    call(
+        router,
+        "PATCH",
+        &entry_path(template_arn, group_security_identifier),
+        Some(body),
+    )
+    .await
+}
+
+/// One row of the update table: which of the two optional members the `PATCH` carries
+/// — what the rule generalises over — and the group it is applied to.
+struct EntryUpdateCase {
+    name: &'static str,
+    /// A group of this row's own, inside the modelled SID pattern, so each row updates
+    /// an entry no other row touches.
+    group_security_identifier: String,
+    /// `GroupDisplayName`, left out of the request body when `None`.
+    group_display_name: Option<String>,
+    /// `AccessRights`, left out of the request body when `None`.
+    access_rights: Option<Value>,
+}
+
+impl EntryUpdateCase {
+    fn body(&self) -> Value {
+        let mut body = json!({});
+        if let Some(name) = &self.group_display_name {
+            body["GroupDisplayName"] = json!(name);
+        }
+        if let Some(rights) = &self.access_rights {
+            body["AccessRights"] = rights.clone();
+        }
+        body
+    }
+}
+
+/// What every row updates FROM: the entry the create persisted, so each row's
+/// expectation for a member it does not carry is this body's value for it.
+fn entry_update_baseline(group_security_identifier: &str) -> Value {
+    json!({
+        "GroupSecurityIdentifier": group_security_identifier,
+        "GroupDisplayName": "pki-enrollers",
+        "AccessRights": { "Enroll": "ALLOW", "AutoEnroll": "DENY" },
+    })
+}
+
+/// The rows span which members a `PATCH` supplies — both, either one alone, and
+/// neither — and, inside `AccessRights`, each shape the structure can take: both
+/// rights, and one right on its own.
+fn entry_update_cases() -> Vec<EntryUpdateCase> {
+    vec![
+        EntryUpdateCase {
+            name: "both members supplied, every right flipped",
+            group_security_identifier: "S-1-5-21-2001-2002-2003-1101".to_string(),
+            group_display_name: Some("enrollment operators".to_string()),
+            access_rights: Some(json!({ "Enroll": "DENY", "AutoEnroll": "ALLOW" })),
+        },
+        EntryUpdateCase {
+            name: "only AccessRights supplied, so the display name stands",
+            group_security_identifier: "S-1-5-21-2001-2002-2003-1102".to_string(),
+            group_display_name: None,
+            access_rights: Some(json!({ "Enroll": "ALLOW", "AutoEnroll": "ALLOW" })),
+        },
+        EntryUpdateCase {
+            name: "only AccessRights supplied, carrying one right on its own",
+            group_security_identifier: "S-1-5-21-2001-2002-2003-1103".to_string(),
+            group_display_name: None,
+            access_rights: Some(json!({ "AutoEnroll": "DENY" })),
+        },
+        EntryUpdateCase {
+            // `DisplayName` is modelled `len 0..256`, so its maximum is a row of its own.
+            name: "only GroupDisplayName supplied, at the modelled 256-character maximum",
+            group_security_identifier: "S-1-5-21-2001-2002-2003-1104".to_string(),
+            group_display_name: Some("N".repeat(256)),
+            access_rights: None,
+        },
+        EntryUpdateCase {
+            name: "neither member supplied, so the entry keeps everything it held",
+            group_security_identifier: "S-1-5-21-2001-2002-2003-1105".to_string(),
+            group_display_name: None,
+            access_rights: None,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn updating_a_group_entry_replaces_the_members_it_supplies_and_keeps_the_rest() {
+    let router = router();
+    let template_arn = template_for_entries(&router, "EntryUpdate").await;
+
+    for case in entry_update_cases() {
+        let baseline = entry_update_baseline(&case.group_security_identifier);
+        let (status, parsed) = create_entry(&router, &template_arn, &baseline).await;
+        assert_eq!(
+            status, 200,
+            "case {}: setup create must answer the modelled 200, got {status} / {parsed}",
+            case.name
+        );
+        let (status, parsed) =
+            get_entry(&router, &template_arn, &case.group_security_identifier).await;
+        assert_eq!(
+            status, 200,
+            "case {}: setup read must answer 200, got {status} / {parsed}",
+            case.name
+        );
+        let created_at = parsed["AccessControlEntry"]["CreatedAt"].clone();
+
+        let (status, parsed) = update_entry(
+            &router,
+            &template_arn,
+            &case.group_security_identifier,
+            &case.body(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {}: UpdateTemplateGroupAccessControlEntry must answer the modelled 200, \
+             got {status} / {parsed}",
+            case.name
+        );
+        // The modelled output is `Unit`, so the success carries no members.
+        assert!(
+            parsed.is_null() || parsed.as_object().is_some_and(serde_json::Map::is_empty),
+            "case {}: the modelled output is empty, got {parsed}",
+            case.name
+        );
+
+        let (status, parsed) =
+            get_entry(&router, &template_arn, &case.group_security_identifier).await;
+        assert_eq!(
+            status, 200,
+            "case {}: the updated entry must read back, got {status} / {parsed}",
+            case.name
+        );
+        let entry = &parsed["AccessControlEntry"];
+        let expected_name = case
+            .group_display_name
+            .clone()
+            .unwrap_or_else(|| baseline["GroupDisplayName"].as_str().unwrap_or("").to_string());
+        assert_eq!(
+            entry["GroupDisplayName"].as_str(),
+            Some(expected_name.as_str()),
+            "case {}: expected GroupDisplayName {expected_name:?}, got {entry}",
+            case.name
+        );
+        let expected_rights = case
+            .access_rights
+            .clone()
+            .unwrap_or_else(|| baseline["AccessRights"].clone());
+        assert_eq!(
+            entry["AccessRights"], expected_rights,
+            "case {}: expected AccessRights {expected_rights}, got {entry}",
+            case.name
+        );
+        // The pair in the path addresses the entry, so no update moves it.
+        assert_eq!(
+            entry["TemplateArn"].as_str(),
+            Some(template_arn.as_str()),
+            "case {}: the entry must still name its template, got {entry}",
+            case.name
+        );
+        assert_eq!(
+            entry["GroupSecurityIdentifier"].as_str(),
+            Some(case.group_security_identifier.as_str()),
+            "case {}: the entry must still name its group, got {entry}",
+            case.name
+        );
+        assert_eq!(
+            entry["CreatedAt"], created_at,
+            "case {}: an update must not re-create the entry, got {entry}",
+            case.name
+        );
+        let created = entry["CreatedAt"].as_f64().unwrap_or_else(|| {
+            panic!(
+                "case {}: the entry must report a numeric CreatedAt, got {entry}",
+                case.name
+            )
+        });
+        let updated = entry["UpdatedAt"].as_f64().unwrap_or_else(|| {
+            panic!(
+                "case {}: an updated entry must report a numeric UpdatedAt, got {entry}",
+                case.name
+            )
+        });
+        assert!(
+            updated >= created,
+            "case {}: the touched entry's UpdatedAt must not precede its CreatedAt, \
+             got {updated} against {created} in {entry}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn updating_a_group_entry_on_a_template_that_does_not_exist_is_resource_not_found() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let case = &entry_update_cases()[0];
+
+    // Two ways a well-formed `TemplateArn` resolves to nothing: a template never
+    // minted under a connector this store holds, and one under a connector it does
+    // not hold either. Both are refused for the TEMPLATE the request named.
+    let absent = [
+        (
+            "a template never created under an existing connector",
+            unminted_template_arn(&connector_arn),
+        ),
+        (
+            "a template under a connector that was never created",
+            unminted_template_arn(&format!(
+                "{}77777777-6666-4555-a444-333333333333",
+                connector_arn_prefix()
+            )),
+        ),
+    ];
+
+    for (name, template_arn) in absent {
+        let (status, parsed) = update_entry(
+            &router,
+            &template_arn,
+            &case.group_security_identifier,
+            &case.body(),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {name}: a template that does not exist is a 404, got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {name}: expected ResourceNotFoundException, got {parsed}"
+        );
+        let expected = format!("Template was not found: {template_arn}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {name}: expected message {expected:?}, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceId"].as_str(),
+            Some(template_arn.as_str()),
+            "case {name}: the refusal must echo the identifier as supplied, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some("Template"),
+            "case {name}: the refusal must name the resource type, got {parsed}"
+        );
+
+        // The refused update is no upsert: neither the entry nor the template it was
+        // addressed under exists afterwards, and both reads refuse it the same way.
+        for (reader, (status, parsed)) in [
+            (
+                "GetTemplateGroupAccessControlEntry",
+                get_entry(&router, &template_arn, &case.group_security_identifier).await,
+            ),
+            ("GetTemplate", get_template(&router, &template_arn).await),
+        ] {
+            assert_eq!(
+                status, 404,
+                "case {name}: {reader} must still refuse the ARN, got {status} / {parsed}"
+            );
+            assert_eq!(
+                parsed["Message"].as_str(),
+                Some(expected.as_str()),
+                "case {name}: {reader} must answer the same message, got {parsed}"
+            );
+            assert_eq!(
+                parsed["ResourceId"].as_str(),
+                Some(template_arn.as_str()),
+                "case {name}: {reader} must echo the same identifier, got {parsed}"
+            );
+            assert_eq!(
+                parsed["ResourceType"].as_str(),
+                Some("Template"),
+                "case {name}: {reader} must name the same resource type, got {parsed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn updating_a_group_entry_a_template_does_not_carry_is_resource_not_found() {
+    let router = router();
+    let template_arn = template_for_entries(&router, "EntryUpdateMissing").await;
+    let created = &entry_cases()[0];
+    let (status, parsed) = create_entry(&router, &template_arn, &created.body()).await;
+    assert_eq!(
+        status, 200,
+        "setup: the create must succeed, got {status} / {parsed}"
+    );
+
+    // This operation updates an entry a create made: a template this store holds and a
+    // group it carries no entry for is refused for the ENTRY, and creates none.
+    for absent in ["S-1-5-32-544", "S-1-5-21-9999999999-1-2-3"] {
+        let (status, parsed) = update_entry(
+            &router,
+            &template_arn,
+            absent,
+            &json!({ "AccessRights": { "Enroll": "ALLOW" } }),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {absent}: a group with no entry is a 404, got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {absent}: expected ResourceNotFoundException, got {parsed}"
+        );
+        let expected = format!("AccessControlEntry was not found: {absent}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {absent}: expected message {expected:?}, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceId"].as_str(),
+            Some(absent),
+            "case {absent}: the refusal must echo the identifier as supplied, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some("AccessControlEntry"),
+            "case {absent}: the refusal must name the resource type, got {parsed}"
+        );
+
+        let (status, parsed) = get_entry(&router, &template_arn, absent).await;
+        assert_eq!(
+            status, 404,
+            "case {absent}: a refused update must create no entry, got {status} / {parsed}"
+        );
+    }
+
+    // The entry the template DOES carry was untouched by those refusals.
+    let (status, parsed) =
+        get_entry(&router, &template_arn, &created.group_security_identifier).await;
+    assert_eq!(
+        status, 200,
+        "the entry that exists must be unaffected, got {status} / {parsed}"
+    );
+    assert_eq!(
+        parsed["AccessControlEntry"]["AccessRights"], created.body()["AccessRights"],
+        "the entry that exists must keep its rights, got {parsed}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The address a connector ANNOUNCES its enrollment policy server at
 // ---------------------------------------------------------------------------
