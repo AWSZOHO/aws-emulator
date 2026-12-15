@@ -71,6 +71,15 @@ pub const INVITATION_ACCEPTED_RELATIONSHIP_STATUS: &str = "Enabled";
 /// it, because a record outlives the session of the region it belongs to.
 pub const MAX_RECEIVED_INVITATION_INBOXES: usize = super::MAX_EMULATED_REGIONS;
 
+/// The most invitations one `ListInvitations` response carries, which is also
+/// the page a request naming no `maxResults` gets: that operation's
+/// `maxResults` carries a modelled range of 1 to 25
+/// (`smithy_query(query="operation",operation="ListInvitations")`), so 25 is
+/// the page the service itself bounds this read to — the same page the member
+/// listing is bounded to ([`super::MAX_MEMBER_PAGE_SIZE`]), whose `maxResults`
+/// carries that same modelled range.
+pub const MAX_RECEIVED_INVITATION_PAGE_SIZE: usize = super::MAX_MEMBER_PAGE_SIZE;
+
 /// The `ErrorCode` a per-account report names a failure the CALLER caused
 /// under: the two entries of [`crate::ops::types::ERROR_CODE_VALUES`] are
 /// `ClientError` and `InternalError`, and an account the current account does
@@ -141,6 +150,46 @@ impl super::ComAmazonawsMacie2Macie2State {
             .range((Bound::Included(first), Bound::Unbounded))
             .take_while(move |((invitation_region, _), _)| invitation_region == region)
             .map(|(_, invitation)| invitation)
+    }
+
+    /// ONE page of the inbox `region`'s endpoint serves: the invitations that
+    /// follow `resume_after` in the order [`Self::received_invitations_in`]
+    /// holds them, at most `page_size` of them, together with the cursor the
+    /// next page resumes from.
+    ///
+    /// The cursor is the sending account of the record the page ended on, which
+    /// is the key half the order runs over, so a page starts just past the
+    /// record the previous one ended on however the inbox changed in between.
+    /// It is `Some` only while the inbox holds a record past this page, so a
+    /// caller stops paging exactly when the enumeration is exhausted.
+    ///
+    /// A READ: the records are reported as they are held, and nothing here
+    /// writes.
+    pub fn received_invitation_page(
+        &self,
+        region: &str,
+        resume_after: Option<&str>,
+        page_size: usize,
+    ) -> (Vec<ReceivedInvitation>, Option<String>) {
+        let held: Vec<&ReceivedInvitation> = self.received_invitations_in(region).collect();
+        let start = match resume_after {
+            Some(cursor) => {
+                held.partition_point(|invitation| invitation.account_id.as_str() <= cursor)
+            }
+            None => 0,
+        };
+        let end = start.saturating_add(page_size).min(held.len());
+        let page: Vec<ReceivedInvitation> = held
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .cloned()
+            .collect();
+        let cursor = (end < held.len())
+            .then(|| page.last().map(|invitation| invitation.account_id.clone()))
+            .flatten();
+        (page, cursor)
     }
 
     /// How many invitations that inbox reports as received: the ones it holds
@@ -228,7 +277,7 @@ mod tests {
 
     use super::{
         INVITATION_ACCEPTED_RELATIONSHIP_STATUS, INVITATION_SENT_RELATIONSHIP_STATUS,
-        MAX_RECEIVED_INVITATION_INBOXES, ReceivedInvitation,
+        MAX_RECEIVED_INVITATION_INBOXES, MAX_RECEIVED_INVITATION_PAGE_SIZE, ReceivedInvitation,
     };
     use crate::state::ComAmazonawsMacie2Macie2State;
 
@@ -480,5 +529,224 @@ mod tests {
             "case \"a region the store already holds one for\": the re-send restamps it, got {:?}",
             records[0].invited_at
         );
+    }
+
+    /// The inbox hands out ONE page at a time: a page carries at most the
+    /// records asked for, in the order the inbox holds them, the next page
+    /// starts just past the record the last one ended on, and a cursor is
+    /// handed out only while a record remains — so walking the pages yields
+    /// every record the region's inbox holds, exactly once and in order,
+    /// whatever page size the walk uses.
+    ///
+    /// The rows differ along how many invitations the inbox holds, which
+    /// statuses they carry — the ACCEPTED invitation is one of the records an
+    /// enumeration reports, unlike the count beside it — and whether another
+    /// region's inbox holds any. Each row is walked at several page sizes,
+    /// including one past the most records one page carries.
+    #[test]
+    fn a_page_of_the_inbox_resumes_just_past_the_record_the_last_one_ended_on() {
+        let now = instant();
+        let many: Vec<(String, &str)> = (0..MAX_RECEIVED_INVITATION_PAGE_SIZE + 3)
+            .map(|index| {
+                (
+                    format!("{index:012}"),
+                    if index % 3 == 0 {
+                        INVITATION_ACCEPTED_RELATIONSHIP_STATUS
+                    } else {
+                        INVITATION_SENT_RELATIONSHIP_STATUS
+                    },
+                )
+            })
+            .collect();
+        for (case, held, elsewhere) in [
+            ("an inbox that holds nothing", vec![], vec![]),
+            (
+                "one outstanding invitation",
+                vec![(
+                    "111111111111".to_string(),
+                    INVITATION_SENT_RELATIONSHIP_STATUS,
+                )],
+                vec![],
+            ),
+            (
+                "one accepted invitation, which an enumeration still reports",
+                vec![(
+                    "111111111111".to_string(),
+                    INVITATION_ACCEPTED_RELATIONSHIP_STATUS,
+                )],
+                vec![],
+            ),
+            (
+                "three senders, one accepted, filed out of order",
+                vec![
+                    (
+                        "333333333333".to_string(),
+                        INVITATION_SENT_RELATIONSHIP_STATUS,
+                    ),
+                    (
+                        "111111111111".to_string(),
+                        INVITATION_ACCEPTED_RELATIONSHIP_STATUS,
+                    ),
+                    ("222222222222".to_string(), "EmailVerificationFailed"),
+                ],
+                vec![],
+            ),
+            (
+                "another region's inbox is not this one's",
+                vec![(
+                    "111111111111".to_string(),
+                    INVITATION_SENT_RELATIONSHIP_STATUS,
+                )],
+                vec![(
+                    "999999999999".to_string(),
+                    INVITATION_SENT_RELATIONSHIP_STATUS,
+                )],
+            ),
+            ("more invitations than one page carries", many, vec![]),
+        ] {
+            let mut state = ComAmazonawsMacie2Macie2State::default();
+            for (sender, status) in &held {
+                hold(&mut state, REGION, sender, status, now);
+            }
+            for (sender, status) in &elsewhere {
+                hold(&mut state, OTHER_REGION, sender, status, now);
+            }
+
+            let mut expected: Vec<String> = held.iter().map(|(sender, _)| sender.clone()).collect();
+            expected.sort();
+
+            for page_size in [1_usize, 2, 7, MAX_RECEIVED_INVITATION_PAGE_SIZE] {
+                let mut seen: Vec<String> = Vec::new();
+                let mut cursor: Option<String> = None;
+                // One read per page, plus one, so a cursor that never clears
+                // fails this case rather than looping for ever.
+                for _ in 0..=expected.len() {
+                    let (page, next) =
+                        state.received_invitation_page(REGION, cursor.as_deref(), page_size);
+                    assert!(
+                        page.len() <= page_size,
+                        "case {case:?} at page size {page_size}: a page carries at most the \
+                         records asked for, got {page:?}"
+                    );
+                    for invitation in &page {
+                        let status = held
+                            .iter()
+                            .find(|(sender, _)| *sender == invitation.account_id)
+                            .map(|(_, status)| *status);
+                        assert_eq!(
+                            Some(invitation.relationship_status.as_str()),
+                            status,
+                            "case {case:?} at page size {page_size}: the record is reported as \
+                             the inbox holds it, got {invitation:?}"
+                        );
+                        assert_eq!(
+                            invitation.invited_at, now,
+                            "case {case:?} at page size {page_size}: the record carries the \
+                             instant it was sent at, got {invitation:?}"
+                        );
+                        seen.push(invitation.account_id.clone());
+                    }
+                    cursor = next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert!(
+                    cursor.is_none(),
+                    "case {case:?} at page size {page_size}: the enumeration must end, got a \
+                     cursor after {seen:?}"
+                );
+                assert_eq!(
+                    seen, expected,
+                    "case {case:?} at page size {page_size}: expected {expected:?} in order, \
+                     got {seen:?}"
+                );
+            }
+
+            // The region a page is asked for is the only inbox it reports, and
+            // a read leaves every record where it was.
+            let other: Vec<String> = state
+                .received_invitation_page(
+                    OTHER_REGION,
+                    None,
+                    MAX_RECEIVED_INVITATION_PAGE_SIZE,
+                )
+                .0
+                .iter()
+                .map(|invitation| invitation.account_id.clone())
+                .collect();
+            let mut expected_elsewhere: Vec<String> =
+                elsewhere.iter().map(|(sender, _)| sender.clone()).collect();
+            expected_elsewhere.sort();
+            assert_eq!(
+                other, expected_elsewhere,
+                "case {case:?}: another region enumerates its own inbox, got {other:?}"
+            );
+            assert_eq!(
+                held_in(&state, REGION).len(),
+                expected.len(),
+                "case {case:?}: reading the pages must leave the inbox as it was"
+            );
+        }
+    }
+
+    /// A cursor names a position in the order the inbox holds its records, so
+    /// a page resumed from one starts just past that record — including a
+    /// cursor naming an account the inbox holds no record for, which is the
+    /// position that account would occupy.
+    #[test]
+    fn a_cursor_names_a_position_in_the_order() {
+        let now = instant();
+        let mut state = ComAmazonawsMacie2Macie2State::default();
+        for sender in ["111111111111", "222222222222", "333333333333"] {
+            hold(
+                &mut state,
+                REGION,
+                sender,
+                INVITATION_SENT_RELATIONSHIP_STATUS,
+                now,
+            );
+        }
+        for (case, cursor, expected) in [
+            (
+                "no cursor",
+                None,
+                vec!["111111111111", "222222222222", "333333333333"],
+            ),
+            (
+                "the first record",
+                Some("111111111111"),
+                vec!["222222222222", "333333333333"],
+            ),
+            ("the last record", Some("333333333333"), vec![]),
+            (
+                "an account the inbox holds none for, between two it does",
+                Some("111111111112"),
+                vec!["222222222222", "333333333333"],
+            ),
+            (
+                "an account past every record",
+                Some("999999999999"),
+                vec![],
+            ),
+        ] {
+            let (page, next) = state.received_invitation_page(
+                REGION,
+                cursor,
+                MAX_RECEIVED_INVITATION_PAGE_SIZE,
+            );
+            let accounts: Vec<&str> = page
+                .iter()
+                .map(|invitation| invitation.account_id.as_str())
+                .collect();
+            assert_eq!(
+                accounts, expected,
+                "case {case:?}: expected {expected:?} past the cursor, got {accounts:?}"
+            );
+            assert!(
+                next.is_none(),
+                "case {case:?}: the whole remainder fits one page, got {next:?}"
+            );
+        }
     }
 }

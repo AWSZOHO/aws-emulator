@@ -38,7 +38,11 @@
 //!   associations it was sent for and delivers the invitation the region's
 //!   endpoint receives, which `GetInvitationsCount` sizes; an account the
 //!   current account holds no association for is reported rather than invited,
-//!   and the send needs a Macie session in the region while the count does not.
+//!   and the send needs a Macie session in the region while the count does not;
+//! * `ListInvitations` enumerates exactly the invitations one region's endpoint
+//!   received, reporting each one with the members the service holds for it,
+//!   paging by `maxResults` and refusing a `nextToken` it did not issue — and,
+//!   like the count, answering whatever session the region carries.
 
 use std::collections::BTreeMap;
 
@@ -1145,6 +1149,10 @@ const CLIENT_ERROR_CODE: &str = "ClientError";
 /// expectation can fail.
 const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
 
+/// How a paginated read refuses a `nextToken` it did not issue. Fixed text,
+/// spelled out here for the same reason.
+const FOREIGN_PAGE_TOKEN_MESSAGE: &str = "The nextToken is not a token that this service issued.";
+
 /// Send a membership invitation to `accounts`, in `region`.
 async fn invite(
     router: &MultiServiceRouter,
@@ -1574,4 +1582,219 @@ async fn a_send_moves_the_association_it_was_sent_for() {
         1,
         "case {case:?}: the region reports the invitation it received"
     );
+}
+
+// --- The listing of what the region's endpoint received --------------------
+//
+// `ListInvitations` enumerates the same inbox `GetInvitationsCount` sizes, a
+// page at a time, reporting every member the service holds for an invitation.
+// The page the inbox hands out is stated over the store in the crate's
+// `state::invitations` unit tests; what the cases below pin is the HTTP
+// behaviour and the response body.
+
+/// The invitations `region` reports as received, as the response carries them,
+/// with `query` appended to the listing's URI.
+async fn list_invitations(
+    router: &MultiServiceRouter,
+    region: &str,
+    query: &str,
+    case: &str,
+) -> serde_json::Value {
+    let uri = if query.is_empty() {
+        INVITATIONS_URI.to_string()
+    } else {
+        format!("{INVITATIONS_URI}?{query}")
+    };
+    let (status, reply) = call_in(router, region, "GET", &uri, "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListInvitations must answer 200 in {region:?}, got {status} \
+         with {reply:?}"
+    );
+    reply
+}
+
+/// The accounts a listing reports as the senders of the invitations it carries,
+/// requiring every record to carry the members the service holds for one.
+fn senders(page: &serde_json::Value, case: &str) -> Vec<String> {
+    page["invitations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: a page must carry invitations, got {page:?}"))
+        .iter()
+        .map(|record| {
+            let id = record["invitationId"].as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: an invitation names its id, got {record:?}")
+            });
+            // The id the service issued, in the grammar it issues a Macie
+            // resource id in: lowercase alphanumerics, which is the alphabet
+            // the model pins for an id of this service
+            // (`CreateAllowListResponse$id` is `^[a-z0-9]{22}$`).
+            assert!(
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "case {case:?}: the invitation id must be the service's id grammar, got {id:?}"
+            );
+            assert!(
+                record["invitedAt"]
+                    .as_str()
+                    .is_some_and(|instant| instant.ends_with('Z')),
+                "case {case:?}: the instant the invitation was sent at is reported as a UTC \
+                 date-time string, got {record:?}"
+            );
+            assert_eq!(
+                record["relationshipStatus"].as_str(),
+                Some(INVITED_RELATIONSHIP_STATUS),
+                "case {case:?}: an invitation nobody answered is outstanding, got {record:?}"
+            );
+            record["accountId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: an invitation names the sending account, got {record:?}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// The listing enumerates exactly the invitations one region's endpoint
+/// received, reporting each one with the members the service holds for it, and
+/// reports nothing for a region that received none.
+///
+/// The rows differ along whether a send reached the region's endpoint and the
+/// page size the listing is asked for, including every bound of the modelled
+/// `maxResults` range (1 to 25,
+/// `smithy_query(query="operation",operation="ListInvitations")`) and a request
+/// naming none.
+#[tokio::test]
+async fn the_listing_enumerates_what_the_region_received() {
+    for (case, sent) in [
+        ("a region that received nothing", false),
+        ("a region whose endpoint received an invitation", true),
+    ] {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        if sent {
+            associate(&router, REGION, "111111111111", case).await;
+            let (status, reply) = invite(&router, REGION, &["111111111111"]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+            );
+        }
+
+        // The send was made by this account through one region's endpoint, so
+        // that is the inbox the invitation was delivered to and the account the
+        // record names as its sender.
+        let expected: Vec<String> = if sent {
+            vec![own_account()]
+        } else {
+            Vec::new()
+        };
+        for query in ["", "maxResults=1", "maxResults=25"] {
+            let case = format!("{case} asked for {query:?}");
+            let page = list_invitations(&router, REGION, query, &case).await;
+            let reported = senders(&page, &case);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?} as the senders, got {reported:?}"
+            );
+            assert!(
+                page["nextToken"].is_null(),
+                "case {case:?}: everything this region holds fits one page, got {page:?}"
+            );
+        }
+
+        // The listing reports the inbox the request addressed, and the count
+        // beside it sizes the same records.
+        let elsewhere = list_invitations(&router, OTHER_REGION, "", case).await;
+        assert_eq!(
+            senders(&elsewhere, case),
+            Vec::<String>::new(),
+            "case {case:?}: another region enumerates its own inbox, got {elsewhere:?}"
+        );
+        let counted = invitations_count(&router, REGION, case).await;
+        assert_eq!(
+            counted,
+            i64::try_from(expected.len()).unwrap_or_default(),
+            "case {case:?}: the count sizes the records the listing reports, got {counted}"
+        );
+    }
+}
+
+/// The listing is answered whatever session the addressed region carries, and
+/// the invitations it received outlive one: an invitation was sent TO this
+/// account, so it is none of what enabling Macie in a region creates or
+/// disabling it deletes.
+///
+/// The rows are the ways a region comes to have no session: Macie was never
+/// enabled there, and the session it had was disabled after an invitation had
+/// been received through its endpoint.
+#[tokio::test]
+async fn the_listing_is_answered_without_a_macie_session() {
+    for (case, received_first) in [
+        ("a region Macie was never enabled in", false),
+        ("a region whose session was disabled", true),
+    ] {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        if received_first {
+            enable_in(&router, OTHER_REGION, "{}").await;
+            associate(&router, OTHER_REGION, "111111111111", case).await;
+            let (status, reply) = invite(&router, OTHER_REGION, &["111111111111"]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+            );
+            let (status, reply) = call_in(&router, OTHER_REGION, "DELETE", "/macie", "").await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: DisableMacie must answer 200, got {status} with {reply:?}"
+            );
+        }
+
+        let expected: Vec<String> = if received_first {
+            vec![own_account()]
+        } else {
+            Vec::new()
+        };
+        let page = list_invitations(&router, OTHER_REGION, "", case).await;
+        let reported = senders(&page, case);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?} reported with no session, got {reported:?}"
+        );
+    }
+}
+
+/// A `nextToken` this service did not issue names no page of the inbox either,
+/// so the listing refuses it 400 `ValidationException` rather than reading it
+/// as "start again". The rows are the token forms a client can send.
+#[tokio::test]
+async fn a_foreign_next_token_is_refused_by_the_invitation_listing() {
+    let router = emulator();
+    enable_in(&router, REGION, "{}").await;
+
+    for case in ["not-a-token", "abc", "ff", "%%%"] {
+        let (status, reply) = call_in(
+            &router,
+            REGION,
+            "GET",
+            &format!("{INVITATIONS_URI}?nextToken={case}"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a foreign nextToken must answer 400, got {status} with {reply:?}"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "ValidationException",
+            "case {case:?}: the refusal must be the modelled ValidationException, got {reply:?}"
+        );
+        assert_eq!(
+            error_message(&reply),
+            FOREIGN_PAGE_TOKEN_MESSAGE,
+            "case {case:?}: the refusal must state the service's sentence, got {reply:?}"
+        );
+    }
 }

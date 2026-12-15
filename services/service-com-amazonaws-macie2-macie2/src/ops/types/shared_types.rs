@@ -413,13 +413,107 @@ impl ::aws_smithy_schema_server::DeserializableStruct for UserPausedDetails {
     }
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.macie2#Invitation")]
+// `Invitation`'s schema and codec are hand-written rather than derived with
+// `#[smithy_macros::smithy(shape = ...)]`, because `invitedAt` targets
+// `__timestampIso8601` and the derive drops that shape's
+// `@timestampFormat("date-time")`. See `super::date_time_wire` for the whole
+// reason and for when to delete this block; everything else below mirrors the
+// derive exactly.
 #[derive(Debug, Clone, Default)]
 pub struct Invitation {
     pub account_id: Option<String>,
     pub invitation_id: Option<String>,
     pub invited_at: Option<::aws_smithy_types::DateTime>,
     pub relationship_status: Option<String>,
+}
+
+impl Invitation {
+    pub const M_ACCOUNT_ID: ::aws_smithy_schema::Schema = super::date_time_wire::member(
+        "com.amazonaws.macie2#Invitation$accountId",
+        "accountId",
+        ::aws_smithy_schema::ShapeType::String,
+        0,
+    );
+    pub const M_INVITATION_ID: ::aws_smithy_schema::Schema = super::date_time_wire::member(
+        "com.amazonaws.macie2#Invitation$invitationId",
+        "invitationId",
+        ::aws_smithy_schema::ShapeType::String,
+        1,
+    );
+    /// `@timestampFormat("date-time")`, from the `__timestampIso8601` shape it
+    /// targets. THE reason this schema is hand-written.
+    pub const M_INVITED_AT: ::aws_smithy_schema::Schema = super::date_time_wire::date_time_member(
+        "com.amazonaws.macie2#Invitation$invitedAt",
+        "invitedAt",
+        2,
+    );
+    /// Targets the `RelationshipStatus` enum, which is string-encoded on the
+    /// wire — the derive classifies an enum member as a string too.
+    pub const M_RELATIONSHIP_STATUS: ::aws_smithy_schema::Schema = super::date_time_wire::member(
+        "com.amazonaws.macie2#Invitation$relationshipStatus",
+        "relationshipStatus",
+        ::aws_smithy_schema::ShapeType::String,
+        3,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.macie2#Invitation",
+            "com.amazonaws.macie2",
+            "Invitation",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_ACCOUNT_ID,
+            &Self::M_INVITATION_ID,
+            &Self::M_INVITED_AT,
+            &Self::M_RELATIONSHIP_STATUS,
+        ],
+    );
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for Invitation {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        // Every member is optional, so each is written only when present — the
+        // derive's `is_option` split.
+        if let Some(value) = self.account_id.as_ref() {
+            s.write_string(&Self::M_ACCOUNT_ID, value.as_str())?;
+        }
+        if let Some(value) = self.invitation_id.as_ref() {
+            s.write_string(&Self::M_INVITATION_ID, value.as_str())?;
+        }
+        if let Some(value) = self.invited_at.as_ref() {
+            s.write_timestamp(&Self::M_INVITED_AT, value)?;
+        }
+        if let Some(value) = self.relationship_status.as_ref() {
+            s.write_string(&Self::M_RELATIONSHIP_STATUS, value.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for Invitation {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => out.account_id = Some(d.read_string(&Self::M_ACCOUNT_ID)?),
+                Some(1) => out.invitation_id = Some(d.read_string(&Self::M_INVITATION_ID)?),
+                Some(2) => out.invited_at = Some(d.read_timestamp(&Self::M_INVITED_AT)?),
+                Some(3) => {
+                    out.relationship_status = Some(d.read_string(&Self::M_RELATIONSHIP_STATUS)?);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.macie2#ClassificationExportConfiguration")]

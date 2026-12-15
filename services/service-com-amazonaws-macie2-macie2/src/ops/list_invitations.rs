@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListInvitations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListInvitations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListInvitations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Enumerates the membership invitations the inbox the addressed region's
+//! endpoint serves holds ([`crate::state::invitations`]), a page at a time:
+//! every invitation `CreateInvitations` delivered there, each carrying the
+//! account that sent it, the id the service issued for it, the instant it was
+//! last sent at, and the status of the relationship it opened. The report keeps
+//! the invitation the account has accepted, which is why a COUNT of received
+//! invitations is documented as the ones received "not including the currently
+//! accepted invitation" — the listing is where that one is still reported,
+//! under the status it reached.
+//!
+//! Like the count beside it, this read does not require that the addressed
+//! region carry a Macie session: an invitation here was sent TO this account,
+//! so it is none of what enabling Macie in a region creates and none of what
+//! disabling it deletes, and an account reads the invitations waiting for it
+//! before it has enabled Macie to accept one.
+//!
+//! This operation and the send that fills the inbox are driven end to end in
+//! this crate's member-plane suite (`tests/all/members.rs`); the page the inbox
+//! hands out is stated over the store in [`crate::state::invitations`].
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +171,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListInvitations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListInvitationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListInvitations"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(ListInvitationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the Macie member store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        // The operation names no resource (`GET /invitations`), so the inbox it
+        // enumerates is the one the region the request was signed for serves —
+        // the region whose endpoint a send delivered the invitation through.
+        let region = crate::state::request_region(ctx);
+
+        // A `nextToken` is this service's own opaque encoding of the cursor, so
+        // one it did not issue names no page and is refused rather than silently
+        // read as "start again".
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(ListInvitationsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::FOREIGN_PAGE_TOKEN_MESSAGE.to_string()),
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
+
+        // `maxResults` carries a modelled range of 1 to 25, so the boundary
+        // validator has already refused anything outside it; a request naming
+        // none takes the page that range caps this read at.
+        let page_size = match input.max_results {
+            Some(requested) if requested > 0 => usize::try_from(requested)
+                .unwrap_or(crate::state::MAX_RECEIVED_INVITATION_PAGE_SIZE)
+                .min(crate::state::MAX_RECEIVED_INVITATION_PAGE_SIZE),
+            _ => crate::state::MAX_RECEIVED_INVITATION_PAGE_SIZE,
+        };
+
+        // A pure report: nothing below writes to the store.
+        let state = store.lock();
+        let (page, cursor) =
+            state.received_invitation_page(&region, resume_after.as_deref(), page_size);
+
+        let invitations: Vec<Invitation> = page
+            .iter()
+            .map(|invitation| Invitation {
+                // The account that SENT the invitation, which is what an
+                // `Invitation`'s `accountId` names.
+                account_id: Some(invitation.account_id.clone()),
+                invitation_id: Some(invitation.invitation_id.clone()),
+                invited_at: Some(crate::state::to_date_time(invitation.invited_at)),
+                relationship_status: Some(invitation.relationship_status.clone()),
+            })
+            .collect();
+
+        Ok(ListInvitationsOutput {
+            invitations: Some(invitations),
+            next_token: cursor.as_deref().map(crate::state::encode_page_token),
+        })
     }
 }
