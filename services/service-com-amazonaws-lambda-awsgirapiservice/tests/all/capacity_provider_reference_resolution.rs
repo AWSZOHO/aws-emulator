@@ -18,6 +18,13 @@
 //! driven through both write paths that accept the member, `CreateFunction` and
 //! `UpdateFunctionConfiguration`, with the accepted rows read back through
 //! `GetFunctionConfiguration`.
+//!
+//! Two further dimensions of the same class are driven beside them, because the rule is about
+//! the REFERENCE and about nothing else in the request or the store: the SHAPE of the
+//! configuration carrying it (which optional members of
+//! `LambdaManagedInstancesCapacityProviderConfig` the request states beside the required
+//! reference), and the placement the function ALREADY runs on when an update asks to move it
+//! (none, or a provider this account holds — the refusal leaves either as it was).
 
 use std::sync::Arc;
 
@@ -126,6 +133,14 @@ pub(crate) async fn create_managed_function(
     name: &str,
     reference: Option<&str>,
 ) -> Answer {
+    create_function(router, &managed_function_body(name, reference, &json!({}))).await
+}
+
+/// The `CreateFunction` body of a function placed on `reference`, stating whatever optional
+/// members of the managed-instances configuration `extras` names beside the required
+/// reference — the ONE statement of the request shape every create below sends, so no two of
+/// them can come to disagree about anything but the configuration under test.
+fn managed_function_body(name: &str, reference: Option<&str>, extras: &Value) -> Value {
     let mut body = json!({
         "FunctionName": name,
         "Role": ROLE,
@@ -134,9 +149,14 @@ pub(crate) async fn create_managed_function(
         "Code": { "ZipFile": zip_file(&package_bytes(64)) },
     });
     if let Some(reference) = reference {
-        body["CapacityProviderConfig"] = capacity_provider_config(reference);
+        let mut config = capacity_provider_config(reference);
+        let nested = &mut config["LambdaManagedInstancesCapacityProviderConfig"];
+        for (member, value) in extras.as_object().into_iter().flatten() {
+            nested[member.as_str()] = value.clone();
+        }
+        body["CapacityProviderConfig"] = config;
     }
-    create_function(router, &body).await
+    body
 }
 
 /// `UpdateFunctionConfiguration` on `name`, asking for the capacity provider `reference`.
@@ -282,6 +302,11 @@ pub(crate) fn rows() -> Vec<Row> {
     ]
 }
 
+/// The provider a function is already running on when the update below asks to move it onto
+/// the reference a row names: a second provider of this account, so the placement the refusal
+/// has to leave standing is one the store actually holds.
+const INCUMBENT: &str = "incumbent-fleet";
+
 /// The provider a row's reference is built from, standing it up (and tearing it down) as
 /// the row asks.
 ///
@@ -353,6 +378,171 @@ async fn a_create_resolves_the_capacity_provider_it_names() {
         );
         let retried = create_managed_function(&router, &name, Some(&reference)).await;
         assert_absent_provider(case, "the retried CreateFunction", &retried, &reference);
+    }
+}
+
+/// One configuration shape a create may carry: the case, and the optional members the
+/// request states beside the required `CapacityProviderArn`.
+///
+/// Source for the members and their published bounds:
+/// `smithy_query(query="shape", shape="LambdaManagedInstancesCapacityProviderConfig")` —
+/// `PerExecutionEnvironmentMaxConcurrency` (`@range` 1..1600) and
+/// `ExecutionEnvironmentMemoryGiBPerVCpu` (`@range` 2..8), both optional.
+fn configuration_shapes() -> Vec<(&'static str, Value)> {
+    vec![
+        ("the reference alone", json!({})),
+        (
+            "the smallest per-environment concurrency",
+            json!({ "PerExecutionEnvironmentMaxConcurrency": 1 }),
+        ),
+        (
+            "the largest per-environment concurrency",
+            json!({ "PerExecutionEnvironmentMaxConcurrency": 1600 }),
+        ),
+        (
+            "the smallest memory per vCPU, with a concurrency between the bounds",
+            json!({
+                "PerExecutionEnvironmentMaxConcurrency": 800,
+                "ExecutionEnvironmentMemoryGiBPerVCpu": 2,
+            }),
+        ),
+        (
+            "the largest memory per vCPU",
+            json!({ "ExecutionEnvironmentMemoryGiBPerVCpu": 8 }),
+        ),
+    ]
+}
+
+/// `CreateFunction` for `name`, naming `reference` and whatever optional members of the
+/// managed-instances configuration `extras` states.
+async fn create_with_configuration(
+    router: &MultiServiceRouter,
+    name: &str,
+    reference: &str,
+    extras: &Value,
+) -> Answer {
+    create_function(
+        router,
+        &managed_function_body(name, Some(reference), extras),
+    )
+    .await
+}
+
+/// The same rule over every SHAPE the managed-instances configuration can take: the
+/// reference is resolved whatever optional members the configuration states beside it, so a
+/// create naming a provider this account does not hold is refused and stores nothing whether
+/// it also states a per-environment concurrency, a memory per vCPU, both or neither — and a
+/// create naming a held provider is served for each of those same shapes.
+///
+/// Only the resolution is judged here: which of those optional members a served create
+/// reports back is the subject of the open issue about the members `CreateFunction` drops,
+/// not of the reference the write resolves.
+#[tokio::test]
+async fn a_create_resolves_the_reference_whatever_else_the_configuration_states() {
+    for (index, (case, extras)) in configuration_shapes().into_iter().enumerate() {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        create_provider(&router, HELD).await;
+
+        // The same configuration shape, once naming a provider nothing created and once
+        // naming the one this account holds.
+        let absent_name = format!("capacity-shape-absent-{index}");
+        let absent_reference = provider_arn(ABSENT);
+        let refused =
+            create_with_configuration(&router, &absent_name, &absent_reference, &extras).await;
+        assert_absent_provider(case, "CreateFunction", &refused, &absent_reference);
+        let read = get_configuration(&router, &absent_name).await;
+        assert_eq!(
+            read.status,
+            404,
+            "case {case:?}: a refused create must store no function, yet reading \
+             {absent_name:?} answered {} {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+
+        let held_name = format!("capacity-shape-held-{index}");
+        let held_reference = provider_arn(HELD);
+        let served =
+            create_with_configuration(&router, &held_name, &held_reference, &extras).await;
+        assert_eq!(
+            served.status,
+            201,
+            "case {case:?}: a create naming a held provider must answer 201, got {} {}",
+            served.status,
+            String::from_utf8_lossy(&served.body)
+        );
+        make_activation_due(&engine);
+        let read = get_configuration(&router, &held_name).await;
+        assert_eq!(
+            (read.status, reported_reference(&read)),
+            (200, Some(held_reference.clone())),
+            "case {case:?}: expected the stored reference to be reported, got {} {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+    }
+}
+
+/// The same rule over a function that is ALREADY placed on a provider: the reference an
+/// update names is resolved before the stored configuration is rewritten, so an unresolvable
+/// one earns the refusal and leaves the function running on the provider it already ran on —
+/// the placement is neither cleared nor replaced — while a reference that resolves moves it.
+///
+/// The rows above drive the update from "no provider at all"; this one drives it from a
+/// placement the store holds, which is the other half of "nothing is changed": a refusal that
+/// dropped the incumbent placement would leave a Managed Instances function running on
+/// nothing, which no caller asked for.
+#[tokio::test]
+async fn an_update_refused_leaves_the_placement_the_function_already_ran_on() {
+    for (index, row) in rows().into_iter().enumerate() {
+        let case = row.case;
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        let provider = given_provider(&router, &row.held).await;
+        let reference = (row.reference)(provider);
+        let name = format!("capacity-replacement-{index}");
+
+        // The placement the function already runs on, which is a provider of this account
+        // whatever the row's own reference resolves to.
+        create_provider(&router, INCUMBENT).await;
+        let incumbent = provider_arn(INCUMBENT);
+        let created = create_managed_function(&router, &name, Some(&incumbent)).await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {case:?}: the setup CreateFunction must answer 201, got {} {}",
+            created.status,
+            String::from_utf8_lossy(&created.body)
+        );
+        make_update_due(&engine);
+
+        let updated = update_capacity_provider(&router, &name, &reference).await;
+        let expected = if row.resolves {
+            // A reference that resolves moves the function onto it, so the row that resolves
+            // tells a refusal that changes nothing apart from an update that changes nothing.
+            assert_eq!(
+                updated.status,
+                200,
+                "case {case:?}: expected 200 from UpdateFunctionConfiguration, got {} {}",
+                updated.status,
+                String::from_utf8_lossy(&updated.body)
+            );
+            reference.clone()
+        } else {
+            assert_absent_provider(case, "UpdateFunctionConfiguration", &updated, &reference);
+            incumbent.clone()
+        };
+
+        make_update_due(&engine);
+        let read = get_configuration(&router, &name).await;
+        assert_eq!(
+            (read.status, reported_reference(&read)),
+            (200, Some(expected.clone())),
+            "case {case:?}: expected the function to run on {expected:?}, got {} {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
     }
 }
 
