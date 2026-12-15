@@ -43,6 +43,12 @@
 //! command's own delivery timeout ("`ExpiresAfter` is calculated based on the total timeout
 //! for the overall command", `Command$ExpiresAfter`), which is what reports it as a command
 //! that was never delivered.
+//!
+//! The other thing that leaves a delivery owed is the agent not REACHING this service: the
+//! agent takes a command by asking for it, so a node whose instance's security groups stop
+//! letting that call out takes nothing from the instant they do ([`agent_takes_commands`]) —
+//! which is the same reading [`crate::ops::send_command`] refuses a send to such a node with,
+//! made again here because reachability can be withdrawn after a send was accepted.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -165,6 +171,10 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
 /// ([`super::commands::InvocationOutcome::running`]) — which is also what takes the delivery off
 /// the owed list, so no later read performs the same script a second time — and what the run
 /// comes to is recorded on it when it ends ([`record_finishing_deliveries`]).
+///
+/// A node whose agent is not reaching this service has taken nothing at all
+/// ([`agent_takes_commands`]): the delivery stays owed and nothing is written for it, exactly as
+/// for a guest that has not come up.
 async fn settle_one<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -173,6 +183,9 @@ async fn settle_one<Eng: Send + Sync + 'static>(
     delivery: super::guest_execution::GuestDelivery,
     waits_for: Option<::std::time::Duration>,
 ) {
+    if !agent_takes_commands(engine, region, &owed.instance_id) {
+        return;
+    }
     // The run is synchronous and CPU-bound and is performed with the guard of the store
     // that owns the guest held, so it happens on a BLOCKING thread rather than on a
     // worker of this runtime, exactly as a send's own delivery does.
@@ -198,6 +211,32 @@ async fn settle_one<Eng: Send + Sync + 'static>(
         return;
     };
     record_run(engine, callback, region, owed, run, true).await;
+}
+
+/// Whether the agent in `instance_id`'s guest is in a position to TAKE a command at all: it
+/// reaches this service, so it polls it for the commands addressed to its node.
+///
+/// A command is delivered by the agent asking for it — "SSM Agent … connects to Systems
+/// Manager" — so a node this service is not being reached from takes nothing, however long its
+/// invocation waits: the delivery stays owed and the invocation times out at the command's own
+/// delivery timeout, exactly as one whose guest never comes up does. That is the same reading
+/// `SendCommand` refuses a send to such a node with, and it is made HERE as well because
+/// reachability can be withdrawn after a send was accepted — an instance whose security groups
+/// stop letting the agent's own outbound call out while its guest is still coming up.
+///
+/// Whether the agent is reaching the service is the one reading this service makes of it
+/// ([`ComAmazonawsSsmAmazonssmState::node_agent_is_responding`]), brought up to date first
+/// because that status is owed to the clock whether or not anybody called
+/// ([`super::node_registration::settle_registrations`]) — so this agrees with what
+/// `DescribeInstanceInformation` reports about the same node at the same instant.
+fn agent_takes_commands<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    region: &str,
+    instance_id: &str,
+) -> bool {
+    super::node_registration::settle_registrations(&**engine, region);
+    super::service_state(&**engine)
+        .is_some_and(|state| state.lock().node_agent_is_responding(region, instance_id))
 }
 
 /// Report the step `owed` delivered as RUNNING on its invocation, and follow `running` for what

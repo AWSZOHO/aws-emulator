@@ -2910,6 +2910,22 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// it is derived from, which holds at most one instance per entry.
     pub retired_node_inventory: BTreeMap<(String, String), ManagedNodeRecord>,
 
+    /// Every node whose agent has REGISTERED with this endpoint at least once, keyed the same
+    /// way: `(region, node id)`.
+    ///
+    /// Registering is something an agent does once — it is how the node came under Systems
+    /// Manager management at all — while whether that agent is REACHING the service is a fact of
+    /// the moment ([`PING_STATUS_ONLINE`] against [`PING_STATUS_CONNECTION_LOST`]). The two come
+    /// apart whenever the machine is restarted: the node its instance registered leaves the
+    /// registry above while that machine is down ("this operation does not return information
+    /// for nodes that are either Stopped or Terminated"), and it is the SAME managed node once
+    /// that machine is up again, whether or not its agent can reach the service from there. So
+    /// this is what [`node_registration::settle_registrations`] reads to tell a node that has
+    /// registered — reported with its connection lost — from an instance that never registered
+    /// at all, which is reported as no node. Starts EMPTY, and bounded, like the registry, by
+    /// the instance store the registrations are derived from.
+    pub registered_nodes_ever: BTreeSet<(String, String)>,
+
     /// Every hybrid activation, keyed by `(region, activation id)`: an activation is
     /// created at one Region's endpoint and is identified there by the id the create
     /// minted. A `BTreeMap` so a report walks a stable, total order — ascending by
@@ -3240,6 +3256,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             managed_nodes: BTreeMap::new(),
             // No node has registered, so none has left the registry behind either.
             retired_node_inventory: BTreeMap::new(),
+            registered_nodes_ever: BTreeSet::new(),
             activations: BTreeMap::new(),
             cloud_connectors: BTreeMap::new(),
             ops_items: BTreeMap::new(),

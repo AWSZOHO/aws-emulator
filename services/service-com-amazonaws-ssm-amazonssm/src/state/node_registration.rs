@@ -233,15 +233,31 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
             continue;
         };
         let ping_status = node.properties.ping_status.clone();
+        let registered_before = store
+            .registered_nodes_ever
+            .contains(&(region.to_string(), id.clone()));
         match store.managed_node_mut(region, &id) {
             None => {
-                // An instance whose agent cannot reach the service has never registered:
-                // registering is a CALL the agent makes with the credentials its instance
-                // profile carries, so a node is created for an instance that could make it
-                // and for no other.
+                // Registering is a CALL the agent makes with the credentials its instance
+                // profile carries, so a node is created for an instance that could make it and
+                // for no other: an instance whose agent has never reached the service has never
+                // registered, and is reported as no node at all.
+                //
+                // An instance whose agent registered BEFORE is the other case, and the one a
+                // restart produces: the node left the registry with its machine ("this
+                // operation does not return information for nodes that are either Stopped or
+                // Terminated") and the machine is up again, so the same managed node is
+                // reported again — with its connection lost where the agent cannot reach the
+                // service from there, exactly as a node that was never restarted reports it.
+                // A node does not stop being a managed node because the machine it is on was
+                // restarted while its network was closed.
                 if registration == Registration::Registers
-                    && ping_status.as_deref() == Some(super::PING_STATUS_ONLINE)
+                    && (ping_status.as_deref() == Some(super::PING_STATUS_ONLINE)
+                        || registered_before)
                 {
+                    store
+                        .registered_nodes_ever
+                        .insert((region.to_string(), id.clone()));
                     store.insert_managed_node(region, node);
                 }
             }
