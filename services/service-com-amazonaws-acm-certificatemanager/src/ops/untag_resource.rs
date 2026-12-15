@@ -163,8 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Use this action for all ACM resource types EXCEPT the certificate resource
         // type. For certificate resources, use RemoveTagsFromCertificate instead" — so
-        // a certificate ARN is input this operation's own constraints do not admit.
-        if crate::state::certificate_id_from_arn(&input.resource_arn).is_some() {
+        // a certificate ARN is input this operation's own constraints do not admit. What
+        // decides it is the resource TYPE the ARN carries, not whether that ARN resolves:
+        // the operation does not serve the type at all.
+        if crate::state::arn_names_a_certificate(&input.resource_arn) {
             return Err(validation_exception(
                 crate::state::certificate_resource_message(
                     Self::NAME,

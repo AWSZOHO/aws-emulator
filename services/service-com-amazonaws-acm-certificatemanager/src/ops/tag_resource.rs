@@ -168,8 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // type. For certificate resources, use AddTagsToCertificate instead" — so a
         // certificate ARN is input this operation's own constraints do not admit, and
         // it is refused before the store is touched rather than tagging the
-        // certificate through a path AWS does not serve.
-        if crate::state::certificate_id_from_arn(&input.resource_arn).is_some() {
+        // certificate through a path AWS does not serve. What decides it is the resource
+        // TYPE the ARN carries, not whether that ARN resolves: the operation does not
+        // serve the type at all.
+        if crate::state::arn_names_a_certificate(&input.resource_arn) {
             return Err(validation_exception(
                 crate::state::certificate_resource_message(
                     Self::NAME,

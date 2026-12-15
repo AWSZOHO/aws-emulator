@@ -2762,10 +2762,15 @@ pub fn certificate_key_material_directory<Eng: Send + Sync + 'static>(
 }
 
 /// The region to mint ARNs in: the one the caller signed for, else [`DEFAULT_REGION`].
+///
+/// A credential scope carries free text, so the Region it names has to be one before an
+/// ARN can be built on it ([`is_region_name`]): an ARN whose Region segment names no
+/// Region addresses no certificate, so minting one would hand the caller a reference no
+/// read of this service would resolve.
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map(|scope| scope.region)
-        .filter(|region| !region.is_empty())
+        .filter(|region| is_region_name(region))
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
@@ -3422,12 +3427,56 @@ pub fn acm_arn_resource_type(arn: &str) -> Option<&str> {
     (!resource_type.is_empty() && !id.is_empty()).then_some(resource_type)
 }
 
+/// Whether `region` is spelled the way a Region name is: groups of lowercase letters
+/// separated by hyphens and ending in a group of digits, three groups at the very least
+/// (`us-east-1`, `ap-southeast-4`, `us-gov-west-1`, `us-iso-east-1`, `eusc-de-east-1`).
+///
+/// The `@pattern` of an ACM ARN member admits ANY text in the Region position, the empty
+/// text included (`^arn:[\w+=/,.@-]+:acm:[\w+=/,.@-]*:[0-9]+:...`), so a request can
+/// carry an ARN that is well-formed for the member and still addresses no Region there
+/// is. Every certificate lives in one Region, so such an ARN addresses no certificate
+/// anywhere and is a fault of the ARN itself rather than a lookup that found nothing.
+/// Judged on the SPELLING, not against a list of Regions: a Region that exists but holds
+/// no record of the requested certificate is a lookup that found nothing, and this
+/// emulator serves every Region from one endpoint.
+pub fn is_region_name(region: &str) -> bool {
+    let Some((words, number)) = region.rsplit_once('-') else {
+        return false;
+    };
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    words.split('-').count() >= 2
+        && words
+            .split('-')
+            .all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()))
+}
+
+/// Whether the resource section of `arn` names the CERTIFICATE resource type, whatever
+/// else about the ARN is wrong.
+///
+/// The question the generic resource-tagging operations ask, which is about the resource
+/// TYPE alone: they serve every ACM resource type except this one, so what decides their
+/// refusal is the type the request named and not whether that ARN resolves
+/// ([`certificate_resource_message`]).
+pub fn arn_names_a_certificate(arn: &str) -> bool {
+    acm_resource_id(arn, CERTIFICATE_RESOURCE_TYPE).is_some()
+}
+
 /// The certificate id in an ACM certificate ARN, or `None` when `arn` names
 /// something that is not one (the caller answers `InvalidArnException`).
 ///
 /// The model's `@pattern` already refused anything that is not an `acm` ARN before a
-/// handler runs; what is left to check here is that the resource is a `certificate`.
+/// handler runs; what is left to check here is that the ARN addresses a `certificate` of
+/// a Region ([`is_region_name`]) — the two halves of the framing an ACM certificate ARN
+/// must have for there to be a certificate for it to name at all. Resolved here for every
+/// operation that takes a certificate ARN, so none of them reaches a lookup with an ARN
+/// the service would not have minted.
 pub fn certificate_id_from_arn(arn: &str) -> Option<&str> {
+    let (region, _account, _resource) = acm_arn_fields(arn)?;
+    if !is_region_name(region) {
+        return None;
+    }
     acm_resource_id(arn, CERTIFICATE_RESOURCE_TYPE)
 }
 
