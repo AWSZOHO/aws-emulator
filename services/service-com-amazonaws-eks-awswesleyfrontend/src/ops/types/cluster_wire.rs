@@ -41,8 +41,12 @@
 //! while `shared_types` is rendered from the model and gets the derived `Cluster` back —
 //! which makes the name ambiguous (`E0659`) in every module that globs `types`. So a
 //! refresh is followed by two edits: bring the member list below into agreement with
-//! `smithy_query(query="shape", shape="Cluster")` again, and drop the re-rendered
-//! declaration from `shared_types` so this one is the service's only `Cluster`.
+//! `smithy_query(query="shape", shape="Cluster")` again, and replace the re-rendered
+//! declaration in `shared_types` with a re-export of this one, so this is the service's
+//! only `Cluster` and every module rendered from the model still resolves it through
+//! `types/mod.rs`. `tests/all/cluster_shape_follows_the_model.rs` pins both halves of that
+//! arrangement — the member list against the model document, and the shape being one Rust
+//! type whichever module path reaches it.
 
 use super::*;
 

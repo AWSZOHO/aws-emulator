@@ -508,11 +508,12 @@ pub struct HorizontalPodAutoscalerControllerConfigRequest {
     pub horizontal_pod_autoscaler_sync_period: Option<String>,
 }
 
-// `com.amazonaws.eks#Cluster` is NOT declared here: AWS answers it with a member this
-// snapshot does not declare (`vendedLogs`), so the shape, its schema and its codec are
-// written out in `cluster_wire.rs` (see that module's docs). Each structure is declared
-// exactly once across this service's `types/` modules, and two declarations of this one
-// would make the name ambiguous (`E0659`) in every module that globs `types`.
+/// `Cluster` is declared in `cluster_wire`, a hand-written sibling module, because a
+/// cluster answer carries one member beyond the member list this model declares and the
+/// derive admits exactly that list. Re-exported here, so every module rendered against
+/// the model resolves it through `types/mod.rs` exactly as it resolves a shape declared
+/// here, and so this name has ONE declaration rather than two glob-imported ones.
+pub use super::cluster_wire::{Cluster, CLUSTER_SCHEMA};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eks#VpcConfigResponse")]
 #[derive(Debug, Clone, Default)]
@@ -1119,7 +1120,7 @@ pub const TAINT_EFFECT_VALUES: &[&str] = &["NO_EXECUTE", "NO_SCHEDULE", "PREFER_
 
 
 /// The values `UpdateParamType` accepts on the wire.
-pub const UPDATE_PARAM_TYPE_VALUES: &[&str] = &["ActiveCertificateAuthority", "AddonVersion", "AuthenticationMode", "CertificateAuthorityId", "ClusterLogging", "ComputeConfig", "ConfigurationValues", "ControlPlaneEgressMode", "DeletionProtection", "DesiredSize", "DisabledServices", "EnableCrossNamespace", "EncryptionConfig", "EndpointPrivateAccess", "EndpointPublicAccess", "IdentityProviderConfig", "KubeApiServerConfig", "KubeControllerManagerConfig", "KubeSchedulerConfig", "KubernetesNetworkConfig", "LabelsToAdd", "LabelsToRemove", "LaunchTemplateName", "LaunchTemplateVersion", "MaxSize", "MaxUnavailable", "MaxUnavailablePercentage", "MinSize", "NetworkAccess", "NodeRepairConfig", "NodeRepairEnabled", "PlatformVersion", "PodIdentityAssociations", "PreviousTier", "PublicAccessCidrs", "ReleaseVersion", "RemoteNetworkConfig", "ResolveConflicts", "RoleArn", "RoleMappingsToAddOrUpdate", "RoleMappingsToRemove", "SecurityGroups", "ServiceAccountRoleArn", "SigningStatus", "StorageConfig", "Subnets", "TaintsToAdd", "TaintsToRemove", "TrustedCertificateAuthorities", "UpdateStrategy", "UpdatedTier", "UpgradePolicy", "VendedLogs", "Version", "WarmPoolEnabled", "WarmPoolMaxGroupPreparedCapacity", "WarmPoolMinSize", "WarmPoolReuseOnScaleIn", "WarmPoolState", "ZonalShiftConfig"];
+pub const UPDATE_PARAM_TYPE_VALUES: &[&str] = &["ActiveCertificateAuthority", "AddonVersion", "AuthenticationMode", "CertificateAuthorityId", "ClusterLogging", "ComputeConfig", "ConfigurationValues", "ControlPlaneEgressMode", "DeletionProtection", "DesiredSize", "DisabledServices", "EnableCrossNamespace", "EncryptionConfig", "EndpointPrivateAccess", "EndpointPublicAccess", "IdentityProviderConfig", "KubeApiServerConfig", "KubeControllerManagerConfig", "KubeSchedulerConfig", "KubernetesNetworkConfig", "LabelsToAdd", "LabelsToRemove", "LaunchTemplateName", "LaunchTemplateVersion", "MaxSize", "MaxUnavailable", "MaxUnavailablePercentage", "MinSize", "NetworkAccess", "NodeRepairConfig", "NodeRepairEnabled", "PlatformVersion", "PodIdentityAssociations", "PreviousPlatformVersion", "PreviousTier", "PublicAccessCidrs", "ReleaseVersion", "RemoteNetworkConfig", "ResolveConflicts", "RoleArn", "RoleMappingsToAddOrUpdate", "RoleMappingsToRemove", "SecurityGroups", "ServiceAccountRoleArn", "SigningStatus", "StorageConfig", "Subnets", "TaintsToAdd", "TaintsToRemove", "TrustedCertificateAuthorities", "UpdateStrategy", "UpdatedTier", "UpgradePolicy", "VendedLogs", "Version", "WarmPoolEnabled", "WarmPoolMaxGroupPreparedCapacity", "WarmPoolMinSize", "WarmPoolReuseOnScaleIn", "WarmPoolState", "ZonalShiftConfig"];
 
 
 /// The values `UpdateStatus` accepts on the wire.
@@ -1127,7 +1128,7 @@ pub const UPDATE_STATUS_VALUES: &[&str] = &["Cancelled", "Failed", "InProgress",
 
 
 /// The values `UpdateType` accepts on the wire.
-pub const UPDATE_TYPE_VALUES: &[&str] = &["AccessConfigUpdate", "AddonUpdate", "AssociateEncryptionConfig", "AssociateIdentityProviderConfig", "AutoModeUpdate", "CapabilityUpdate", "CertificateAuthorityUpdate", "ConfigUpdate", "ControlPlaneComponentConfigUpdate", "ControlPlaneEgressUpdate", "ControlPlaneScalingConfigUpdate", "DeletionProtectionUpdate", "DisassociateIdentityProviderConfig", "EndpointAccessUpdate", "LoggingUpdate", "RemoteNetworkConfigUpdate", "UpgradePolicyUpdate", "VendedLogsUpdate", "VersionRollback", "VersionUpdate", "VpcConfigUpdate", "ZonalShiftConfigUpdate"];
+pub const UPDATE_TYPE_VALUES: &[&str] = &["AccessConfigUpdate", "AddonUpdate", "AssociateEncryptionConfig", "AssociateIdentityProviderConfig", "AutoModeUpdate", "CapabilityUpdate", "CertificateAuthorityUpdate", "ConfigUpdate", "ControlPlaneComponentConfigUpdate", "ControlPlaneEgressUpdate", "ControlPlaneScalingConfigUpdate", "DeletionProtectionUpdate", "DisassociateIdentityProviderConfig", "EndpointAccessUpdate", "LoggingUpdate", "PlatformVersionUpdate", "RemoteNetworkConfigUpdate", "UpgradePolicyUpdate", "VendedLogsUpdate", "VersionRollback", "VersionUpdate", "VpcConfigUpdate", "ZonalShiftConfigUpdate"];
 
 
 /// The values `VersionStatus` accepts on the wire.
