@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListReadSetExportJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListReadSetExportJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the read set export jobs one sequence store holds, read from [`crate::state`]:
+//! every item is read off the job `StartReadSetExportJob` stored against that store, in the
+//! store's own creation order, narrowed by the filter the request carried and bounded into
+//! pages the request's own `nextToken` resumes.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListReadSetExportJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting only. The two writes are what the CLOCK already made due — the terminal status
+//! each job reached, and the objects a completed export owes its destination — both owed
+//! from the instant that completion fell due whether or not anybody polled, so a client that
+//! learns here that an export finished finds those objects at the destination, and two
+//! listings of a settled collection report the same records.
 //!
 //! ## Shape of an operation
 //!
@@ -123,6 +124,60 @@ impl From<ListReadSetExportJobsErrorModeled> for ListReadSetExportJobsError {
     }
 }
 
+/// A page token naming the export job the NEXT page starts at. The codec and the page bound
+/// are [`crate::state::encode_page_token`] / [`crate::state::decode_page_token`] and
+/// [`crate::state::MAX_LIST_PAGE_SIZE`], shared with this crate's other listings; this
+/// wrapper only renders an unreadable token as THIS operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListReadSetExportJobsError> {
+    crate::state::decode_page_token(crate::state::READ_SET_EXPORT_JOB_PAGE_TOKEN_TAG, token)
+        .ok_or_else(|| {
+            ListReadSetExportJobsErrorModeled::ValidationException(ValidationException {
+                message: "nextToken is not a pagination token issued by ListReadSetExportJobs"
+                    .to_string(),
+            })
+            .into()
+        })
+}
+
+/// Whether `job` satisfies every member `filter` names.
+///
+/// Each member narrows the listing on its own and a member the filter leaves out narrows
+/// nothing, so a filter that names none selects every job of the store; the two instant
+/// bounds are inclusive, as they are for this crate's other listings.
+fn matches(filter: Option<&ExportReadSetFilter>, job: &crate::state::ReadSetExportJob) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    filter
+        .status
+        .as_deref()
+        .is_none_or(|status| job.status == status)
+        && filter.created_after.as_ref().is_none_or(|after| {
+            after.to_millis().is_ok_and(|ms| ms <= job.creation_time_ms)
+        })
+        && filter.created_before.as_ref().is_none_or(|before| {
+            before
+                .to_millis()
+                .is_ok_and(|ms| ms >= job.creation_time_ms)
+        })
+}
+
+/// One stored job as this listing's item: every member `ExportReadSetJobDetail` models, read
+/// from that record alone, so a listed job and its own `GetReadSetExportJob` cannot disagree,
+/// and the item carries nothing the shape does not model.
+fn reported(job: &crate::state::ReadSetExportJob) -> ExportReadSetJobDetail {
+    ExportReadSetJobDetail {
+        id: job.id.clone(),
+        sequence_store_id: job.sequence_store_id.clone(),
+        destination: job.destination.clone(),
+        status: job.status.clone(),
+        creation_time: crate::state::timestamp(job.creation_time_ms),
+        // Only a job that has reached its terminal status has completed, so the member is
+        // absent for one the clock has not settled yet.
+        completion_time: job.completion_time_ms.map(crate::state::timestamp),
+    }
+}
+
 /// The `ListReadSetExportJobs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -159,18 +214,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListReadSetExportJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListReadSetExportJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListReadSetExportJobs"))
+        // Reporting only: every member below is read from a stored job, and the writes are
+        // the ones the clock already owed — each job's terminal status, and the objects a
+        // completed export owes its destination — both due at the same instant whether or
+        // not anybody called. Every branch records the call through `crate::state::audit`; a
+        // listing resolves no single resource, so its records carry
+        // `crate::state::AUDIT_NO_RESOURCE` once the store it reads has resolved.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListReadSetExportJobsErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics sequence store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.next_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        // The objects every export the clock has already finished owes its destination, made
+        // HERE so they are in place before this read reports those jobs completed — the way
+        // every other operation of this slice makes them. The store is not held across the
+        // call into the service that owns the bucket.
+        crate::state::deliver_owed_read_set_exports(&*self.engine, ctx.callback()).await;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // A job is held BY a sequence store, so an id no store holds is "not found" rather
+        // than an empty listing. The store's CANONICAL id is what the walk below narrows on,
+        // so the listing is insensitive to the spelling of a `^[0-9]+$` id in exactly the way
+        // every other lookup is.
+        let Some(sequence_store_id) = registry
+            .sequence_store(&input.sequence_store_id)
+            .map(|store| store.id.clone())
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.sequence_store_id),
+            );
+            return Err(
+                ListReadSetExportJobsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut export_jobs = Vec::new();
+        let mut next_token = None;
+        // The jobs the store still HOLDS, narrowed by the filter the request carried. A job
+        // whose store was deleted is held by nothing — its record went with the store — so it
+        // is absent here for the same reason a per-id read of it is not found. The walk is the
+        // store's own key order — ascending `ExportJobId`, so creation order — which makes it
+        // stable across calls and lets a token name the job the next page resumes at.
+        for (key, job) in registry.read_set_export_jobs_for(&sequence_store_id) {
+            if *key < start || !matches(input.filter.as_ref(), job) {
+                continue;
+            }
+            // The first job that does not fit becomes the next page's start, and only then is
+            // a `nextToken` emitted — the last page carries none.
+            if export_jobs.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::READ_SET_EXPORT_JOB_PAGE_TOKEN_TAG,
+                    *key,
+                ));
+                break;
+            }
+            export_jobs.push(reported(job));
+        }
+
+        crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::Reported, None);
+
+        Ok(ListReadSetExportJobsOutput {
+            next_token,
+            // The modelled `exportJobs` list is always on the wire, EMPTY for a store that
+            // holds no job the filter admits: the listing of a store that holds none is an
+            // empty list, not an absent member.
+            export_jobs: Some(export_jobs),
+        })
     }
 }

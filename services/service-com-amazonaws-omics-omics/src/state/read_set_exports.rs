@@ -78,6 +78,12 @@ pub const READ_SET_EXPORT_ITEM_STATUS_FAILED: &str = "FAILED";
 /// "specified job" refusal in this crate.
 pub const READ_SET_EXPORT_JOB_NOT_FOUND_MESSAGE: &str = "The specified export job does not exist.";
 
+/// The tag a `ListReadSetExportJobs` page token carries. A job is keyed by its numeric
+/// `ExportJobId` inside the sequence store that holds it, so that listing's token names the
+/// job the next page resumes at; the tag is distinct from every other, so no token can
+/// resume another listing's walk.
+pub const READ_SET_EXPORT_JOB_PAGE_TOKEN_TAG: &str = "rsej_";
+
 /// The read sets ONE export job names, as it will report and export them: the ids the
 /// request's sources carry, in that order, each one ONCE.
 ///
