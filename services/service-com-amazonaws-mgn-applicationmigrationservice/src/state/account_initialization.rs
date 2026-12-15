@@ -347,6 +347,12 @@ async fn establish_instance_profile<Eng: Send + Sync + 'static>(
 /// compared without regard to ASCII case, IAM naming one entity whatever case it is spelled
 /// in (`CreateRole$RoleName`: "names are not distinguished by case").
 ///
+/// For the same reason the role has to be one an instance can ASSUME through the profile
+/// ([`assumable_by_a_server`]): a profile is usable by nothing but an EC2 instance, so a role
+/// filed under that name whose trust policy does not admit the instance hands the service's
+/// servers a role they cannot run under — again not the resource the initialization
+/// establishes, which is why the create writes [`server_trust_policy`] in the first place.
+///
 /// `Some(false)` only where IAM ANSWERED about the account's records; `None` for every
 /// answer that is a question this emulator could not put (see the module docs).
 async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -> Option<bool> {
@@ -357,10 +363,9 @@ async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -
         .await
     {
         Ok(reported) => Some(reported.instance_profile().is_some_and(|profile| {
-            profile
-                .roles()
-                .iter()
-                .any(|role| role.role_name().eq_ignore_ascii_case(name))
+            profile.roles().iter().any(|role| {
+                role.role_name().eq_ignore_ascii_case(name) && assumable_by_a_server(role)
+            })
         })),
         Err(error) => {
             let no_such_entity = error
@@ -377,6 +382,26 @@ async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -
             None
         }
     }
+}
+
+/// Whether an EC2 instance can assume `role` through the instance profile that holds it:
+/// its trust policy admits [`SERVER_TRUST_PRINCIPAL`], the principal an instance presents.
+///
+/// The question is the trust RELATIONSHIP, so it is put through the tree's one reading of a
+/// trust document ([`::service_common::iam_trust_policy::admits_service_principal`]), which
+/// also percent-decodes the document IAM reports. A document that reading cannot be read out
+/// of leaves the role's assumability unshown, and a resource this service cannot show an
+/// instance can run under is not one the initialization has established — the same
+/// conclusion as a document that withholds the trust.
+fn assumable_by_a_server(role: &::aws_sdk_iam::types::Role) -> bool {
+    role.assume_role_policy_document()
+        .and_then(|document| {
+            ::service_common::iam_trust_policy::admits_service_principal(
+                document,
+                SERVER_TRUST_PRINCIPAL,
+            )
+        })
+        .unwrap_or(false)
 }
 
 /// Log one refused write of an initialization, at `warn` for the same reason an unanswered
@@ -447,6 +472,59 @@ fn server_trust_policy() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One role of the account, carrying `document` as its trust policy when it carries one
+    /// at all — everything else being what IAM reports of any role and deciding nothing here.
+    fn held_role(document: Option<&str>) -> ::aws_sdk_iam::types::Role {
+        let name = SERVER_INSTANCE_PROFILES[0];
+        let mut role = ::aws_sdk_iam::types::Role::builder()
+            .path(DEFAULT_PATH)
+            .role_name(name)
+            .role_id("AROAHELDROLE0000000")
+            .arn(iam::role_arn(DEFAULT_PATH, name))
+            .create_date(::aws_smithy_types::DateTime::from_secs(0));
+        if let Some(document) = document {
+            role = role.assume_role_policy_document(document);
+        }
+        role.build().expect("a role carrying every required member")
+    }
+
+    /// RULE: the role a server instance profile holds is a resource the initialization has
+    /// established only when an EC2 instance can ASSUME it through that profile — the trust
+    /// policy the create writes — so a role trusting another principal, one denying the
+    /// instance, one carrying no trust policy and one carrying a document that is no policy
+    /// at all are each a profile the account holds without holding what the initialization
+    /// establishes.
+    ///
+    /// The rows differ along the FORM of the trust document, which is what the rule
+    /// generalises over: the document the create writes, the same grant percent-encoded the
+    /// way IAM reports one, a grant to another service principal, an explicit denial of this
+    /// one, a policy that states nothing, no document at all, and text that is no policy.
+    #[test]
+    fn only_a_role_an_instance_can_assume_is_established() {
+        let written = server_trust_policy();
+        let encoded = written.replace('{', "%7B").replace('}', "%7D");
+        let elsewhere = written.replace(SERVER_TRUST_PRINCIPAL, "lambda.amazonaws.com");
+        let denied = written.replace("\"Allow\"", "\"Deny\"");
+        // (case, the document the held role carries, whether an instance can assume it)
+        let rows: [(&str, Option<&str>, bool); 7] = [
+            ("the document an initialization writes", Some(&written), true),
+            ("that same grant as IAM reports it", Some(&encoded), true),
+            ("a grant to another service principal", Some(&elsewhere), false),
+            ("an explicit denial of the instance", Some(&denied), false),
+            ("a policy that states nothing", Some(r#"{"Version":"2012-10-17"}"#), false),
+            ("no trust policy at all", None, false),
+            ("text that is no policy", Some("not a policy"), false),
+        ];
+        for (case, document, expected) in rows {
+            let assumable = assumable_by_a_server(&held_role(document));
+            assert_eq!(
+                assumable, expected,
+                "case {case:?}: expected an instance to {} assume it, got {assumable:?}",
+                if expected { "be able to" } else { "be unable to" }
+            );
+        }
+    }
 
     /// The sentence an initialization failure is worded with, over every combination of
     /// resources that can fail: the fixed text with its variable part naming which ones

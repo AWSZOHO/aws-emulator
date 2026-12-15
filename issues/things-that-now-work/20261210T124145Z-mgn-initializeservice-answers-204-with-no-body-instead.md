@@ -57,3 +57,41 @@ Model evidence: InitializeService http code 204, errors AccessDeniedException (4
 3. Step task#1 issues POST /InitializeService against the mgn endpoint.
 4. Observe HTTP 204, empty body, no x-amzn-errortype and no content-length header, where the recorded AWS response is HTTP 400 with x-amzn-errortype: ValidationException and a com.amazon.mgn#ValidationException body (reason OTHER).
 5. Re-replay mgn-account-bootstrap#task#1 to confirm the 400 / ValidationException path, its errortype header and its Content-Length are produced.
+
+## Resolution (Cause 1 of 1 declined for the replayed instance; what an attempt counts as established is tightened again)
+
+The handler defect this report describes is not in the tree. `InitializeService` ATTEMPTS the creation
+of the IAM resources an initialized account holds — this service's service-linked role and the two
+server instance profiles — in the IAM service that OWNS them, concludes from IAM's own read of its
+records, records the account only once IAM reports every one of them, and answers an attempt that
+could not establish them with the modelled `ValidationException`: HTTP 400, header
+`x-amzn-errortype: ValidationException`, a body carrying the `__type` discriminator and the modelled
+`reason`, and the sentence whose variable part names WHICH kind could not be created, framed with
+that body's own `content-length`. That framing is pinned end to end on a served socket by
+`tests/all/initialization_refusal_on_the_wire.rs`.
+
+Cause 1 is DECLINED for the REPLAYED instance. The recorded 400 is a fact about the recorded
+account's IAM state — that account and identity could not create those resources — while the replayed
+call presents the account's own published credential against an IAM store holding no obstruction, so
+IAM reports the service-linked role and both instance profiles afterwards and the model's own success
+code for an initialization that completed is 204. The operation models no input member at all, so
+answering it with an unconditional refusal would fit this one recording rather than any rule. Every
+state that DOES make the attempt fail is served as the modelled refusal with the recorded wording: a
+caller whose policies do not allow the IAM writes, an account at IAM's role or instance-profile
+quota, an account already holding one of those instance profiles bound to a role of its own, and —
+new here — one holding a role of that name that no EC2 instance can assume.
+
+What this change tightens is what the attempt counts as ESTABLISHED. The read concluded
+"established" from a profile holding a role of its own name whatever that role's trust policy said,
+so an account holding such a role trusting another principal (or denying the instance, or carrying no
+trust policy at all) was answered 204 for a profile whose role this service's servers cannot run
+under. It now requires the held role to admit the EC2 service principal — the trust policy the create
+itself writes — read through the tree's one reading of a trust document
+(`service_common::iam_trust_policy::admits_service_principal`), so the account's own binding is left
+untouched and the attempt is the modelled refusal naming the instance profiles.
+
+Tests: a new table in `src/state/account_initialization.rs` over the FORM of the held role's trust
+document (the document the create writes, that same grant percent-encoded as IAM reports one, a grant
+to another service principal, an explicit denial, a policy stating nothing, no document, text that is
+no policy), and a new row in `tests/all/initialization_establishes_each_profiles_own_role.rs` driving
+the end-to-end refusal for a profile holding a role no instance can assume.

@@ -66,6 +66,17 @@ const REASON_OTHER: &str = "OTHER";
 /// The account gate every other operation answers while the account is not initialized.
 const UNINITIALIZED: &str = "UninitializedAccountException";
 
+/// The trust policy a role an initialization establishes carries: the one statement that
+/// lets the EC2 instance a server runs on assume the role through the instance profile that
+/// holds it, which is what the initialization writes and therefore what a role an earlier
+/// one established is holding.
+///
+/// Shared with the sibling suites that seed such a role, so one document stands for "a role
+/// an initialization established" across them.
+pub(crate) const SERVER_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":\
+     [{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\
+     \"Action\":\"sts:AssumeRole\"}]}";
+
 /// One answer, as the wire carries it.
 ///
 /// Shared with the sibling suites that drive this harness, for the same reason
@@ -353,7 +364,9 @@ pub(crate) fn elements(body: &str, tag: &str) -> Vec<String> {
     found
 }
 
-/// One seeded IAM role: everything the modelled shape carries, with nothing optional set.
+/// One seeded IAM role: the trust policy a role an initialization established carries
+/// ([`SERVER_TRUST_POLICY`]), since that is the role a seeded profile stands for, and
+/// everything else the modelled shape carries with nothing optional set.
 fn seeded_role(name: &str, index: usize) -> Role {
     Role {
         path: "/".to_string(),
@@ -361,7 +374,7 @@ fn seeded_role(name: &str, index: usize) -> Role {
         role_id: format!("AROASEEDEDROLE{index:07}"),
         arn: iam::role_arn("/", name),
         create_date: ::aws_smithy_types::DateTime::from_secs(0),
-        assume_role_policy_document: None,
+        assume_role_policy_document: Some(SERVER_TRUST_POLICY.to_string()),
         description: None,
         max_session_duration: None,
         max_signin_session_duration: None,
