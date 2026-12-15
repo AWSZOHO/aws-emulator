@@ -980,11 +980,11 @@ fn the_span_spent_standing_an_environment_up_is_charged_to_neither_phase() {
             "case {case}: expected the run to be left alone after {readings} readings \
                  spent standing its environment up"
         );
-        // And what it has left is the span an initialization is allowed beside the
+        // And what it has left is the host time an initialization may really take beside the
         // function's `Timeout` — the two spans of the RUN and nothing of the build's,
         // less only the handful of readings the checks above took.
         let left = bounds.remaining();
-        let allowed = crate::state::execution::INIT_PHASE_LIMIT.saturating_add(TIMEOUT);
+        let allowed = crate::state::execution::INIT_PHASE_HOST_SPAN.saturating_add(TIMEOUT);
         assert!(
             left > TIMEOUT && left <= allowed,
             "case {case}: expected between the function's own {TIMEOUT:?} and {allowed:?} \

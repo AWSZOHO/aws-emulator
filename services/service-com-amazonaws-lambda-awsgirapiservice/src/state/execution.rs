@@ -603,6 +603,26 @@ pub const GUEST_WAIT_HOST_SPAN: Duration = Duration::from_secs(20);
 /// run alone ([`warm_pool`]).
 pub const INIT_PHASE_LIMIT: Duration = Duration::from_secs(10);
 
+/// How much of THIS HOST's own time one initialization may really take, which is what the
+/// deadline an initialization still in flight is held to is read from.
+///
+/// The span the phase is JUDGED against is the published one above, read from what the
+/// initialization asked to WAIT for ([`python::Bounds::past_the_init_limit`]) — the package's
+/// own doing. This is the other reading of the same phase: how long this emulator may be busy
+/// running that code on whatever host it is on. The two differ because the code of the INIT
+/// phase is the deployment package's own library: a function that ships its own copy of a
+/// client SDK — the documented way to pin one — has every module of it compiled and run in this
+/// emulator's interpreter, which does in seconds what a machine-code interpreter does in
+/// milliseconds, and the modules are the customer's to ship however many there are.
+///
+/// EMULATOR-CHOSEN and generous for the same reason [`ENVIRONMENT_BUILD_SPAN`] is: what it
+/// bounds is this process's own speed and not the function's logic, so a package whose
+/// module-level code waits for nothing and loops nowhere is never reported to have run past a
+/// span because this interpreter reads its library slowly. It is not unbounded either —
+/// this is what an initialization that will not finish is given up on after, and what the
+/// caller's own wait allows for beside the handler's own phase.
+pub const INIT_PHASE_HOST_SPAN: Duration = Duration::from_secs(180);
+
 /// How long this emulator may spend STANDING UP the execution environment an invocation runs
 /// in, before a line of the function's own code is read: building the interpreter or the
 /// engine, narrowing its native surface and evaluating this emulator's own runtime.
@@ -1430,17 +1450,18 @@ pub async fn run_invocation(
     // What the caller waits for is the INIT phase AND the handler's own run: the function's
     // `Timeout` bounds the handler, and the execution environment the handler runs in is
     // built, loaded and handed the package before the handler is called at all
-    // ([`INIT_PHASE_LIMIT`]). A wait of the `Timeout` alone would give up on a run whose
+    // ([`INIT_PHASE_HOST_SPAN`], the host time that phase may really take). A wait of the
+    // `Timeout` alone would give up on a run whose
     // handler had not been reached yet — a failure the function's configuration never asked
     // for — so the initialization is waited out beside it and the ceiling on the whole wait
     // moves with it.
     let wait = budget
         .wall_clock
-        .saturating_add(INIT_PHASE_LIMIT)
+        .saturating_add(INIT_PHASE_HOST_SPAN)
         .saturating_add(ABANDON_GRACE)
         .min(
             HOST_WAIT_CEILING
-                .saturating_add(INIT_PHASE_LIMIT)
+                .saturating_add(INIT_PHASE_HOST_SPAN)
                 .saturating_add(ABANDON_GRACE),
         )
         // And beside both phases, the span this emulator may spend STANDING THE ENVIRONMENT

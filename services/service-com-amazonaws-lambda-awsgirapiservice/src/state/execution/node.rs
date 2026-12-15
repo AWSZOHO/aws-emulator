@@ -2116,7 +2116,8 @@ impl Bounds {
             engine_memory_bytes,
             deadline: Mutex::new(
                 clock.now()
-                    + super::INIT_PHASE_LIMIT.saturating_add(clock.host_span(budget.wall_clock)),
+                    + super::INIT_PHASE_HOST_SPAN
+                        .saturating_add(clock.host_span(budget.wall_clock)),
             ),
             wall_clock: budget.wall_clock,
             clock,
@@ -2220,7 +2221,7 @@ impl Bounds {
     /// ([`evaluate`]), and reachable from no guest code.
     fn begin_initialization(&self) {
         *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) =
-            self.clock.now() + super::INIT_PHASE_LIMIT.saturating_add(self.host_span());
+            self.clock.now() + super::INIT_PHASE_HOST_SPAN.saturating_add(self.host_span());
     }
 
     /// Begin the INVOKE phase: the handler's deadline runs from HERE, so what the bounds
@@ -3377,11 +3378,11 @@ mod tests {
                 "case {case}: expected the run to be left alone after {readings} readings \
                  spent standing its environment up"
             );
-            // And what it has left is the span an initialization is allowed beside the
-            // function's `Timeout` — the two spans of the RUN and nothing of the build's,
+            // And what it has left is the host time an initialization may really take beside
+            // the function's `Timeout` — the two spans of the RUN and nothing of the build's,
             // less only the handful of readings the check above took.
             let left = bounds.remaining();
-            let allowed = crate::state::execution::INIT_PHASE_LIMIT.saturating_add(TIMEOUT);
+            let allowed = crate::state::execution::INIT_PHASE_HOST_SPAN.saturating_add(TIMEOUT);
             assert!(
                 left > TIMEOUT && left <= allowed,
                 "case {case}: expected between the function's own {TIMEOUT:?} and {allowed:?} \

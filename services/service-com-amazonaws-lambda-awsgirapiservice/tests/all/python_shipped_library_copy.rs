@@ -6,25 +6,19 @@
 //! objects their handlers wrote read back where a client reads them.
 //!
 //! RULE: a module a mount of the function's own files ships under a path the runtime's own
-//! library also holds is imported from that mount, as a managed runtime's `sys.path` order
-//! says — and where that copy cannot be imported in this runtime, because it raises or because
-//! its import is not done inside the span one is given, the runtime's own copy of the module
-//! serves the name instead, at the path the shipped copy occupies. What the runtime supplies
-//! under such a name is an implementation written over this emulator's own seams rather than
-//! the published source, so the shipped copy is the only copy of it this interpreter has to
-//! compile and run: a function that ships its own copy of the AWS SDK — the documented Python
-//! packaging path — is served either way, by its own copy where that one runs and by this
-//! runtime's where it cannot. The fallback is the whole library's: from the first copy that
-//! could not be imported, every module both sides hold is the runtime's.
+//! library also holds is imported FROM THAT MOUNT and RUN, as a managed runtime's `sys.path`
+//! order says — the runtime's own library serves a name only where no mount of the function's
+//! files ships a module for it. So a shipped copy whose own import fails fails the
+//! initialization, under the error that import raised, rather than having another module bound
+//! under its name: a function that ships its own copy of the AWS SDK — the documented Python
+//! packaging path — runs the copy it shipped, and a package that ships a broken one is told so.
 //!
 //! The rows differ along what the rule generalises over: whether the function ships a copy at
-//! all, WHY a shipped copy is not the one serving it (it raises, or its own import chain cannot
-//! be compiled and run inside the span), WHICH mount ships it (the deployment package, a
-//! layer), and the two cases the rule leaves alone — a shipped copy this interpreter can
-//! import, and a shipped module the runtime supplies nothing under. Every row RUNS the SDK:
-//! each handler writes an object and reads another one back through `boto3`, and the last
-//! assertions read every object back through Amazon S3's own API, so a row whose SDK answered
-//! without doing the work fails here.
+//! all, WHICH mount ships it (the deployment package, a layer), whether the shipped copy can be
+//! imported in this interpreter, and the case the rule leaves alone — a module the runtime
+//! supplies nothing under. Every row that is served RUNS the SDK: each handler writes an object
+//! and reads another one back through `boto3`, and the last assertions read every object back
+//! through Amazon S3's own API, so a row whose SDK answered without doing the work fails here.
 //!
 //! The suite RUNS handlers, so it takes the target's one invocation stream
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
@@ -69,9 +63,6 @@ const RUNTIME_ROOT: &str = "/var/runtime";
 
 /// The directory the deployment package is mounted at.
 const TASK_ROOT: &str = "/var/task";
-
-/// The directory a layer's content is extracted under.
-const LAYER_ROOT: &str = "/opt";
 
 /// How many times a row re-drives its invocation while the answer reports one of this test
 /// binary's own host bounds rather than a run.
@@ -149,62 +140,32 @@ def handler(event, context):
 /// distribution's does when a module it needs is not there.
 const RAISING_BOTO3: &str = "import boto3.native_support\n\nMARKER = 'the package'\n";
 
-/// The same for the lower half, raising the other way an import does: a name the module it
-/// imports from does not have.
-const RAISING_BOTOCORE: &str = "from botocore.vendored import native\n\nMARKER = 'the package'\n";
+/// The module that copy asks for and nothing ships, which is what the failed import names.
+const MISSING_BOTO3_MODULE: &str = "boto3.native_support";
 
 /// A copy of a module of the SDK's own installation that this interpreter imports without
-/// trouble, which therefore keeps winning over the runtime's.
+/// trouble, which therefore wins over the runtime's.
 const WORKING_JMESPATH: &str = "MARKER = 'the package'\n\n\ndef search(*_args):\n    return None\n";
 
 /// A module of the function's own that the runtime supplies nothing under, which the rule
 /// leaves alone.
 const OWN_MODULE: &str = "MARKER = 'the package'\n";
 
-/// How many modules the chain of the row whose shipped copy cannot be compiled and run inside
-/// the span holds, and how large each is.
-///
-/// Far more work than the span allows on any host: the import is ABANDONED when the span is
-/// spent, so a chain this long costs the row the span and not the chain — the modules past the
-/// one the span ran out in are never read. A faster host therefore gets further down the chain
-/// and reaches the same fallback.
-const CHAIN_MODULES: usize = 600;
-
-/// The size of each of those modules, in bytes.
-const CHAIN_MODULE_BYTES: usize = 20 * 1024;
-
-/// The entries of a deployment package whose copy of the SDK's lower half is a chain of modules
-/// too long to compile and run inside the span such an import is given.
-fn an_unfinishable_copy() -> Vec<(String, String)> {
-    let mut entries = vec![
-        (
-            "boto3/__init__.py".to_string(),
-            "import botocore\n\nMARKER = 'the package'\n".to_string(),
-        ),
-        (
-            "botocore/__init__.py".to_string(),
-            "import botocore.part0\n\nMARKER = 'the package'\n".to_string(),
-        ),
-    ];
-    for index in 0..CHAIN_MODULES {
-        let mut source = if index + 1 < CHAIN_MODULES {
-            format!("import botocore.part{}\n", index + 1)
-        } else {
-            String::new()
-        };
-        while source.len() < CHAIN_MODULE_BYTES {
-            source.push_str(&format!(
-                "def step_{}_{index}(value):\n    return value + {index}\n",
-                source.len()
-            ));
-        }
-        entries.push((format!("botocore/part{index}.py"), source));
-    }
-    entries
+/// What one row expects of its invocation.
+enum Expected {
+    /// The run is SERVED: the handler ran, and each module it reports carries the file and the
+    /// marker stated here.
+    Served(Value),
+    /// The initialization FAILED on the import of a module the mount ships: the error class the
+    /// runtime reports it under, and the text its message carries.
+    Refused {
+        error_type: &'static str,
+        message: Vec<&'static str>,
+    },
 }
 
-/// One row: the function it creates, what its package and its layer ship, which modules the
-/// handler reports, and where each of those must have been imported from.
+/// One row: the function it creates, what its package and its layer ship, and what its
+/// invocation answers.
 struct Row {
     case: &'static str,
     /// The function's name, which is also the key its handler writes.
@@ -213,8 +174,21 @@ struct Row {
     package: Vec<(String, String)>,
     /// The entries of a layer the function carries, when the row ships one there.
     layer: Vec<(String, String)>,
-    /// What the handler reports, and the file and marker each must carry.
-    imported: Value,
+    /// What its invocation answers.
+    expected: Expected,
+}
+
+impl Row {
+    /// The modules the handler is asked to report, which is what a served row states.
+    fn reported(&self) -> Vec<&String> {
+        match &self.expected {
+            Expected::Served(imported) => imported
+                .as_object()
+                .map(|held| held.keys().collect())
+                .unwrap_or_default(),
+            Expected::Refused { .. } => Vec::new(),
+        }
+    }
 }
 
 /// The catalog.
@@ -225,47 +199,25 @@ fn rows() -> Vec<Row> {
             name: "shipped-library-none",
             package: vec![],
             layer: vec![],
-            imported: json!({
+            expected: Expected::Served(json!({
                 "boto3": { "file": format!("{RUNTIME_ROOT}/boto3/__init__.py"), "marker": null },
                 "botocore": {
                     "file": format!("{RUNTIME_ROOT}/botocore/__init__.py"),
                     "marker": null,
                 },
-            }),
+            })),
         },
         Row {
             case: "a package whose own copy of the SDK raises when it is imported",
             name: "shipped-library-raises",
-            package: vec![
-                ("boto3/__init__.py".to_string(), RAISING_BOTO3.to_string()),
-                (
-                    "botocore/__init__.py".to_string(),
-                    RAISING_BOTOCORE.to_string(),
-                ),
-            ],
+            package: vec![("boto3/__init__.py".to_string(), RAISING_BOTO3.to_string())],
             layer: vec![],
-            // The runtime's own copy serves both, at the path the package's copy occupies —
-            // and nothing of the package's copy ran, so neither carries its marker.
-            imported: json!({
-                "boto3": { "file": format!("{TASK_ROOT}/boto3/__init__.py"), "marker": null },
-                "botocore": {
-                    "file": format!("{TASK_ROOT}/botocore/__init__.py"),
-                    "marker": null,
-                },
-            }),
-        },
-        Row {
-            case: "a package whose own copy of the SDK cannot be imported inside the span",
-            name: "shipped-library-unfinishable",
-            package: an_unfinishable_copy(),
-            layer: vec![],
-            imported: json!({
-                "boto3": { "file": format!("{TASK_ROOT}/boto3/__init__.py"), "marker": null },
-                "botocore": {
-                    "file": format!("{TASK_ROOT}/botocore/__init__.py"),
-                    "marker": null,
-                },
-            }),
+            // Nothing else is bound under the name the package shipped: the import fails, and
+            // with it the initialization.
+            expected: Expected::Refused {
+                error_type: "Runtime.ImportModuleError",
+                message: vec!["Unable to import module 'index'", MISSING_BOTO3_MODULE],
+            },
         },
         Row {
             case: "a package whose own copies this interpreter imports, and its own module",
@@ -278,16 +230,16 @@ fn rows() -> Vec<Row> {
                 ("support.py".to_string(), OWN_MODULE.to_string()),
             ],
             layer: vec![],
-            // Nothing fell back, so the SDK is still the runtime's own and the two copies the
-            // package ships are the ones imported.
-            imported: json!({
+            // The SDK is the runtime's own, which the package ships no copy of; the two copies
+            // the package does ship are the ones imported, and their own code ran.
+            expected: Expected::Served(json!({
                 "boto3": { "file": format!("{RUNTIME_ROOT}/boto3/__init__.py"), "marker": null },
                 "jmespath": {
                     "file": format!("{TASK_ROOT}/jmespath/__init__.py"),
                     "marker": "the package",
                 },
                 "support": { "file": format!("{TASK_ROOT}/support.py"), "marker": "the package" },
-            }),
+            })),
         },
         Row {
             case: "a layer whose own copy of the SDK raises when it is imported",
@@ -297,17 +249,10 @@ fn rows() -> Vec<Row> {
                 "python/boto3/__init__.py".to_string(),
                 RAISING_BOTO3.to_string(),
             )],
-            imported: json!({
-                // The runtime's own copy, at the path the LAYER's copy occupies.
-                "boto3": {
-                    "file": format!("{LAYER_ROOT}/python/boto3/__init__.py"),
-                    "marker": null,
-                },
-                "botocore": {
-                    "file": format!("{RUNTIME_ROOT}/botocore/__init__.py"),
-                    "marker": null,
-                },
-            }),
+            expected: Expected::Refused {
+                error_type: "Runtime.ImportModuleError",
+                message: vec!["Unable to import module 'index'", MISSING_BOTO3_MODULE],
+            },
         },
     ]
 }
@@ -388,15 +333,16 @@ async fn create_function(router: &MultiServiceRouter, row: &Row) {
     );
 }
 
-/// What one row's invocation answered, or `None` when the run was ended by a bound this whole
-/// test binary shares rather than by anything the row asked for.
-async fn answered(router: &MultiServiceRouter, row: &Row) -> Option<Value> {
+/// What one row's invocation answered — its `X-Amz-Function-Error` header and its payload — or
+/// `None` when the run was ended by a bound this whole test binary shares rather than by
+/// anything the row asked for.
+async fn answered(router: &MultiServiceRouter, row: &Row) -> Option<(Option<String>, Value)> {
     let event = json!({
         "bucket": BUCKET,
         "put_key": format!("{}.txt", row.name),
         "put_body": format!("written by {}", row.name),
         "get_key": RUNNER_KEY,
-        "report": row.imported.as_object().map(|held| held.keys().collect::<Vec<_>>()),
+        "report": row.reported(),
     });
     let uri = format!("{FUNCTIONS_URI}/{}/invocations", row.name);
     let mut answer = call(router, "POST", &uri, &event).await;
@@ -418,19 +364,13 @@ async fn answered(router: &MultiServiceRouter, row: &Row) -> Option<Value> {
         answer.text()
     );
     let failed = answer.header("x-amz-function-error");
-    assert_eq!(
-        failed, None,
-        "case {:?}: expected the handler to run to completion, got {failed:?} with {}",
-        row.case,
-        answer.text()
-    );
-    Some(answer.json())
+    Some((failed, answer.json()))
 }
 
-/// Every row, driven end to end: each function's handler imports what its row ships, runs the
-/// SDK against Amazon S3, and reports where each module came from.
+/// Every row, driven end to end: each function's handler imports what its row ships, and the row
+/// that can be served runs the SDK against Amazon S3 and reports where each module came from.
 #[tokio::test]
-async fn a_shipped_copy_of_a_module_the_runtime_supplies_is_imported_or_falls_back_to_it() {
+async fn a_shipped_copy_of_a_module_the_runtime_supplies_is_the_copy_that_runs() {
     let _stream = one_invocation_stream_at_a_time().await;
     let case = "a function shipping its own copy of a module the runtime supplies";
     let router = emulator();
@@ -461,30 +401,67 @@ async fn a_shipped_copy_of_a_module_the_runtime_supplies_is_imported_or_falls_ba
     let mut read = 0_usize;
     for row in &rows {
         await_function_active(&router, row.case, row.name).await;
-        let Some(payload) = answered(&router, row).await else {
+        let Some((failed, payload)) = answered(&router, row).await else {
             continue;
         };
         read += 1;
-        assert_eq!(
-            payload["imported"], row.imported,
-            "case {:?}: expected the modules to be imported from {}, got {payload}",
-            row.case, row.imported
-        );
-        // The SDK the row ended up with is one that WORKS: the handler read the runner's own
-        // object through it, and the write it made carries the entity tag the service answered.
-        assert_eq!(
-            payload["read"],
-            json!(RUNNER_BODY),
-            "case {:?}: expected the handler to read the runner's object through its SDK, got \
-             {payload}",
-            row.case
-        );
-        let etag = payload["etag"].as_str().unwrap_or_default();
-        assert!(
-            etag.starts_with('"') && etag.ends_with('"'),
-            "case {:?}: expected the quoted entity tag the service answers, got {payload}",
-            row.case
-        );
+        match &row.expected {
+            Expected::Served(imported) => {
+                assert_eq!(
+                    failed, None,
+                    "case {:?}: expected the handler to run to completion, got {failed:?} with \
+                     {payload}",
+                    row.case
+                );
+                assert_eq!(
+                    payload["imported"], *imported,
+                    "case {:?}: expected the modules to be imported from {imported}, got {payload}",
+                    row.case
+                );
+                // The SDK the row ended up with is one that WORKS: the handler read the runner's
+                // own object through it, and the write it made carries the entity tag the
+                // service answered.
+                assert_eq!(
+                    payload["read"],
+                    json!(RUNNER_BODY),
+                    "case {:?}: expected the handler to read the runner's object through its \
+                     SDK, got {payload}",
+                    row.case
+                );
+                let etag = payload["etag"].as_str().unwrap_or_default();
+                assert!(
+                    etag.starts_with('"') && etag.ends_with('"'),
+                    "case {:?}: expected the quoted entity tag the service answers, got {payload}",
+                    row.case
+                );
+            }
+            Expected::Refused {
+                error_type,
+                message,
+            } => {
+                assert_eq!(
+                    failed.as_deref(),
+                    Some("Unhandled"),
+                    "case {:?}: expected the invocation to report an unhandled failure, got \
+                     {failed:?} with {payload}",
+                    row.case
+                );
+                assert_eq!(
+                    payload["errorType"],
+                    json!(error_type),
+                    "case {:?}: expected the error class {error_type:?}, got {payload}",
+                    row.case
+                );
+                let reported = payload["errorMessage"].as_str().unwrap_or_default();
+                for carried in message {
+                    assert!(
+                        reported.contains(carried),
+                        "case {:?}: expected the message to carry {carried:?}, got {reported:?}",
+                        row.case
+                    );
+                }
+            }
+        }
     }
     assert_eq!(
         read,
@@ -493,21 +470,20 @@ async fn a_shipped_copy_of_a_module_the_runtime_supplies_is_imported_or_falls_ba
         rows.len()
     );
 
-    // And what Amazon S3 ITSELF holds: every handler's own object, read where a client reads
-    // it, so a row whose SDK answered without writing anything fails here.
+    // And what Amazon S3 ITSELF holds: every served handler's own object, read where a client
+    // reads it, so a row whose SDK answered without writing anything fails here. A row whose
+    // initialization failed wrote nothing, and the service holds nothing for it.
     for row in &rows {
-        let (status, held) = s3(
-            &router,
-            "GET",
-            &format!("/{BUCKET}/{}.txt", row.name),
-            b"",
-        )
-        .await;
+        let (status, held) = s3(&router, "GET", &format!("/{BUCKET}/{}.txt", row.name), b"").await;
+        let expected = match row.expected {
+            Expected::Served(_) => (200, format!("written by {}", row.name)),
+            Expected::Refused { .. } => (404, held.clone()),
+        };
         assert_eq!(
-            (status, held.as_str()),
-            (200, format!("written by {}", row.name).as_str()),
-            "case {:?}: expected Amazon S3 to serve the object this handler wrote, got {status} \
-             ({held})",
+            (status, held.clone()),
+            expected,
+            "case {:?}: expected Amazon S3 to answer {expected:?} for this handler's object, got \
+             {status} ({held})",
             row.case
         );
     }
