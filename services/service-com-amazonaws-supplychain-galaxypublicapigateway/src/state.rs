@@ -1925,6 +1925,28 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         self.namespaces.get(&namespace_key(instance_id, name))
     }
 
+    /// How an operation addressed to a namespace INSIDE an authorized instance refuses one
+    /// this instance's data lake does not hold: `Some(message)` when the lookup above
+    /// resolves nothing, `None` when it resolves a namespace of this data lake.
+    ///
+    /// The ONE predicate for that condition, so every operation whose URI addresses a
+    /// namespace — the namespace itself, a listing of its datasets, or one dataset inside it
+    /// — asks the same question of the store and answers it with the same sentence
+    /// ([`namespace_not_found_message`]). A route that resolved only the resource INSIDE the
+    /// namespace would answer about THAT resource for a namespace that does not exist, which
+    /// is one data lake giving two bodies for one condition.
+    ///
+    /// It is asked once the addressed instance is authorized and the request's name labels
+    /// are held to their constraints, and BEFORE the resource inside the namespace is looked
+    /// up: a caller whose address names no namespace of this data lake is told THAT, not
+    /// told about a resource of a namespace that could not have held one
+    /// (see [`crate::service::instance_authorization`] for the order).
+    pub fn namespace_refusal(&self, instance_id: &str, name: &str) -> Option<String> {
+        self.namespace(instance_id, name)
+            .is_none()
+            .then(|| namespace_not_found_message(name))
+    }
+
     /// Put the namespaces an instance COMES WITH into its data lake: one record per
     /// [`PREDEFINED_NAMESPACES`] entry, stamped with the instance's own creation instant,
     /// because they come into existence with the instance and nothing a caller does creates

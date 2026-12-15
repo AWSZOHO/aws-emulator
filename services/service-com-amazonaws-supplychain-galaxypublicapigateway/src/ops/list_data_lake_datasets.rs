@@ -233,17 +233,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A namespace exists either because the instance comes with it
         // ([`crate::state::PREDEFINED_NAMESPACES`]) or because a caller created it; the
-        // store holds both, so ONE lookup decides whether this data lake has the namespace
-        // addressed. A listing addressed to anything else names no namespace of this data
-        // lake, so it is the not-found this operation models rather than an empty page of a
-        // namespace that does not exist.
-        if store
-            .namespace(&input.instance_id, &input.namespace)
-            .is_none()
-        {
+        // store holds both, so ONE predicate
+        // ([`crate::state::DataLakeStore::namespace_refusal`]) decides whether this data lake
+        // has the namespace addressed. A listing addressed to anything else names no
+        // namespace of this data lake, so it is the not-found this operation models rather
+        // than an empty page of a namespace that does not exist.
+        if let Some(message) = store.namespace_refusal(&input.instance_id, &input.namespace) {
             return Err(ListDataLakeDatasetsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::namespace_not_found_message(&input.namespace)),
+                    message: Some(message),
                 },
             )
             .into());

@@ -1440,7 +1440,9 @@ async fn a_dataset_description_round_trips_through_update_and_get() {
 
 /// RULE: an update is addressed by the whole triple, so a triple the data lake holds no
 /// dataset under — including the triple of one a delete already removed — is refused
-/// `ResourceNotFoundException` (404) with the service's own sentence and writes nothing.
+/// `ResourceNotFoundException` (404) with the service's own sentence and writes nothing:
+/// the namespace the URI names decides first, so a namespace this data lake does not hold
+/// is named by the refusal and a dataset missing inside one it holds is.
 #[tokio::test]
 async fn an_update_of_an_absent_dataset_is_a_not_found_that_writes_nothing() {
     let emulator = Emulator::new();
@@ -1468,25 +1470,53 @@ async fn an_update_of_an_absent_dataset_is_a_not_found_that_writes_nothing() {
     // namespace, another instance of this account — plus the triple of a dataset that was
     // deleted. (An `instanceId` no instance exists under is refused one step earlier, by
     // the gateway's authorization step, which `data_lake_dataset_refusal_wording` drives.)
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
-        ("a name no dataset was created under", instance_id.as_str(), "default", "never_created"),
-        ("the triple of a deleted dataset", instance_id.as_str(), "default", "deleted"),
-        ("a namespace nobody created", instance_id.as_str(), "shipments", "lines"),
-        ("another instance's triple", other.as_str(), "default", "deleted"),
-        ("a pre-defined namespace of a live instance", instance_id.as_str(), "asc", "inbound_order"),
+    // Each row carries the sentence the refusal must state: an update addressed INSIDE a
+    // namespace this data lake holds names the dataset that namespace holds none of, while
+    // one addressed to a namespace it does not hold names THAT namespace — the address
+    // resolves outside in.
+    let rows: Vec<(&str, &str, &str, &str, String)> = vec![
+        (
+            "a name no dataset was created under",
+            instance_id.as_str(),
+            "default",
+            "never_created",
+            dataset_not_found_sentence("never_created", "default"),
+        ),
+        (
+            "the triple of a deleted dataset",
+            instance_id.as_str(),
+            "default",
+            "deleted",
+            dataset_not_found_sentence("deleted", "default"),
+        ),
+        (
+            "a namespace nobody created",
+            instance_id.as_str(),
+            "shipments",
+            "lines",
+            namespace_not_found_sentence("shipments"),
+        ),
+        (
+            "another instance's triple",
+            other.as_str(),
+            "default",
+            "deleted",
+            dataset_not_found_sentence("deleted", "default"),
+        ),
+        (
+            "a pre-defined namespace of a live instance",
+            instance_id.as_str(),
+            "asc",
+            "inbound_order",
+            dataset_not_found_sentence("inbound_order", "asc"),
+        ),
     ];
 
-    for (case, instance, namespace, name) in rows {
+    for (case, instance, namespace, name, expected) in rows {
         let response = emulator
             .update_dataset(instance, namespace, name, json!({ "description": "no such dataset" }))
             .await;
-        assert_refusal(
-            case,
-            404,
-            "ResourceNotFoundException",
-            &dataset_not_found_sentence(name, namespace),
-            &response,
-        );
+        assert_refusal(case, 404, "ResourceNotFoundException", &expected, &response);
         let message = response.2.get("message").and_then(Value::as_str).unwrap_or_default();
         assert!(
             !message.contains(instance),

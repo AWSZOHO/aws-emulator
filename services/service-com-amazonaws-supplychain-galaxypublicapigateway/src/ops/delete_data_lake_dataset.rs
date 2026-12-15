@@ -225,6 +225,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A dataset is addressed INSIDE a namespace of this instance's data lake, so the
+        // namespace the URI names is resolved before the dataset is looked up inside it —
+        // the one predicate every operation addressed to a namespace asks
+        // ([`crate::state::DataLakeStore::namespace_refusal`]), carrying the crate's single
+        // sentence for a namespace the data lake does not hold. A caller addressing a
+        // namespace this lake has none of is told that, rather than told that a dataset of
+        // a namespace that does not exist is missing — and the delete removes nothing.
+        if let Some(message) = store.namespace_refusal(&input.instance_id, &input.namespace) {
+            return Err(DeleteDataLakeDatasetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let key = crate::state::dataset_key(&input.instance_id, &input.namespace, &input.name);
         if store.datasets.remove(&key).is_none() {
             return Err(DeleteDataLakeDatasetErrorModeled::ResourceNotFoundException(

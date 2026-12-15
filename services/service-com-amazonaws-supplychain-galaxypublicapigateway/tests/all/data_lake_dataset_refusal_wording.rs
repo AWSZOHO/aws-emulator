@@ -347,21 +347,27 @@ async fn reading_an_absent_dataset_carries_the_services_not_found_sentence() {
     let emulator = Emulator::new();
     let first = emulator.create_instance("first").await;
     let second = emulator.create_instance("second").await;
-    let (status, body) = emulator.create_namespace(&first, "orders").await;
-    assert_eq!(
-        status, 200,
-        "the namespace must be created first, got {status} with {body}"
-    );
+    // The created namespace is created in BOTH instances: this sentence is what a read
+    // addressed to a namespace the data lake DOES hold answers, so every row below must
+    // address a namespace of whichever instance the read names. A read addressed to a
+    // namespace no data lake holds is the namespace refusal instead, which
+    // [`an_absent_namespace_is_refused_with_one_sentence_whichever_operation_asks`] drives.
+    for (instance_case, instance_id) in [("first", &first), ("second", &second)] {
+        let (status, body) = emulator.create_namespace(instance_id, "orders").await;
+        assert_eq!(
+            status, 200,
+            "case {instance_case:?}: the namespace must be created first, got {status} with {body}"
+        );
+    }
 
-    // Rows differing along both variable parts: the namespace (pre-defined, created, and
-    // one nobody created — every one of these triples names a dataset the store does not
-    // hold, which is what this read refuses on) and the dataset name (single character,
-    // long, underscored).
+    // Rows differing along both variable parts: the namespace (both pre-defined ones and a
+    // created one — every one of these triples names a dataset the store does not hold,
+    // which is what this read refuses on) and the dataset name (single character, long,
+    // underscored).
     let rows: Vec<(&str, &str, String)> = vec![
         ("pre-defined namespace", "default", "never_created".to_string()),
         ("the other pre-defined namespace", "asc", "a".to_string()),
         ("a namespace this caller created", "orders", "lines_2024".to_string()),
-        ("a namespace nobody created", "shipments", "lines".to_string()),
         // 75 characters of `^[a-z0-9_]+$`: `DataLakeDatasetName`'s upper length bound.
         ("name at the modelled 75-character maximum", "default", format!("d{}", "_9".repeat(37))),
     ];
@@ -806,37 +812,19 @@ fn namespace_not_found_sentence(namespace: &str) -> String {
     format!("Namespace {namespace} not exist")
 }
 
-/// The routes of the dataset family whose answer is decided by the NAMESPACE the request
-/// addresses: a create of a dataset in it, and a listing of the datasets in it. (The
-/// per-dataset reads answer about the dataset their triple names, which the suite above
-/// covers.) Each entry is the operation, its method, its URI as the model's `http` trait
-/// spells it, and a body the model admits, so each request reaches its handler.
-fn namespace_decided_dataset_routes(
-    instance_id: &str,
-    namespace: &str,
-    dataset: &str,
-) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
-    vec![
-        (
-            "CreateDataLakeDataset",
-            "PUT",
-            dataset_path(instance_id, namespace, dataset),
-            Some(json!({ "schema": minimal_schema() })),
-        ),
-        (
-            "ListDataLakeDatasets",
-            "GET",
-            format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets"),
-            None,
-        ),
-    ]
-}
-
+/// The routes of the dataset family, all five of which address their answer INSIDE a
+/// namespace of the instance's data lake, are [`dataset_routes`] — the create and the
+/// listing as much as the three per-dataset routes, since every one of them names the
+/// namespace in its URI.
+///
 /// RULE: a call addressed to a namespace the instance's data lake does not hold is refused
 /// `ResourceNotFoundException` (404) with ONE sentence — "Namespace <name> not exist",
 /// interpolating only the namespace the request addressed and never the `instanceId` —
-/// whichever operation of this service was called, so a dataset create, a dataset listing
-/// and a namespace read of the same absent namespace answer the same body.
+/// whichever operation of this service was called, so a dataset create, a dataset read, a
+/// dataset update, a dataset delete, a dataset listing and a namespace read of the same
+/// absent namespace answer the same body. The dataset family's own not-found sentence is
+/// reserved for a dataset missing INSIDE a namespace this data lake HOLDS, which
+/// [`reading_an_absent_dataset_carries_the_services_not_found_sentence`] drives.
 #[tokio::test]
 async fn an_absent_namespace_is_refused_with_one_sentence_whichever_operation_asks() {
     let emulator = Emulator::new();
@@ -897,7 +885,7 @@ async fn an_absent_namespace_is_refused_with_one_sentence_whichever_operation_as
         let expected = namespace_not_found_sentence(namespace);
         for (dataset_case, dataset) in &dataset_names {
             for (route, method, path, request) in
-                namespace_decided_dataset_routes(instance_id, namespace, dataset)
+                dataset_routes(instance_id, namespace, dataset)
             {
                 let case = format!("{route} / {pair_case} / dataset {dataset_case}");
                 let (status, error_type, body) =
@@ -930,6 +918,11 @@ async fn an_absent_namespace_is_refused_with_one_sentence_whichever_operation_as
                     !message.contains(instance_id.as_str()),
                     "case {case:?}: the sentence must not carry the instanceId, got {message:?}"
                 );
+                // The equality above already settles that the refusal is about the
+                // NAMESPACE and not about a dataset of a namespace this data lake does not
+                // hold: the sentence carries the namespace the request addressed and
+                // nothing else, so a caller that mistyped the namespace is told which name
+                // misses.
             }
         }
 
