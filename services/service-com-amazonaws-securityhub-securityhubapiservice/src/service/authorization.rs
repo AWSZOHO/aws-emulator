@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the caller may use the Security Hub **V2** service at all — the decision taken
-//! in front of every V2 operation, before the request's payload is read for anything.
+//! What a caller that has not enabled the Security Hub **V2** service is refused with — the
+//! decision taken in front of every V2 operation, from the one resource those operations work
+//! inside.
 //!
 //! # The rule
 //!
@@ -10,30 +11,31 @@
 //! for the current Amazon Web Services Region", `smithy_query(query="doc",
 //! shape="EnableSecurityHubV2")`), which [`crate::state::HubV2`] holds. An account that has
 //! not enabled the service holds nothing for those operations to work in, so a V2 call from
-//! it is refused for WHO is asking rather than for what the request carries.
+//! it is refused for the precondition that failed rather than for what the request carries —
+//! and WHICH refusal that is depends on what the operation addresses:
 //!
-//! The decision rests on a resource of the service, so it is reached only by a request the
-//! service can read: a value outside a constraint the model declares is refused for THAT
-//! value first ([`super::validation`], the layer in FRONT of this one, and
-//! [`super::validation::breaks_a_modelled_constraint`], the question this gate asks before it
-//! reads the store, for the classes that layer leaves to the framework's own wording),
-//! whatever the account's subscription says. A caller that put a page size past a published
-//! ceiling in a call it may not make at all learns about the page size; only a request whose
-//! own parameters the model admits reaches this decision. The recordings show it: a
-//! `ListExportJobsV2` carrying a page size past its published ceiling is answered with the
-//! constraint refusal and not with the refusal below.
+//! * the OCSF FINDINGS plane — the operations the model binds under the findings resource
+//!   (`/findingsv2`, `/findingsv2/statistics`, `/findingsv2/batchupdatev2` and
+//!   `/findingsTrendsv2`), whose IAM actions are Security Hub's own findings actions — is
+//!   refused at AUTHORIZATION, with the modelled `AccessDeniedException` (HTTP 403) naming
+//!   the principal and that action ([`Precondition::Unauthorized`]). Authorization settles
+//!   whether a call may be made at all, which is taken before a request's parameters are read,
+//!   so such a call reads that refusal whatever its payload carries — the recordings show it
+//!   for a page size past a published ceiling and for a timestamp nothing can parse;
+//! * every other V2 operation is ADMITTED, so the request's own parameters are checked first
+//!   ([`super::validation`], the layer those operations are served behind), and the absent
+//!   subscription is then reported as the `ConflictException` (HTTP 409) its model declares —
+//!   "The request causes conflict with the current state of the service resource",
+//!   [`crate::state::hub_v2_not_enabled_message`] ([`Precondition::Conflict`]) — or, where its
+//!   model declares no conflict shape, not reported at all: the operation itself answers.
 //!
-//! The refusal is the modelled `AccessDeniedException` at HTTP 403 — "You don't have
-//! permission to perform the action specified in the request" — which is the only refusal of
-//! an unpermitted call the operations below declare: none of them declares a not-found shape
-//! (`smithy_query(query="operation", operation="GetFindingsV2,GetFindingStatisticsV2")`), so
-//! there is no absent-resource class for them to answer in, where the V2 operations that DO
-//! declare one answer the absent subscription as the not-found refusal this crate already
-//! states for that resource ([`crate::state::hub_v2_not_found_message`], which
-//! `DescribeSecurityHubV2` and the feature opt-ins answer with).
+//! A V2 operation whose model declares a NOT-FOUND shape states the absent subscription as
+//! that instead, which this service already words for the resource
+//! ([`crate::state::hub_v2_not_found_message`], which `DescribeSecurityHubV2` and the feature
+//! opt-ins answer with), so none of those stands behind this decision.
 //!
-//! The sentence is the one IAM states for a call the caller may not perform: `User: ` the
-//! principal, ` is not authorized to perform: ` the action
+//! The sentence an unauthorized call reads is the one IAM states for a call the caller may not
+//! perform: `User: ` the principal, ` is not authorized to perform: ` the action
 //! ([`not_authorized`]). The principal is the identity every request this emulator serves
 //! speaks for, read from the shared definition of it, so the identity this service refuses
 //! in the name of is the one every other service of this emulator names and the one
@@ -54,43 +56,53 @@
 //!
 //! # Which operations stand behind it
 //!
-//! [`REQUIRING_THE_V2_SUBSCRIPTION`] — the V2 operations whose model declares
-//! `AccessDeniedException` and no not-found shape, bar two that are not work INSIDE the
-//! service: `EnableSecurityHubV2`, which is the call that CREATES the subscription, and
-//! `DescribeProductsV2`, which reports the service's own published product catalog and so
-//! answers every caller, subscribed or not, exactly as the other catalog reads of this
-//! service do ([`crate::state::not_subscribed_message`] states that split).
-//! `every_gated_operation_is_the_model_s_own` reads that set off the model rather than from
-//! a second list written here.
+//! The V2 operations whose model declares `AccessDeniedException` and no not-found shape, bar
+//! two that are not work INSIDE the service: `EnableSecurityHubV2`, which is the call that
+//! CREATES the subscription, and `DescribeProductsV2`, which reports the service's own
+//! published product catalog and so answers every caller, subscribed or not, exactly as the
+//! other catalog reads of this service do ([`crate::state::not_subscribed_message`] states
+//! that split). [`REFUSED_AS_UNAUTHORIZED`] is the findings plane among them and
+//! [`REPORTED_AS_A_CONFLICT`] those of the rest whose model declares the conflict shape; both
+//! are read off the model by `every_gated_operation_is_the_model_s_own` rather than from a
+//! second list written here.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
-use crate::ops::types::shared_types::SCHEMA_ACCESS_DENIED_EXCEPTION;
-use crate::ops::types::AccessDeniedException;
+use crate::ops::types::shared_types::{SCHEMA_ACCESS_DENIED_EXCEPTION, SCHEMA_CONFLICT_EXCEPTION};
+use crate::ops::types::{AccessDeniedException, ConflictException};
 
-/// The wire name of the refusal this gate answers with — the `x-amzn-errortype` header, the
-/// body's `Code` and the envelope's `Type` all report it — and the status its model declares
-/// for it (`httpError 403`).
+/// The wire name of the refusal an unauthorized call reads — the `x-amzn-errortype` header,
+/// the body's `Code` and the envelope's `Type` all report it — and the status its model
+/// declares for it (`httpError 403`).
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
 
-/// The V2 operations served behind this gate: a call from an account that has not enabled
-/// the V2 service is refused before the request's payload decides anything.
+/// The wire name of the refusal an admitted call with no subscription to work in reads, and
+/// the status its model declares for it (`httpError 409`).
+const CONFLICT_EXCEPTION: &str = "ConflictException";
+const CONFLICT_STATUS: u16 = 409;
+
+/// The V2 OCSF FINDINGS plane: the operations an account that has not enabled the V2 service
+/// is refused at authorization for, before the request is read for anything.
 ///
 /// Held to the model by `every_gated_operation_is_the_model_s_own` (see the module docs for
 /// the rule and the two exclusions).
-pub const REQUIRING_THE_V2_SUBSCRIPTION: &[&str] = &[
+pub const REFUSED_AS_UNAUTHORIZED: &[&str] = &[
     "BatchUpdateFindingsV2",
-    "CreateAutomationRuleV2",
-    "DisableSecurityHubV2",
     "GetFindingStatisticsV2",
     "GetFindingsTrendsV2",
     "GetFindingsV2",
-    "GetResourcesTrendsV2",
+];
+
+/// The V2 operations an account that has not enabled the V2 service is ADMITTED to, and whose
+/// model declares the conflict shape the absent subscription is then reported as.
+///
+/// Held to the model by `every_gated_operation_is_the_model_s_own`.
+pub const REPORTED_AS_A_CONFLICT: &[&str] = &[
+    "CreateAutomationRuleV2",
     "ListAutomationRulesV2",
-    "ListExportJobsV2",
     "StartExportJobV2",
 ];
 
@@ -114,15 +126,31 @@ pub fn authorized_action(operation: &'static str) -> &'static str {
         .map_or(operation, |(_, action)| *action)
 }
 
-/// The gate `operation` stands behind, or `None` for an operation this service serves
-/// without one.
+/// What an account that has not enabled the V2 service reads from one operation of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precondition {
+    /// The call is refused for WHO is asking: the modelled `AccessDeniedException`, naming the
+    /// IAM action the operation authorizes against. Settled before the request is read for
+    /// anything.
+    Unauthorized(&'static str),
+    /// The call is admitted, and the absent subscription reported as the modelled
+    /// `ConflictException` — behind the request's own parameter checks, which an admitted call
+    /// is read by first.
+    Conflict,
+}
+
+/// What `operation` answers an account that has not enabled the V2 service, or `None` for an
+/// operation this service serves whatever the subscription says.
 ///
 /// Read once, where the operation is served, so a request pays no lookup.
 #[must_use]
-pub fn gate_of(operation: &'static str) -> Option<&'static str> {
-    REQUIRING_THE_V2_SUBSCRIPTION
+pub fn precondition_of(operation: &'static str) -> Option<Precondition> {
+    if REFUSED_AS_UNAUTHORIZED.contains(&operation) {
+        return Some(Precondition::Unauthorized(authorized_action(operation)));
+    }
+    REPORTED_AS_A_CONFLICT
         .contains(&operation)
-        .then(|| authorized_action(operation))
+        .then_some(Precondition::Conflict)
 }
 
 /// The principal a refusal names: the identity the credential this emulator publishes speaks
@@ -157,48 +185,69 @@ pub fn not_authorized(principal: &str, action: &str) -> String {
 
 /// One operation of this service, served behind the decision above.
 ///
-/// A call the gate admits reaches the operation untouched, and the modelled auth schemes stay
-/// the operation's own, so wrapping changes neither which requests are served nor which
-/// schemes sign them.
-pub struct Authorizing<I, Eng> {
-    /// What is served once the gate admits the call — the operation itself, which the
-    /// validation layer in front of this one has already read the request for.
+/// A call made from an account that HOLDS the subscription reaches the operation untouched,
+/// and the modelled auth schemes stay the operation's own, so wrapping changes neither which
+/// requests are served nor which schemes sign them.
+pub struct Requiring<I, Eng> {
+    /// What is served once the account holds the subscription — the operation itself, or the
+    /// validation layer in front of it, depending on which side of the request's own parameter
+    /// checks this decision is taken on (`crate::service`).
     inner: I,
-    /// The IAM action this operation authorizes against ([`authorized_action`]).
-    action: &'static str,
+    /// What this operation answers an account that holds none ([`precondition_of`]).
+    precondition: Precondition,
     /// The shared engine, for the one thing the decision rests on: whether this account and
     /// Region hold a V2 subscription.
     engine: ::std::sync::Arc<Eng>,
-    /// Whether the request breaks a constraint the operation's own model declares — the one
-    /// check taken BEFORE this decision, read through the same collecting walk the boundary
-    /// refuses with ([`super::validation::breaks_a_modelled_constraint`], instantiated for
-    /// the operation served where it is registered).
-    malformed: Malformed,
+    /// Whether the request breaks a constraint the operation's own model declares, for a
+    /// decision taken BEHIND those checks — read through the same collecting walk the boundary
+    /// refuses with ([`super::validation::breaks_a_modelled_constraint`], instantiated for the
+    /// operation served where it is registered). `None` for a decision taken in FRONT of them,
+    /// which asks nothing about the request at all.
+    malformed: Option<Malformed>,
 }
 
 /// Whether a request breaks a constraint the served operation's own model declares, asked of
 /// the collecting walk instantiated for that operation.
 pub type Malformed = fn(&dyn Service, &RtRequest) -> bool;
 
-impl<I, Eng> Authorizing<I, Eng> {
-    /// Serve `inner` behind the V2 subscription decision, blaming `action` when it refuses,
-    /// and yielding to the boundary's own refusal of a request `malformed` answers for.
-    pub fn new(
+impl<I, Eng> Requiring<I, Eng> {
+    /// Serve `inner` behind the subscription, refusing a call from an account that holds none
+    /// for WHO is asking — before the request is read for anything, because that is where
+    /// authorization is settled.
+    pub fn refusing_before_the_request_is_read(
         inner: I,
         action: &'static str,
+        engine: ::std::sync::Arc<Eng>,
+    ) -> Self {
+        Self {
+            inner,
+            precondition: Precondition::Unauthorized(action),
+            engine,
+            malformed: None,
+        }
+    }
+
+    /// Serve `inner` behind the subscription, reporting an absent one as the conflict its model
+    /// declares — BEHIND the request's own parameter checks, so a request carrying a value
+    /// outside a constraint the model declares is refused for THAT value whatever the account's
+    /// subscription says. The classes the layer in front of this one leaves to the framework's
+    /// own wording are refused by the framework inside the operation's own walk, which is
+    /// behind this report, so a request `malformed` answers for is handed on untouched.
+    pub fn reporting_behind_the_requests_own_checks(
+        inner: I,
         engine: ::std::sync::Arc<Eng>,
         malformed: Malformed,
     ) -> Self {
         Self {
             inner,
-            action,
+            precondition: Precondition::Conflict,
             engine,
-            malformed,
+            malformed: Some(malformed),
         }
     }
 }
 
-impl<I: ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation for Authorizing<I, Eng> {
+impl<I: ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation for Requiring<I, Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -224,14 +273,14 @@ impl<I: ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation for Authori
     }
 }
 
-impl<I, Eng: Send + Sync + 'static> Authorizing<I, Eng> {
-    /// This gate's answer to `req`, or `None` when the call is admitted — in which case the
-    /// operation behind it is served and decides the rest.
+impl<I, Eng: Send + Sync + 'static> Requiring<I, Eng> {
+    /// This gate's answer to `req`, or `None` when the account holds the subscription — in
+    /// which case what stands behind it is served and decides the rest.
     ///
     /// A store this service cannot reach decides NOTHING here: the operation behind the gate
-    /// answers that as the server failure it is, rather than having an authorization refusal
-    /// invented for it. A refusal the request's own codec could not RENDER is still a refusal
-    /// ([`unrendered_refusal`]): a rendering failure must never turn a call the gate refused
+    /// answers that as the server failure it is, rather than having a refusal invented for it.
+    /// A refusal the request's own codec could not RENDER is still a refusal
+    /// ([`unrendered_refusal`]): a rendering failure must never turn a call this gate refused
     /// into one it served.
     fn refused(
         &self,
@@ -239,12 +288,10 @@ impl<I, Eng: Send + Sync + 'static> Authorizing<I, Eng> {
         req: &RtRequest,
         ctx: &OperationContext<'_>,
     ) -> Option<RtResponse> {
-        // The request's own modelled constraints are checked where the request is READ: the
-        // layer in FRONT of this gate words the classes it states, and this is the same
-        // question for the classes it leaves to the framework's own wording, so a request
-        // carrying a value outside one is refused as invalid input whatever the account's
-        // subscription state.
-        if (self.malformed)(svc, req) {
+        // A decision taken behind the request's own parameter checks asks them first: a
+        // request carrying a value outside a constraint the model declares is refused for THAT
+        // value, so this report is reached only by a request the model admits.
+        if self.malformed.is_some_and(|malformed| malformed(svc, req)) {
             return None;
         }
         let state = crate::state::service_state(&*self.engine)?;
@@ -258,22 +305,36 @@ impl<I, Eng: Send + Sync + 'static> Authorizing<I, Eng> {
         let protocol = svc
             .override_protocol()
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-        let rendered = protocol.serialize_error(
-            &crate::scaffolded::Enveloped::new(
-                &AccessDeniedException {
-                    message: Some(not_authorized(&caller_principal(), self.action)),
-                    // The shape declares `Code` beside `Message`, and this service fills
-                    // it with the exception's own name, as every other failure of it
-                    // does.
-                    code: Some(ACCESS_DENIED_EXCEPTION.to_string()),
-                },
+        let rendered = match self.precondition {
+            Precondition::Unauthorized(action) => protocol.serialize_error(
+                &crate::scaffolded::Enveloped::new(
+                    &AccessDeniedException {
+                        message: Some(not_authorized(&caller_principal(), action)),
+                        // The shape declares `Code` beside `Message`, and this service fills
+                        // it with the exception's own name, as every other failure of it
+                        // does.
+                        code: Some(ACCESS_DENIED_EXCEPTION.to_string()),
+                    },
+                    ACCESS_DENIED_EXCEPTION,
+                ),
+                &SCHEMA_ACCESS_DENIED_EXCEPTION,
                 ACCESS_DENIED_EXCEPTION,
+                ACCESS_DENIED_STATUS,
             ),
-            &SCHEMA_ACCESS_DENIED_EXCEPTION,
-            ACCESS_DENIED_EXCEPTION,
-            ACCESS_DENIED_STATUS,
-        );
-        Some(rendered.unwrap_or_else(|_| unrendered_refusal()))
+            Precondition::Conflict => protocol.serialize_error(
+                &crate::scaffolded::Enveloped::new(
+                    &ConflictException {
+                        message: Some(crate::state::hub_v2_not_enabled_message(&key.0)),
+                        code: Some(CONFLICT_EXCEPTION.to_string()),
+                    },
+                    CONFLICT_EXCEPTION,
+                ),
+                &SCHEMA_CONFLICT_EXCEPTION,
+                CONFLICT_EXCEPTION,
+                CONFLICT_STATUS,
+            ),
+        };
+        Some(rendered.unwrap_or_else(|_| unrendered_refusal(self.precondition)))
     }
 }
 
@@ -285,14 +346,16 @@ impl<I, Eng: Send + Sync + 'static> Authorizing<I, Eng> {
 /// the decision from depending on the rendering: a caller the gate refused is refused
 /// whatever the codec managed to write. Every value in it is a constant of this module, which
 /// is why the status cannot be a value this emulator has to decide at runtime.
-fn unrendered_refusal() -> RtResponse {
+fn unrendered_refusal(precondition: Precondition) -> RtResponse {
+    let (code, status) = match precondition {
+        Precondition::Unauthorized(_) => (ACCESS_DENIED_EXCEPTION, ACCESS_DENIED_STATUS),
+        Precondition::Conflict => (CONFLICT_EXCEPTION, CONFLICT_STATUS),
+    };
     let mut response = RtResponse::new(
-        StatusCode::try_from(ACCESS_DENIED_STATUS).expect("the status is a constant of this module"),
+        StatusCode::try_from(status).expect("the status is a constant of this module"),
         SdkBody::empty(),
     );
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", ACCESS_DENIED_EXCEPTION);
+    response.headers_mut().insert("x-amzn-errortype", code);
     response
 }
 
@@ -315,6 +378,10 @@ mod tests {
 
     /// How a documented action name opens, with this service's prefix.
     const ACTION_OPENS: &str = "<code>securityhub:";
+
+    /// The URI prefix the model binds the OCSF findings plane under: every operation that
+    /// reads or writes the account's findings is bound beneath it, and no other operation is.
+    const FINDINGS_PLANE: &str = "/findings";
 
     /// This model's shapes, as the JSON beside this crate declares them.
     fn modelled_shapes() -> ::serde_json::Map<String, ::serde_json::Value> {
@@ -343,6 +410,15 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Whether `shape` is bound under the findings plane — the URI its `@http` trait declares.
+    fn in_the_findings_plane(shape: &::serde_json::Value) -> bool {
+        shape["traits"]["smithy.api#http"]["uri"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .starts_with(FINDINGS_PLANE)
+    }
+
     /// The IAM action `documentation` says the operation uses in the `Action` element of a
     /// policy statement, or `None` for documentation that names none.
     fn documented_action(documentation: &str) -> Option<String> {
@@ -351,16 +427,19 @@ mod tests {
         Some(stated[opened..].to_string())
     }
 
-    /// RULE: the set of operations behind this gate is the model's own — every V2 operation
-    /// whose model declares `AccessDeniedException` and no not-found shape, bar the call that
-    /// creates the subscription and the published-catalog read.
+    /// RULE: the set of operations behind this decision is the model's own — every V2
+    /// operation whose model declares `AccessDeniedException` and no not-found shape, bar the
+    /// call that creates the subscription and the published-catalog read — and each is refused
+    /// in the class its own binding and error set state: the findings plane as unauthorized,
+    /// the rest as the conflict where their model declares one.
     ///
     /// Read off the MODEL rather than from a second list written here, so an operation the
-    /// model adds to that class fails here instead of silently being served to an account
-    /// that never enabled the service.
+    /// model adds to either class fails here instead of silently being refused in the other
+    /// one, or served to an account that never enabled the service.
     #[test]
     fn every_gated_operation_is_the_model_s_own() {
-        let mut expected: Vec<String> = Vec::new();
+        let mut unauthorized: Vec<String> = Vec::new();
+        let mut conflicted: Vec<String> = Vec::new();
         for (id, shape) in modelled_shapes() {
             if shape["type"] != "operation" {
                 continue;
@@ -373,25 +452,42 @@ mod tests {
                 continue;
             }
             let declared = declared_errors(&shape);
-            if declared.iter().any(|error| error == ACCESS_DENIED_EXCEPTION)
-                && !declared
+            if !declared.iter().any(|error| error == ACCESS_DENIED_EXCEPTION)
+                || declared
                     .iter()
                     .any(|error| error == "ResourceNotFoundException")
             {
-                expected.push(operation);
+                continue;
+            }
+            if in_the_findings_plane(&shape) {
+                unauthorized.push(operation);
+            } else if declared.iter().any(|error| error == CONFLICT_EXCEPTION) {
+                conflicted.push(operation);
             }
         }
-        expected.sort();
-        let mut gated: Vec<String> = REQUIRING_THE_V2_SUBSCRIPTION
-            .iter()
-            .map(|operation| (*operation).to_string())
-            .collect();
-        gated.sort();
-        assert_eq!(
-            gated, expected,
-            "case the model's V2 surface: expected the operations whose only refusal of an \
-             unpermitted call is {ACCESS_DENIED_EXCEPTION}, got {gated:?}"
-        );
+        for (case, expected, stated) in [
+            (
+                "the findings plane",
+                &mut unauthorized,
+                REFUSED_AS_UNAUTHORIZED,
+            ),
+            (
+                "the operations declaring the conflict",
+                &mut conflicted,
+                REPORTED_AS_A_CONFLICT,
+            ),
+        ] {
+            expected.sort();
+            let mut gated: Vec<String> = stated
+                .iter()
+                .map(|operation| (*operation).to_string())
+                .collect();
+            gated.sort();
+            assert_eq!(
+                gated, *expected,
+                "case {case}: expected the model's own set {expected:?}, got {gated:?}"
+            );
+        }
     }
 
     /// RULE: the action a refusal blames is the one the operation's own documentation says it
@@ -404,7 +500,7 @@ mod tests {
     fn every_action_is_the_one_the_model_documents() {
         let shapes = modelled_shapes();
         let mut documented = 0usize;
-        for operation in REQUIRING_THE_V2_SUBSCRIPTION {
+        for operation in REFUSED_AS_UNAUTHORIZED {
             let shape = &shapes[&format!("com.amazonaws.securityhub#{operation}")];
             let documentation = shape["traits"]["smithy.api#documentation"]
                 .as_str()
@@ -443,7 +539,7 @@ mod tests {
             ::engine::emulator_account_id()
         );
         for principal in [ambient.as_str(), session.as_str()] {
-            for operation in REQUIRING_THE_V2_SUBSCRIPTION {
+            for operation in REFUSED_AS_UNAUTHORIZED {
                 let action = authorized_action(operation);
                 let actual = not_authorized(principal, action);
                 assert_eq!(
@@ -457,6 +553,38 @@ mod tests {
                      names none, got {actual:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: which class an operation answers is read off the two sets above, and no operation
+    /// is in both — an account with no subscription reads ONE refusal from one operation.
+    #[test]
+    fn every_gated_operation_answers_one_class() {
+        for operation in REFUSED_AS_UNAUTHORIZED {
+            assert_eq!(
+                precondition_of(operation),
+                Some(Precondition::Unauthorized(authorized_action(operation))),
+                "case {operation}: the findings plane is refused as unauthorized"
+            );
+        }
+        for operation in REPORTED_AS_A_CONFLICT {
+            assert_eq!(
+                precondition_of(operation),
+                Some(Precondition::Conflict),
+                "case {operation}: an admitted operation reports the absent subscription as \
+                 the conflict its model declares"
+            );
+            assert!(
+                !REFUSED_AS_UNAUTHORIZED.contains(operation),
+                "case {operation}: no operation answers both classes"
+            );
+        }
+        for operation in ["DescribeSecurityHubV2", "EnableSecurityHubV2", "GetFindings"] {
+            assert_eq!(
+                precondition_of(operation),
+                None,
+                "case {operation}: this operation stands behind no V2 subscription decision"
+            );
         }
     }
 }

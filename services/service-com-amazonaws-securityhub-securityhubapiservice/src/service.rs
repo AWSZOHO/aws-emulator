@@ -59,22 +59,23 @@
 //! that breaks nothing the layer states reaches the very operation the generated table
 //! names, untouched.
 //!
-//! ## A caller that may not make the call at all
+//! ## An account that has not enabled the V2 service
 //!
-//! In FRONT of that layer stands the one authorization decision this service takes
-//! ([`authorization`]): whether the caller may use the Security Hub V2 service at all. It
-//! wraps the validation layer, because whether a call may be made is settled before anything
-//! this service's STATE says about it — so a V2 call from an account that never enabled the
-//! service is refused the same way whatever its payload says. One question is asked ahead of
-//! that decision, and only one: whether the request carries a value outside a constraint the
-//! operation's model declares, which is settled where the request is READ, so such a request
-//! is refused as invalid input whatever the account's subscription state.
+//! The one decision this service takes about the call itself ([`authorization`]) is what an
+//! account that has not enabled the Security Hub V2 service reads from a V2 operation, and
+//! WHICH side of the validation layer it is taken on follows from the class that operation
+//! answers. The OCSF findings plane is refused for WHO is asking — the modelled
+//! `AccessDeniedException` — and authorization is settled before a request is read for
+//! anything, so that decision stands in FRONT of the layer. Every other V2 operation is
+//! admitted, so its parameters decide first and the absent subscription is reported BEHIND the
+//! layer, as the `ConflictException` its model declares.
 
-/// Whether the caller may use the Security Hub V2 service at all — the decision taken in
-/// front of every V2 operation, before anything this service's own state says about the call.
+/// What an account that has not enabled the Security Hub V2 service is refused with — the
+/// decision taken in front of every V2 operation, from the one resource those operations work
+/// inside.
 ///
 /// Public so the suite that holds the decision to the model's own V2 surface reads the gated
-/// set from here rather than keeping a second copy of it.
+/// sets from here rather than keeping a second copy of them.
 pub mod authorization;
 
 /// How this service answers a request refused for a value outside a constraint its model
@@ -113,8 +114,8 @@ macro_rules! serve_behind_the_validation_layer {
 
 /// Add `operation` to `table` behind this service's validation layer, carrying the refusal
 /// that operation states ([`validation::refusal_of`], read once here rather than per
-/// request) — and, for an operation that requires one, in front of the authorization
-/// decision it stands behind ([`authorization::gate_of`], read once here too).
+/// request) — and, for a V2 operation that works inside the subscription, on the side of that
+/// layer the class it answers states ([`authorization::precondition_of`], read once here too).
 ///
 /// Keyed by the operation's own [`Operation::NAME`] — the model-derived shape name the
 /// generated table is keyed by — so a wrapped operation cannot be filed under a key the
@@ -125,24 +126,33 @@ fn serve<Eng: Send + Sync + 'static, O: Operation + ErasedOperation + 'static>(
     operation: O,
 ) {
     let refusal = validation::refusal_of(O::NAME);
-    // The validation layer stands in FRONT of the AUTHORIZATION decision an operation stands
-    // behind, where it stands behind one ([`authorization::gate_of`]): a request carrying a
-    // value outside a constraint the model declares is refused for THAT value whatever the
-    // account's subscription says, so the decision about who may use the V2 service is
-    // reached only by a request whose own parameters the model admits. The gate is handed
-    // that same question for the classes the layer in front of it leaves to the framework's
-    // own wording ([`validation::breaks_a_modelled_constraint`], instantiated for this
-    // operation), so those too are refused as invalid input rather than as unauthorized.
-    let served: Box<dyn ErasedOperation> = match authorization::gate_of(O::NAME) {
-        Some(action) => Box::new(validation::Refusing::<O, _>::in_front_of(
-            authorization::Authorizing::new(
-                operation,
+    // Which side of the validation layer the subscription decision is taken on is the class
+    // that operation answers, not a choice of this function: a call refused for WHO is asking
+    // is refused before the request is read for anything, because that is where authorization
+    // is settled, so the decision stands in front of the layer; a call the subscription ADMITS
+    // is read first and the absent subscription reported behind the layer, so a value outside
+    // a constraint the model declares is refused for THAT value. The report is handed that
+    // same question for the classes the layer in front of it leaves to the framework's own
+    // wording ([`validation::breaks_a_modelled_constraint`], instantiated for this operation),
+    // which the framework refuses inside the operation's own walk, behind the report.
+    let served: Box<dyn ErasedOperation> = match authorization::precondition_of(O::NAME) {
+        Some(authorization::Precondition::Unauthorized(action)) => Box::new(
+            authorization::Requiring::refusing_before_the_request_is_read(
+                validation::Refusing::new(operation, refusal),
                 action,
                 Arc::clone(engine),
-                validation::breaks_a_modelled_constraint::<O>,
             ),
-            refusal,
-        )),
+        ),
+        Some(authorization::Precondition::Conflict) => {
+            Box::new(validation::Refusing::<O, _>::in_front_of(
+                authorization::Requiring::reporting_behind_the_requests_own_checks(
+                    operation,
+                    Arc::clone(engine),
+                    validation::breaks_a_modelled_constraint::<O>,
+                ),
+                refusal,
+            ))
+        }
         None => Box::new(validation::Refusing::new(operation, refusal)),
     };
     table.add_operation(O::NAME, served);

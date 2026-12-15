@@ -293,8 +293,8 @@ pub fn refusal_of(operation: &str) -> Refusal {
 ///
 /// `O` names the operation whose INPUT SCHEMA the collecting walk reads; `I` is what is
 /// served once the layer admits the request, which is that same operation ([`Refusing::new`])
-/// or another layer in front of it ([`Refusing::in_front_of`], how an operation standing
-/// behind the V2 authorization decision is served: the input checks precede that decision).
+/// or another layer in front of it ([`Refusing::in_front_of`], how an operation whose absent
+/// V2 subscription is reported as a CONFLICT is served: the input checks precede that report).
 pub struct Refusing<O, I = O> {
     /// What is served once this layer admits the request.
     operation: I,
@@ -394,9 +394,11 @@ fn violations_of<O: Operation>(
 /// Whether `req` carries a value outside a constraint `O`'s own input declares.
 ///
 /// The question the BOUNDARY answers before anything this service's state says: the modelled
-/// constraints of a request are checked where the request is read, so a request carrying a
-/// value outside one is refused as invalid input whatever the service's state would have said
-/// about the call ([`super::authorization`] asks this before it reads the store).
+/// constraints of a request are checked where the request is read, so an ADMITTED operation's
+/// report about this service's own state is reached only by a request the model admits
+/// ([`super::authorization`] asks this before it reads the store, for the classes this layer
+/// leaves to the framework's own wording — which the framework refuses inside the operation's
+/// own walk, behind that report).
 ///
 /// Read through [`violations_of`], the same call the words below are built from, so a request
 /// this answers `true` for is exactly a request the boundary refuses, whichever layer words

@@ -200,6 +200,21 @@ pub fn hub_v2_not_found_message(account_id: &str) -> String {
     format!("Account {account_id} is not subscribed to AWS Security Hub")
 }
 
+/// The message a V2 operation that declares the CONFLICT shape refuses a caller with when
+/// the account holds no hub V2 subscription in the request's Region: the operation is
+/// admitted and the subscription it works inside is simply not there, which is "conflict
+/// with the current state of the service resource" (`smithy_query(query="shape",
+/// shape="ConflictException")`).
+///
+/// The account id is the one variable part, read from the request's own credentials as the
+/// not-found sentence's is. The Region is NOT interpolated, for the reason stated on
+/// [`hub_v2_not_found_message`]: Security Hub answers through per-Region endpoints, so the
+/// Region a refusal is about is the endpoint the caller dialled rather than anything the
+/// request stated.
+pub fn hub_v2_not_enabled_message(account_id: &str) -> String {
+    format!("Security Hub V2 is not enabled for {account_id}")
+}
+
 /// The message a feature opt-in operation refuses an unknown `FeatureName` with: the
 /// value the request carried, followed by the values `FeatureName` declares.
 ///
