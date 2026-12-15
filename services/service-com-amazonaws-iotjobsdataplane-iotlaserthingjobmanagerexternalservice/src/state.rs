@@ -19,7 +19,9 @@
 //! shared module and are re-exported below, so a handler keeps writing
 //! `crate::state::…`.
 
-use crate::ops::types::{JobExecution, JobExecutionState, JobExecutionSummary};
+use crate::ops::types::{
+    JobExecution, JobExecutionState, JobExecutionSummary, JOB_EXECUTION_STATUS_VALUES,
+};
 
 use ::smithy_server_runtime::{Violation, ViolationKind};
 
@@ -182,13 +184,66 @@ pub fn check_describe_job_id(job_id: &str) -> Result<(), String> {
     ))
 }
 
-/// One `@pattern` violation in the envelope the request-validation layer words every
-/// refusal of a declared constraint in, so a constraint a handler applies reads exactly
-/// like one the layer reported itself.
+/// One `@pattern` violation as [`declared_constraint_refusal`] words it, so a pattern a
+/// handler applies reads exactly like one the request-validation layer reported itself.
 fn pattern_refusal(member: &str, pattern: &str, value: &str) -> String {
-    ::aws_smithy_schema_server::constraints::envelope(&[Violation {
+    declared_constraint_refusal(member, ViolationKind::Pattern(pattern.to_string()), value)
+}
+
+/// The member a refusal of the status a device reports names, as the model spells it on the
+/// wire (`UpdateJobExecutionRequest$status`).
+const STATUS_MEMBER: &str = "status";
+
+/// Check the `status` a device reports against the values `JobExecutionStatus` admits
+/// ([`JOB_EXECUTION_STATUS_VALUES`]) and answer `Err` with the message a request-validation
+/// refusal carries, exactly as [`check_describe_job_id`] does for the other constraint a
+/// handler of this plane applies: the framework's own counted envelope and clause over this
+/// member and the value the request sent, listing the type's admissible values in the order
+/// this plane lists them.
+///
+/// It states the constraint the MODEL declares, so it is worded by the layer that reports
+/// every other declared constraint rather than in a sentence of this plane's own, and it is
+/// decided from the request alone — ahead of any thing/job lookup.
+///
+/// The boundary walk refuses every value outside the enumerated type before any handler runs,
+/// so a caller reaches this only for a value that walk admitted; it is applied all the same
+/// because what it guards is the STORE's invariant — only a value of the modelled catalog is
+/// ever written, so every stored status is classified pending or terminal.
+pub fn check_job_execution_status(status: &str) -> Result<(), String> {
+    if JOB_EXECUTION_STATUS_VALUES.contains(&status) {
+        return Ok(());
+    }
+    Err(enum_value_refusal(
+        STATUS_MEMBER,
+        JOB_EXECUTION_STATUS_VALUES,
+        status,
+    ))
+}
+
+/// One violation of an enumerated type's value set as [`declared_constraint_refusal`] words
+/// it. The admissible values are listed in the order this plane lists them, which is the
+/// restatement that helper applies and NOT the order the model declares the type's members
+/// in.
+fn enum_value_refusal(member: &str, declared: &[&str], value: &str) -> String {
+    declared_constraint_refusal(
+        member,
+        ViolationKind::EnumValue(declared.iter().map(|value| (*value).to_string()).collect()),
+        value,
+    )
+}
+
+/// One violation of a constraint the MODEL declares, worded as this crate states such a
+/// refusal: this plane's own restatements applied and the request-validation layer's counted
+/// envelope around them, both of them the one
+/// [`crate::service::stated_refusal::stated_message`] the boundary walk's refusals go through.
+///
+/// Every handler-applied declared constraint of this crate is refused through here, so the
+/// crate states one such refusal in one place — a change to the envelope, to the clause or to
+/// the order an enumerated type's values are listed in moves all of them at once.
+fn declared_constraint_refusal(member: &str, kind: ViolationKind, value: &str) -> String {
+    crate::service::stated_refusal::stated_message(&[Violation {
         path: member.to_string(),
-        kind: ViolationKind::Pattern(pattern.to_string()),
+        kind,
         value: Some(value.to_string()),
         sensitive: false,
     }])

@@ -16,6 +16,12 @@
 //! and every other requirement stay the framework's, so this plane cannot word a constraint
 //! differently from the services that state the same sentence, and a refusal carrying
 //! neither of the two above is declined whole.
+//!
+//! The same sentence answers a declared constraint one of this plane's HANDLERS applies
+//! itself — the member's own walk admits a value the member does not, so the handler checks
+//! it — and it is assembled here for that caller too ([`stated_message`]), not written again
+//! beside the check: one rule for how a model-declared constraint is refused, whoever
+//! applies it.
 
 use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
@@ -82,6 +88,30 @@ fn as_this_service_states_it(violation: &Violation) -> Violation {
     stated_expression(&enum_value_sets::as_this_service_states_it(violation))
 }
 
+/// Every violation as this plane states it ([`as_this_service_states_it`]).
+fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
+    violations.iter().map(as_this_service_states_it).collect()
+}
+
+/// The counted envelope the request-validation layer words a set of findings in — reached
+/// through this one call, so every sentence this module hands out is assembled alike.
+fn envelope_of(stated: &[Violation]) -> Option<String> {
+    ::aws_smithy_schema_server::constraints::envelope(stated)
+}
+
+/// The whole sentence this plane refuses `violations` of MODEL-declared constraints with:
+/// each of them as this plane states it, inside the request-validation layer's own counted
+/// envelope. `None` only where there is no finding to report.
+///
+/// This is the ONE place that sentence is assembled, whoever applied the constraint — the
+/// boundary walk through [`stated_refusal`] below, and a handler of this plane through
+/// [`crate::state::check_describe_job_id`] / [`crate::state::check_job_execution_status`] —
+/// so a constraint a handler applies reads exactly like one the layer reported itself and
+/// neither can drift from the other.
+pub(crate) fn stated_message(violations: &[Violation]) -> Option<String> {
+    envelope_of(&stated_violations(violations))
+}
+
 /// How this plane states a refusal the framework made before any handler ran, or `None` when
 /// it states that refusal exactly as the framework already does.
 ///
@@ -94,13 +124,13 @@ pub(crate) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let stated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
+    let stated = stated_violations(violations);
     if stated == *violations {
         return None;
     }
     Some(Refused {
         code: BOUNDARY_SHAPE.to_string(),
-        message: ::aws_smithy_schema_server::constraints::envelope(&stated)?,
+        message: envelope_of(&stated)?,
     })
 }
 

@@ -47,7 +47,10 @@
 mod enum_value_sets;
 mod error_type_locator;
 mod refusal_shape;
-mod stated_refusal;
+// Crate-visible because the sentence a refused model-declared constraint is stated in is
+// assembled here for the HANDLERS that apply such a constraint themselves as well as for
+// the boundary walk (`stated_refusal::stated_message`, reached from `crate::state`).
+pub(crate) mod stated_refusal;
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;

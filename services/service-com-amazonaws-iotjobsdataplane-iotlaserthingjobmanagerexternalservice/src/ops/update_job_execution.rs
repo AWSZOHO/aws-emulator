@@ -216,16 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateJobExecutio
         // refused anything outside it; checking it here as well keeps the
         // store's invariant local — only a value of the generated catalog is
         // ever written, so every stored status is classified pending or terminal.
-        if !JOB_EXECUTION_STATUS_VALUES.contains(&input.status.as_str()) {
+        // The SENTENCE such a refusal states is not this handler's to write: a
+        // constraint the model declares is worded by the layer that reports every
+        // other declared constraint, through the one
+        // [`crate::state::check_job_execution_status`] — the same place and the same
+        // envelope as this plane's other handler-applied declared constraint.
+        if let Err(reason) = crate::state::check_job_execution_status(&input.status) {
             // Decided from the request alone, so there is no execution state to
             // report with it.
             return Err(UpdateJobExecutionErrorModeled::InvalidRequestException(
                 RefusalDocument::message_only(InvalidRequestException {
-                    message: Some(format!(
-                        "status must be one of {}, got {}",
-                        JOB_EXECUTION_STATUS_VALUES.join(", "),
-                        input.status
-                    )),
+                    message: Some(reason),
                 }),
             )
             .into());
