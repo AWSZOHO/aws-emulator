@@ -208,9 +208,6 @@ struct RequestCase {
     /// The `description` it must be reported with — a REQUIRED member, so an entity with
     /// no description is reported with the empty one.
     expect_listing_description: String,
-    /// The listing item's `forms`, parsed back from the modelled `Forms` string; absent
-    /// when the published entity carries no form.
-    expect_item_forms: Option<Value>,
     /// The `metadataForms` the response must report back — each form with the members
     /// `FormOutput` declares and, where it names a form type, that type's rendering
     /// configuration, which the live wire reports for a form of a type and this model
@@ -238,7 +235,6 @@ fn request_cases() -> Vec<RequestCase> {
             request_reason: "r".repeat(*REQUEST_REASON_LEN.start()),
             expect_listing_name: "minimal-asset".to_string(),
             expect_listing_description: String::new(),
-            expect_item_forms: None,
             expect_metadata_forms: None,
         },
         RequestCase {
@@ -268,9 +264,6 @@ fn request_cases() -> Vec<RequestCase> {
             request_reason: "quarterly reporting needs the orders table".to_string(),
             expect_listing_name: "orders table".to_string(),
             expect_listing_description: "the orders fact table".to_string(),
-            expect_item_forms: Some(json!({
-                "RelationalTableForm": { "columns": [{ "columnName": "order_id" }] },
-            })),
             expect_metadata_forms: Some(json!([
                 {
                     "formName": "Justification",
@@ -309,10 +302,6 @@ fn request_cases() -> Vec<RequestCase> {
                 .take(LISTING_NAME_MAX_LEN)
                 .collect(),
             expect_listing_description: "d".repeat(2048),
-            expect_item_forms: Some(json!({
-                "OwnershipForm": { "owner": "data-eng" },
-                "Plain": "not json",
-            })),
             expect_metadata_forms: None,
         },
     ]
@@ -555,8 +544,13 @@ async fn a_subscription_request_is_recorded_and_read_back() {
                 serde_json::from_str::<Value>(forms).expect("the forms are a JSON document")
             });
         assert_eq!(
-            item_forms, case.expect_item_forms,
-            "case {:?}: the published entity's forms, got {reported:?}",
+            item_forms,
+            Some(crate::subscribed_listing_forms::service_form_document(
+                &case.expect_listing_name,
+                &case.expect_listing_description,
+            )),
+            "case {:?}: a subscribed listing reports the service's own descriptive form for \
+             the published entity, not the producer's form input, got {reported:?}",
             case.label
         );
         // Nothing narrowed the access asked for, so neither member is reported.
