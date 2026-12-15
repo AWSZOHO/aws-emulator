@@ -683,11 +683,39 @@ const MARKETPLACE_MODEL_SOURCE: &str = "arn:aws:sagemaker:us-west-2:aws:hub-cont
 /// `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`).
 const MARKETPLACE_EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/bedrock-marketplace-endpoint";
 
-/// A model id the account's catalog offers WITH Provisioned Throughput
-/// (`bedrock::state::FOUNDATION_MODELS`, whose `inferenceTypesSupported` carries
-/// `PROVISIONED`): reserved capacity is published under a model's
-/// version-and-context-qualified id, which is the id such a purchase names.
-const PROVISIONABLE_MODEL: &str = "meta.llama3-1-70b-instruct-v1:0:128k";
+/// The model ids the account's catalog offers WITH Provisioned Throughput: rows of
+/// `bedrock::state::FOUNDATION_MODELS` whose `inferenceTypesSupported` carries `PROVISIONED`.
+///
+/// Amazon Bedrock publishes a model's throughput offerings under SEPARATE ids — the base id
+/// in "base model IDs (on-demand throughput)" and the version-and-context qualified id of the
+/// same model in the provisioned-throughput table beside it — so reserved capacity is bought
+/// over the QUALIFIED id and a base id published on demand only backs no purchase at all. The
+/// rows differ in how far the published id is qualified (one qualifier and two) and in who
+/// publishes the model, which is what the purchase below is driven over; the catalogue row of
+/// each is read back in [`assert_offers_provisioned_throughput`], so an id the catalogue stops
+/// offering reserved capacity over fails as the premise it is.
+const PROVISIONABLE_MODELS: &[&str] = &[
+    "amazon.titan-embed-image-v1:0",
+    "meta.llama3-1-70b-instruct-v1:0:128k",
+];
+
+/// Assert `model_id` is a row this service's published catalogue offers with Provisioned
+/// Throughput, so a purchase over it is answered about the account's model units rather than
+/// refused as a model no reserved capacity is offered over.
+fn assert_offers_provisioned_throughput(case: &str, model_id: &str) {
+    let Some(model) = bedrock::state::FOUNDATION_MODELS
+        .iter()
+        .find(|model| model.model_id == model_id)
+    else {
+        panic!("case {case}: the published catalogue carries no model {model_id:?}");
+    };
+    assert!(
+        bedrock::state::supports_provisioned_throughput(model),
+        "case {case}: a Provisioned Throughput is bought over an id the catalogue offers \
+         reserved capacity under, and {model_id:?} is published as {:?}",
+        model.inference_types_supported
+    );
+}
 
 /// A commitment term `CommitmentDuration` admits
 /// (`smithy_query(query="shape",shape="CommitmentDuration")`: `[OneMonth, SixMonths]`). A
@@ -845,15 +873,20 @@ async fn a_marketplace_model_endpoint_reports_every_instant_at_whole_millisecond
 #[tokio::test]
 async fn a_provisioned_throughput_reports_every_instant_at_whole_milliseconds() {
     let emu = emulator();
-    // Rows differ in the Provisioned Throughput's name, so each is a record of its own.
-    for name in ["instant-probe-throughput", "instant_probe_throughput_2"] {
+    // Rows differ in the Provisioned Throughput's name and in the published model id it is
+    // bought over, so each is a record of its own, written at its own instant.
+    for (name, model_id) in [
+        ("instant-probe-throughput", PROVISIONABLE_MODELS[0]),
+        ("instant_probe_throughput_2", PROVISIONABLE_MODELS[1]),
+    ] {
+        assert_offers_provisioned_throughput(name, model_id);
         let created = emu
             .call(
                 "POST",
                 "/provisioned-model-throughput",
                 Some(json!({
                     "provisionedModelName": name,
-                    "modelId": PROVISIONABLE_MODEL,
+                    "modelId": model_id,
                     "modelUnits": 1,
                     "commitmentDuration": COMMITMENT,
                 })),
