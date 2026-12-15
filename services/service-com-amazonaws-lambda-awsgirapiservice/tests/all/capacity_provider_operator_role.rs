@@ -103,6 +103,9 @@ pub(crate) fn router_with_iam() -> (MultiServiceRouter, Arc<engine::InMemoryEngi
     (router, engine)
 }
 
+/// The path IAM files an entity whose create names none at: the account root.
+pub(crate) const ACCOUNT_ROOT_PATH: &str = "/";
+
 /// Create one role through IAM's own `CreateRole`, and answer the ARN IAM persisted.
 pub(crate) async fn given_role(
     router: &MultiServiceRouter,
@@ -110,8 +113,22 @@ pub(crate) async fn given_role(
     name: &str,
     trust: &Value,
 ) -> String {
+    given_role_under_path(router, case, ACCOUNT_ROOT_PATH, name, trust).await
+}
+
+/// [`given_role`] for a role IAM holds under `path` rather than at the account root — the other
+/// half of what IAM holds an entity under ("the path to the role", `CreateRole$Path`), which the
+/// role's ARN carries between the entity type and the name.
+pub(crate) async fn given_role_under_path(
+    router: &MultiServiceRouter,
+    case: &str,
+    path: &str,
+    name: &str,
+    trust: &Value,
+) -> String {
     let body = format!(
-        "Action=CreateRole&Version=2010-05-08&RoleName={}&AssumeRolePolicyDocument={}",
+        "Action=CreateRole&Version=2010-05-08&Path={}&RoleName={}&AssumeRolePolicyDocument={}",
+        form_encode(path),
         form_encode(name),
         form_encode(&trust.to_string()),
     );
