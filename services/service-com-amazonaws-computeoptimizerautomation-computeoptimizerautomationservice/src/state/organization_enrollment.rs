@@ -347,19 +347,14 @@ impl OrganizationHierarchy {
         ancestors
     }
 
-    /// The organization's member accounts a configuration on `target_id`
-    /// AFFECTS, in ascending account id order.
+    /// Does a configuration whose target is `target_id` REACH `account_id`?
     ///
-    /// The accounts the documented sentence calls AFFECTED: the target itself
-    /// when it names one of the organization's member accounts, and every member
-    /// account the organization places at or under the target when it names an OU
-    /// or the organization root — the same reach every other reader of a
-    /// configuration resolves ([`Self::ancestors_of`]).
-    ///
-    /// Being affected is the hierarchy's answer alone; which of these accounts a
-    /// configuration ENABLES Automation for is restricted further by the
-    /// Compute Optimizer opt-in the same sentence requires
-    /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::put_organization_enrollment_configuration`]).
+    /// The ONE predicate "which accounts does this target reach?" every reader
+    /// of a configuration's reach resolves, so that no two of them can disagree
+    /// about one target: the account is the target itself when the target names
+    /// an account, and it is reached when the organization places it at or under
+    /// the target, the target naming an OU or the organization root
+    /// ([`Self::ancestors_of`]).
     ///
     /// NEVER the management account: a configuration "can't be created for the
     /// management account"
@@ -369,19 +364,37 @@ impl OrganizationHierarchy {
     /// the account is reached through an OU or the organization root"
     /// (`smithy_query(query="doc",shape="OrganizationConfiguration",member="organizationalUnitIds")`).
     ///
-    /// Read from the organization's own records, so an account this hierarchy
-    /// does not hold is no member account of it and no target reaches it.
+    /// Answered from the organization's own records, so an account whose place
+    /// in the hierarchy this snapshot does not hold is reached by no OU and no
+    /// organization root, and only by a target that names the account itself.
+    pub fn target_reaches_account(&self, target_id: &str, account_id: &str) -> bool {
+        if self.is_management_account(account_id) {
+            return false;
+        }
+        account_id == target_id
+            || self
+                .ancestors_of(account_id)
+                .iter()
+                .any(|ancestor| ancestor == target_id)
+    }
+
+    /// The organization's member accounts a configuration on `target_id`
+    /// AFFECTS, in ascending account id order.
+    ///
+    /// The accounts the documented sentence calls AFFECTED: the member accounts
+    /// of this organization the target reaches
+    /// ([`Self::target_reaches_account`]), which is why an account the
+    /// organization does not hold is no member account of it and is affected by
+    /// nothing.
+    ///
+    /// Being affected is the hierarchy's answer alone; which of these accounts a
+    /// configuration ENABLES Automation for is restricted further by the
+    /// Compute Optimizer opt-in the same sentence requires
+    /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::put_organization_enrollment_configuration`]).
     pub fn member_accounts_affected_by(&self, target_id: &str) -> Vec<String> {
         self.account_parents
             .keys()
-            .filter(|account_id| !self.is_management_account(account_id))
-            .filter(|account_id| {
-                account_id.as_str() == target_id
-                    || self
-                        .ancestors_of(account_id)
-                        .iter()
-                        .any(|ancestor| ancestor == target_id)
-            })
+            .filter(|account_id| self.target_reaches_account(target_id, account_id))
             .cloned()
             .collect()
     }
@@ -993,18 +1006,21 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     }
 
     /// The accounts a configuration on `target_id` COVERS, among the accounts
-    /// this service holds an enrollment for: the target itself when it names one
-    /// of them, and every account the organization places at or under the target
-    /// when it names a root or an OU.
+    /// this service holds an enrollment for.
     ///
     /// A configuration "sets the organization rule mode on the specified
     /// account, organizational unit (OU), or organization root and enables
     /// Automation for affected member accounts", so these are the accounts
-    /// affected by it.
+    /// affected by it: the ones the target reaches
+    /// ([`OrganizationHierarchy::target_reaches_account`]), which is the same
+    /// predicate the other half of that sentence applies over the organization's
+    /// member accounts ([`OrganizationHierarchy::member_accounts_affected_by`]),
+    /// so the two halves of one put cannot disagree about which accounts the
+    /// target reaches. Only the KEY SET differs: this half walks the accounts
+    /// this service holds a setting for, since a setting is what it drops.
     ///
-    /// NEVER the organization's management account, for the reason
-    /// [`OrganizationHierarchy::member_accounts_affected_by`] excludes it from
-    /// the same sentence's other half: no configuration applies to that account
+    /// That predicate never answers the organization's management account, which
+    /// is what this half needs too: no configuration applies to that account
     /// ([`Self::effective_rule_mode_for_account`]), so the mode an association
     /// set on it is not one a configuration supplies from now on, and dropping
     /// it would lose the association record itself.
@@ -1015,14 +1031,7 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     ) -> Vec<String> {
         self.enrollments
             .keys()
-            .filter(|account_id| !hierarchy.is_management_account(account_id))
-            .filter(|account_id| {
-                account_id.as_str() == target_id
-                    || hierarchy
-                        .ancestors_of(account_id)
-                        .iter()
-                        .any(|ancestor| ancestor == target_id)
-            })
+            .filter(|account_id| hierarchy.target_reaches_account(target_id, account_id))
             .cloned()
             .collect()
     }
