@@ -127,26 +127,17 @@ pub fn action_for(operation: &str) -> String {
 /// The Region this request was signed for, which the resource ARN a decision is taken against
 /// carries.
 ///
-/// Read from the caller's own SigV4 credential scope and checked against the Region grammar
-/// before it is interpolated into an ARN: a scope naming something that is not a Region (or no
-/// scope at all) falls back to [`crate::state::DEFAULT_REGION`] rather than letting
-/// caller-chosen text reshape an ARN's colon-delimited fields.
+/// Read from the caller's own SigV4 credential scope and read as a Region LABEL before it is
+/// interpolated into an ARN ([`::service_common::arn::region_label`], the one reading of that
+/// grammar every service in this tree shares): a scope naming something that is not a Region
+/// label (or no scope at all) falls back to [`crate::state::DEFAULT_REGION`] rather than
+/// letting caller-chosen text reshape an ARN's colon-delimited fields.
 #[must_use]
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
+        .filter(|scope| ::service_common::arn::region_label(&scope.region).is_some())
         .map(|scope| scope.region)
-        .filter(|region| is_region_shaped(region))
         .unwrap_or_else(|| crate::state::DEFAULT_REGION.to_string())
-}
-
-/// Whether `region` is shaped like an AWS Region name: lower-case letters, digits and hyphens
-/// only, and short enough that an ARN carrying it stays a readable ARN.
-fn is_region_shaped(region: &str) -> bool {
-    !region.is_empty()
-        && region.len() <= 32
-        && region
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The ARN the request ADDRESSES, which is what the action is judged against: the cluster its

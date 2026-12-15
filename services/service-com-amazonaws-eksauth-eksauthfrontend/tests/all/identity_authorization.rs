@@ -37,9 +37,10 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eksauth_eksauthfrontend::state::{
-    service_state, ServiceAccountTokenRequest,
+    service_state, ServiceAccountTokenRequest, DEFAULT_REGION,
 };
 use service_com_amazonaws_eksauth_eksauthfrontend::EmulatedService;
+use service_common::arn::MAX_REGION_LENGTH;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request below is signed for, and the one the cluster ARN a decision is
@@ -185,6 +186,19 @@ impl Emulator {
     /// `POST /clusters/{cluster}/assume-role-for-pod-identity` with `token`, signed for
     /// [`REGION`] with `access_key_id` in the credential scope.
     async fn assume_as(&self, access_key_id: &str, cluster: &str, token: &str) -> Reply {
+        self.assume_signed_in(REGION, access_key_id, cluster, token)
+            .await
+    }
+
+    /// The same call with `region` in the credential scope's Region FIELD — the field the
+    /// Region of the cluster ARN the decision is taken against is read from.
+    async fn assume_signed_in(
+        &self,
+        region: &str,
+        access_key_id: &str,
+        cluster: &str,
+        token: &str,
+    ) -> Reply {
         let host = format!("eks-auth.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method("POST")
@@ -193,7 +207,10 @@ impl Emulator {
             ))
             .header("host", host)
             .header("content-type", "application/json")
-            .header("authorization", credential_scope(access_key_id, "eks-auth"))
+            .header(
+                "authorization",
+                scope_in_region(region, access_key_id, "eks-auth"),
+            )
             .body(bytes::Bytes::from(
                 serde_json::to_vec(&json!({ "token": token })).expect("the body serializes"),
             ))
@@ -256,8 +273,14 @@ impl Emulator {
 /// every module of `tests/all.rs` is one test binary, so the request shape is shared rather
 /// than copied.
 pub(crate) fn credential_scope(access_key_id: &str, signing_name: &str) -> String {
+    scope_in_region(REGION, access_key_id, signing_name)
+}
+
+/// The same header with `region` in the scope's Region field, which is what a caller chooses
+/// and what the judged ARN's Region is read from.
+fn scope_in_region(region: &str, access_key_id: &str, signing_name: &str) -> String {
     format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/{signing_name}/\
+        "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/{signing_name}/\
          aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
     )
 }
@@ -659,6 +682,68 @@ async fn the_accounts_own_credential_is_not_bounded_by_this_decision() {
             reply.body
         );
     }
+}
+
+/// RULE: the Region the judged cluster ARN carries is the one the request was SIGNED for, read
+/// as an AWS Region LABEL — non-empty, `[a-z0-9-]` only and at most [`MAX_REGION_LENGTH`]
+/// characters, the grammar every model's ARN pattern states for the field and the one every
+/// service in this tree reads a caller-supplied Region through. A scope field outside that
+/// grammar names no Region at all, so the decision is taken against this service's own default
+/// Region instead of letting caller-chosen text reshape an ARN's colon-delimited fields.
+///
+/// Driven through the operation end to end: every row sends the SAME request as a principal no
+/// document allows, so the refusal names the cluster ARN the decision was taken against, and
+/// the rows differ only in the Region field the call is signed with — a Region name, the
+/// longest label the grammar admits, one character past that bound, fields carrying the
+/// delimiters an ARN is split on, another case and no field at all.
+#[tokio::test]
+async fn the_judged_cluster_arn_carries_the_signed_region_read_as_a_region_label() {
+    // The boundary of the shared grammar, taken from the constant that states it rather than
+    // restated as a figure here.
+    let at_bound = format!("eu-{}", "z".repeat(MAX_REGION_LENGTH - 3));
+    let past_bound = format!("eu-{}", "z".repeat(MAX_REGION_LENGTH - 2));
+    // (case, the scope's Region field, the Region the judged cluster ARN must carry)
+    let rows: &[(&str, &str, &str)] = &[
+        ("a Region name", REGION, REGION),
+        ("another Region name", "ap-southeast-4", "ap-southeast-4"),
+        ("the longest label the grammar admits", &at_bound, &at_bound),
+        ("one character past that bound", &past_bound, DEFAULT_REGION),
+        ("one carrying a colon", "us-east-2:evil", DEFAULT_REGION),
+        ("one carrying a slash", "us-east-2/evil", DEFAULT_REGION),
+        ("one carrying an at sign", "us-east-2@evil", DEFAULT_REGION),
+        ("one carrying a question mark", "us-east-2?x", DEFAULT_REGION),
+        ("one in another case", "US-WEST-2", DEFAULT_REGION),
+        ("the empty field", "", DEFAULT_REGION),
+    ];
+    let aws = Emulator::seeded();
+    let caller = assumed_role(&aws, "pod-identity-any-region", &[]).await;
+    let token = aws.issued_token();
+    for (case, signed, expected) in rows {
+        let reply = aws
+            .assume_signed_in(signed, &caller.access_key_id, CLUSTER, &token)
+            .await;
+        assert_eq!(
+            reply.verdict(),
+            format!("{CLIENT_ERROR_STATUS} {ACCESS_DENIED}"),
+            "case {case:?}: expected the modelled refusal, got {}",
+            reply.body
+        );
+        let named = not_authorized(
+            &caller.arn,
+            &cluster_resource(expected, CLUSTER),
+            &no_policy_allows(),
+        );
+        assert_eq!(
+            reply.message, named,
+            "case {case:?}: expected the decision to name the cluster ARN of {expected:?}, got {:?}",
+            reply.message
+        );
+    }
+    assert_eq!(
+        aws.sessions(),
+        0,
+        "case \"the refusals above\": none of them may mint a session"
+    );
 }
 
 /// One identity-based policy document carrying several statements, each `(effect, actions,
