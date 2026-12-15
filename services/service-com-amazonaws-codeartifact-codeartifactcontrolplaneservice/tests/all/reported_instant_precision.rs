@@ -28,12 +28,25 @@
 //! instant came to be stored — a control-plane publish, a publish an npm client made over the
 //! repository's registry endpoint, an upload a Python client made over its pypi endpoint, or a
 //! copy that wrote another repository's version, which reports the instant the source stored.
+//!
+//! The rows of the first three rules read whatever the host clock gave the record they were
+//! stored against, so a fourth pins the rule on the stored reading itself: a record is written
+//! with a sub-second reading the row chose, and the number every operation that projects that
+//! record reports is asserted digit for digit. Rows differ along the reading — a whole second,
+//! each side of a millisecond boundary, a microsecond reading and the last nanosecond of a
+//! second — and along the operation that reports it.
+
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+// The stored-reading rows below write a repository's instant onto the record the service
+// itself holds, so they reach this service's own store — the one every handler reads.
+use service_com_amazonaws_codeartifact_codeartifactcontrolplaneservice::state as codeartifact;
+
 use crate::domain_repository_lifecycle::create_repository;
-use crate::harness::{auth_for, create_domain, emulator, REGION};
+use crate::harness::{auth_for, create_domain, emulator, emulator_with_engine, REGION};
 use crate::npm_registry_endpoint::{
     endpoint_host, endpoint_path as npm_endpoint_path, publish_document, registry, token_for,
 };
@@ -822,4 +835,168 @@ async fn a_version_publish_instant_is_millisecond_resolution_however_it_was_stor
         "case {case:?}: expected the instant the source reported, {at_source}, got \
          {at_destination}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 4: the resolution is applied to the reading the record was STORED with.
+// ---------------------------------------------------------------------------
+
+/// The whole second every row of the stored-reading table hangs its sub-second reading off:
+/// one instant for all of them, so the rows differ only along the fraction under test.
+const STORED_SECOND: u64 = 1_796_853_727;
+
+/// The domain the stored-reading rows hold their repositories in.
+const STORED_READING_DOMAIN: &str = "stored-reading-domain";
+
+/// The repository the row at `index` reads its instant off — one per row, so a row that
+/// reported another row's number cannot pass.
+fn stored_reading_repository(index: usize) -> String {
+    format!("stored-reading-{index}")
+}
+
+/// The `createdTime` the listing entry naming `repository` carries, as the text the serializer
+/// wrote.
+///
+/// A `RepositorySummary` carries no nested structure, map or list
+/// (`smithy_query(query="shape",shape="RepositorySummary",model_path="services/service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice/smithy-model/com-amazonaws-codeartifact-codeartifactcontrolplaneservice.json")`),
+/// so one entry of the page is the flat span of body text that starts at its own `{` and runs
+/// to the next one — which is why the entry can be picked out of the RAW body rather than out
+/// of a parse that would round its digits away.
+fn listed_created_time(body: &str, repository: &str, case: &str) -> String {
+    let needle = format!("\"name\":\"{repository}\"");
+    let entry = body
+        .split('{')
+        .find(|chunk| chunk.contains(&needle))
+        .unwrap_or_else(|| panic!("case {case:?}: no entry naming {repository} in {body:?}"));
+    only_instant(case, &reported_instants(entry), "createdTime")
+}
+
+#[tokio::test]
+async fn a_stored_instant_is_reported_truncated_to_the_millisecond_it_falls_in() {
+    let (router, engine) = emulator_with_engine();
+    let created = create_domain(&router, STORED_READING_DOMAIN, None).await;
+    assert_eq!(
+        created.status, 200,
+        "the domain must be created, got {created:?}"
+    );
+
+    // (case, the nanoseconds past STORED_SECOND the record is stored with, the epoch-seconds
+    // number every operation that projects that record must report it as). The rows cover the
+    // whole range a stored sub-second reading takes: a whole second, each side of a
+    // millisecond boundary, the microsecond reading a host clock gives, and the last
+    // nanosecond of a second.
+    let rows: [(&str, u32, &str); 7] = [
+        ("a whole second", 0, "1796853727"),
+        ("one nanosecond past the second", 1, "1796853727"),
+        ("just under one millisecond", 999_999, "1796853727"),
+        ("exactly one millisecond", 1_000_000, "1796853727.001"),
+        (
+            "a microsecond reading of the clock",
+            194_975_600,
+            "1796853727.194",
+        ),
+        (
+            "one nanosecond under the next millisecond",
+            633_999_999,
+            "1796853727.633",
+        ),
+        (
+            "the last nanosecond of the second",
+            999_999_999,
+            "1796853727.999",
+        ),
+    ];
+
+    let whole_second = UNIX_EPOCH + Duration::from_secs(STORED_SECOND);
+    for (index, (case, nanos, _)) in rows.iter().enumerate() {
+        let repository = stored_reading_repository(index);
+        let created =
+            create_repository(&router, STORED_READING_DOMAIN, &repository, None, &[]).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: {repository} must be created, got {created:?}"
+        );
+
+        // The create read the host clock; the row's own reading is written onto the stored
+        // record, because what is under test is the projection of a STORED reading rather
+        // than whatever precision the clock of the host this runs on happens to give.
+        {
+            let store = codeartifact::service_state(&*engine).expect("the CodeArtifact store");
+            let mut held = store.lock();
+            let record = held
+                .domains
+                .get_mut(STORED_READING_DOMAIN)
+                .and_then(|domain| domain.repositories.get_mut(&repository))
+                .unwrap_or_else(|| panic!("case {case:?}: the store must hold {repository}"));
+            record.created_time = whole_second + Duration::from_nanos(u64::from(*nanos));
+        }
+    }
+
+    // The two listings project every row's record in one answer, so each is read once and
+    // every row's entry is picked out of it below.
+    let account_wide = wire(&router, "POST", "/v1/repositories", Some(json!({}))).await;
+    assert_millisecond_instants("ListRepositories", &account_wide, &["createdTime"]);
+    let in_domain = wire(
+        &router,
+        "POST",
+        &format!("/v1/domain/repositories?domain={STORED_READING_DOMAIN}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_millisecond_instants("ListRepositoriesInDomain", &in_domain, &["createdTime"]);
+
+    for (index, (case, _, expected)) in rows.iter().enumerate() {
+        let repository = stored_reading_repository(index);
+
+        let listed = listed_created_time(&account_wide.body, &repository, case);
+        assert_eq!(
+            &listed, expected,
+            "case {case:?}: ListRepositories must report the stored instant as {expected}, got \
+             {listed}"
+        );
+        let listed_in_domain = listed_created_time(&in_domain.body, &repository, case);
+        assert_eq!(
+            &listed_in_domain, expected,
+            "case {case:?}: ListRepositoriesInDomain must report the stored instant as \
+             {expected}, got {listed_in_domain}"
+        );
+
+        // The same stored record, projected by the per-repository read and by the answer its
+        // delete reports it in: one resolution, applied where a stored instant is projected.
+        let described = wire(
+            &router,
+            "GET",
+            &format!("/v1/repository?domain={STORED_READING_DOMAIN}&repository={repository}"),
+            None,
+        )
+        .await;
+        let read = only_instant(
+            case,
+            &assert_millisecond_instants(case, &described, &["createdTime"]),
+            "createdTime",
+        );
+        assert_eq!(
+            &read, expected,
+            "case {case:?}: DescribeRepository must report the stored instant as {expected}, \
+             got {read}"
+        );
+
+        let deleted = wire(
+            &router,
+            "DELETE",
+            &format!("/v1/repository?domain={STORED_READING_DOMAIN}&repository={repository}"),
+            None,
+        )
+        .await;
+        let on_delete = only_instant(
+            case,
+            &assert_millisecond_instants(case, &deleted, &["createdTime"]),
+            "createdTime",
+        );
+        assert_eq!(
+            &on_delete, expected,
+            "case {case:?}: DeleteRepository must report the stored instant as {expected}, got \
+             {on_delete}"
+        );
+    }
 }
