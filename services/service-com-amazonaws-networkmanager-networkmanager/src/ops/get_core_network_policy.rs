@@ -190,6 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // found above; it is the selector that resolves to no version of it.
                 GetCoreNetworkPolicyErrorModeled::ValidationException(
                     crate::state::policy_version_rejection(
+                        crate::state::FIELD_POLICY,
                         crate::state::policy_not_found_message(),
                     ),
                 )

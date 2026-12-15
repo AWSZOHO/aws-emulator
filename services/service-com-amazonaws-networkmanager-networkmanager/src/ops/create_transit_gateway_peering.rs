@@ -171,17 +171,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A peering is a connection OF a core network ("The ID of a core network",
         // `smithy_query query="doc" shape="CreateTransitGatewayPeeringRequest"
-        // member="CoreNetworkId"`), so one naming nothing would leave the record with a
-        // dangling back-reference. Like every create of this service, an unresolvable
-        // reference is a FIELD failure on the member that carried it.
+        // member="CoreNetworkId"`), so the peering hangs off the core network the request
+        // ADDRESSES: a well-formed `CoreNetworkId` naming none of the caller's is the
+        // missing-resource answer this operation models (HTTP 404
+        // `ResourceNotFoundException`, carrying the addressed kind and id), the same answer
+        // every create of this service that hangs a record off a core network gives.
         let core_network = store
             .core_networks
             .get(&input.core_network_id)
             .ok_or_else(|| {
-                CreateTransitGatewayPeeringErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_CORE_NETWORK_ID,
+                CreateTransitGatewayPeeringErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::CORE_NETWORK_KIND,
+                        &input.core_network_id,
                     ),
                 )
             })?;

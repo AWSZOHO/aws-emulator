@@ -241,7 +241,7 @@ async fn the_routes_of_a_table_are_walked_one_page_at_a_time_by_the_tokens_the_l
                 error_code(&refused),
                 refused["Fields"][0]["Name"].as_str()
             ),
-            ("ValidationException", Some("NextToken")),
+            ("ValidationException", Some("nextToken")),
             "case {token:?}: the refusal must name the token member, got {refused}"
         );
     }

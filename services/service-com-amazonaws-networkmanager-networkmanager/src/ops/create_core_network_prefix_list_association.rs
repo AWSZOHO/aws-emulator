@@ -183,17 +183,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ANOTHER service rather than minting a resource of its own, so a core network id
         // that names nothing stored is the missing-resource answer (404) this operation
         // models, not the field failure a create of a new resource gives.
-        if !store.core_networks.contains_key(&input.core_network_id) {
-            return Err(
+        let core_network = store
+            .core_networks
+            .get(&input.core_network_id)
+            .ok_or_else(|| {
                 CreateCoreNetworkPrefixListAssociationErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
                         crate::state::CORE_NETWORK_KIND,
                         &input.core_network_id,
                     ),
                 )
-                .into(),
-            );
-        }
+            })?;
+
+        // The association is made "for routing control" (`smithy_query query="doc"
+        // shape="CreateCoreNetworkPrefixListAssociation"`), and what a core network routes is
+        // a function of the policy version in force on it, so there is nothing to control
+        // until one is: the precondition is checked BEFORE anything is stored, so a core
+        // network whose only policy version is staged holds no association
+        // (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateCoreNetworkPrefixListAssociationErrorModeled::ValidationException)?;
 
         let key = crate::state::prefix_list_association_key(
             &input.core_network_id,

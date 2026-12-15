@@ -173,19 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The version to restore has to be one this core network still holds: its stored
         // document is what the call submits, so a version id it holds none for — never
-        // minted, or since deleted — is answered with the modelled
-        // `ResourceNotFoundException` (HTTP 404) naming that version.
+        // minted, or since deleted — is a request invalid against that history rather than a
+        // missing resource. The core network it names exists; it is the `PolicyVersionId` it
+        // selects by that names no version of this history, which is the field failure
+        // `crate::state::policy_version_rejection` words once for every read of a policy
+        // version (HTTP 400 `ValidationException`, `FieldValidationFailed`, one `Fields`
+        // entry naming the selector).
         let restored = core_network
             .policy_versions
             .get(&input.policy_version_id)
             .ok_or_else(|| {
-                RestoreCoreNetworkPolicyVersionErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(
-                        crate::state::CORE_NETWORK_POLICY_KIND,
-                        &crate::state::policy_version_resource_id(
-                            &input.core_network_id,
-                            input.policy_version_id,
-                        ),
+                RestoreCoreNetworkPolicyVersionErrorModeled::ValidationException(
+                    crate::state::policy_version_rejection(
+                        crate::state::FIELD_POLICY_VERSION_ID,
+                        crate::state::policy_version_not_found_message(),
                     ),
                 )
             })?;

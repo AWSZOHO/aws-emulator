@@ -43,7 +43,7 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// The input member every paginated listing carries its continuation token in (`NextToken`,
 /// `@httpQuery("nextToken")` on each listing's request shape).
-const FIELD_NEXT_TOKEN: &str = "NextToken";
+const FIELD_NEXT_TOKEN: &str = "nextToken";
 
 /// The Region the fixture's core network configures an edge in, so a VPC in it can be
 /// attached.

@@ -522,24 +522,34 @@ async fn a_create_outside_the_rule_is_refused_and_stores_nothing() {
         );
     }
 
-    // A core network that is not stored is a field failure too, not a peering with a
-    // dangling back-reference.
+    // A core network the request ADDRESSES and that is not stored is the missing-resource
+    // answer, not a peering with a dangling back-reference.
+    let unknown = "core-network-00000000000000099";
     let (status, body) = create_peering(
         &emulator,
         json!({
-            "CoreNetworkId": "core-network-00000000000000099",
+            "CoreNetworkId": unknown,
             "TransitGatewayArn": transit_gateway_arn("aws", "us-west-2", &account, 888, 17),
         }),
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case \"an unstored core network\": expected 400, got {status} with {body}"
+        status, 404,
+        "case \"an unstored core network\": expected 404, got {status} with {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "ValidationException",
-        "case \"an unstored core network\": wrong error code in {body}"
+        (
+            error_code(&body),
+            body["ResourceType"].as_str(),
+            body["ResourceId"].as_str()
+        ),
+        (
+            "ResourceNotFoundException",
+            Some("core-network"),
+            Some(unknown)
+        ),
+        "case \"an unstored core network\": the refusal must name the addressed core network, \
+         got {body}"
     );
 
     // Nothing was stored by any refusal: the inventory is exactly the rows the table

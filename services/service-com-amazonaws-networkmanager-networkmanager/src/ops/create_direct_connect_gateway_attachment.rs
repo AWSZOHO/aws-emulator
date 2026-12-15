@@ -180,21 +180,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy decision and the idempotency comparison below both read that same list.
         let tags = crate::state::tags_to_store(input.tags.take());
 
-        // The attachment hangs off the core network the request names, so one that names
-        // nothing would leave the record with a dangling back-reference. Like every create
-        // of this service, an unresolvable reference is a FIELD failure on the member that
-        // carried it.
+        // The attachment hangs off the core network the request ADDRESSES, so a well-formed
+        // `CoreNetworkId` naming none of the caller's is the missing-resource answer this
+        // operation models (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind
+        // and id), the same answer every attachment create of this service gives for an
+        // unknown core network.
         let core_network = store
             .core_networks
             .get(&input.core_network_id)
             .ok_or_else(|| {
-                CreateDirectConnectGatewayAttachmentErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_CORE_NETWORK_ID,
+                CreateDirectConnectGatewayAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::CORE_NETWORK_KIND,
+                        &input.core_network_id,
                     ),
                 )
             })?;
+
+        // A core network's edges, segments and attachment policies are a function of the
+        // policy version in force on it, so an attachment can be created only once one is:
+        // the precondition is evaluated HERE, before the edge locations this attachment would
+        // span are resolved, since they are judged against a policy that is not there
+        // (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateDirectConnectGatewayAttachmentErrorModeled::ValidationException)?;
 
         // Unlike every other kind, this attachment is associated with SEVERAL edge
         // locations of its core network ("One or more core network edge locations that the

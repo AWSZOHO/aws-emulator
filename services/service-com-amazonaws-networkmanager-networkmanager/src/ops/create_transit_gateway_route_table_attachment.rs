@@ -180,15 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `smithy_query query="doc" shape="CreateTransitGatewayRouteTableAttachmentRequest"
         // member="PeeringId"`): the route table is reached through the transit gateway that
         // peering peers with, so the peering is what decides the core network the
-        // attachment belongs to and the edge location it sits at. A `PeeringId` that names
-        // no stored peering is therefore a FIELD failure on that member, as every
-        // unresolvable reference of this service is.
+        // attachment belongs to and the edge location it sits at. That peering is a resource
+        // of this service the request ADDRESSES rather than a value it carries: a well-formed
+        // `PeeringId` naming none of the caller's is the missing-resource answer this
+        // operation models (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind
+        // and id), so a client can tell "create it and retry" from "this request is
+        // malformed".
         let peering = store.peerings.get(&input.peering_id).ok_or_else(|| {
-            CreateTransitGatewayRouteTableAttachmentErrorModeled::ValidationException(
-                crate::state::unknown_reference(
-                    crate::state::FIELD_PEERING_ID,
-                    crate::state::PEERING_KIND,
-                ),
+            CreateTransitGatewayRouteTableAttachmentErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(crate::state::PEERING_KIND, &input.peering_id),
             )
         })?;
         let core_network_id = peering.core_network_id.clone();
@@ -253,6 +253,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
+        // A core network's edges, segments and attachment policies are a function of the
+        // policy version in force on it, so an attachment can be created only once one is:
+        // the precondition is evaluated before the edge location this attachment would sit at
+        // is judged, since that location is judged against a policy that is not there
+        // (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateTransitGatewayRouteTableAttachmentErrorModeled::ValidationException)?;
         // The attachment is placed at the edge the peering peers at, and a core network's
         // edges are the ones the policy IN FORCE on it configures: the peering's location
         // was judged against the document in force when the peering was created, and a

@@ -174,9 +174,9 @@ struct TokenRow {
     /// What the refusal must say the first request under the token DID, given the identity
     /// it reported: the one part of the message each handler still owns.
     effect: Box<dyn Fn(&str) -> String>,
-    /// The core network the record is keyed under where it has no id of its own, so the
-    /// refusal names the composite `<CoreNetworkId>/<identity>` key the store holds it
-    /// under (`state::prefix_list_association_key`,
+    /// The composite key PREFIX the record is named under where it has no id of its own, so
+    /// the refusal names the `<CoreNetworkId><separator><identity>` key the store holds it
+    /// under, separator included (`state::prefix_list_association_key`,
     /// `state::policy_version_resource_id`); `None` where the record has its own id.
     key_scope: Option<String>,
 }
@@ -347,7 +347,7 @@ fn rows(fixture: &Fixture) -> Vec<TokenRow> {
                     format!("associated prefix list {arn} with core network {core_network}")
                 })
             },
-            key_scope: Some(core_network.clone()),
+            key_scope: Some(format!("{core_network}:")),
         },
         TokenRow {
             name: "PutAttachmentRoutingPolicyLabel, another label",
@@ -388,7 +388,7 @@ fn rows(fixture: &Fixture) -> Vec<TokenRow> {
                     format!("created policy version {version} of core network {core_network}")
                 })
             },
-            key_scope: Some(core_network.clone()),
+            key_scope: Some(format!("{core_network}/")),
         },
     ]
 }
@@ -484,7 +484,7 @@ async fn every_tokened_operation_replays_its_token_and_refuses_a_different_reque
             "case {case:?}: the refusal must name the resource type, got {refused}"
         );
         let expected_id = match &row.key_scope {
-            Some(scope) => format!("{scope}/{}", scalar(row, &produced)),
+            Some(scope) => format!("{scope}{}", scalar(row, &produced)),
             None => scalar(row, &produced),
         };
 

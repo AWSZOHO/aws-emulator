@@ -37,7 +37,7 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// The input member every paginated listing carries its continuation token in
 /// (`NextToken`, `@httpQuery("nextToken")` on each listing's request shape).
-const FIELD_NEXT_TOKEN: &str = "NextToken";
+const FIELD_NEXT_TOKEN: &str = "nextToken";
 
 /// The Region the core network below configures an edge in, and the segment its policy
 /// declares — the two coordinates `ListCoreNetworkRoutingInformation` needs to address a

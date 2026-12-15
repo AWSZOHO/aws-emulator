@@ -99,6 +99,14 @@ pub const FIELD_NAT_GATEWAY_RULES: &str = "natGatewayRules";
 /// See [`FIELD_ATTACHMENT_ID`].
 pub const FIELD_FILTERS: &str = "filters";
 
+/// The prose `ListAttachmentNatConfigurations` answers a request that scopes the listing to
+/// neither of the two members that may scope it ("You must specify either a core network ID
+/// or an attachment ID", `smithy_query query="doc" shape="ListAttachmentNatConfigurations"`):
+/// entirely fixed text, naming what the caller has to supply rather than a member it never
+/// sent, which is why the refusal blames [`FIELD_REQUEST`] and not one of the two.
+pub const NAT_LISTING_UNSCOPED_MESSAGE: &str =
+    "Must provide either an attachment ID or a core network ID to list NAT configurations.";
+
 /// The multicast block a rule's source may not reach into: "the CIDR block can't overlap
 /// with the multicast range (224.0.0.0/4)" (`smithy_query query="doc" shape="NatRuleRequest"
 /// member="MatchSourceCidr"`).

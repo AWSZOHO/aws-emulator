@@ -418,9 +418,13 @@ async fn an_arn_that_names_no_network_resource_of_the_global_network_is_refused_
             "case {case}: wrong error code in {body}"
         );
         assert_eq!(
-            body["Fields"][0]["Name"].as_str(),
-            Some("ResourceArn"),
-            "case {case}: the refusal must name the member at fault, got {body}"
+            body["Fields"],
+            json!([
+                { "Name": "metadata", "Message": "Invalid input. Metadata key is invalid." },
+                { "Name": "resourceArn", "Message": "ARN is invalid." },
+            ]),
+            "case {case}: the metadata is stored UNDER the ARN, so the refusal must name both \
+             fields the string left unusable, got {body}"
         );
     }
 
@@ -475,7 +479,7 @@ async fn a_metadata_map_is_accepted_up_to_the_per_resource_bound_and_refused_pas
     );
     assert_eq!(
         body["Fields"][0]["Name"].as_str(),
-        Some("Metadata"),
+        Some("metadata"),
         "case {case}: the refusal must name the member at fault, got {body}"
     );
     let reported = reported_metadata(&emulator, &network, &case, &subject.arn).await;

@@ -7,7 +7,8 @@
 //! kind, so the request is refused on the member rather than answered with an empty page or
 //! a zero count. The rule under test is that the refusal is ONE body whichever operation
 //! answered it: HTTP 400 with `x-amzn-errortype: ValidationException`, `Reason` =
-//! `FieldValidationFailed`, and exactly one `Fields` entry whose `Name` is `ResourceType`
+//! `FieldValidationFailed`, and exactly one `Fields` entry whose `Name` is the wire-cased
+//! `resourceType` field
 //! and whose `Message` is the top-level `Message` — the fixed prose naming the member and
 //! nothing else: the offending value is not echoed back and the accepted set is not
 //! enumerated. A client keying on `Fields[].Message` therefore reads one answer for
@@ -144,9 +145,9 @@ async fn assert_refusal(
     );
     assert_eq!(
         body["Fields"],
-        json!([{ "Name": "ResourceType", "Message": expected }]),
-        "case {case}: expected one Fields entry naming ResourceType and carrying the \
-         top-level message, got {body}"
+        json!([{ "Name": "resourceType", "Message": expected }]),
+        "case {case}: expected one Fields entry naming the resourceType field and carrying \
+         the top-level message, got {body}"
     );
     body
 }

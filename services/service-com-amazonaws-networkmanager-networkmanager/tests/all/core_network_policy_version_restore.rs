@@ -482,27 +482,34 @@ async fn restoring_a_version_the_core_network_does_not_hold_is_refused() {
     put_version(&emulator, "holds two versions", &core_network_id, 2).await;
 
     // Version ids differing in sign and magnitude, none of them one this core network
-    // holds: it holds 1 and 2.
+    // holds: it holds 1 and 2. The core network itself exists, so it is the version SELECTOR
+    // that names nothing: a request invalid against the policy history rather than a missing
+    // resource.
     for version_id in [0_i64, 3, 4, 17, 4096, -1] {
         let (status, body) = restore(&emulator, &core_network_id, version_id).await;
         assert_eq!(
-            status, 404,
-            "case version {version_id}: expected 404, got {status} with {body}"
+            status, 400,
+            "case version {version_id}: expected 400, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case version {version_id}: expected ResourceNotFoundException, got {body}"
+            "ValidationException",
+            "case version {version_id}: expected ValidationException, got {body}"
         );
         assert_eq!(
-            body["ResourceType"],
-            json!("core-network-policy"),
-            "case version {version_id}: the refusal names the resource kind, got {body}"
+            body["Reason"],
+            json!("FieldValidationFailed"),
+            "case version {version_id}: the version selector is the field at fault, got {body}"
         );
         assert_eq!(
-            body["ResourceId"],
-            json!(format!("{core_network_id}/{version_id}")),
-            "case version {version_id}: the refusal names the version asked for, got {body}"
+            body["Fields"],
+            json!([{ "Name": "policyVersionId", "Message": "Policy version not found" }]),
+            "case version {version_id}: the refusal must blame the version selector, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!("Policy version not found"),
+            "case version {version_id}: expected the fixed prose, got {body}"
         );
     }
 
@@ -519,13 +526,13 @@ async fn restoring_a_version_the_core_network_does_not_hold_is_refused() {
     );
     let (status, body) = restore(&emulator, &core_network_id, 2).await;
     assert_eq!(
-        status, 404,
-        "case a deleted version: expected 404, got {status} with {body}"
+        status, 400,
+        "case a deleted version: expected 400, got {status} with {body}"
     );
     assert_eq!(
         error_code(&body),
-        "ResourceNotFoundException",
-        "case a deleted version: expected ResourceNotFoundException, got {body}"
+        "ValidationException",
+        "case a deleted version: expected ValidationException, got {body}"
     );
 
     // None of those refusals appended anything: the newest version is still the one the
@@ -542,18 +549,18 @@ async fn restoring_a_version_the_core_network_does_not_hold_is_refused() {
     );
 
     // A core network created WITHOUT a policy document holds no version at all, so there is
-    // nothing to restore.
+    // nothing to restore: the selector names no version of an empty history.
     let bare = core_network_with_policy(&emulator, "holds no policy", None).await;
     for version_id in [1_i64, 2] {
         let (status, body) = restore(&emulator, &bare, version_id).await;
         assert_eq!(
-            status, 404,
-            "case no policy, version {version_id}: expected 404, got {status} with {body}"
+            status, 400,
+            "case no policy, version {version_id}: expected 400, got {status} with {body}"
         );
         assert_eq!(
-            body["ResourceId"],
-            json!(format!("{bare}/{version_id}")),
-            "case no policy, version {version_id}: the refusal names the version asked for, got {body}"
+            body["Fields"][0]["Name"],
+            json!("policyVersionId"),
+            "case no policy, version {version_id}: the refusal must blame the version selector, got {body}"
         );
     }
 

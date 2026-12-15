@@ -295,7 +295,7 @@ async fn a_page_token_this_service_did_not_mint_is_refused_whatever_the_filter_n
             "case {case:?}: expected ValidationException, got {body}"
         );
         assert_eq!(
-            body["Fields"][0]["Name"], serde_json::json!("NextToken"),
+            body["Fields"][0]["Name"], serde_json::json!("nextToken"),
             "case {case:?}: the refusal must name NextToken, got {body}"
         );
     }

@@ -56,7 +56,7 @@ const REASON_OTHER: &str = "Other";
 /// service reports it in a refusal.
 const CONNECT_ATTACHMENT_ID: &str = "connectAttachmentId";
 /// The member the tag rules blame, as `TagResource` blames it too.
-const TAGS: &str = "Tags";
+const TAGS: &str = "tags";
 
 /// A distinct appliance address per row, out of the block reserved for benchmarking
 /// (198.18.0.0/15), so no two peers of one attachment are asked for at the same address.

@@ -34,7 +34,7 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// The input member every paginated listing carries its continuation token in
 /// (`NextToken`, `@httpQuery("nextToken")` on each listing's request shape).
-const FIELD_NEXT_TOKEN: &str = "NextToken";
+const FIELD_NEXT_TOKEN: &str = "nextToken";
 
 /// One paginated listing under test: the case name, the URI it is reached at, the output
 /// member its page arrives in and the id member of each item on that page.

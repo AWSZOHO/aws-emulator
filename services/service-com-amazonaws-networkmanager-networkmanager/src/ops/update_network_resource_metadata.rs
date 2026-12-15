@@ -170,12 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A string that is not an ARN of this service names no resource of this
-        // inventory at all, which is a bad request rather than a missing resource — the
-        // same answer every other operation of this service gives for that input class.
+        // A string that is not an ARN of this service names no resource of this inventory at
+        // all, which is a bad request rather than a missing resource — the same answer every
+        // other operation of this service gives for that input class. The metadata is stored
+        // UNDER that ARN, so the one fault makes two of the request's fields unusable and the
+        // refusal reports both (`crate::state::malformed_metadata_resource_arn`).
         let parts = crate::state::parse_resource_arn(&input.resource_arn).ok_or_else(|| {
             UpdateNetworkResourceMetadataErrorModeled::ValidationException(
-                crate::state::malformed_resource_arn(crate::state::FIELD_RESOURCE_ARN),
+                crate::state::malformed_metadata_resource_arn(),
             )
         })?;
 

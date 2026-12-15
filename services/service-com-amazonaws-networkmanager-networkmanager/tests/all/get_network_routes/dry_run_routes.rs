@@ -810,7 +810,7 @@ async fn every_dry_run_refusal_names_what_is_at_fault() {
         (
             "a page token this listing did not mint",
             json!({ "SegmentName": SHARED, "NextToken": "not-a-token" }),
-            "NextToken",
+            "nextToken",
         ),
     ];
     for (case, members, member) in rows {

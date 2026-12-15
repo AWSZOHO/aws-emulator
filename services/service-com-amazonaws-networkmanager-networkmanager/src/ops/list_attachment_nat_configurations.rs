@@ -210,13 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ListAttachmentNatConfigurationsErrorModeled::ValidationException(
                     crate::state::field_rejection(
-                        crate::state::FIELD_CORE_NETWORK_ID,
-                        crate::state::VALIDATION_REASON_OTHER,
-                        format!(
-                            "one of {} and {} scopes this listing, but neither was given",
-                            crate::state::FIELD_CORE_NETWORK_ID,
-                            crate::state::FIELD_ATTACHMENT_ID
-                        ),
+                        // Neither member was sent, so blaming one of them would name a member
+                        // the caller never carried: the request as a whole is what is at
+                        // fault, and the prose says which members would scope the listing.
+                        crate::state::FIELD_REQUEST,
+                        crate::state::REASON_FIELD_VALIDATION_FAILED,
+                        crate::state::NAT_LISTING_UNSCOPED_MESSAGE.to_string(),
                     ),
                 )
                 .into(),

@@ -779,30 +779,47 @@ async fn a_create_is_refused_when_its_peering_or_its_route_table_does_not_resolv
         "DeleteCoreNetwork: expected 200, got {status} with {deleted}"
     );
 
+    // A core network the peering create ADDRESSES and that is not stored is the
+    // missing-resource answer, whether it never existed or was created and then deleted.
+    for (case, id) in [
+        ("a core network that never existed", "core-network-00000000000000099"),
+        ("a deleted core network", gone.as_str()),
+    ] {
+        let (status, body) = emulator
+            .post(
+                PEERING_URI,
+                json!({
+                    "CoreNetworkId": id,
+                    "TransitGatewayArn": transit_gateway_arn("aws", "us-east-1", "111122223333", "0000000b"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case}: expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            (
+                error_code(&body),
+                body["ResourceType"].as_str(),
+                body["ResourceId"].as_str()
+            ),
+            (
+                "ResourceNotFoundException",
+                Some("core-network"),
+                Some(id)
+            ),
+            "case {case}: the refusal must name the addressed core network, got {body}"
+        );
+    }
+
     // Each row is a different WAY a peering create is invalid, and names the member at
-    // fault: a core network that never existed, one created and then deleted, a transit
-    // gateway ARN that names no Region, one that is not an ARN at all, one of another
-    // service, one naming another resource type of EC2, and a gateway in a Region the core
-    // network's policy configures no edge for. A `CoreNetworkId` outside
+    // fault: a transit gateway ARN that names no Region, one that is not an ARN at all, one
+    // of another service, one naming another resource type of EC2, and a gateway in a Region
+    // the core network's policy configures no edge for. A `CoreNetworkId` outside
     // `^core-network-([0-9a-f]{8,17})$` is refused by the schema before the handler runs,
     // so it is not a row here.
     let peering_rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "a core network that never existed",
-            json!({
-                "CoreNetworkId": "core-network-00000000000000099",
-                "TransitGatewayArn": transit_gateway_arn("aws", "us-east-1", "111122223333", "0000000b"),
-            }),
-            "coreNetworkId",
-        ),
-        (
-            "a deleted core network",
-            json!({
-                "CoreNetworkId": gone,
-                "TransitGatewayArn": transit_gateway_arn("aws", "us-east-1", "111122223333", "0000000b"),
-            }),
-            "coreNetworkId",
-        ),
         (
             "a transit gateway ARN naming no Region",
             json!({
@@ -878,19 +895,12 @@ async fn a_create_is_refused_when_its_peering_or_its_route_table_does_not_resolv
     };
     let (peering_id, _) = create_peering(&emulator, &case, &live).await;
 
-    // Each row is a different WAY an attachment create is invalid: a peering that names
-    // nothing, a route table ARN naming no Region, one that is not an ARN, one of another
-    // service, one naming the gateway itself rather than one of its route tables, and a
-    // route table in a Region other than the one the peering peers in.
+    // Each row is a different WAY an attachment create is invalid: a route table ARN naming
+    // no Region, one that is not an ARN, one of another service, one naming the gateway
+    // itself rather than one of its route tables, and a route table in a Region other than
+    // the one the peering peers in. A peering the request ADDRESSES and that is not stored
+    // is the missing-resource answer instead, asserted after this table.
     let attachment_rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "a peering that never existed",
-            json!({
-                "PeeringId": "peering-00000000000000099",
-                "TransitGatewayRouteTableArn": case.transit_gateway_route_table_arn,
-            }),
-            "peeringId",
-        ),
         (
             "a route table ARN naming no Region",
             json!({
@@ -957,11 +967,11 @@ async fn a_create_is_refused_when_its_peering_or_its_route_table_does_not_resolv
         "the route table over its own peering: expected 200, got {status} with {created}"
     );
 
-    // A `PeeringId` naming no stored peering carries no attachment: the peering is what
-    // decides the core network the attachment hangs off, so the create is refused on the
-    // member that carried the reference and stores nothing. A core network holding a peering
-    // cannot be deleted under it (this service's dependency refusal), so the way a peering
-    // stops being resolvable is its own delete.
+    // A `PeeringId` naming no stored peering carries no attachment: the peering is a
+    // resource of this service the request ADDRESSES, so an id that names none of the
+    // caller's is the missing-resource answer and stores nothing. A core network holding a
+    // peering cannot be deleted under it (this service's dependency refusal), so the way a
+    // peering stops being resolvable is its own delete.
     let (_, orphan) = core_network_at(&emulator, "to be emptied", &["us-east-2"]).await;
     let orphan_case = RouteTableCase {
         name: "an orphaned peering",
@@ -1001,18 +1011,47 @@ async fn a_create_is_refused_when_its_peering_or_its_route_table_does_not_resolv
         .post(CREATE_URI, create_body(&orphan_case, &orphan_peering))
         .await;
     assert_eq!(
-        status, 400,
-        "case a peering that is no longer stored: expected 400, got {status} with {body}"
+        status, 404,
+        "case a peering that is no longer stored: expected 404, got {status} with {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "ValidationException",
-        "case a peering that is no longer stored: wrong error code in {body}"
+        (
+            error_code(&body),
+            body["ResourceType"].as_str(),
+            body["ResourceId"].as_str()
+        ),
+        (
+            "ResourceNotFoundException",
+            Some("peering"),
+            Some(orphan_peering.as_str())
+        ),
+        "case a peering that is no longer stored: the refusal must name the addressed \
+         peering, got {body}"
+    );
+
+    // A peering id that never named anything is the same refusal.
+    let never = "peering-00000000000000099";
+    let (status, body) = emulator
+        .post(
+            CREATE_URI,
+            json!({
+                "PeeringId": never,
+                "TransitGatewayRouteTableArn": orphan_case.transit_gateway_route_table_arn,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 404,
+        "case a peering that never existed: expected 404, got {status} with {body}"
     );
     assert_eq!(
-        body["Fields"][0]["Name"],
-        json!("peeringId"),
-        "case a peering that is no longer stored: the refusal must name peeringId, got {body}"
+        (
+            error_code(&body),
+            body["ResourceType"].as_str(),
+            body["ResourceId"].as_str()
+        ),
+        ("ResourceNotFoundException", Some("peering"), Some(never)),
+        "case a peering that never existed: the refusal must name the addressed peering, got {body}"
     );
 }
 

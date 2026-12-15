@@ -54,7 +54,7 @@ const REASON_OTHER: &str = "Other";
 /// The `CreateVpcAttachment` member that carries the subnet list.
 const SUBNET_ARNS: &str = "subnetArns";
 /// The member the tag rules blame, as `TagResource` blames it too.
-const TAGS: &str = "Tags";
+const TAGS: &str = "tags";
 
 /// The `CreateVpcAttachment` body attaching the VPC of `vpc_index` through `subnets`.
 fn create_request(core_network: &str, vpc_index: usize, subnets: &[String]) -> Value {

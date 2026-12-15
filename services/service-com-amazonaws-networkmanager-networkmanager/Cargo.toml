@@ -34,6 +34,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `validation_message`: the shared statement of a constraint refusal — the AWS envelope over
+# the framework's own clauses, with the value half dropped from every clause, which is how
+# this service words a violation of a pattern or a range.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

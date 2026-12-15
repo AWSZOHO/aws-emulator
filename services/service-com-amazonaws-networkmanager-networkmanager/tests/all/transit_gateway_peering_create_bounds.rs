@@ -349,7 +349,7 @@ async fn the_tags_a_create_carries_obey_the_published_tag_rules() {
         if reason == REASON_FIELD {
             assert_eq!(
                 refusal["Fields"][0]["Name"].as_str(),
-                Some("Tags"),
+                Some("tags"),
                 "case {case:?}: the refusal must name the member at fault, got {refusal}"
             );
         }

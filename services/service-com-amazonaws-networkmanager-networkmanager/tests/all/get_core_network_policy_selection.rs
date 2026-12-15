@@ -225,8 +225,8 @@ async fn a_read_of_a_version_the_history_does_not_hold_is_refused() {
         );
         assert_eq!(
             body["Fields"][0]["Name"],
-            json!("policyVersionId"),
-            "case {case}: the refusal must name the version member, got {body}"
+            json!("policy"),
+            "case {case}: the refusal must blame the policy this read addresses, got {body}"
         );
     }
 

@@ -1072,22 +1072,44 @@ async fn a_create_is_refused_when_its_core_network_or_an_edge_location_does_not_
     let emulator = Emulator::new();
     let core_network_id = core_network_everywhere(&emulator, "refused creates").await;
 
-    // Each row is a different WAY of being invalid, and names the member at fault: a core
-    // network that never existed, the empty edge-location list the modelled list shape
-    // admits, and a location the core network's policy configures no edge for. A
-    // `CoreNetworkId` or `DirectConnectGatewayArn` outside its modelled pattern is refused
-    // by the schema before the handler runs, so neither is a row here.
-    let rows: Vec<(&str, Value, &str, &str)> = vec![
-        (
-            "a core network that never existed",
+    // A core network the request ADDRESSES and that is not stored is the missing-resource
+    // answer: the id is well-formed, so it names a resource that is simply not there.
+    let unknown = "core-network-00000000000000099";
+    let (status, answer) = emulator
+        .post(
+            CREATE_URI,
             json!({
-                "CoreNetworkId": "core-network-00000000000000099",
+                "CoreNetworkId": unknown,
                 "DirectConnectGatewayArn": gateway_arn(9),
                 "EdgeLocations": [REGIONS[0]],
             }),
-            "coreNetworkId",
-            "FieldValidationFailed",
+        )
+        .await;
+    assert_eq!(
+        status, 404,
+        "case a core network that never existed: expected 404, got {status} with {answer}"
+    );
+    assert_eq!(
+        (
+            error_code(&answer),
+            answer["ResourceType"].as_str(),
+            answer["ResourceId"].as_str()
         ),
+        (
+            "ResourceNotFoundException",
+            Some("core-network"),
+            Some(unknown)
+        ),
+        "case a core network that never existed: the refusal must name the addressed core \
+         network, got {answer}"
+    );
+
+    // Each row is a different WAY of being invalid, and names the member at fault: the empty
+    // edge-location list the modelled list shape admits, and a location the core network's
+    // policy configures no edge for. A `CoreNetworkId` or `DirectConnectGatewayArn` outside
+    // its modelled pattern is refused by the schema before the handler runs, so neither is a
+    // row here.
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "no edge location at all",
             json!({

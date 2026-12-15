@@ -530,8 +530,9 @@ async fn a_change_set_the_core_network_does_not_hold_is_refused() {
         );
         assert_eq!(
             body["Fields"][0]["Name"],
-            json!("policyVersionId"),
-            "case version {version}: the refusal must name the version member, got {body}"
+            json!("cloudWanCoreNetworkPolicy"),
+            "case version {version}: the refusal must blame the policy this read addresses \
+             the version through, got {body}"
         );
     }
 
@@ -614,7 +615,7 @@ async fn a_next_token_this_service_did_not_mint_is_refused() {
         );
         assert_eq!(
             body["Fields"][0]["Name"],
-            json!("NextToken"),
+            json!("nextToken"),
             "case {token:?}: the refusal must name NextToken, got {body}"
         );
     }

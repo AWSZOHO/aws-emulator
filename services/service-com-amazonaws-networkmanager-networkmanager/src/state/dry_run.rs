@@ -49,6 +49,15 @@ pub const FIELD_POLICY_VERSION_ID: &str = "policyVersionId";
 /// See [`FIELD_CORE_NETWORK_ID`]: the change states a dry-run route listing selects on.
 pub const FIELD_DRY_RUN_CHANGE_STATES: &str = "dryRunChangeStates";
 
+/// See [`FIELD_POLICY_VERSION_ID`]: the request element a READ of a core network's policy
+/// blames when the core network holds no policy to answer with — the policy itself rather
+/// than the selector, because `GetCoreNetworkPolicy` can be addressed with no selector at all.
+pub const FIELD_POLICY: &str = "policy";
+/// See [`FIELD_POLICY_VERSION_ID`]: the request element a read of one policy VERSION's change
+/// set or change events blames when the addressed core network holds no such version — the
+/// Cloud WAN policy the version belongs to, which is what those two reads address through.
+pub const FIELD_CLOUD_WAN_CORE_NETWORK_POLICY: &str = "cloudWanCoreNetworkPolicy";
+
 /// The dry run last started on one policy version.
 ///
 /// Like every record of this service the STATE is not a field but a function of what is

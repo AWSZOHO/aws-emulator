@@ -109,8 +109,9 @@ async fn delete_policy_ok(emulator: &Emulator, case: &str, arn: &str) {
     );
 }
 
-/// Assert `arn` was refused by `PutResourcePolicy` with a `ValidationException` naming
-/// `ResourceArn`, and answer the body so a caller can look at the rest of it.
+/// Assert `arn` was refused by `PutResourcePolicy` with a `ValidationException` blaming the
+/// RESULT of evaluating the policy it proposed, and answer the body so a caller can look at
+/// the rest of it.
 async fn assert_put_refused(emulator: &Emulator, case: &str, arn: &str, document: &str) -> Value {
     let (status, body) = put_policy(emulator, arn, document).await;
     assert_eq!(
@@ -124,8 +125,8 @@ async fn assert_put_refused(emulator: &Emulator, case: &str, arn: &str, document
     );
     assert_eq!(
         body["Fields"][0]["Name"].as_str(),
-        Some("ResourceArn"),
-        "case {case}: expected the Fields entry to name ResourceArn, got {body}"
+        Some("proposePolicyResult"),
+        "case {case}: expected the Fields entry to name proposePolicyResult, got {body}"
     );
     body
 }
@@ -630,8 +631,8 @@ async fn a_document_outside_the_policy_grammar_is_refused_and_stores_nothing() {
         );
         assert_eq!(
             body["Fields"][0]["Name"].as_str(),
-            Some("PolicyDocument"),
-            "case {case}: expected the Fields entry to name PolicyDocument, got {body}"
+            Some("policyDocument"),
+            "case {case}: expected the Fields entry to name policyDocument, got {body}"
         );
         assert_policy_is(&emulator, case, &arn, &held).await;
     }
@@ -715,8 +716,8 @@ async fn a_string_that_names_no_resource_is_refused_by_all_three_operations() {
             );
             assert_eq!(
                 body["Fields"][0]["Name"].as_str(),
-                Some("ResourceArn"),
-                "case {case} on {operation}: expected the Fields entry to name ResourceArn, got {body}"
+                Some("resourceArn"),
+                "case {case} on {operation}: expected the Fields entry to name resourceArn, got {body}"
             );
         }
     }
@@ -782,8 +783,8 @@ async fn a_document_is_accepted_at_the_size_bound_and_refused_past_it() {
             );
             assert_eq!(
                 body["Fields"][0]["Name"].as_str(),
-                Some("PolicyDocument"),
-                "case {case}: expected the Fields entry to name PolicyDocument, got {body}"
+                Some("policyDocument"),
+                "case {case}: expected the Fields entry to name policyDocument, got {body}"
             );
             // The refusal stored nothing: the last accepted document still stands.
             match &held {

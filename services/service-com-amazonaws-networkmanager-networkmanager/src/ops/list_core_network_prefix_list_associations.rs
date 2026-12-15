@@ -187,8 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `PrefixListArn` is a FILTER here, not a resource reference ("The ARN of a
         // specific prefix list to filter the associations"), so a string that names no
         // managed prefix list at all is a field failure on the member that carried it —
-        // the same refusal the create and the delete answer for the same input class. A
-        // well-formed ARN naming no stored association is NOT an error: it selects nothing.
+        // the same refusal the create and the delete answer for the same input class.
         if let Some(filter) = input.prefix_list_arn.as_deref() {
             if crate::state::parse_prefix_list_arn(filter).is_none() {
                 return Err(
@@ -196,6 +195,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::malformed_prefix_list_arn(
                             crate::state::FIELD_PREFIX_LIST_ARN,
                         ),
+                    )
+                    .into(),
+                );
+            }
+            // A well-formed ARN names a RESOURCE — the prefix list whose association with
+            // this core network the caller is asking about — so one this core network holds
+            // no association for is the missing-resource answer this operation models rather
+            // than an empty selection: a client must be able to tell "associated, with
+            // nothing to report" from "no such association". The prefix list the request
+            // named is what the refusal reports as missing.
+            let key = crate::state::prefix_list_association_key(&input.core_network_id, filter);
+            if !store.prefix_list_associations.contains_key(&key) {
+                return Err(
+                    ListCoreNetworkPrefixListAssociationsErrorModeled::ResourceNotFoundException(
+                        crate::state::resource_not_found(crate::state::PREFIX_LIST_KIND, filter),
                     )
                     .into(),
                 );

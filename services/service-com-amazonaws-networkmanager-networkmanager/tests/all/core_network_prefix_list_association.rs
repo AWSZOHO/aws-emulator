@@ -20,16 +20,28 @@ use service_com_amazonaws_networkmanager_networkmanager::state::{
     MAX_PREFIX_LIST_ASSOCIATIONS_PER_CORE_NETWORK, PREFIX_LIST_ASSOCIATION_KIND,
 };
 
+use crate::attachment_lifecycle::policy_document;
 use crate::core_network_lifecycle::create_core_network;
 use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::resource_tagging::escape;
 
 /// A core network of its own global network (one global network holds a single core
-/// network), answering its minted id.
+/// network), with a policy IN FORCE, answering its minted id.
+///
+/// The create carries a policy document, so its change set is executed and the core network
+/// has a policy in force: a prefix list is associated "for routing control", and what a core
+/// network routes is a function of that policy, so the association is refused until one is in
+/// force.
 async fn core_network(emulator: &Emulator, label: &str) -> String {
     let global_network = emulator.create_global_network(label).await;
-    let (status, body) =
-        create_core_network(emulator, json!({ "GlobalNetworkId": global_network })).await;
+    let (status, body) = create_core_network(
+        emulator,
+        json!({
+            "GlobalNetworkId": global_network,
+            "PolicyDocument": policy_document(&["us-west-2"]),
+        }),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "CreateCoreNetwork({label}): expected 200, got {status} with {body}"
@@ -135,7 +147,7 @@ async fn assert_deletes_once(
         ),
         (
             Some(PREFIX_LIST_ASSOCIATION_KIND),
-            Some(format!("{core_network_id}/{arn}").as_str())
+            Some(format!("{core_network_id}:{arn}").as_str())
         ),
         "case {case:?}: the refusal must name the pair as the missing resource, got {body}"
     );
@@ -449,7 +461,7 @@ async fn one_pair_and_one_client_token_hold_a_single_association() {
         (
             "ConflictException",
             Some(PREFIX_LIST_ASSOCIATION_KIND),
-            Some(format!("{core}/{arn}").as_str())
+            Some(format!("{core}:{arn}").as_str())
         ),
         "the conflict must name the stored association, got {conflict}"
     );

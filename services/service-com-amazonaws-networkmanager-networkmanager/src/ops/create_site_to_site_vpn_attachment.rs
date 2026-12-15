@@ -185,20 +185,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Creates an Amazon Web Services site-to-site VPN attachment on an edge location
         // of a core network" (`smithy_query query="doc"
         // shape="CreateSiteToSiteVpnAttachment"`), so the attachment hangs off the core
-        // network the request names: one that names nothing would leave the record with a
-        // dangling back-reference. Like every create of this service, an unresolvable
-        // reference is a FIELD failure on the member that carried it.
+        // network the request names. That core network is a resource of this service the
+        // request ADDRESSES rather than a value it carries: a well-formed `CoreNetworkId`
+        // naming none of the caller's is the missing-resource answer this operation models
+        // (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind and id), so a
+        // client can tell "create it and retry" from "this request is malformed".
         let core_network = store
             .core_networks
             .get(&input.core_network_id)
             .ok_or_else(|| {
-                CreateSiteToSiteVpnAttachmentErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_CORE_NETWORK_ID,
+                CreateSiteToSiteVpnAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::CORE_NETWORK_KIND,
+                        &input.core_network_id,
                     ),
                 )
             })?;
+
+        // A core network's edges, segments and attachment policies are a function of the
+        // policy version in force on it, so an attachment can be created only once one is:
+        // the precondition is evaluated HERE, before the edge location this attachment would
+        // sit at is resolved, since that location is judged against a policy that is not
+        // there (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateSiteToSiteVpnAttachmentErrorModeled::ValidationException)?;
 
         // The attachment's edge location is the Region the VPN connection is in — no
         // request member carries it — and it has to be one the core network's policy

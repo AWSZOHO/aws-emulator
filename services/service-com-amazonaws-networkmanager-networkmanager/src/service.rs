@@ -41,9 +41,11 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, Violation,
 };
 use std::sync::Arc;
+
+use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
 
 /// The `com-amazonaws-networkmanager-networkmanager` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -98,15 +100,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // Network Manager states a constraint violation WITHOUT the value that broke
+        // it: the clause names the member path and the requirement only, so no
+        // caller-supplied value — of any length — is echoed back into a client's logs.
+        // The code stays the modelled `ValidationException` (HTTP 400), which is what
+        // the framework would have answered; only the value half of each clause goes.
+        //
+        // A member that was ABSENT has no submitted value to withhold, and the `null`
+        // the framework writes for it states that absence rather than echoing anything,
+        // so such a clause is left as the framework wrote it. A `@pattern` requirement
+        // is quoted as the MODEL writes the expression, anchors included, which is how
+        // this service's refusals spell it.
+        //
+        // An authentication refusal keeps the framework's wording: it is not an
+        // input-constraint failure.
+        aws_validation_refusal_withholding_violations_with(
+            refusal,
+            |pattern: &str| pattern.to_string(),
+            |violation: &Violation| violation.value.is_some(),
+        )
     }
 
     fn override_routing_error(

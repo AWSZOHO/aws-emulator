@@ -46,8 +46,12 @@ use crate::resource_tagging::{list_tags, tag, MAX_KEY_CHARS, MAX_TAGS, MAX_VALUE
 /// fault (`smithy_query shape=ValidationExceptionReason`).
 const REASON_FIELD: &str = "FieldValidationFailed";
 
-/// The member the tag rules blame, as `TagResource` blames it too.
+/// The `Tags` member of the request, as the wire spells it.
 const TAGS: &str = "Tags";
+
+/// The field the tag rules BLAME, in this service's own lowerCamelCase field naming, as
+/// `TagResource` blames it too.
+const FIELD_TAGS: &str = "tags";
 
 /// The widest page `GetConnections` admits (`MaxResults`, range 1..500: `smithy_query
 /// query="operation" operation="GetConnections"`), so a listing of a full global network
@@ -400,8 +404,8 @@ async fn create_connection_applies_the_published_tag_rules_before_storing_anythi
             );
             assert_eq!(
                 refused["Fields"][0]["Name"],
-                json!(TAGS),
-                "case {}: expected the refusal to name {TAGS}, got {refused}",
+                json!(FIELD_TAGS),
+                "case {}: expected the refusal to name {FIELD_TAGS}, got {refused}",
                 row.case
             );
         } else {

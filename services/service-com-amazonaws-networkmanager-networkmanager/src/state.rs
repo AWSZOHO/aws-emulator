@@ -862,8 +862,16 @@ pub fn is_telemetry_resource_type(resource_type: &str) -> bool {
 }
 
 /// The input member every operation that selects by resource type names in a refusal of the
-/// value it carried: `ResourceType`, as the model spells the member.
-pub const FIELD_RESOURCE_TYPE: &str = "ResourceType";
+/// value it carried, in this service's own lowerCamelCase field naming (see
+/// [`FIELD_GLOBAL_NETWORK_ID`]).
+pub const FIELD_RESOURCE_TYPE: &str = "resourceType";
+
+/// The prose a `ResourceType` outside the set an operation reports on is refused with:
+/// entirely fixed text naming the member as the API documents it (`ResourceType`), which is
+/// not the lowerCamelCase field name [`FIELD_RESOURCE_TYPE`] carries in `Fields[].Name` — the
+/// sentence and the field name are two different things and neither is derived from the
+/// other.
+pub const INVALID_RESOURCE_TYPE_MESSAGE: &str = "ResourceType is invalid";
 
 /// The modelled `ValidationException` (HTTP 400) for a `ResourceType` outside the set the
 /// operation reports on.
@@ -884,7 +892,7 @@ fn unsupported_resource_type() -> ValidationException {
     field_rejection(
         FIELD_RESOURCE_TYPE,
         REASON_FIELD_VALIDATION_FAILED,
-        format!("{FIELD_RESOURCE_TYPE} is invalid"),
+        INVALID_RESOURCE_TYPE_MESSAGE.to_string(),
     )
 }
 
@@ -1242,26 +1250,22 @@ pub fn policy_alias_resource_id(core_network_id: &str, alias: &str) -> String {
 /// A read addressed at a version the history does not hold is a request invalid against the
 /// state of the policy it names rather than a missing resource: the core network it names
 /// exists, and the version id (or the alias) it selects by names no version of that
-/// network's history. So the answer is this operation's `ValidationException` naming
-/// [`FIELD_POLICY_VERSION_ID`], not
+/// network's history. So the answer is this operation's `ValidationException`, not
 /// `ResourceNotFoundException` — a caller is told the request cannot be satisfied against
 /// this history, and no retry of it can be.
 ///
-/// `Fields` names [`FIELD_POLICY_VERSION_ID`], the member whose value resolves to no
-/// version of this history: the core network id resolved, so the version selector is what
-/// the request could not be satisfied on, and the entry carries the same prose as the
-/// message, the way every member failure of this service reports one
-/// ([`field_rejection`]).
+/// `member` is the request element the refusal BLAMES, which each read supplies for what it
+/// addresses: the version selector where the request named one
+/// ([`FIELD_POLICY_VERSION_ID`]), and otherwise the policy the read is addressed through
+/// ([`FIELD_POLICY`], [`FIELD_CLOUD_WAN_CORE_NETWORK_POLICY`]) — a read that carries no
+/// selector at all has no member to blame. The entry carries the same prose as the message,
+/// the way every member failure of this service reports one ([`field_rejection`]).
 ///
 /// `message` is the prose the read answers, which each read of a policy version words for
 /// what it addresses ([`policy_not_found_message`] and friends); only the addressed core
 /// network and version come from the request.
-pub fn policy_version_rejection(message: String) -> ValidationException {
-    field_rejection(
-        FIELD_POLICY_VERSION_ID,
-        REASON_FIELD_VALIDATION_FAILED,
-        message,
-    )
+pub fn policy_version_rejection(member: &str, message: String) -> ValidationException {
+    field_rejection(member, REASON_FIELD_VALIDATION_FAILED, message)
 }
 
 /// The prose `GetCoreNetworkPolicy` answers for a policy version — or an aliased policy —
@@ -1285,6 +1289,14 @@ pub fn change_set_version_not_found_message(core_network_id: &str, version_id: i
 /// each read of a policy version words this for what it addresses.
 pub fn change_events_version_not_found_message(core_network_id: &str, version_id: i32) -> String {
     format!("{core_network_id} does not have policy version {version_id}")
+}
+
+/// The prose `RestoreCoreNetworkPolicyVersion` answers for a version the addressed core
+/// network holds none of: entirely fixed, since the restore names the version it asked for
+/// nowhere in it. See [`change_set_version_not_found_message`]: each read of a policy version
+/// words this for what it addresses.
+pub fn policy_version_not_found_message() -> String {
+    "Policy version not found".to_string()
 }
 
 /// How a paginated listing of a core network's policy versions keys ONE version.
@@ -1333,11 +1345,12 @@ pub struct PrefixListAssociationRecord {
 ///
 /// A core network id is `core-network-<17 hex>`
 /// ([`ComAmazonawsNetworkmanagerNetworkmanagerState::next_id`], which the modelled
-/// `CoreNetworkId` pattern constrains) and carries no `/`, so no two pairs can produce the
+/// `CoreNetworkId` pattern constrains) and carries no `:`, so no two pairs can produce the
 /// same key. The same string identifies the association in a not-found refusal, where no
-/// single resource id would.
+/// single resource id would, and the separator is the one such a refusal spells that pair
+/// with.
 pub fn prefix_list_association_key(core_network_id: &str, prefix_list_arn: &str) -> String {
-    format!("{core_network_id}/{prefix_list_arn}")
+    format!("{core_network_id}:{prefix_list_arn}")
 }
 
 /// How many subnet ARNs one VPC attachment may hold.
@@ -1476,6 +1489,43 @@ pub fn check_edge_location(
     } else {
         Err(no_such_edge(member, core_network_id, location))
     }
+}
+
+/// The prose a request against a core network that has no policy IN FORCE is refused with:
+/// entirely fixed text, naming neither the core network nor the Region the caller asked
+/// about.
+pub const NO_LIVE_POLICY_MESSAGE: &str = "A live policy was not found";
+
+/// Check that `core_network` has a policy IN FORCE, which every request that configures its
+/// routing requires.
+///
+/// A core network's segments, edges and attachment policies are a function of the policy
+/// version whose change set has been EXECUTED ([`CoreNetworkRecord::live_policy_version`]),
+/// so until one has been there is nothing for an attachment to attach to and nothing for a
+/// prefix list to be associated with: the request is refused with the modelled
+/// `ValidationException` (HTTP 400) carrying [`NO_LIVE_POLICY_MESSAGE`], and the caller's
+/// remedy is to execute the staged change set.
+///
+/// `Reason` is [`VALIDATION_REASON_OTHER`] and no `Fields` entry is carried, by the rule
+/// [`dependents_block_delete`] states: every member of the request satisfies its own
+/// constraints and names what it should — it is the STATE of the core network they address
+/// that cannot serve them — so no input member is at fault.
+///
+/// This precondition is evaluated BEFORE the request's other references and the edge location
+/// are resolved, so a caller whose core network has no policy in force is told so rather than
+/// pointed at the transport attachment or the Region it named: those are judged against a
+/// policy that is not there. ONE function owns it for every operation that requires it, so no
+/// two of them can word it differently.
+pub fn check_live_policy(core_network: &CoreNetworkRecord) -> Result<(), ValidationException> {
+    if core_network.live_policy_version.is_some() {
+        return Ok(());
+    }
+    Err(ValidationException {
+        message: NO_LIVE_POLICY_MESSAGE.to_string(),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        reason_code: None,
+        fields: None,
+    })
 }
 
 /// Check an `EdgeLocations` list a request carries for a Direct Connect gateway attachment
@@ -1708,10 +1758,11 @@ pub const SERVICE_ACCESS_ACTIONS: [&str; 2] = ["ENABLE", "DISABLE"];
 
 /// The input member a refused `StartOrganizationServiceAccessUpdate` names in
 /// `ValidationException$Fields[].Name`, and the one a listing names for a token it did not
-/// mint.
-pub const FIELD_ACTION: &str = "Action";
+/// mint — both in this service's own lowerCamelCase field naming, like every other field
+/// name it reports (see [`FIELD_GLOBAL_NETWORK_ID`]).
+pub const FIELD_ACTION: &str = "action";
 /// See [`FIELD_ACTION`].
-pub const FIELD_NEXT_TOKEN: &str = "NextToken";
+pub const FIELD_NEXT_TOKEN: &str = "nextToken";
 
 /// The two values `OrganizationAwsServiceAccessStatus` carries: "The status of the
 /// organization's AWS service access. This will be ENABLED or DISABLED" (`smithy_query
@@ -2500,6 +2551,33 @@ pub fn check_metadata_entries(given: usize) -> Result<(), ValidationException> {
     Ok(())
 }
 
+/// The prose `UpdateNetworkResourceMetadata` answers when the ARN it is addressed with is
+/// not one of this service's: entirely fixed text.
+///
+/// A network resource's metadata is stored UNDER that ARN ([`network_resource_metadata`]), so
+/// a string that is not an ARN of this service forms no key to store it under: AWS states
+/// that as the metadata key being invalid, and blames the ARN beside it
+/// ([`INVALID_ARN_MESSAGE`]) — one fault, reported on both fields it makes unusable.
+pub const INVALID_METADATA_KEY_MESSAGE: &str = "Invalid input. Metadata key is invalid.";
+
+/// The modelled `ValidationException` (HTTP 400) `UpdateNetworkResourceMetadata` answers for
+/// an ARN that is not one of this service's.
+///
+/// TWO `Fields` entries for the one fault, in the order the recorded refusal lists them: the
+/// metadata key the ARN would have been stored under, which cannot be formed
+/// ([`INVALID_METADATA_KEY_MESSAGE`]), and the ARN member itself
+/// ([`INVALID_ARN_MESSAGE`]). The first entry's sentence is the exception's own `Message`,
+/// the way [`fields_rejection`] states every multi-field refusal.
+pub fn malformed_metadata_resource_arn() -> ValidationException {
+    fields_rejection(
+        REASON_FIELD_VALIDATION_FAILED,
+        &[
+            (FIELD_METADATA, INVALID_METADATA_KEY_MESSAGE.to_string()),
+            (FIELD_RESOURCE_ARN, INVALID_ARN_MESSAGE.to_string()),
+        ],
+    )
+}
+
 /// The stored metadata of one network resource as the modelled `NetworkResourceMetadataMap`
 /// is carried on the wire.
 ///
@@ -2683,28 +2761,62 @@ pub const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 pub const REASON_CANNOT_PARSE: &str = "CannotParse";
 
 /// The input member the resource-policy operations name in a refusal: the ARN of the
-/// resource whose policy is addressed, and the policy document itself.
-pub const FIELD_RESOURCE_ARN: &str = "ResourceArn";
+/// resource whose policy is addressed, and the policy document itself — in this service's
+/// own lowerCamelCase field naming, like every other field name it reports (see
+/// [`FIELD_GLOBAL_NETWORK_ID`]).
+pub const FIELD_RESOURCE_ARN: &str = "resourceArn";
 /// See [`FIELD_RESOURCE_ARN`].
-pub const FIELD_POLICY_DOCUMENT: &str = "PolicyDocument";
+pub const FIELD_POLICY_DOCUMENT: &str = "policyDocument";
+/// See [`FIELD_RESOURCE_ARN`]: the result of evaluating the policy a `PutResourcePolicy`
+/// PROPOSES, which is what a refusal of that policy blames — not the member that carried the
+/// document or the ARN ([`invalid_resource_policy`]).
+pub const FIELD_PROPOSE_POLICY_RESULT: &str = "proposePolicyResult";
 /// The input member every operation that stores tags names in a refusal of them: the
 /// `Tags` list itself, as [`validate_tags`] and [`tag_problem_rejection`] both report it.
-pub const FIELD_TAGS: &str = "Tags";
+pub const FIELD_TAGS: &str = "tags";
 /// See [`FIELD_RESOURCE_ARN`]: the member carrying the resource metadata an update of one
 /// network resource's metadata stores, as [`check_metadata_entries`] reports it.
-pub const FIELD_METADATA: &str = "Metadata";
+pub const FIELD_METADATA: &str = "metadata";
+/// See [`FIELD_RESOURCE_ARN`]: the REQUEST as a whole, which is what a refusal blames when no
+/// single member carried the fault — a request that scopes a listing by none of the members
+/// that may scope it, where naming one of them would blame a member the caller never sent.
+pub const FIELD_REQUEST: &str = "request";
 
 /// The modelled `ValidationException` (HTTP 400) for a refusal of the single input member
 /// `member`, carrying `reason` and one `Fields` entry explaining `message`.
 pub fn field_rejection(member: &str, reason: &str, message: String) -> ValidationException {
+    fields_rejection(reason, &[(member, message)])
+}
+
+/// The modelled `ValidationException` (HTTP 400) for a request that broke SEVERAL of its
+/// members' rules at once: one `Fields` entry per violated member, in the order the caller
+/// has to fix them, and the first entry's prose as the exception's own `Message`.
+///
+/// A request is judged as a whole, so a refusal reports EVERY member at fault rather than
+/// only the first one found: a caller told about one of two broken members fixes it and is
+/// refused again. `Fields` is the machine-readable half of this service's validation error —
+/// a client maps each entry's `Name` back to the member it must change — and the `Message` is
+/// the sentence of the first violation, which is the one the prose leads with.
+///
+/// [`field_rejection`] is this with a single violation, so one member's refusal and several
+/// members' are built here and nowhere else.
+pub fn fields_rejection(reason: &str, violations: &[(&str, String)]) -> ValidationException {
     ValidationException {
-        message: message.clone(),
+        message: violations
+            .first()
+            .map(|(_, message)| message.clone())
+            .unwrap_or_default(),
         reason: Some(reason.to_string()),
         reason_code: None,
-        fields: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message,
-        }]),
+        fields: Some(
+            violations
+                .iter()
+                .map(|(member, message)| ValidationExceptionField {
+                    name: (*member).to_string(),
+                    message: message.clone(),
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -2824,6 +2936,12 @@ pub fn check_filter_arns(
     Err(refusal(member))
 }
 
+/// The prose a string that is not an ARN this service addresses is refused with: entirely
+/// fixed text, carrying neither the member that held it nor the value itself, and repeated as
+/// that member's own `Fields` entry the way every member failure of this service reports one
+/// ([`field_rejection`]).
+pub const INVALID_ARN_MESSAGE: &str = "ARN is invalid.";
+
 /// The modelled `ValidationException` (HTTP 400) an operation answers when the string in
 /// its ARN member `member` is not an ARN of this service at all.
 ///
@@ -2832,20 +2950,15 @@ pub fn check_filter_arns(
 /// failure on the member that carried it — a different answer from a well-formed ARN that
 /// names nothing stored.
 ///
-/// The wording is the one the tagging operations of this service already answer for the
-/// same input class (`ops/list_tags_for_resource.rs`, `ops/tag_resource.rs`,
-/// `ops/untag_resource.rs`), so one malformed ARN reads the same whichever operation it
-/// arrived on.
+/// The wording is [`INVALID_ARN_MESSAGE`], the one recorded sentence for this input class,
+/// and the member travels in `Fields[].Name` rather than in the prose, so one malformed ARN
+/// reads the same whichever operation and whichever member it arrived on.
 pub fn malformed_resource_arn(member: &str) -> ValidationException {
-    ValidationException {
-        message: format!("{member} is not a networkmanager resource ARN"),
-        reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
-        reason_code: None,
-        fields: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: "must read arn:<partition>:networkmanager::<account>:<type>/<id>".to_string(),
-        }]),
-    }
+    field_rejection(
+        member,
+        REASON_FIELD_VALIDATION_FAILED,
+        INVALID_ARN_MESSAGE.to_string(),
+    )
 }
 
 /// Whether every character of `text` is a lowercase hex digit — the alphabet every id the
@@ -3149,22 +3262,15 @@ pub fn parse_policy_resource_arn(arn: &str) -> Option<ArnParts<'_>> {
 /// the string in `member` names no resource they address at all (see
 /// [`parse_policy_resource_arn`]).
 ///
-/// Like [`malformed_resource_arn`], but naming BOTH forms these three operations read: an
-/// ARN of this service, and the policy-attachable form of another service's resource — a
-/// caller whose gateway ARN is slightly wrong is told the form it missed rather than the
-/// one it was not reaching for.
+/// The same refusal [`malformed_resource_arn`] builds, and for the same input class: a string
+/// that is not an ARN this service addresses, refused with the one fixed sentence
+/// ([`INVALID_ARN_MESSAGE`]) and the offending member in `Fields[].Name`. The forms these
+/// three operations accept are wider than the rest of the surface's (an ARN of this service,
+/// or the policy-attachable form of another service's resource:
+/// [`parse_policy_resource_arn`]), which changes WHICH strings are refused and not how the
+/// refusal reads.
 pub fn malformed_policy_resource_arn(member: &str) -> ValidationException {
-    ValidationException {
-        message: format!("{member} is not an ARN of a resource a resource policy is read or written for"),
-        reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
-        reason_code: None,
-        fields: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: format!(
-                "must read arn:<partition>:{ARN_NAMESPACE}::<account>:<type>/<id>, or arn:<partition>:{DIRECT_CONNECT_NAMESPACE}::<account>:{DIRECT_CONNECT_GATEWAY_KIND}/<id> for a resource that can carry a policy"
-            ),
-        }]),
-    }
+    malformed_resource_arn(member)
 }
 
 /// The message a refusal of a resource that cannot carry a resource policy carries.
@@ -3181,24 +3287,22 @@ pub fn malformed_policy_resource_arn(member: &str) -> ValidationException {
 /// is not a behaviour change.
 pub const INVALID_RESOURCE_POLICY_MESSAGE: &str = "Invalid policy.";
 
-/// The modelled `ValidationException` (HTTP 400) `PutResourcePolicy` answers when the ARN
-/// in `member` names a well-formed resource that cannot carry a resource policy — this
-/// service's own resources among them (see [`DIRECT_CONNECT_NAMESPACE`]).
+/// The modelled `ValidationException` (HTTP 400) `PutResourcePolicy` answers for a policy it
+/// will not accept: one proposed for a well-formed resource that cannot carry a resource
+/// policy — this service's own resources among them (see [`DIRECT_CONNECT_NAMESPACE`]).
 ///
-/// A FIELD failure on the member that carried the ARN, like [`malformed_resource_arn`]:
-/// nothing is stored, so the resource keeps reporting no policy afterwards.
-pub fn resource_not_policy_attachable(member: &str) -> ValidationException {
-    ValidationException {
-        message: INVALID_RESOURCE_POLICY_MESSAGE.to_string(),
-        reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
-        reason_code: None,
-        fields: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: format!(
-                "must read arn:<partition>:{DIRECT_CONNECT_NAMESPACE}::<account>:{DIRECT_CONNECT_GATEWAY_KIND}/<id>"
-            ),
-        }]),
-    }
+/// The member blamed is [`FIELD_PROPOSE_POLICY_RESULT`], the RESULT of evaluating the
+/// proposed policy, and not the member that carried the ARN: the request's members each
+/// satisfy their own rules, and it is the policy they propose together that cannot be put in
+/// place. The entry carries the same prose as the message, the way every member failure of
+/// this service reports one ([`field_rejection`]). Nothing is stored, so the resource keeps
+/// reporting no policy afterwards.
+pub fn invalid_resource_policy() -> ValidationException {
+    field_rejection(
+        FIELD_PROPOSE_POLICY_RESULT,
+        REASON_FIELD_VALIDATION_FAILED,
+        INVALID_RESOURCE_POLICY_MESSAGE.to_string(),
+    )
 }
 
 /// How many resource policies this account may hold here, and how long one policy

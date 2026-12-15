@@ -168,15 +168,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Creates a VPC attachment on an edge location of a core network" (`smithy_query
         // query="doc" shape="CreateVpcAttachment"`), so the attachment hangs off the core
-        // network the request names: one that names nothing would leave the record with a
-        // dangling back-reference. Like every create of this service, an unresolvable
-        // reference is a FIELD failure on the member that carried it.
+        // network the request ADDRESSES: a well-formed `CoreNetworkId` naming none of the
+        // caller's is the missing-resource answer this operation models (HTTP 404
+        // `ResourceNotFoundException`, carrying the addressed kind and id), the same answer
+        // every attachment create of this service gives for an unknown core network.
         let core_network = store.core_networks.get(&input.core_network_id).ok_or_else(|| {
-            CreateVpcAttachmentErrorModeled::ValidationException(crate::state::unknown_reference(
-                crate::state::FIELD_CORE_NETWORK_ID,
-                crate::state::CORE_NETWORK_KIND,
-            ))
+            CreateVpcAttachmentErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::CORE_NETWORK_KIND,
+                    &input.core_network_id,
+                ),
+            )
         })?;
+
+        // A core network's edges, segments and attachment policies are a function of the
+        // policy version in force on it, so an attachment can be created only once one is:
+        // the precondition is evaluated HERE, before the edge location this attachment would
+        // sit at is resolved, since that location is judged against a policy that is not
+        // there (`crate::state::check_live_policy`).
+        crate::state::check_live_policy(core_network)
+            .map_err(CreateVpcAttachmentErrorModeled::ValidationException)?;
 
         // The attachment's edge location is the Region the VPC is in — no request member
         // carries it — and it has to be one the core network's policy configures an edge

@@ -1071,12 +1071,12 @@ async fn every_refusal_names_what_is_at_fault() {
         (
             "a page token this listing did not mint",
             list(&emulator, "nextToken=not-a-token").await,
-            "NextToken",
+            "nextToken",
         ),
         (
             "a page token this principal listing did not mint",
             list_principals(&emulator, &id, "nextToken=not-a-token").await,
-            "NextToken",
+            "nextToken",
         ),
     ];
     for (case, (status, body), member) in refusals {

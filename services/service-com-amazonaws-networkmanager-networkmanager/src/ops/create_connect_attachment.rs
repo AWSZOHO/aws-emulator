@@ -179,21 +179,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy decision and the idempotency comparison below both read that same list.
         let tags = crate::state::tags_to_store(input.tags.take());
 
-        // The attachment hangs off the core network the request names; like every create of
-        // this service, a reference that resolves to nothing is a FIELD failure on the
-        // member that carried it rather than a missing resource.
+        // The attachment hangs off the core network the request ADDRESSES, so a well-formed
+        // `CoreNetworkId` naming none of the caller's is the missing-resource answer this
+        // operation models (HTTP 404 `ResourceNotFoundException`, carrying the addressed kind
+        // and id), the same answer every attachment create of this service gives for an
+        // unknown core network.
         let core_network_arn = store
             .core_networks
             .get(&input.core_network_id)
             .map(|core_network| core_network.arn.clone())
             .ok_or_else(|| {
-                CreateConnectAttachmentErrorModeled::ValidationException(
-                    crate::state::unknown_reference(
-                        crate::state::FIELD_CORE_NETWORK_ID,
+                CreateConnectAttachmentErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
                         crate::state::CORE_NETWORK_KIND,
+                        &input.core_network_id,
                     ),
                 )
             })?;
+
+        // A core network's edges, segments and attachment policies are a function of the
+        // policy version in force on it, so an attachment can be created only once one is:
+        // the precondition is evaluated HERE, before the TRANSPORT attachment and the edge
+        // location are resolved, since both are judged against a policy that is not there
+        // (`crate::state::check_live_policy`). A caller whose core network holds only a
+        // staged policy version is told to execute its change set rather than pointed at the
+        // transport attachment it named.
+        if let Some(core_network) = store.core_networks.get(&input.core_network_id) {
+            crate::state::check_live_policy(core_network)
+                .map_err(CreateConnectAttachmentErrorModeled::ValidationException)?;
+        }
 
         // The transport is resolved WITHIN that core network: an attachment that never
         // existed, and one stored under a different core network, both leave

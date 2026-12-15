@@ -637,7 +637,7 @@ async fn every_page_size_walks_the_listing_exactly_once() {
     );
     assert_eq!(
         body["Fields"][0]["Name"],
-        json!("NextToken"),
+        json!("nextToken"),
         "case a foreign token: the refusal must name NextToken, got {body}"
     );
 }

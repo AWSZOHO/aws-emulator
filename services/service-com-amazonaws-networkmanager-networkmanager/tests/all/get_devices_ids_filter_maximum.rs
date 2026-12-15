@@ -214,7 +214,7 @@ async fn the_device_ids_maximum_is_judged_ahead_of_the_rest_of_the_query_string(
             );
             assert_eq!(
                 body["Fields"][0]["Name"],
-                json!("NextToken"),
+                json!("nextToken"),
                 "case {case}: the refusal must name NextToken, got {body}"
             );
             continue;

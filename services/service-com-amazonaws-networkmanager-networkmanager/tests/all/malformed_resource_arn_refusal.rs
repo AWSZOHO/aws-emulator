@@ -12,9 +12,10 @@
 //! literal, the partition, the service namespace, the account, the resource type, the
 //! resource id, the depth of the resource path) crossed with the operations that take such
 //! a member: the three tagging operations, which reach the resource only through its ARN,
-//! and `UpdateNetworkResourceMetadata`, which carries the ARN beside a global network id.
-//! A well-formed ARN of a stored resource is driven through the same four operations, so
-//! each refusal turns on the form of the string and nothing else.
+//! and `UpdateNetworkResourceMetadata`, which carries the ARN beside a global network id and
+//! stores the metadata UNDER it, so its refusal names the metadata key it could not form
+//! besides the ARN member. A well-formed ARN of a stored resource is driven through the same
+//! four operations, so each refusal turns on the form of the string and nothing else.
 //!
 //! Every call goes through the real `MultiServiceRouter` and nothing reaches into
 //! `crate::state`: the resource under test is created and read back through operations.
@@ -24,18 +25,18 @@ use serde_json::{json, Value};
 use crate::global_network_lifecycle::{error_code, expected_scoped_arn, Emulator};
 use crate::resource_tagging::{escape, tag, tags_uri, untag_uri};
 
-/// The top-level `Message` this service answers for the input class.
-const MALFORMED_ARN_MESSAGE: &str = "ResourceArn is not a networkmanager resource ARN";
+/// The top-level `Message` this service answers for the input class: one fixed sentence,
+/// naming neither the member that held the string nor the string itself.
+const MALFORMED_ARN_MESSAGE: &str = "ARN is invalid.";
 
-/// The `Fields` entry's `Message`: the form an ARN of this global (region-less) service
-/// reads in.
-const MALFORMED_ARN_FIELD_MESSAGE: &str =
-    "must read arn:<partition>:networkmanager::<account>:<type>/<id>";
+/// The `Fields` entry's `Message`: the same sentence, the way every member failure of this
+/// service repeats the message in the entry that blames the member.
+const MALFORMED_ARN_FIELD_MESSAGE: &str = MALFORMED_ARN_MESSAGE;
 
-/// The input member every one of these operations carries the ARN in
-/// (`smithy_query query="operation" operation="ListTagsForResource,TagResource,\
-/// UntagResource,UpdateNetworkResourceMetadata"`).
-const FIELD_RESOURCE_ARN: &str = "ResourceArn";
+/// The input member every one of these operations carries the ARN in, in this service's own
+/// lowerCamelCase field naming (`smithy_query query="operation"
+/// operation="ListTagsForResource,TagResource,UntagResource,UpdateNetworkResourceMetadata"`).
+const FIELD_RESOURCE_ARN: &str = "resourceArn";
 
 /// The `UpdateNetworkResourceMetadata` URI of one resource of `network`.
 ///
@@ -57,9 +58,14 @@ struct Call {
     body: Option<Value>,
 }
 
-/// The four operations of this service that address a resource by an ARN member, each
+/// The three operations of this service that address a resource by an ARN member ALONE, each
 /// carrying `arn` the way its own binding takes it.
+///
+/// `UpdateNetworkResourceMetadata` carries the same member but is not one of them: it stores
+/// the metadata UNDER that ARN, so a string that is no ARN of this service leaves two of its
+/// fields unusable and its refusal names both ([`metadata_refusal_fields`]).
 fn calls_for(network: &str, arn: &str) -> Vec<Call> {
+    let _ = network;
     vec![
         Call {
             operation: "ListTagsForResource",
@@ -79,13 +85,26 @@ fn calls_for(network: &str, arn: &str) -> Vec<Call> {
             uri: untag_uri(arn, &["env"]),
             body: None,
         },
-        Call {
-            operation: "UpdateNetworkResourceMetadata",
-            method: "PATCH",
-            uri: metadata_uri(network, arn),
-            body: Some(json!({ "Metadata": { "owner": "net-eng" } })),
-        },
     ]
+}
+
+/// The `UpdateNetworkResourceMetadata` call that addresses `arn` inside `network`.
+fn metadata_call(network: &str, arn: &str) -> Call {
+    Call {
+        operation: "UpdateNetworkResourceMetadata",
+        method: "PATCH",
+        uri: metadata_uri(network, arn),
+        body: Some(json!({ "Metadata": { "owner": "net-eng" } })),
+    }
+}
+
+/// The `Fields` that operation answers for a string that is no ARN of this service: the
+/// metadata key it could not form, then the ARN member itself.
+fn metadata_refusal_fields() -> Value {
+    json!([
+        { "Name": "metadata", "Message": "Invalid input. Metadata key is invalid." },
+        { "Name": FIELD_RESOURCE_ARN, "Message": MALFORMED_ARN_FIELD_MESSAGE },
+    ])
 }
 
 /// The `(Message, Reason, Fields)` triple of a refusal, which is what the rule fixes.
@@ -177,6 +196,27 @@ async fn a_string_that_is_no_arn_of_this_service_is_refused_identically_by_every
             );
             answers.push((case, answer));
         }
+
+        // The metadata update reads the same member and refuses the same strings, and names
+        // the ARN with the same sentence; it blames the metadata key it could not form
+        // besides, because that key IS the ARN.
+        let call = metadata_call(&network, arn);
+        let case = format!("{} on an ARN member that is {form}", call.operation);
+        let (status, answer) = emulator.call(call.method, &call.uri, call.body).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} with {answer}"
+        );
+        assert_eq!(
+            (error_code(&answer), answer["Reason"].as_str()),
+            ("ValidationException", Some("FieldValidationFailed")),
+            "case {case}: expected the field-validation refusal, got {answer}"
+        );
+        assert_eq!(
+            answer["Fields"],
+            metadata_refusal_fields(),
+            "case {case}: expected both unusable fields, got {answer}"
+        );
     }
 
     // And every one of them is the SAME refusal: the operations that reach a resource only
@@ -191,9 +231,12 @@ async fn a_string_that_is_no_arn_of_this_service_is_refused_identically_by_every
         );
     }
 
-    // The control row: the same four operations answer the well-formed ARN of the stored
-    // site, so each refusal above turns on the form of the string and nothing else.
-    for call in calls_for(&network, &site_arn) {
+    // The control row: the same operations answer the well-formed ARN of the stored site, so
+    // each refusal above turns on the form of the string and nothing else.
+    for call in calls_for(&network, &site_arn)
+        .into_iter()
+        .chain(std::iter::once(metadata_call(&network, &site_arn)))
+    {
         let case = format!("{} on the stored site's own ARN", call.operation);
         let (status, answer) = emulator.call(call.method, &call.uri, call.body).await;
         assert_eq!(

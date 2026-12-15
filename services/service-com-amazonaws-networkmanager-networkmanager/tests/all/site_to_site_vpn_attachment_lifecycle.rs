@@ -512,29 +512,47 @@ async fn a_create_is_refused_when_its_core_network_or_edge_location_does_not_res
         "DeleteCoreNetwork: expected 200, got {status} with {deleted}"
     );
 
-    // Each row is a different WAY of being invalid, and names the member at fault: a core
-    // network that never existed, one created and then deleted, a VPN connection ARN that
-    // names no Region at all (the modelled pattern allows an empty Region segment), and a
-    // VPN connection in a Region the core network's policy configures no edge for. A
-    // `CoreNetworkId` outside `^core-network-([0-9a-f]{8,17})$` is refused by the schema
-    // before the handler runs, so it is not a row here.
+    // A core network the request ADDRESSES and that is not stored is the missing-resource
+    // answer, whether it never existed or was created and then deleted: the id is
+    // well-formed, so it names a resource that is simply not there.
+    for (case, id) in [
+        ("a core network that never existed", "core-network-00000000000000099"),
+        ("a deleted core network", gone.as_str()),
+    ] {
+        let (status, body) = emulator
+            .post(
+                CREATE_URI,
+                json!({
+                    "CoreNetworkId": id,
+                    "VpnConnectionArn": vpn_arn("aws", "us-east-1", "111122223333", "0000000b"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case}: expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            (
+                error_code(&body),
+                body["ResourceType"].as_str(),
+                body["ResourceId"].as_str()
+            ),
+            (
+                "ResourceNotFoundException",
+                Some("core-network"),
+                Some(id)
+            ),
+            "case {case}: the refusal must name the addressed core network, got {body}"
+        );
+    }
+
+    // Each row is a different WAY of being invalid, and names the member at fault: a VPN
+    // connection ARN that names no Region at all (the modelled pattern allows an empty
+    // Region segment), and a VPN connection in a Region the core network's policy configures
+    // no edge for. A `CoreNetworkId` outside `^core-network-([0-9a-f]{8,17})$` is refused by
+    // the schema before the handler runs, so it is not a row here.
     let rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "a core network that never existed",
-            json!({
-                "CoreNetworkId": "core-network-00000000000000099",
-                "VpnConnectionArn": vpn_arn("aws", "us-east-1", "111122223333", "0000000b"),
-            }),
-            "coreNetworkId",
-        ),
-        (
-            "a deleted core network",
-            json!({
-                "CoreNetworkId": gone,
-                "VpnConnectionArn": vpn_arn("aws", "us-east-1", "111122223333", "0000000b"),
-            }),
-            "coreNetworkId",
-        ),
         (
             "a VPN connection ARN naming no Region",
             json!({

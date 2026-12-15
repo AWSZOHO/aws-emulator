@@ -293,7 +293,7 @@ async fn a_page_token_this_service_did_not_issue_is_refused_on_the_member_that_c
         );
         assert_eq!(
             body["Fields"][0]["Name"],
-            json!("NextToken"),
+            json!("nextToken"),
             "case {case}: the refusal must name the member at fault, got {body}"
         );
         assert!(

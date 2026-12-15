@@ -38,7 +38,7 @@ const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// The input member every paginated listing carries its continuation token in (`NextToken`,
 /// `@httpQuery("nextToken")` on each listing's request shape).
-const FIELD_NEXT_TOKEN: &str = "NextToken";
+const FIELD_NEXT_TOKEN: &str = "nextToken";
 
 /// The member a listed network resource reports "the time that the resource definition was
 /// retrieved" in (`smithy_query query="doc" shape="NetworkResource"

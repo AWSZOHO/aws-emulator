@@ -492,6 +492,25 @@ async fn attachments_are_created_at_an_edge_of_their_core_network_and_read_back_
     }
 }
 
+/// Assert `body` is the missing-resource refusal for the resource `kind` named `id`: the
+/// answer every attachment create gives for a core network it ADDRESSES and that is not
+/// stored.
+fn assert_not_found(case: &str, kind: &str, id: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 404,
+        "case {case:?}: an addressed resource that is not stored is HTTP 404, got {status} with {body}"
+    );
+    assert_eq!(
+        (
+            error_code(body),
+            body["ResourceType"].as_str(),
+            body["ResourceId"].as_str()
+        ),
+        ("ResourceNotFoundException", Some(kind), Some(id)),
+        "case {case:?}: the refusal must name the addressed resource, got {body}"
+    );
+}
+
 /// Assert `body` is a field-validation refusal naming `member`.
 fn assert_field_refusal(case: &str, member: &str, status: u16, body: &Value) {
     assert_eq!(
@@ -565,21 +584,12 @@ async fn a_connect_attachment_needs_a_vpc_transport_of_its_own_core_network_and_
     );
     let connect = attachment_id("connect", &connect["ConnectAttachment"]);
 
-    // Each row is a different WAY of being invalid, and names the member at fault: an
-    // unresolvable core network, and three unresolvable transports (never existed, in
-    // another core network, of the wrong kind), plus an edge location that is not the
-    // transport's.
+    // Each row is a different WAY of being invalid, and names the member at fault: three
+    // unresolvable transports (never existed, in another core network, of the wrong kind),
+    // plus an edge location that is not the transport's. A core network the request ADDRESSES
+    // and that is not stored is the missing-resource answer instead, asserted after the
+    // table.
     let rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "an unknown core network",
-            json!({
-                "CoreNetworkId": "core-network-0000000000000ffff",
-                "EdgeLocation": "us-west-2",
-                "TransportAttachmentId": transport,
-                "Options": { "Protocol": "GRE" },
-            }),
-            "coreNetworkId",
-        ),
         (
             "a transport id that names nothing",
             json!({
@@ -626,6 +636,22 @@ async fn a_connect_attachment_needs_a_vpc_transport_of_its_own_core_network_and_
         let (status, body) = create_connect_attachment(&emulator, request).await;
         assert_field_refusal(case, member, status, &body);
     }
+
+    // The core network a Connect attachment is created on is a resource this request
+    // ADDRESSES, so one that is not stored is the missing-resource answer rather than a field
+    // failure.
+    let unknown = "core-network-0000000000000ffff";
+    let (status, body) = create_connect_attachment(
+        &emulator,
+        json!({
+            "CoreNetworkId": unknown,
+            "EdgeLocation": "us-west-2",
+            "TransportAttachmentId": transport,
+            "Options": { "Protocol": "GRE" },
+        }),
+    )
+    .await;
+    assert_not_found("an unknown core network", "core-network", unknown, status, &body);
 
     // `Options.Protocol` is a modelled enumeration (GRE, NO_ENCAP: `smithy_query
     // shape=TunnelProtocol`), so a value outside it is refused by the constraint walk that
@@ -703,20 +729,12 @@ async fn a_vpc_attachment_needs_a_vpc_and_subnets_at_an_edge_of_its_core_network
     let emulator = Emulator::new();
     let (_, core_network) = core_network_at(&emulator, "vpc refusals", &["us-west-2"]).await;
 
-    // Each row is a different WAY of being invalid: an unresolvable core network, a VPC ARN
-    // naming no Region at all (the modelled pattern allows an empty Region segment), a VPC
-    // in a Region the policy configures no edge for, no subnets, and a subnet outside the
-    // VPC's Region.
+    // Each row is a different WAY of being invalid: a VPC ARN naming no Region at all (the
+    // modelled pattern allows an empty Region segment), a VPC in a Region the policy
+    // configures no edge for, no subnets, and a subnet outside the VPC's Region. A core
+    // network the request ADDRESSES and that is not stored is the missing-resource answer
+    // instead, asserted after the table.
     let rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "an unknown core network",
-            json!({
-                "CoreNetworkId": "core-network-0000000000000ffff",
-                "VpcArn": vpc_arn("us-west-2", 1),
-                "SubnetArns": [subnet_arn("us-west-2", 11)],
-            }),
-            "coreNetworkId",
-        ),
         (
             "a VPC ARN with an empty Region segment",
             json!({
@@ -759,6 +777,20 @@ async fn a_vpc_attachment_needs_a_vpc_and_subnets_at_an_edge_of_its_core_network
         let (status, body) = create_vpc_attachment(&emulator, request).await;
         assert_field_refusal(case, member, status, &body);
     }
+
+    // The core network a VPC attachment is created on is a resource this request ADDRESSES,
+    // so one that is not stored is the missing-resource answer rather than a field failure.
+    let unknown = "core-network-0000000000000ffff";
+    let (status, body) = create_vpc_attachment(
+        &emulator,
+        json!({
+            "CoreNetworkId": unknown,
+            "VpcArn": vpc_arn("us-west-2", 1),
+            "SubnetArns": [subnet_arn("us-west-2", 11)],
+        }),
+    )
+    .await;
+    assert_not_found("an unknown core network", "core-network", unknown, status, &body);
 
     // The first VPC attachment of a VPC is accepted; a second one of the SAME VPC is the
     // service's concurrent-state conflict, because a VPC can be attached only once.

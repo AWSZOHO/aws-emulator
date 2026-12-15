@@ -464,8 +464,8 @@ async fn action_outside_the_documented_catalog_is_refused_and_writes_nothing() {
         if names_the_member {
             assert_eq!(
                 body["Fields"][0]["Name"],
-                json!("Action"),
-                "case {case}: the refusal must name the Action member, got {body}"
+                json!("action"),
+                "case {case}: the refusal must name the action member, got {body}"
             );
         }
         let after = reported_status(&emulator, case).await;

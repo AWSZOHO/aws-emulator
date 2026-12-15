@@ -250,7 +250,7 @@ async fn the_link_ids_filter_maximum_is_judged_on_the_request_alone() {
                         );
                         assert_eq!(
                             body["Fields"][0]["Name"],
-                            json!("NextToken"),
+                            json!("nextToken"),
                             "case {case}: the refusal must name NextToken, got {body}"
                         );
                         continue;

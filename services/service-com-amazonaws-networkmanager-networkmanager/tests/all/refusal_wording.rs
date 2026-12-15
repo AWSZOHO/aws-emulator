@@ -34,6 +34,7 @@
 
 use serde_json::{json, Value};
 
+use crate::attachment_lifecycle::{core_network_at, policy_document, subnet_arn, vpc_arn};
 use crate::connection_lifecycle::{
     create_connection, create_connection_ok, fixture as connection_fixture, ids_in,
 };
@@ -41,15 +42,20 @@ use crate::connection_lifecycle::{
 // rule keeps one expected string: the refusal of an execute whose change set is not
 // `READY_TO_EXECUTE`, and the refusal of a `ResourceType` outside the set reported on.
 use crate::core_network_change_set_execution::CHANGE_SET_STATE_INVALID;
+use crate::core_network_lifecycle::create_core_network;
 use crate::core_network_policy_versions::{
     append_versions, core_network_with_policy, document_of_version, get_policy, policy,
 };
 use crate::delete_live_reference_refusal::refusal_message;
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, ids_of, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{
+    error_code, expected_arn, ids_of, poll_until, Emulator, PAST_SETTLE,
+};
 use crate::link_association_lifecycle::{associate_ok, disassociate};
 use crate::link_lifecycle::{create_link_ok, plain_link};
-use crate::resource_tagging::{create_taggable, list_tags, tag, tags_uri, untag_uri, GLOBAL_NETWORK};
+use crate::resource_tagging::{
+    create_taggable, escape, list_tags, tag, tags_uri, untag_uri, GLOBAL_NETWORK,
+};
 use crate::unsupported_resource_type_refusal::INVALID_RESOURCE_TYPE;
 
 /// The recorded refusal of a connection whose two device members name one device: entirely
@@ -732,7 +738,7 @@ async fn an_unsupported_resource_type_is_refused_with_fixed_prose_naming_only_th
         );
         assert_eq!(
             body["Fields"],
-            json!([{ "Name": "ResourceType", "Message": INVALID_RESOURCE_TYPE }]),
+            json!([{ "Name": "resourceType", "Message": INVALID_RESOURCE_TYPE }]),
             "case {case:?}: expected one Fields entry naming the member and carrying the \
              top-level message, got {body}"
         );
@@ -861,3 +867,581 @@ async fn a_reserved_tag_key_is_refused_with_fixed_prose_naming_only_the_prefix()
         }
     }
 }
+
+/// One row of the constraint table: the call that breaks a modelled constraint, the member
+/// the clause names, the requirement it states, and the value the request carried.
+struct ConstraintCase {
+    name: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The member path the clause names, as the framework's walk spells it.
+    member: &'static str,
+    /// The requirement the clause states, which comes from the MODEL: the expression a
+    /// `@pattern` member must match (as the model writes it, anchors included) or the bound a
+    /// `@range` member must obey.
+    requirement: String,
+    /// The value the request carried, which the clause must NOT echo.
+    sent: String,
+}
+
+/// The constraint clause AWS states for `member` and `requirement`: the envelope, the member
+/// path and the requirement, and NO value.
+fn constraint_message(member: &str, requirement: &str) -> String {
+    format!("1 validation error detected: Value at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The rows span the class the rule generalises over: both constraint kinds the input
+/// surface declares (a `@pattern` on an id, a `@range` on a page size), both ways a pattern
+/// can be missed (too few digits, an alphabet the pattern excludes), both ends of a range and
+/// a value far outside it, the member carried as a path label and as a query parameter, and
+/// four different operations. The patterns and bounds are the model's own
+/// (`smithy_query query="operation"
+/// operation="AcceptAttachment,GetSiteToSiteVpnAttachment,GetTransitGatewayPeering,\
+/// UpdateAttachmentNatConfiguration,ListAttachments,ListPeerings"`): `AttachmentId` carries
+/// `^attachment-([0-9a-f]{8,17})$`, `PeeringId` carries `^peering-([0-9a-f]{8,17})$`, and
+/// `MaxResults` a range of 1 to 500.
+fn constraint_cases() -> Vec<ConstraintCase> {
+    const ATTACHMENT_PATTERN: &str = "^attachment-([0-9a-f]{8,17})$";
+    const PEERING_PATTERN: &str = "^peering-([0-9a-f]{8,17})$";
+    let pattern_requirement =
+        |pattern: &str| format!("Member must satisfy regular expression pattern: {pattern}");
+    let mut cases = vec![
+        ConstraintCase {
+            name: "GetSiteToSiteVpnAttachment, an attachment id one digit short",
+            method: "GET",
+            uri: "/site-to-site-vpn-attachments/attachment-b18bd4a".to_string(),
+            body: None,
+            member: "attachmentId",
+            requirement: pattern_requirement(ATTACHMENT_PATTERN),
+            sent: "attachment-b18bd4a".to_string(),
+        },
+        ConstraintCase {
+            name: "AcceptAttachment, an attachment id carrying upper-case hex",
+            method: "POST",
+            uri: "/attachments/attachment-0123456789ABCDEF1/accept".to_string(),
+            body: Some(json!({})),
+            member: "attachmentId",
+            requirement: pattern_requirement(ATTACHMENT_PATTERN),
+            sent: "attachment-0123456789ABCDEF1".to_string(),
+        },
+        ConstraintCase {
+            name: "UpdateAttachmentNatConfiguration, an attachment id one digit past the bound",
+            method: "PATCH",
+            uri: "/attachments/attachment-0123456789abcdef12/nat-configuration".to_string(),
+            body: Some(json!({ "NatGatewaySupport": "ENABLE" })),
+            member: "attachmentId",
+            requirement: pattern_requirement(ATTACHMENT_PATTERN),
+            sent: "attachment-0123456789abcdef12".to_string(),
+        },
+        ConstraintCase {
+            name: "GetTransitGatewayPeering, a peering id one digit short",
+            method: "GET",
+            uri: "/transit-gateway-peerings/peering-b18bd4a".to_string(),
+            body: None,
+            member: "peeringId",
+            requirement: pattern_requirement(PEERING_PATTERN),
+            sent: "peering-b18bd4a".to_string(),
+        },
+        ConstraintCase {
+            name: "CreateTransitGatewayRouteTableAttachment, a peering id of another prefix",
+            method: "POST",
+            uri: "/transit-gateway-route-table-attachments".to_string(),
+            body: Some(json!({
+                "PeeringId": "attachment-0123abcd",
+                "TransitGatewayRouteTableArn":
+                    "arn:aws:ec2:us-west-2:111122223333:transit-gateway-route-table/tgw-rtb-0123abcd",
+            })),
+            member: "peeringId",
+            requirement: pattern_requirement(PEERING_PATTERN),
+            sent: "attachment-0123abcd".to_string(),
+        },
+    ];
+    // The page-size rows: each listing that declares the range, at each end of it and far
+    // outside it.
+    for (listing, uri) in [
+        ("ListAttachments", "/attachments"),
+        ("ListPeerings", "/peerings"),
+        ("ListConnectPeers", "/connect-peers"),
+    ] {
+        for (edge, size, bound) in [
+            ("one below the minimum", 0, "Member must have value greater than or equal to 1"),
+            ("one past the maximum", 501, "Member must have value less than or equal to 500"),
+            ("far past the maximum", 5000, "Member must have value less than or equal to 500"),
+        ] {
+            cases.push(ConstraintCase {
+                name: Box::leak(format!("{listing}, maxResults {edge}").into_boxed_str()),
+                method: "GET",
+                uri: format!("{uri}?maxResults={size}"),
+                body: None,
+                member: "maxResults",
+                requirement: bound.to_string(),
+                sent: size.to_string(),
+            });
+        }
+    }
+    cases
+}
+
+#[tokio::test]
+async fn every_constraint_violation_states_the_member_and_the_requirement_without_the_value() {
+    let emulator = Emulator::new();
+
+    for case in constraint_cases() {
+        let ConstraintCase {
+            name,
+            method,
+            uri,
+            body,
+            member,
+            requirement,
+            sent,
+        } = case;
+        let (status, answer) = emulator.call(method, &uri, body).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: a value outside a modelled constraint is HTTP 400, got {status} with {answer}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {answer}"
+        );
+        let message = answer["message"]
+            .as_str()
+            .or_else(|| answer["Message"].as_str())
+            .unwrap_or_default();
+        assert_eq!(
+            message,
+            constraint_message(member, &requirement),
+            "case {name:?}: expected the clause to name the member and the requirement only, \
+             got {message:?}"
+        );
+        assert!(
+            !message.contains(sent.as_str()),
+            "case {name:?}: expected the rejected value {sent:?} to be left out, got {message:?}"
+        );
+    }
+}
+
+/// The creates that hang a record off a core network the request ADDRESSES, each as the
+/// request body it takes, so one table spans the whole class.
+fn addressing_creates(core_network: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "CreateVpcAttachment",
+            "/vpc-attachments",
+            json!({
+                "CoreNetworkId": core_network,
+                "VpcArn": vpc_arn("us-west-2", 1),
+                "SubnetArns": [subnet_arn("us-west-2", 11)],
+            }),
+        ),
+        (
+            "CreateConnectAttachment",
+            "/connect-attachments",
+            json!({
+                "CoreNetworkId": core_network,
+                "EdgeLocation": "us-west-2",
+                "TransportAttachmentId": "attachment-0123456789abcdef1",
+                "Options": { "Protocol": "GRE" },
+            }),
+        ),
+        (
+            "CreateSiteToSiteVpnAttachment",
+            "/site-to-site-vpn-attachments",
+            json!({
+                "CoreNetworkId": core_network,
+                "VpnConnectionArn":
+                    "arn:aws:ec2:us-west-2:111122223333:vpn-connection/vpn-0123abcd",
+            }),
+        ),
+        (
+            "CreateDirectConnectGatewayAttachment",
+            "/direct-connect-gateway-attachments",
+            json!({
+                "CoreNetworkId": core_network,
+                "DirectConnectGatewayArn":
+                    "arn:aws:directconnect::111122223333:dx-gateway/0123abcd-1a2b-3c4d-5e6f-000000000001",
+                "EdgeLocations": ["us-west-2"],
+            }),
+        ),
+        (
+            "CreateTransitGatewayPeering",
+            "/transit-gateway-peerings",
+            json!({
+                "CoreNetworkId": core_network,
+                "TransitGatewayArn":
+                    "arn:aws:ec2:us-west-2:111122223333:transit-gateway/tgw-0123abcd",
+            }),
+        ),
+        (
+            "CreateCoreNetworkPrefixListAssociation",
+            "/prefix-list",
+            json!({
+                "CoreNetworkId": core_network,
+                "PrefixListArn": "arn:aws:ec2:us-west-2:111122223333:prefix-list/pl-0123abcd",
+                "PrefixListAlias": "routing",
+            }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_create_addressing_a_core_network_that_is_not_stored_is_answered_not_found() {
+    let emulator = Emulator::new();
+
+    // A core network that never existed and one created and then deleted name nothing just
+    // the same, and both ends of the modelled id width are rows: the rule turns on the
+    // core network not being stored, not on how the id is spelled.
+    let (_, deleted) = core_network_at(&emulator, "to be deleted", &["us-west-2"]).await;
+    let (status, body) = emulator
+        .delete(&format!("/core-networks/{deleted}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "DeleteCoreNetwork: expected 200, got {status} with {body}"
+    );
+    let unstored = [
+        "core-network-0123abcd".to_string(),
+        "core-network-0123456789abcdef1".to_string(),
+        deleted,
+    ];
+
+    for core_network in &unstored {
+        for (operation, uri, request) in addressing_creates(core_network) {
+            let (status, body) = emulator.post(uri, request).await;
+            assert_eq!(
+                status, 404,
+                "case {operation} on {core_network}: an addressed core network that is not \
+                 stored is HTTP 404, got {status} with {body}"
+            );
+            assert_eq!(
+                (
+                    error_code(&body),
+                    body["Message"].as_str(),
+                    body["ResourceType"].as_str(),
+                    body["ResourceId"].as_str()
+                ),
+                (
+                    "ResourceNotFoundException",
+                    Some("Resource not found."),
+                    Some("core-network"),
+                    Some(core_network.as_str())
+                ),
+                "case {operation} on {core_network}: the refusal must name the addressed \
+                 resource, got {body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_core_network_with_no_policy_in_force_refuses_every_create_that_configures_its_routing() {
+    let emulator = Emulator::new();
+
+    // A core network created WITHOUT a policy document, then given ONE policy version: its
+    // change set is staged, never executed, so no policy is in force and the core network
+    // configures no edge.
+    let global_network = emulator.create_global_network("staged policy").await;
+    let (status, created) = create_core_network(
+        &emulator,
+        json!({ "GlobalNetworkId": global_network, "Description": "staged policy" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateCoreNetwork: expected 200, got {status} with {created}"
+    );
+    let core_network = created["CoreNetwork"]["CoreNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no CoreNetworkId in {created}"))
+        .to_string();
+    let document = policy_document(&["us-west-2"]);
+    let (status, staged) = emulator
+        .post(
+            &format!("/core-networks/{core_network}/core-network-policy"),
+            json!({ "PolicyDocument": document }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "PutCoreNetworkPolicy: expected 200, got {status} with {staged}"
+    );
+
+    // Every create that configures the core network's routing is refused the same way, and
+    // the refusal names the missing policy rather than the transport attachment, the prefix
+    // list or the Region each request also carries. `CreateTransitGatewayPeering` is NOT one
+    // of them: a peering is not a configuration of the core network's routing, and its
+    // recorded refusal names the edge location the gateway's Region has none of.
+    for (operation, uri, request) in addressing_creates(&core_network)
+        .into_iter()
+        .filter(|(operation, _, _)| *operation != "CreateTransitGatewayPeering")
+    {
+        let (status, body) = emulator.post(uri, request).await;
+        assert_eq!(
+            status, 400,
+            "case {operation}: a core network with no policy in force refuses the create with \
+             HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            (error_code(&body), body["Message"].as_str()),
+            ("ValidationException", Some("A live policy was not found")),
+            "case {operation}: expected the fixed live-policy prose, got {body}"
+        );
+        assert!(
+            body["Fields"].is_null(),
+            "case {operation}: every member of the request is well formed, so no field is at \
+             fault, got {body}"
+        );
+    }
+
+    // Nothing was stored: the core network still holds no attachment and no prefix list
+    // association.
+    let (status, attachments) = emulator
+        .get(&format!("/attachments?coreNetworkId={core_network}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "ListAttachments: expected 200, got {status} with {attachments}"
+    );
+    assert_eq!(
+        attachments["Attachments"],
+        json!([]),
+        "a refused create must store no attachment, got {attachments}"
+    );
+    let (status, associations) = emulator
+        .get(&format!("/prefix-list/core-network/{core_network}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "ListCoreNetworkPrefixListAssociations: expected 200, got {status} with {associations}"
+    );
+    assert_eq!(
+        associations["PrefixListAssociations"],
+        json!([]),
+        "a refused create must store no prefix list association, got {associations}"
+    );
+
+    // Executing the staged change set puts the policy in force, and the same create is then
+    // accepted: the refusals above are about the policy and not about the request. A change
+    // set can be executed once the span its generation owes has fallen due, so the test looks
+    // again until the version reports it is ready rather than waiting for a span.
+    poll_until("the staged change set is ready to execute", || async {
+        let (status, body) = get_policy(&emulator, &core_network, "?policyVersionId=1").await;
+        status == 200 && policy(&body)["ChangeSetState"] == json!("READY_TO_EXECUTE")
+    })
+    .await;
+    let (status, executed) = emulator
+        .post(
+            &format!("/core-networks/{core_network}/core-network-change-sets/1/execute"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "ExecuteCoreNetworkChangeSet: expected 200, got {status} with {executed}"
+    );
+    let (status, accepted) = emulator
+        .post(
+            "/prefix-list",
+            json!({
+                "CoreNetworkId": &core_network,
+                "PrefixListArn": "arn:aws:ec2:us-west-2:111122223333:prefix-list/pl-0123abcd",
+                "PrefixListAlias": "routing",
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the same association once a policy is in force: expected 200, got {status} with {accepted}"
+    );
+}
+
+/// One row of the `Fields` table: the call whose validation fails, and the `Reason` and the
+/// `Fields` list AWS answers it with.
+struct FieldsCase {
+    name: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    reason: &'static str,
+    /// Every violated field, in the order the caller fixes them, each as
+    /// `{Name, Message}` — the `Name` in this service's own lowerCamelCase field naming.
+    fields: Value,
+}
+
+#[tokio::test]
+async fn every_fields_entry_names_the_field_in_wire_casing_and_repeats_the_refusal_sentence() {
+    let emulator = Emulator::new();
+    let network = emulator.create_global_network("validation fields").await;
+    let (status, created) = create_core_network(
+        &emulator,
+        json!({ "GlobalNetworkId": network, "Description": "validation fields" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateCoreNetwork: expected 200, got {status} with {created}"
+    );
+    let core_network = created["CoreNetwork"]["CoreNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no CoreNetworkId in {created}"))
+        .to_string();
+
+    // The rows span what the rule generalises over: a refusal that blames the RESULT of what
+    // the request proposed rather than one of its members, one that blames the request as a
+    // whole because no member it sent is at fault, one that blames a single member, and one
+    // that blames TWO members at once — each entry naming the field in wire casing and
+    // repeating the sentence of the violation it reports.
+    let metadata_uri = |arn: &str| {
+        format!(
+            "/global-networks/{network}/network-resources/{}/metadata",
+            escape(arn)
+        )
+    };
+    let cases = vec![
+        FieldsCase {
+            name: "PutResourcePolicy on a resource that cannot carry a policy",
+            method: "POST",
+            uri: format!(
+                "/resource-policy/{}",
+                escape(&expected_arn("core-network", &core_network))
+            ),
+            body: Some(json!({
+                "PolicyDocument": json!({ "Statement": [{ "Effect": "Allow" }] }).to_string(),
+            })),
+            reason: "FieldValidationFailed",
+            fields: json!([{ "Name": "proposePolicyResult", "Message": "Invalid policy." }]),
+        },
+        FieldsCase {
+            name: "ListAttachmentNatConfigurations scoped by neither member",
+            method: "POST",
+            uri: "/nat-configurations".to_string(),
+            body: Some(json!({})),
+            reason: "FieldValidationFailed",
+            fields: json!([{
+                "Name": "request",
+                "Message": "Must provide either an attachment ID or a core network ID to list NAT configurations.",
+            }]),
+        },
+        FieldsCase {
+            name: "GetNetworkResourceCounts with a resource type outside the set",
+            method: "GET",
+            uri: format!("/global-networks/{network}/network-resource-count?resourceType=not-a-type"),
+            body: None,
+            reason: "FieldValidationFailed",
+            fields: json!([{ "Name": "resourceType", "Message": "ResourceType is invalid" }]),
+        },
+        FieldsCase {
+            name: "UpdateNetworkResourceMetadata addressed by a foreign ARN",
+            method: "PATCH",
+            uri: metadata_uri("arn:aws:ec2:us-west-2:111122223333:vpc/vpc-0123abcd"),
+            body: Some(json!({ "Metadata": { "owner": "net-eng" } })),
+            reason: "FieldValidationFailed",
+            fields: json!([
+                { "Name": "metadata", "Message": "Invalid input. Metadata key is invalid." },
+                { "Name": "resourceArn", "Message": "ARN is invalid." },
+            ]),
+        },
+    ];
+
+    for case in cases {
+        let FieldsCase {
+            name,
+            method,
+            uri,
+            body,
+            reason,
+            fields,
+        } = case;
+        let (status, answer) = emulator.call(method, &uri, body).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected 400, got {status} with {answer}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {answer}"
+        );
+        assert_eq!(
+            answer["Reason"],
+            json!(reason),
+            "case {name:?}: expected Reason {reason:?}, got {answer}"
+        );
+        assert_eq!(
+            answer["Fields"], fields,
+            "case {name:?}: expected the fields {fields}, got {answer}"
+        );
+        // The prose a refusal leads with is the first violated field's own sentence.
+        assert_eq!(
+            answer["Message"], fields[0]["Message"],
+            "case {name:?}: the Message must be the first field's sentence, got {answer}"
+        );
+    }
+
+    // The two-field rule is about the ARN and not about the metadata the request carries:
+    // every string that is not an ARN of this service is refused the same way, whatever the
+    // map beside it holds, and an ARN of this service is accepted with the same map.
+    let subject = expected_arn("core-network", &core_network);
+    for (case, arn, metadata) in [
+        (
+            "an ARN of another service",
+            "arn:aws:ec2:us-west-2:111122223333:transit-gateway/tgw-0123abcd".to_string(),
+            json!({ "owner": "net-eng" }),
+        ),
+        ("a bare name", "not-an-arn".to_string(), json!({})),
+        (
+            "an ARN of this service with no resource id",
+            format!("arn:aws:networkmanager::{}:site", engine::emulator_account_id()),
+            json!({ "": "" }),
+        ),
+    ] {
+        let (status, body) = emulator
+            .call(
+                "PATCH",
+                &metadata_uri(&arn),
+                Some(json!({ "Metadata": metadata })),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            (error_code(&body), body["Message"].as_str()),
+            (
+                "ValidationException",
+                Some("Invalid input. Metadata key is invalid.")
+            ),
+            "case {case:?}: expected the fixed metadata-key prose, got {body}"
+        );
+        assert_eq!(
+            body["Fields"],
+            json!([
+                { "Name": "metadata", "Message": "Invalid input. Metadata key is invalid." },
+                { "Name": "resourceArn", "Message": "ARN is invalid." },
+            ]),
+            "case {case:?}: expected both unusable fields, got {body}"
+        );
+    }
+
+    let (status, body) = emulator
+        .call(
+            "PATCH",
+            &metadata_uri(&subject),
+            Some(json!({ "Metadata": { "owner": "net-eng" } })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "an ARN of this service: expected 200, got {status} with {body}"
+    );
+    assert_eq!(
+        body["Metadata"],
+        json!({ "owner": "net-eng" }),
+        "the stored map must be reported back, got {body}"
+    );
+}
+

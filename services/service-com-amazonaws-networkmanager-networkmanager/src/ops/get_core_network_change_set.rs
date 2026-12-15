@@ -180,6 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // empty change set, which would read as "that version changes nothing".
                 GetCoreNetworkChangeSetErrorModeled::ValidationException(
                     crate::state::policy_version_rejection(
+                        crate::state::FIELD_CLOUD_WAN_CORE_NETWORK_POLICY,
                         crate::state::change_set_version_not_found_message(
                             &input.core_network_id,
                             input.policy_version_id,

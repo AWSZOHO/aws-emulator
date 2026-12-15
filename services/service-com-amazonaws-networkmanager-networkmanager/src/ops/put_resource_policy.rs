@@ -170,10 +170,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A policy is attached only to a resource that may CARRY one; an ARN naming a
         // resource type that may not — every resource this service owns included — is
         // refused before anything is stored, so that resource keeps reporting no policy.
+        // The members of the request each satisfy their own rules, so what the refusal blames
+        // is the policy they propose together (`crate::state::invalid_resource_policy`).
         let parts =
             crate::state::parse_policy_attachable_arn(&input.resource_arn).ok_or_else(|| {
                 PutResourcePolicyErrorModeled::ValidationException(
-                    crate::state::resource_not_policy_attachable(crate::state::FIELD_RESOURCE_ARN),
+                    crate::state::invalid_resource_policy(),
                 )
             })?;
         let (kind, id) = (parts.kind.to_string(), parts.id.to_string());

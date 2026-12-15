@@ -23,6 +23,7 @@ use service_com_amazonaws_networkmanager_networkmanager::state::{
     FIELD_NEXT_TOKEN, FIELD_PREFIX_LIST_ARN,
 };
 
+use crate::attachment_lifecycle::policy_document;
 use crate::core_network_lifecycle::create_core_network;
 use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::resource_tagging::escape;
@@ -38,11 +39,22 @@ const MIN_MAX_RESULTS: i64 = 1;
 const MAX_MAX_RESULTS: i64 = 500;
 
 /// A core network of its own global network (one global network holds a single core
-/// network), answering its minted id.
+/// network), with a policy IN FORCE, answering its minted id.
+///
+/// The create carries a policy document, so its change set is executed and the core network
+/// has a policy in force: a prefix list is associated "for routing control", and what a core
+/// network routes is a function of that policy, so the association is refused until one is in
+/// force.
 async fn core_network(emulator: &Emulator, label: &str) -> String {
     let global_network = emulator.create_global_network(label).await;
-    let (status, body) =
-        create_core_network(emulator, json!({ "GlobalNetworkId": global_network })).await;
+    let (status, body) = create_core_network(
+        emulator,
+        json!({
+            "GlobalNetworkId": global_network,
+            "PolicyDocument": policy_document(&["us-west-2"]),
+        }),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "CreateCoreNetwork({label}): expected 200, got {status} with {body}"
@@ -431,14 +443,30 @@ async fn a_listing_narrows_to_the_prefix_list_arn_it_filters_on() {
         );
     }
 
-    // A well-formed ARN this core network is not associated with selects nothing, which is
-    // an empty page rather than a refusal.
+    // A well-formed ARN this core network is not associated with names a RESOURCE the
+    // request asks about and this core network holds no association for, so it is the
+    // missing-resource answer rather than an empty page: a client must be able to tell
+    // "associated, with nothing to report" from "no such association".
     let absent = prefix_list_arn("0000cccc");
-    let body = list(&emulator, &core, Some(&absent), None, None, "an unassociated ARN").await;
+    let (status, body) = emulator
+        .get(&list_uri(&core, Some(&absent), None, None))
+        .await;
     assert_eq!(
-        reported(&body),
-        Vec::new(),
-        "an unassociated ARN must select nothing, got {body}"
+        status, 404,
+        "an unassociated ARN: expected 404, got {status} with {body}"
+    );
+    assert_eq!(
+        (
+            error_code(&body),
+            body["ResourceType"].as_str(),
+            body["ResourceId"].as_str()
+        ),
+        (
+            "ResourceNotFoundException",
+            Some("prefix-list"),
+            Some(absent.as_str())
+        ),
+        "the refusal must name the prefix list the filter asked about, got {body}"
     );
 
     // A filter value that names no managed prefix list is a field failure on the member

@@ -17,11 +17,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_networkmanager_networkmanager::state::{
-    ATTACHMENT_KIND, FIELD_CORE_NETWORK_ID, FIELD_FILTERS, FIELD_NAT_GATEWAY_RULES,
-    FIELD_NAT_GATEWAY_SUPPORT, MAX_NAT_FILTER_VALUES, NAT_RULE_ACTIVATED, NAT_RULE_ACTIVATING,
-    NAT_RULE_CREATING, NAT_RULE_DEACTIVATED, NAT_RULE_DEACTIVATING, NAT_RULE_DELETING,
-    NAT_RULE_MODIFYING, NAT_SUPPORT_DISABLED, NAT_SUPPORT_DISABLING, NAT_SUPPORT_ENABLED,
-    NAT_SUPPORT_ENABLING, STATE_AVAILABLE, STATE_PENDING_ATTACHMENT_ACCEPTANCE,
+    ATTACHMENT_KIND, FIELD_FILTERS, FIELD_NAT_GATEWAY_RULES,
+    FIELD_NAT_GATEWAY_SUPPORT, FIELD_REQUEST, MAX_NAT_FILTER_VALUES, NAT_RULE_ACTIVATED,
+    NAT_RULE_ACTIVATING, NAT_RULE_CREATING, NAT_RULE_DEACTIVATED, NAT_RULE_DEACTIVATING,
+    NAT_RULE_DELETING, NAT_RULE_MODIFYING, NAT_SUPPORT_DISABLED, NAT_SUPPORT_DISABLING,
+    NAT_SUPPORT_ENABLED, NAT_SUPPORT_ENABLING, STATE_AVAILABLE,
+    STATE_PENDING_ATTACHMENT_ACCEPTANCE,
 };
 
 use crate::attachment_acceptance::{accept, core_network_with, read_vpc};
@@ -871,7 +872,7 @@ async fn the_listing_is_scoped_by_the_request_and_narrowed_by_every_filter_it_ca
     // name that selects on no part of a configuration, and more filter values than the member
     // publishes are each refused.
     for (case, request, member) in [
-        ("no scope at all", json!({}), FIELD_CORE_NETWORK_ID),
+        ("no scope at all", json!({}), FIELD_REQUEST),
         (
             "an unknown filter name",
             json!({ "CoreNetworkId": core_network, "Filters": { "nat-gateway": ["ENABLED"] } }),
