@@ -154,12 +154,13 @@ pub(crate) fn reported_options(answer: &Answer) -> Vec<(String, String, String, 
 /// which is what a read of a configuration set reports for it.
 pub(crate) fn expected_options(
     settings: &[(&str, &str, &str, &str)],
+    set: eb::state::ConfigurationSetStack,
 ) -> Vec<(String, String, String, String)> {
     let mut expected: Vec<(String, String, String, String)> = settings
         .iter()
         .map(|(namespace, option_name, value, resource_name)| {
             let on = if resource_name.is_empty() {
-                bound_resource(namespace, option_name)
+                bound_resource(namespace, option_name, set)
             } else {
                 (*resource_name).to_string()
             };
@@ -220,8 +221,7 @@ pub(crate) fn overridden_options(answer: &Answer) -> Vec<(String, String, String
                         && *supplied_name == option_name.as_str()
                 });
             let on_a_resource_of_its_own = !resource_name.is_empty()
-                && eb::state::bound_stack_resource(namespace, option_name)
-                    != Some(resource_name.as_str());
+                && !eb::state::names_the_bound_stack_resource(namespace, option_name, resource_name);
             !supplied_by_the_platform
                 && (on_a_resource_of_its_own
                     || !catalog.iter().any(|option| {
@@ -236,16 +236,20 @@ pub(crate) fn overridden_options(answer: &Answer) -> Vec<(String, String, String
 }
 
 /// The resource of the environment stack the option `namespace`/`option_name` is
-/// set on, as every reported setting for that option carries it when the
-/// configuration names none of its own — the empty string for an option set on
-/// no single resource of that stack.
+/// set on in a configuration set of the kind `set`, as every reported setting for
+/// that option carries it when the configuration names none of its own — the
+/// empty string for an option set on no single resource of that stack.
 ///
 /// Read from the service (`eb::state::bound_stack_resource`), the way the
 /// defaults a suite asserts against are read from the catalogue operation:
 /// `all/option_setting_resource_binding.rs` is the suite that states WHICH
 /// resource each option is bound to, so no other suite restates the table.
-pub(crate) fn bound_resource(namespace: &str, option_name: &str) -> String {
-    eb::state::bound_stack_resource(namespace, option_name)
+pub(crate) fn bound_resource(
+    namespace: &str,
+    option_name: &str,
+    set: eb::state::ConfigurationSetStack,
+) -> String {
+    eb::state::bound_stack_resource(namespace, option_name, set)
         .unwrap_or_default()
         .to_string()
 }
@@ -531,7 +535,10 @@ fn assert_template(answer: &Answer, case: &TemplateCase, operation: &str) {
     // the answer reports.
     assert_eq!(
         overridden_options(answer),
-        expected_options(&case.expected_settings),
+        expected_options(
+            &case.expected_settings,
+            eb::state::ConfigurationSetStack::SavedConfiguration
+        ),
         "case {label:?}: unexpected OptionSettings in {}",
         answer.body
     );
@@ -539,7 +546,10 @@ fn assert_template(answer: &Answer, case: &TemplateCase, operation: &str) {
     // whose value happens to equal its platform default — invisible to the
     // override view above — is checked here too.
     let reported = reported_options(answer);
-    for expected in expected_options(&case.expected_settings) {
+    for expected in expected_options(
+        &case.expected_settings,
+        eb::state::ConfigurationSetStack::SavedConfiguration,
+    ) {
         assert!(
             reported.contains(&expected),
             "case {label:?}: expected the setting {expected:?} in {}",
@@ -628,7 +638,7 @@ async fn an_environments_configuration_set_is_reported_as_the_deployed_one() {
     );
     assert_eq!(
         overridden_options(&described),
-        expected_options(&settings),
+        expected_options(&settings, eb::state::ConfigurationSetStack::Environment),
         "case {case:?}: the environment's own option settings must be reported, got {}",
         described.body
     );

@@ -39,10 +39,20 @@
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 use crate::configuration_templates::{
-    as_params, expected_options, option_params, overridden_options, published_stack, remove_params,
-    Option4,
+    as_params, option_params, overridden_options, published_stack, remove_params, Option4,
 };
 use crate::lifecycle::{Answer, Emulator, PAST_DUE, SOLUTION_STACK, TEST_REGION};
+
+/// The shared [`crate::configuration_templates::expected_options`] for an
+/// ENVIRONMENT's configuration: every set this suite reads is the configuration
+/// of an environment this service provisioned, so each option is expected on the
+/// resource of THAT stack it is set on.
+fn expected_options(settings: &[(&str, &str, &str, &str)]) -> Vec<(String, String, String, String)> {
+    crate::configuration_templates::expected_options(
+        settings,
+        eb::state::ConfigurationSetStack::Environment,
+    )
+}
 
 /// The application every environment below is launched under.
 const APPLICATION: &str = "update-env-app";

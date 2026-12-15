@@ -154,6 +154,15 @@ impl SetKind {
             Self::Environment => ("CreateEnvironment", "EnvironmentName"),
         }
     }
+
+    /// Which stack this kind of set's options are set on the resources OF, as
+    /// the service names it.
+    fn stack(&self) -> eb::state::ConfigurationSetStack {
+        match self {
+            Self::Template => eb::state::ConfigurationSetStack::SavedConfiguration,
+            Self::Environment => eb::state::ConfigurationSetStack::Environment,
+        }
+    }
 }
 
 /// One row: the platform version the set is for, which kind of set it is, and
@@ -259,7 +268,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
                     (
                         option.namespace.clone(),
                         option.name.clone(),
-                        bound_resource(&option.namespace, &option.name),
+                        bound_resource(&option.namespace, &option.name, kind.stack()),
                     ),
                     option.default_value,
                 )
@@ -322,7 +331,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             let key = (
                 namespace.to_string(),
                 option_name.to_string(),
-                bound_resource(namespace, option_name),
+                bound_resource(namespace, option_name, kind.stack()),
             );
             assert!(
                 reported.contains_key(&key),
@@ -337,7 +346,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             let key = (
                 (*namespace).to_string(),
                 (*option_name).to_string(),
-                bound_resource(namespace, option_name),
+                bound_resource(namespace, option_name, kind.stack()),
             );
             assert_eq!(
                 reported.get(&key),
@@ -384,6 +393,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
                 }
             } else if in_force
                 || eb::state::service_filled_option(&supplied, &key.0, &key.1)
+                || eb::state::service_resolved_option(&key.0, &key.1)
             {
                 named(eb::state::OPTION_SOURCE_SERVICE)
             } else {

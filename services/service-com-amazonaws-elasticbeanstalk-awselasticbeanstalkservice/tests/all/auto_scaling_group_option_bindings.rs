@@ -185,6 +185,14 @@ const BINDINGS: &[BindingRow] = &[
     },
 ];
 
+/// The options above whose value the SERVICE resolves for the environment it
+/// provisions although the published catalog states no `DefaultValue` for them,
+/// so a read attributes them to the service with no value in force: the
+/// Availability Zones the group spans when the configuration picks them itself
+/// is the one of these two namespaces (`all/option_setting_resource_binding.rs`
+/// is the suite that states the whole set of them).
+const RESOLVED_BY_THE_SERVICE: &[(&str, &str)] = &[(ASG, "Custom Availability Zones")];
+
 /// The settings each configuration set below is created with: one option of the
 /// group, one of its update policy, and one environment property the published
 /// catalog does not define — all three written WITHOUT a `ResourceName`, so the
@@ -386,7 +394,11 @@ async fn the_groups_own_options_and_its_update_policys_are_reported_on_the_group
                 });
             let expected = if written {
                 kind.source(name)
-            } else if row.defaulted {
+            } else if row.defaulted
+                || RESOLVED_BY_THE_SERVICE.iter().any(|(namespace, option_name)| {
+                    (*namespace, *option_name) == (row.namespace, row.option_name)
+                })
+            {
                 ReportedSource::Named(
                     eb::state::OPTION_SOURCE_SERVICE.to_string(),
                     eb::state::OPTION_SOURCE_SERVICE.to_string(),

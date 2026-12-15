@@ -541,6 +541,7 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                     }
                 } else if carries_a_value
                     || eb::state::service_filled_option(&supplied, namespace, option_name)
+                    || eb::state::service_resolved_option(namespace, option_name)
                 {
                     (
                         eb::state::OPTION_SOURCE_SERVICE,

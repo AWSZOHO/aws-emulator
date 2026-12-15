@@ -192,6 +192,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             environment.solution_stack_name.as_deref(),
             environment.platform_arn.as_deref(),
             &environment.option_settings,
+            ConfigurationSetStack::Environment,
         );
         let topic_arn = configured(&settings, OPTION_NOTIFICATION_TOPIC_ARN);
         let endpoint = configured(&settings, OPTION_NOTIFICATION_ENDPOINT);

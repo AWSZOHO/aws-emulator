@@ -244,6 +244,10 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             solution_stack_name,
             platform_arn,
             &written,
+            // What the desired settings would put in force is a configuration of
+            // the set being validated; only the VALUES are read here, which the
+            // resource binding does not change.
+            ConfigurationSetStack::Environment,
         );
         let catalog = self.published_option_catalog(stack);
         let mut messages = configuration_validation_messages(&catalog, desired, &in_force);

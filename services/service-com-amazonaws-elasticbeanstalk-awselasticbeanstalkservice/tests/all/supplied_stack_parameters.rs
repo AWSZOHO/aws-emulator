@@ -105,6 +105,16 @@ impl SetKind {
             Self::Environment => ("CreateEnvironment", "EnvironmentName"),
         }
     }
+
+    /// Which stack this kind of set's options are set on the resources OF — the
+    /// service's own account of it, so the resource a reported setting is
+    /// expected on is read from the service rather than restated here.
+    fn stack(&self) -> eb::state::ConfigurationSetStack {
+        match self {
+            Self::Template => eb::state::ConfigurationSetStack::SavedConfiguration,
+            Self::Environment => eb::state::ConfigurationSetStack::Environment,
+        }
+    }
 }
 
 /// One row: the platform version the set is for, which kind of set it is, and
@@ -274,7 +284,11 @@ async fn a_read_carries_every_stack_parameter_attributed_to_the_layer_that_fills
             .get(&(
                 "aws:autoscaling:launchconfiguration".to_string(),
                 "InstanceType".to_string(),
-                String::new(),
+                bound_resource(
+                    "aws:autoscaling:launchconfiguration",
+                    "InstanceType",
+                    kind.stack(),
+                ),
             ))
             .cloned()
             .flatten()
@@ -295,7 +309,7 @@ async fn a_read_carries_every_stack_parameter_attributed_to_the_layer_that_fills
                     .get(&(
                         (*namespace).to_string(),
                         (*option_name).to_string(),
-                        bound_resource(namespace, option_name)
+                        bound_resource(namespace, option_name, kind.stack())
                     ))
                     .cloned()
                     .flatten()

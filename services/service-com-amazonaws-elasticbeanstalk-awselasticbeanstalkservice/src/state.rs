@@ -1465,7 +1465,7 @@ fn option_identity_resource(
     resource_name: Option<&str>,
 ) -> String {
     let named = resource_name.unwrap_or_default();
-    if named.is_empty() || bound_stack_resource(namespace, option_name) == Some(named) {
+    if named.is_empty() || names_the_bound_stack_resource(namespace, option_name, named) {
         return String::new();
     }
     named.to_string()
@@ -1665,6 +1665,9 @@ macro_rules! configuration_settings_description {
                 template.solution_stack_name.as_deref(),
                 template.platform_arn.as_deref(),
                 &template.option_settings,
+                // A saved configuration, whose instance options name no
+                // resource of a provisioned stack.
+                $crate::state::ConfigurationSetStack::SavedConfiguration,
             )),
             // The members the WIRE carries beyond the model are per response:
             // a template WRITE reports the stored template's Amazon S3
@@ -2147,6 +2150,13 @@ pub const MAX_ENVIRONMENT_INSTANCES: usize = 20;
 /// stack names it. Every environment has one: a `SingleInstance` environment's
 /// group is simply bounded at one instance.
 pub const STACK_RESOURCE_AUTO_SCALING_GROUP: &str = "AWSEBAutoScalingGroup";
+/// The logical id of the Amazon EC2 launch template that group launches its
+/// instances from, as that stack names it — the resource
+/// `DescribeEnvironmentResources` reports every environment here in use of
+/// ([`EnvironmentResources::launch_template_id`] is its physical id), and so the
+/// resource the instance-launch options of a provisioned environment's
+/// configuration are set on (see [`ConfigurationSetStack`]).
+pub const STACK_RESOURCE_LAUNCH_TEMPLATE: &str = "AWSEBEC2LaunchTemplate";
 /// The logical id of the environment's load balancer in that stack. Present
 /// only for a load-balanced web-server environment.
 pub const STACK_RESOURCE_LOAD_BALANCER: &str = "AWSEBLoadBalancer";
@@ -3091,6 +3101,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             environment.solution_stack_name.as_deref(),
             environment.platform_arn.as_deref(),
             &environment.option_settings,
+            ConfigurationSetStack::Environment,
         );
         if option_value(
             &settings,
@@ -3622,12 +3633,14 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         solution_stack_name: Option<&str>,
         platform_arn: Option<&str>,
         written: &[ConfigurationOptionSetting],
+        set: ConfigurationSetStack,
     ) -> Vec<ConfigurationOptionSetting> {
         let stack = configuration_platform(region, solution_stack_name, platform_arn);
         resolved_option_settings(
             &self.published_option_catalog(stack),
             &platform_supplied_options(stack),
             written,
+            set,
         )
     }
 
@@ -3648,6 +3661,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         platform_arn: Option<&str>,
         written: &[ConfigurationOptionSetting],
         held_by: &ConfigurationSettingSource,
+        set: ConfigurationSetStack,
     ) -> Vec<OptionSettingDetail> {
         let stack = configuration_platform(region, solution_stack_name, platform_arn);
         resolved_option_setting_details(
@@ -3655,6 +3669,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             &platform_supplied_options(stack),
             written,
             held_by,
+            set,
         )
     }
 

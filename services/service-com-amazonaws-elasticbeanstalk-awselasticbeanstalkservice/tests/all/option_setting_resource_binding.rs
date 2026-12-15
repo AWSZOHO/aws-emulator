@@ -15,7 +15,9 @@
 //!   from, identified by that layer's own name: the saved configuration where the
 //!   set being read is a template that holds the setting (`SavedConfig` with the
 //!   template's name), the API where a request wrote it onto a running
-//!   environment, and the service for a value the platform version put there.
+//!   environment, and the service for a value the platform version put there —
+//!   including the options the service RESOLVES for the environment it
+//!   provisions, which the catalogue publishes no fixed default for.
 //!
 //! So a client can address a resource-scoped option (it has the resource to send
 //! back) and can tell the settings a saved configuration PINS from the platform
@@ -57,59 +59,113 @@ const ASG: &str = "aws:autoscaling:asg";
 /// The trigger namespace, whose options are spread across the two scaling
 /// policies and the two alarms that drive the group.
 const TRIGGER: &str = "aws:autoscaling:trigger";
+/// The instance-launch namespace, whose every option configures the one resource
+/// the environment's instances are launched from — which is not the same
+/// resource in the two kinds of configuration set.
+const LAUNCH: &str = "aws:autoscaling:launchconfiguration";
+/// The namespace of the network an environment runs in.
+const VPC: &str = "aws:ec2:vpc";
 
 /// One row: the option, and the logical id of the stack resource it is set on —
-/// the empty string where it is set on no single resource of that stack.
+/// in a SAVED configuration and in the configuration of a PROVISIONED
+/// environment, which differ only for the instance-launch namespace — the empty
+/// string where it is set on no single resource of that stack.
 ///
 /// The logical ids are the ones Elastic Beanstalk's environment stack gives those
-/// resources; the recorded answers bind the group's options, the scale-in policy
-/// and the security group, and the rest of the table follows the same rule for
-/// the resources that stack holds.
-const BINDINGS: &[(&str, &str, &str)] = &[
-    (ASG, "MinSize", "AWSEBAutoScalingGroup"),
-    (ASG, "MaxSize", "AWSEBAutoScalingGroup"),
-    (ASG, "Cooldown", "AWSEBAutoScalingGroup"),
-    (ASG, "Availability Zones", "AWSEBAutoScalingGroup"),
+/// resources; the recorded answers bind the group's options, the scale-in policy,
+/// the security group, the subnets the group launches into and the
+/// instance-launch options (on the launch configuration for a saved
+/// configuration and on the launch template for a provisioned environment, the
+/// resource `DescribeEnvironmentResources` reports every environment here in use
+/// of), and the rest of the table follows the same rule for the resources that
+/// stack holds.
+const BINDINGS: &[(&str, &str, &str, &str)] = &[
+    (ASG, "MinSize", GROUP, GROUP),
+    (ASG, "MaxSize", GROUP, GROUP),
+    (ASG, "Cooldown", GROUP, GROUP),
+    (ASG, "Availability Zones", GROUP, GROUP),
     (
         TRIGGER,
         "UpperBreachScaleIncrement",
+        "AWSEBAutoScalingScaleUpPolicy",
         "AWSEBAutoScalingScaleUpPolicy",
     ),
     (
         TRIGGER,
         "LowerBreachScaleIncrement",
         "AWSEBAutoScalingScaleDownPolicy",
+        "AWSEBAutoScalingScaleDownPolicy",
     ),
-    (TRIGGER, "UpperThreshold", "AWSEBCloudwatchAlarmHigh"),
-    (TRIGGER, "LowerThreshold", "AWSEBCloudwatchAlarmLow"),
+    (
+        TRIGGER,
+        "UpperThreshold",
+        "AWSEBCloudwatchAlarmHigh",
+        "AWSEBCloudwatchAlarmHigh",
+    ),
+    (
+        TRIGGER,
+        "LowerThreshold",
+        "AWSEBCloudwatchAlarmLow",
+        "AWSEBCloudwatchAlarmLow",
+    ),
     // An option of that namespace which configures BOTH alarms, so it names
     // neither: `ResourceName` names one resource.
-    (TRIGGER, "Period", ""),
-    (TRIGGER, "MeasureName", ""),
-    ("aws:elb:healthcheck", "Interval", "AWSEBLoadBalancer"),
-    ("aws:elb:healthcheck", "Target", "AWSEBLoadBalancer"),
-    ("aws:elb:loadbalancer", "CrossZone", "AWSEBLoadBalancer"),
+    (TRIGGER, "Period", "", ""),
+    (TRIGGER, "MeasureName", "", ""),
+    ("aws:elb:healthcheck", "Interval", BALANCER, BALANCER),
+    ("aws:elb:healthcheck", "Target", BALANCER, BALANCER),
+    ("aws:elb:loadbalancer", "CrossZone", BALANCER, BALANCER),
     (
         "aws:elb:loadbalancer",
         "LoadBalancerHTTPPort",
-        "AWSEBLoadBalancer",
+        BALANCER,
+        BALANCER,
+    ),
+    // Every option of the instance-launch namespace is set on the resource the
+    // environment's instances are launched from — whichever of the two it is.
+    (LAUNCH, "InstanceType", LAUNCH_CONFIGURATION, LAUNCH_TEMPLATE),
+    (LAUNCH, "ImageId", LAUNCH_CONFIGURATION, LAUNCH_TEMPLATE),
+    (
+        LAUNCH,
+        "SecurityGroups",
+        LAUNCH_CONFIGURATION,
+        LAUNCH_TEMPLATE,
+    ),
+    (
+        LAUNCH,
+        "IamInstanceProfile",
+        LAUNCH_CONFIGURATION,
+        LAUNCH_TEMPLATE,
     ),
     // The VPC the environment runs in is named on the security group the service
-    // creates inside it; the rest of that namespace is set on no single resource.
-    ("aws:ec2:vpc", "VPCId", "AWSEBSecurityGroup"),
-    ("aws:ec2:vpc", "Subnets", ""),
-    ("aws:ec2:vpc", "ELBScheme", ""),
-    // The environment as a whole, the deployment, the instances and the stack's
-    // own parameters are bound to no single resource of it.
-    ("aws:autoscaling:launchconfiguration", "InstanceType", ""),
-    ("aws:elasticbeanstalk:command", "BatchSize", ""),
-    ("aws:elasticbeanstalk:environment", "EnvironmentType", ""),
+    // creates inside it, and the subnets it launches instances into are the ones
+    // the Auto Scaling group spans; the rest of that namespace configures other
+    // resources of the stack or the environment as a whole.
+    (VPC, "VPCId", "AWSEBSecurityGroup", "AWSEBSecurityGroup"),
+    (VPC, "Subnets", GROUP, GROUP),
+    (VPC, "ELBScheme", "", ""),
+    // The environment as a whole, the deployment and the stack's own parameters
+    // are bound to no single resource of it.
+    ("aws:elasticbeanstalk:command", "BatchSize", "", ""),
+    ("aws:elasticbeanstalk:environment", "EnvironmentType", "", ""),
     (
         "aws:cloudformation:template:parameter",
         "InstanceTypeFamily",
         "",
+        "",
     ),
 ];
+
+/// The logical ids the rows above name, spelled once each: the Auto Scaling
+/// group, the load balancer, and the two resources an environment's instances are
+/// launched from.
+const GROUP: &str = "AWSEBAutoScalingGroup";
+/// See [`GROUP`].
+const BALANCER: &str = "AWSEBLoadBalancer";
+/// See [`GROUP`].
+const LAUNCH_CONFIGURATION: &str = "AWSEBAutoScalingLaunchConfiguration";
+/// See [`GROUP`].
+const LAUNCH_TEMPLATE: &str = "AWSEBEC2LaunchTemplate";
 
 /// Which kind of configuration set a case reads, with the action that creates one
 /// and the member that names it on the create and on the read.
@@ -126,6 +182,14 @@ impl SetKind {
         match self {
             Self::Template => ("CreateConfigurationTemplate", "TemplateName"),
             Self::Environment => ("CreateEnvironment", "EnvironmentName"),
+        }
+    }
+
+    /// The column of [`BINDINGS`] this kind of set is read against.
+    fn expected_resource(self, row: &(&str, &str, &'static str, &'static str)) -> &'static str {
+        match self {
+            Self::Template => row.2,
+            Self::Environment => row.3,
         }
     }
 }
@@ -191,12 +255,14 @@ async fn every_option_is_reported_on_the_stack_resource_it_is_set_on() {
         let settings = reported_settings(&set);
         let details = reported_details(&set);
 
-        for (namespace, option_name, resource) in BINDINGS {
+        for row in BINDINGS {
+            let (namespace, option_name) = (row.0, row.1);
+            let resource = kind.expected_resource(row);
             let reported = settings
                 .iter()
                 .find(|(reported_namespace, reported_name, _, _)| {
                     (reported_namespace.as_str(), reported_name.as_str())
-                        == (*namespace, *option_name)
+                        == (namespace, option_name)
                 })
                 .unwrap_or_else(|| {
                     panic!(
@@ -206,7 +272,7 @@ async fn every_option_is_reported_on_the_stack_resource_it_is_set_on() {
                     )
                 });
             assert_eq!(
-                reported.3, *resource,
+                reported.3, resource,
                 "case {case:?}: expected {namespace}/{option_name} set on {resource:?}, got \
                  {:?}",
                 reported.3
@@ -214,12 +280,12 @@ async fn every_option_is_reported_on_the_stack_resource_it_is_set_on() {
             let detailed = details
                 .iter()
                 .find(|((detail_namespace, detail_name, _), _)| {
-                    (detail_namespace.as_str(), detail_name.as_str()) == (*namespace, *option_name)
+                    (detail_namespace.as_str(), detail_name.as_str()) == (namespace, option_name)
                 })
                 .map(|((_, _, detail_resource), _)| detail_resource.clone());
             assert_eq!(
                 detailed.as_deref(),
-                Some(*resource),
+                Some(resource),
                 "case {case:?}: expected the detail of {namespace}/{option_name} on \
                  {resource:?}, got {detailed:?}"
             );
@@ -300,6 +366,84 @@ async fn a_setting_written_back_on_the_resource_a_read_reported_is_the_same_sett
         "case {case:?}: expected the option in force at the value written back, on the same \
          resource, got {minimums:?}"
     );
+}
+
+#[tokio::test]
+async fn an_option_the_service_resolves_is_attributed_to_it_without_a_value_in_force() {
+    let emulator = Emulator::new();
+    created(
+        &emulator,
+        "CreateApplication",
+        &[("ApplicationName", APPLICATION)],
+    )
+    .await;
+
+    // Rows differ along the one thing the rule turns on: whether the SERVICE is
+    // what resolves the option's value for the environment it provisions. All
+    // five are options the published catalogue states no default for, so none of
+    // them has a value in force in a set that writes nothing — the attribution is
+    // therefore not a function of the value.
+    //
+    // Source: the recorded `DescribeConfigurationSettings` answers named in this
+    // suite's module docs attribute the machine image and the custom Availability
+    // Zones to the service, and the instances' security groups and the subnets
+    // they are launched into to no layer.
+    let resolved_by_the_service = ReportedSource::Named(
+        eb::state::OPTION_SOURCE_SERVICE.to_string(),
+        eb::state::OPTION_SOURCE_SERVICE.to_string(),
+    );
+    let rows = [
+        (ASG, "Custom Availability Zones", &resolved_by_the_service),
+        (LAUNCH, "ImageId", &resolved_by_the_service),
+        (LAUNCH, "SecurityGroups", &ReportedSource::NamesNothing),
+        (LAUNCH, "EC2KeyName", &ReportedSource::NamesNothing),
+        (VPC, "Subnets", &ReportedSource::NamesNothing),
+    ];
+
+    for (kind, name, case) in [
+        (
+            SetKind::Template,
+            "resolved-template",
+            "a saved configuration that writes none of them",
+        ),
+        (
+            SetKind::Environment,
+            "resolved-env",
+            "an environment launched writing none of them",
+        ),
+    ] {
+        let set = configuration_set(&emulator, kind, name, &[], case).await;
+        let settings = reported_settings(&set);
+        let details = reported_details(&set);
+
+        for (namespace, option_name, expected) in &rows {
+            let in_force = settings
+                .iter()
+                .find(|(reported_namespace, reported_name, _, _)| {
+                    (reported_namespace.as_str(), reported_name.as_str())
+                        == (*namespace, *option_name)
+                })
+                .map(|(_, _, value, _)| value.clone());
+            assert_eq!(
+                in_force.as_deref(),
+                Some(""),
+                "case {case:?}: {namespace}/{option_name} is published with no default, so a set \
+                 that writes nothing has no value in force for it, got {in_force:?}"
+            );
+            let source = details
+                .iter()
+                .find(|((detail_namespace, detail_name, _), _)| {
+                    (detail_namespace.as_str(), detail_name.as_str()) == (*namespace, *option_name)
+                })
+                .map(|(_, source)| source.clone());
+            assert_eq!(
+                source.as_ref(),
+                Some(*expected),
+                "case {case:?}: expected {namespace}/{option_name} attributed to {expected:?}, \
+                 got {source:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

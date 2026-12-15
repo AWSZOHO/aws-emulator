@@ -305,6 +305,19 @@ pub(super) const OPTION_LOWER_BREACH_SCALE_INCREMENT: &str = "LowerBreachScaleIn
 pub(super) const NAMESPACE_EC2_VPC: &str = "aws:ec2:vpc";
 /// See [`NAMESPACE_EC2_VPC`].
 pub(super) const OPTION_VPC_ID: &str = "VPCId";
+/// The option of that namespace naming the subnets of the VPC an environment's
+/// instances are launched into — the ones the Auto Scaling group spans, which is
+/// the resource it is set on (see [`RESOURCE_BOUND_OPTIONS`]).
+pub(super) const OPTION_SUBNETS: &str = "Subnets";
+
+/// The option naming the Availability Zones an environment's Auto Scaling group
+/// spans when the configuration picks them itself, and the option naming the
+/// machine image its instances boot: the two options the SERVICE resolves a
+/// value for without publishing a fixed default for them (see
+/// [`SERVICE_RESOLVED_OPTIONS`]).
+pub(super) const OPTION_CUSTOM_AVAILABILITY_ZONES: &str = "Custom Availability Zones";
+/// See [`OPTION_CUSTOM_AVAILABILITY_ZONES`].
+pub(super) const OPTION_IMAGE_ID: &str = "ImageId";
 
 /// The two namespaces of the classic load balancer an environment sits behind:
 /// the check it makes on an instance, and the balancer itself. Both configure
@@ -682,7 +695,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         NAMESPACE_EC2_VPC,
-        "Subnets",
+        OPTION_SUBNETS,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -972,7 +985,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     // values the platform takes.
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_ASG,
-        "Custom Availability Zones",
+        OPTION_CUSTOM_AVAILABILITY_ZONES,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -991,7 +1004,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .boolean(),
     ConfigurationOption::new(
         NAMESPACE_LAUNCH_CONFIGURATION,
-        "ImageId",
+        OPTION_IMAGE_ID,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -1808,6 +1821,7 @@ pub fn resolved_option_settings(
     catalog: &[&'static ConfigurationOption],
     supplied: &[(&'static str, &'static str)],
     written: &[ConfigurationOptionSetting],
+    set: ConfigurationSetStack,
 ) -> Vec<ConfigurationOptionSetting> {
     let mut resolved = in_force_option_settings(catalog, supplied, written);
     // An option that configures one named resource of the environment stack is
@@ -1815,7 +1829,7 @@ pub fn resolved_option_settings(
     // addressable — see [`bound_stack_resource`].
     for setting in resolved.iter_mut() {
         if setting.resource_name.is_none() {
-            setting.resource_name = setting_stack_resource(setting).map(str::to_string);
+            setting.resource_name = setting_stack_resource(setting, set).map(str::to_string);
         }
     }
     resolved
@@ -2030,12 +2044,61 @@ impl ConfigurationSettingSource {
 /// for that environment — the resource created in the VPC the configuration
 /// names.
 pub const STACK_RESOURCE_SECURITY_GROUP: &str = "AWSEBSecurityGroup";
+/// The logical id the instance-launch resource carries in a SAVED
+/// configuration's settings: a saved configuration provisions nothing, so the
+/// options of the instance-launch namespace name the Auto Scaling launch
+/// configuration that namespace is named for rather than a resource of a stack
+/// that exists. See [`ConfigurationSetStack`].
+pub const STACK_RESOURCE_LAUNCH_CONFIGURATION: &str = "AWSEBAutoScalingLaunchConfiguration";
 /// The logical ids of the two Auto Scaling policies that stack drives the group
 /// with: the one that adds instances when the metric breaches the upper
 /// threshold, and the one that takes them away below the lower one.
 pub const STACK_RESOURCE_SCALE_UP_POLICY: &str = "AWSEBAutoScalingScaleUpPolicy";
 /// See [`STACK_RESOURCE_SCALE_UP_POLICY`].
 pub const STACK_RESOURCE_SCALE_DOWN_POLICY: &str = "AWSEBAutoScalingScaleDownPolicy";
+
+/// Which stack a configuration set's options are set on the resources OF: the
+/// Amazon CloudFormation stack of an environment this service has provisioned,
+/// or none at all for a saved configuration.
+///
+/// `Namespace` is "a unique namespace that identifies the option's associated
+/// Amazon Web Services resource" and `ResourceName` "a unique resource name for
+/// the configuration option setting", so a read of a configuration set names the
+/// resource each option is set on — and for the instance-launch namespace WHICH
+/// resource that is follows from what the set is for: an environment launches
+/// its instances from the Amazon EC2 launch template of its stack (the resource
+/// `DescribeEnvironmentResources` reports it in use of), while a saved
+/// configuration provisions nothing and names the launch configuration of the
+/// namespace itself ([`STACK_RESOURCE_LAUNCH_CONFIGURATION`]).
+///
+/// RECORDED BEHAVIOUR for both names: the `DescribeConfigurationSettings`
+/// answers in this project's recorded corpus report the instance-launch options
+/// of a saved configuration on the launch configuration and those of a
+/// provisioned environment on its launch template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigurationSetStack {
+    /// A saved configuration — a configuration template, which no stack backs.
+    SavedConfiguration,
+    /// The configuration of an environment this service has provisioned, whose
+    /// stack holds the resources its options are set on. Its DRAFT configuration
+    /// is a configuration of that same environment.
+    Environment,
+}
+
+impl ConfigurationSetStack {
+    /// Both kinds, for the questions that have to hold whichever kind of set a
+    /// setting was read out of (see [`names_the_bound_stack_resource`]).
+    pub const EVERY_KIND: &'static [Self] = &[Self::SavedConfiguration, Self::Environment];
+
+    /// The logical id of the resource this set's instances are launched from —
+    /// what the options of [`NAMESPACE_LAUNCH_CONFIGURATION`] are set on.
+    pub fn instance_launch_resource(self) -> &'static str {
+        match self {
+            Self::SavedConfiguration => STACK_RESOURCE_LAUNCH_CONFIGURATION,
+            Self::Environment => STACK_RESOURCE_LAUNCH_TEMPLATE,
+        }
+    }
+}
 
 /// The resource a whole NAMESPACE of options configures: "a unique namespace
 /// identifying the option's associated Amazon Web Services resource" is the
@@ -2071,6 +2134,15 @@ const RESOURCE_BOUND_OPTION_NAMESPACES: &[(&str, &str)] = &[
 /// on the security group that stack creates in it. Takes precedence over
 /// [`RESOURCE_BOUND_OPTION_NAMESPACES`].
 const RESOURCE_BOUND_OPTIONS: &[(&str, &str, &str)] = &[
+    // The subnets an environment's instances are launched into are the ones the
+    // Auto Scaling group spans, so that option is set on the GROUP; the rest of
+    // the VPC namespace configures other resources of the stack or the
+    // environment as a whole.
+    (
+        NAMESPACE_EC2_VPC,
+        OPTION_SUBNETS,
+        STACK_RESOURCE_AUTO_SCALING_GROUP,
+    ),
     (
         NAMESPACE_AUTOSCALING_TRIGGER,
         OPTION_UPPER_BREACH_SCALE_INCREMENT,
@@ -2098,13 +2170,23 @@ const RESOURCE_BOUND_OPTIONS: &[(&str, &str, &str)] = &[
 /// configures, or `None` where it configures no single one of them. The ONE place
 /// that question is answered, so the settings list and the per-option detail
 /// cannot bind one option to two resources.
-pub fn bound_stack_resource(namespace: &str, option_name: &str) -> Option<&'static str> {
+pub fn bound_stack_resource(
+    namespace: &str,
+    option_name: &str,
+    set: ConfigurationSetStack,
+) -> Option<&'static str> {
     RESOURCE_BOUND_OPTIONS
         .iter()
         .find(|(bound_namespace, bound_name, _)| {
             (*bound_namespace, *bound_name) == (namespace, option_name)
         })
         .map(|(_, _, resource)| *resource)
+        .or_else(|| {
+            // Every option of the instance-launch namespace configures the one
+            // resource the environment's instances are launched from, which is
+            // not the same resource in both kinds of configuration set.
+            (namespace == NAMESPACE_LAUNCH_CONFIGURATION).then(|| set.instance_launch_resource())
+        })
         .or_else(|| {
             RESOURCE_BOUND_OPTION_NAMESPACES
                 .iter()
@@ -2113,11 +2195,26 @@ pub fn bound_stack_resource(namespace: &str, option_name: &str) -> Option<&'stat
         })
 }
 
+/// Whether `named` is a resource the option `namespace`/`option_name` is bound
+/// to ANYWAY — the one a read of a configuration set reports for it, in either
+/// kind of set. See [`super::option_setting_key`]: a setting that names it names
+/// the option itself rather than a second setting of it, so a client can write
+/// back what a read of EITHER kind of set reported without doubling the setting.
+pub fn names_the_bound_stack_resource(namespace: &str, option_name: &str, named: &str) -> bool {
+    ConfigurationSetStack::EVERY_KIND
+        .iter()
+        .any(|set| bound_stack_resource(namespace, option_name, *set) == Some(named))
+}
+
 /// [`bound_stack_resource`] for the option one SETTING names.
-fn setting_stack_resource(setting: &ConfigurationOptionSetting) -> Option<&'static str> {
+fn setting_stack_resource(
+    setting: &ConfigurationOptionSetting,
+    set: ConfigurationSetStack,
+) -> Option<&'static str> {
     bound_stack_resource(
         setting.namespace.as_deref().unwrap_or_default(),
         setting.option_name.as_deref().unwrap_or_default(),
+        set,
     )
 }
 
@@ -2150,6 +2247,7 @@ pub fn resolved_option_setting_details(
     supplied: &[(&'static str, &'static str)],
     written: &[ConfigurationOptionSetting],
     held_by: &ConfigurationSettingSource,
+    set: ConfigurationSetStack,
 ) -> Vec<OptionSettingDetail> {
     let held_by_the_set: BTreeSet<(String, String, String)> =
         written.iter().map(option_setting_key).collect();
@@ -2159,11 +2257,10 @@ pub fn resolved_option_setting_details(
     in_force_option_settings(catalog, supplied, written)
         .iter()
         .map(|setting| {
-            let service_filled = service_filled_option(
-                supplied,
-                setting.namespace.as_deref().unwrap_or_default(),
-                setting.option_name.as_deref().unwrap_or_default(),
-            );
+            let namespace = setting.namespace.as_deref().unwrap_or_default();
+            let option_name = setting.option_name.as_deref().unwrap_or_default();
+            let service_filled = service_filled_option(supplied, namespace, option_name)
+                || service_resolved_option(namespace, option_name);
             let source = if held_by_the_set.contains(&option_setting_key(setting)) {
                 Some(held_by.clone())
             } else if setting.value.is_some() || service_filled {
@@ -2182,7 +2279,7 @@ pub fn resolved_option_setting_details(
                 resource_name: setting
                     .resource_name
                     .clone()
-                    .or_else(|| setting_stack_resource(setting).map(str::to_string)),
+                    .or_else(|| setting_stack_resource(setting, set).map(str::to_string)),
                 namespace: setting.namespace.clone(),
                 option_name: setting.option_name.clone(),
                 option_source: Some(
@@ -2194,4 +2291,36 @@ pub fn resolved_option_setting_details(
             }
         })
         .collect()
+}
+
+/// The options the SERVICE itself resolves a value for when it provisions an
+/// environment, beyond the ones a platform version publishes a `DefaultValue`
+/// for and the parameters it fills ([`service_filled_option`]): the machine
+/// image the platform version boots its instances from and the Availability
+/// Zones its Auto Scaling group spans are the service's to choose, so the layer
+/// behind their value is the service even where the published catalogue states
+/// no fixed default for them — the image is a different one per platform version
+/// and region, and the zones are the ones the account has.
+///
+/// Every OTHER option the catalogue publishes no default for stays owed to no
+/// layer until a caller sets it: it names a resource of the caller's own (a
+/// subnet, a security group, an SSH key, a block device mapping) or a value the
+/// service computes per deployment rather than putting one in force.
+///
+/// RECORDED BEHAVIOUR, same source as [`OPTION_SOURCE_SERVICE`]: the recorded
+/// answers attribute these two to the service and the sibling options of their
+/// namespaces that the catalogue gives no default for to no layer.
+const SERVICE_RESOLVED_OPTIONS: &[(&str, &str)] = &[
+    (NAMESPACE_AUTOSCALING_ASG, OPTION_CUSTOM_AVAILABILITY_ZONES),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
+];
+
+/// Whether the option `(namespace, option_name)` is one of those — see
+/// [`SERVICE_RESOLVED_OPTIONS`].
+pub fn service_resolved_option(namespace: &str, option_name: &str) -> bool {
+    SERVICE_RESOLVED_OPTIONS
+        .iter()
+        .any(|(resolved_namespace, resolved_name)| {
+            (*resolved_namespace, *resolved_name) == (namespace, option_name)
+        })
 }

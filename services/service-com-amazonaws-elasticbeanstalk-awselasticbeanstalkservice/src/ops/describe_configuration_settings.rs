@@ -255,6 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &crate::state::ConfigurationSettingSource::saved_configuration(
                         &template.template_name,
                     ),
+                    // A saved configuration provisions nothing, so the options
+                    // set on the resources of an environment's stack name the
+                    // resources the namespace itself is for.
+                    crate::state::ConfigurationSetStack::SavedConfiguration,
                 );
                 // "Templates aren't associated with any environment", so a
                 // template's configuration set is for the tier every
@@ -308,6 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     environment.solution_stack_name.as_deref(),
                     environment.platform_arn.as_deref(),
                     &in_force,
+                    // The set belongs to an environment this service has
+                    // provisioned, so each option is set on the resource of
+                    // THAT environment's stack it configures.
+                    crate::state::ConfigurationSetStack::Environment,
                 );
                 // Where each of those options got its effective value: the
                 // settings deployed to this environment came from the API, the
@@ -321,6 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // request DEPLOYED onto the environment, so the API is the
                     // layer they come from.
                     &crate::state::ConfigurationSettingSource::api(),
+                    crate::state::ConfigurationSetStack::Environment,
                 );
                 // The tier this configuration set is for is the environment's
                 // own, which an update cannot change.
@@ -396,6 +405,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             draft.solution_stack_name.as_deref(),
                             draft.platform_arn.as_deref(),
                             &draft.option_settings,
+                            // A draft is a configuration of the same
+                            // provisioned environment.
+                            crate::state::ConfigurationSetStack::Environment,
                         )),
                         ..Default::default()
                     };
@@ -412,6 +424,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // The draft holds the settings the update that created
                         // it asked for, so they come from the API too.
                         &crate::state::ConfigurationSettingSource::api(),
+                        crate::state::ConfigurationSetStack::Environment,
                     );
                     read_of_a_configuration_set(described, details, tier.clone())
                 });

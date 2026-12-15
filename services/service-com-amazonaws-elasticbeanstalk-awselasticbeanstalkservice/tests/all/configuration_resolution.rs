@@ -180,6 +180,7 @@ fn expected_resolved(
     stack: &str,
     defaults: &BTreeMap<(String, String), String>,
     written: &[Setting],
+    set: eb::state::ConfigurationSetStack,
 ) -> Vec<Setting> {
     let published = eb::state::solution_stack_named(stack);
     let family = expected_instance_type_family(defaults, written);
@@ -199,7 +200,7 @@ fn expected_resolved(
                     (
                         namespace.to_string(),
                         option_name.to_string(),
-                        bound_resource(namespace, option_name),
+                        bound_resource(namespace, option_name, set),
                     ),
                     value,
                 )
@@ -210,14 +211,14 @@ fn expected_resolved(
             (
                 namespace.clone(),
                 option_name.clone(),
-                bound_resource(namespace, option_name),
+                bound_resource(namespace, option_name, set),
             ),
             value.clone(),
         )
     }));
     for (namespace, option_name, value, resource_name) in written {
         let on = if resource_name.is_empty() {
-            bound_resource(namespace, option_name)
+            bound_resource(namespace, option_name, set)
         } else {
             resource_name.clone()
         };
@@ -306,6 +307,15 @@ impl SetKind {
         match self {
             Self::Template => ("CreateConfigurationTemplate", "TemplateName"),
             Self::Environment => ("CreateEnvironment", "EnvironmentName"),
+        }
+    }
+
+    /// Which stack this kind of set's options are set on the resources OF, as
+    /// the service names it.
+    fn stack(&self) -> eb::state::ConfigurationSetStack {
+        match self {
+            Self::Template => eb::state::ConfigurationSetStack::SavedConfiguration,
+            Self::Environment => eb::state::ConfigurationSetStack::Environment,
         }
     }
 }
@@ -431,7 +441,7 @@ async fn a_configuration_set_reports_the_published_defaults_with_its_own_setting
         let reported = resolved_settings(&only_set(&described, case));
         assert_eq!(
             reported,
-            expected_resolved(&stack, &defaults, written),
+            expected_resolved(&stack, &defaults, written, kind.stack()),
             "case {case:?}: the configuration set must be the published defaults with its own \
              settings over them, got {}",
             described.body
@@ -458,7 +468,7 @@ async fn a_configuration_set_reports_the_published_defaults_with_its_own_setting
                 ASG,
                 "MaxSize",
                 expected_max_size,
-                &bound_resource(ASG, "MaxSize")
+                &bound_resource(ASG, "MaxSize", kind.stack())
             )),
             "case {case:?}: expected aws:autoscaling:asg/MaxSize at {expected_max_size:?}, \
              got {reported:?}"
@@ -592,7 +602,12 @@ async fn removing_an_override_resolves_the_option_back_to_its_published_default(
             &as_params(&update),
         )
         .await;
-        let expected = expected_resolved(&stack, &defaults, remaining);
+        let expected = expected_resolved(
+            &stack,
+            &defaults,
+            remaining,
+            eb::state::ConfigurationSetStack::SavedConfiguration,
+        );
         assert_eq!(
             resolved_settings(&updated),
             expected,
@@ -629,7 +644,11 @@ async fn removing_an_override_resolves_the_option_back_to_its_published_default(
                     namespace,
                     option_name,
                     default_value,
-                    &bound_resource(namespace, option_name)
+                    &bound_resource(
+                        namespace,
+                        option_name,
+                        eb::state::ConfigurationSetStack::SavedConfiguration
+                    )
                 )),
                 "case {case:?}: {namespace}/{option_name} must resolve to its published \
                  default {default_value:?}, got {reported:?}"
@@ -689,7 +708,12 @@ async fn removing_an_option_from_an_environment_leaves_it_at_its_published_defau
     .await;
     assert_eq!(
         resolved_settings(&only_set(&described, case)),
-        expected_resolved(&stack, &defaults, &[setting(APP_ENV, "STAGE", "qa", "")]),
+        expected_resolved(
+            &stack,
+            &defaults,
+            &[setting(APP_ENV, "STAGE", "qa", "")],
+            eb::state::ConfigurationSetStack::Environment
+        ),
         "case {case:?}: the removed option must be back at its published default, got {}",
         described.body
     );
@@ -750,7 +774,12 @@ async fn an_option_with_no_published_default_is_reported_at_no_value_until_the_s
         let reported = resolved_settings(&only_set(&described, case));
         assert_eq!(
             reported,
-            expected_resolved(&stack, &defaults, &written),
+            expected_resolved(
+                &stack,
+                &defaults,
+                &written,
+                eb::state::ConfigurationSetStack::SavedConfiguration
+            ),
             "case \"{case}, {name}\": unexpected resolved set, got {}",
             described.body
         );
@@ -759,7 +788,11 @@ async fn an_option_with_no_published_default_is_reported_at_no_value_until_the_s
                 &namespace,
                 &option_name,
                 expected_value,
-                &bound_resource(&namespace, &option_name)
+                &bound_resource(
+                    &namespace,
+                    &option_name,
+                    eb::state::ConfigurationSetStack::SavedConfiguration
+                )
             )),
             "case \"{case}, {name}\": expected {namespace}/{option_name} at \
              {expected_value:?}, got {reported:?}"
@@ -838,7 +871,12 @@ async fn removing_an_option_whose_value_the_service_sets_is_refused() {
     .await;
     assert_eq!(
         resolved_settings(&only_set(&described, case)),
-        expected_resolved(&stack, &defaults, &written),
+        expected_resolved(
+            &stack,
+            &defaults,
+            &written,
+            eb::state::ConfigurationSetStack::SavedConfiguration
+        ),
         "case {case:?}: a refused update must leave the configuration set as it stood, got {}",
         described.body
     );
