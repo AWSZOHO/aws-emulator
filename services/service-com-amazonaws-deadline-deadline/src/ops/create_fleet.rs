@@ -287,6 +287,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 status: crate::state::FLEET_STATUS_CREATE_IN_PROGRESS.to_string(),
                 // Nothing has registered a worker with a fleet this call has just made.
                 workers: ::std::collections::HashMap::new(),
+                // Nothing has been associated with a fleet this call has just made, so it
+                // holds no membership until an association writes one.
+                members: ::std::collections::BTreeMap::new(),
                 tags: input.tags.unwrap_or_default(),
                 created_at,
                 created_by,

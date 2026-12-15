@@ -761,6 +761,18 @@ pub struct Fleet {
     /// paths nest them (`/2023-10-12/farms/{farmId}/fleets/{fleetId}/workers/{workerId}`),
     /// so a worker is reachable only through its own fleet and its count has one source.
     pub workers: HashMap<String, Worker>,
+    /// Every member of this fleet, keyed by `principalId`. A membership is reached only
+    /// through its fleet's path
+    /// (`/2023-10-12/farms/{farmId}/fleets/{fleetId}/members/{principalId}`), so it hangs
+    /// off the fleet exactly as a worker does, and the principal is its whole key: one
+    /// principal holds at most one membership level of one fleet.
+    ///
+    /// Held in a `BTreeMap` so the order a reader reports a fleet's members in is the order
+    /// of their own keys — the one order that is the same on every call, which is what lets
+    /// a pagination token name a place in the list. The stored record is the modelled
+    /// [`crate::ops::types::FleetMember`] itself, so a reader reports exactly what was
+    /// stored.
+    pub members: ::std::collections::BTreeMap<String, crate::ops::types::FleetMember>,
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     pub created_by: String,
