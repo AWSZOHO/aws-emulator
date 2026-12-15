@@ -201,22 +201,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&crate::state::resource_key(&input.membership_id))
             .ok_or_else(not_found)?;
 
-        Ok(DescribeGroupMembershipOutput {
-            identity_store_id: store.identity_store_id.clone(),
-            membership_id: membership.membership_id.clone(),
-            membership_arn: membership.membership_arn.clone(),
-            group_id: membership.group_id.clone(),
-            member_id: membership.modeled_member_id(),
-            created_at: Some(::aws_smithy_types::DateTime::from(membership.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(membership.updated_at)),
-            // The audit members come from the RECORD, exactly as the timestamps beside
-            // them do: `CreateGroupMembership` records the principal that created the
-            // membership, so this read reports the same value `ListGroupMemberships`
-            // reports for the same record rather than a second answer for one resource.
-            // A membership has no modelled update operation, so `UpdatedBy` stays
-            // whatever the record holds — absent until something updates it.
-            created_by: membership.created_by.clone(),
-            updated_by: membership.updated_by.clone(),
+        // The stored record renders through the ONE conversion `crate::state` holds for
+        // it, so this read and the two listings that report the same record
+        // (`ListGroupMemberships`, `ListGroupMembershipsForMember`) report it identically
+        // by construction — the timestamps and the audit members included.
+        let rendered = membership.to_group_membership(&store.identity_store_id);
+        DescribeGroupMembershipOutput::try_from(rendered).map_err(|_unfilled| {
+            // Unreachable for a rendered record, which carries every member this response
+            // requires: rather than serve an identifier the model admits no value of, the
+            // read answers the server-side condition it would be.
+            DescribeGroupMembershipErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into()
+        })
+    }
+}
+
+/// The modelled `GroupMembership` as this operation's own output shape.
+///
+/// `DescribeGroupMembershipResponse` declares the same members as `GroupMembership`
+/// (`smithy_query(query="shape",shape="DescribeGroupMembershipResponse,GroupMembership")`),
+/// so the two differ only in the shape that names them and in which members they require:
+/// every member moves across unchanged, and no rule about what a stored membership
+/// renders as is applied here — those live in the one conversion that produced the
+/// `GroupMembership`. The source is destructured rather than read member by member, so a
+/// member added to `GroupMembership` has to be placed here too instead of quietly going
+/// missing from this response.
+///
+/// `GroupId` and `MemberId` are why the move is FALLIBLE: this response requires both
+/// while `GroupMembership` leaves both optional, and the modelled `ResourceId` admits no
+/// empty value, so a source carrying neither could only be reported by inventing one. A
+/// stored membership is the membership OF a group BY a member, so the record holds each
+/// unconditionally (`crate::state::GroupMembershipRecord`) and the conversion that renders
+/// one always fills them — the failure arm is therefore unreachable from a rendered
+/// record, and it is the arm rather than a fabricated identifier because a read must not
+/// answer 200 with a value the model declares impossible.
+impl TryFrom<super::types::GroupMembership> for DescribeGroupMembershipOutput {
+    /// The member the source left unfilled.
+    type Error = &'static str;
+
+    fn try_from(membership: super::types::GroupMembership) -> Result<Self, Self::Error> {
+        let super::types::GroupMembership {
+            identity_store_id,
+            membership_id,
+            membership_arn,
+            group_id,
+            member_id,
+            created_at,
+            updated_at,
+            created_by,
+            updated_by,
+        } = membership;
+        Ok(Self {
+            identity_store_id,
+            membership_id,
+            membership_arn,
+            group_id: group_id.ok_or("GroupId")?,
+            member_id: member_id.ok_or("MemberId")?,
+            created_at,
+            updated_at,
+            created_by,
+            updated_by,
         })
     }
 }

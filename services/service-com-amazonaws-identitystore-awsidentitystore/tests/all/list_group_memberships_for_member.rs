@@ -12,6 +12,11 @@
 //! deleted, and the form the member's identifier takes. Nothing reaches into the state
 //! struct — every case goes through the same `awsJson1_1` front door a client uses — so
 //! a response that is not computed from persisted state cannot pass.
+//!
+//! The last suite covers the rule the three readers of one stored membership share: a
+//! stored membership renders ONE way, so `DescribeGroupMembership`, `ListGroupMemberships`
+//! and `ListGroupMembershipsForMember` report the same record identically, member for
+//! member.
 
 use std::collections::BTreeSet;
 
@@ -21,7 +26,9 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The wire harness is [`crate::harness`]'s and the resource-creation helpers are the
 /// lifecycle suite's; this suite reuses them rather than carrying a second copy that
 /// can drift.
-use crate::harness::{emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    emulator, ok, ok_as, refused, string, DEFAULT_AKID, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{
     assert_resource_arn, create_group, create_user, user_name, walk_memberships, MAX_RESULTS_MAX,
     MAX_RESULTS_MIN,
@@ -117,16 +124,22 @@ fn membership_ids(items: &[Value], case: &str) -> Vec<String> {
         .collect()
 }
 
-/// Make `member` a member of `group` and return the new `MembershipId`.
-async fn join(
+/// Make `member` a member of `group` as the caller whose access key id is `akid`, and
+/// return the new `MembershipId`.
+///
+/// Which caller creates the membership is what the record's audit members report, so a
+/// case that cares about them picks the caller here.
+async fn join_as(
     router: &MultiServiceRouter,
+    akid: &str,
     store: &str,
     group: &str,
     member: &str,
     case: &str,
 ) -> String {
-    let created = ok(
+    let created = ok_as(
         router,
+        akid,
         "CreateGroupMembership",
         json!({
             "IdentityStoreId": store,
@@ -137,6 +150,17 @@ async fn join(
     )
     .await;
     string(&created, "MembershipId", case)
+}
+
+/// Make `member` a member of `group` and return the new `MembershipId`.
+async fn join(
+    router: &MultiServiceRouter,
+    store: &str,
+    group: &str,
+    member: &str,
+    case: &str,
+) -> String {
+    join_as(router, DEFAULT_AKID, store, group, member, case).await
 }
 
 /// The `GroupId`s `ListGroupMembershipsForMember` reports for the member as `written`
@@ -612,4 +636,236 @@ async fn a_page_request_outside_what_the_service_issued_or_models_is_refused() {
         resumed.get("NextToken").is_none_or(Value::is_null),
         "case {case:?}: expected no NextToken once the listing is exhausted, got {resumed}"
     );
+}
+
+/// An access key id other than the harness default, so a row can have its membership
+/// created by a DIFFERENT caller and the audit members a row compares are not the same
+/// string in every row.
+const OTHER_CREATOR_AKID: &str = "AKIDMEMBERSHIPREADERS";
+
+/// `id` as the identifier `form` writes it: the modelled `ResourceId` pattern admits the
+/// bare id, the resource's ARN and either letter case
+/// (`smithy_query(query="shape",shape="ResourceId")`), and every one of them names the
+/// one membership.
+fn written_membership_id(form: &str, id: &str) -> String {
+    match form {
+        "bare id" => id.to_string(),
+        "membership ARN" => format!("arn:aws:identitystore:::membership/{id}"),
+        "upper-case id" => id.to_ascii_uppercase(),
+        other => panic!("unknown identifier form {other:?}"),
+    }
+}
+
+/// The entry the listing `operation` reports for the membership `membership_id`, from the
+/// page `request` asks for.
+async fn listed_membership(
+    router: &MultiServiceRouter,
+    operation: &str,
+    request: Value,
+    membership_id: &str,
+    case: &str,
+) -> Value {
+    let page = ok(router, operation, request, case).await;
+    page["GroupMemberships"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["MembershipId"] == json!(membership_id))
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected {operation} to report {membership_id}, got {page}")
+        })
+}
+
+#[tokio::test]
+async fn the_three_membership_readers_report_one_rendering_of_a_stored_record() {
+    let router = emulator();
+    // Rows differ along what "one stored membership, one rendering" generalises over: how
+    // many groups the member belongs to and how many members the inspected group holds,
+    // WHICH of the member's memberships is inspected, the form the describe names it in,
+    // whether the identity store is named by id or by ARN, and which caller created the
+    // membership (so its audit members differ row by row).
+    let rows: [(&str, usize, usize, usize, &str, bool, &str); 6] = [
+        (
+            "one group, one member, bare id",
+            1,
+            0,
+            0,
+            "bare id",
+            false,
+            DEFAULT_AKID,
+        ),
+        (
+            "three groups, the first by ARN",
+            3,
+            0,
+            0,
+            "membership ARN",
+            false,
+            DEFAULT_AKID,
+        ),
+        (
+            "three groups, a middle one upper-cased",
+            3,
+            2,
+            1,
+            "upper-case id",
+            false,
+            DEFAULT_AKID,
+        ),
+        (
+            "three groups, the last with other members",
+            3,
+            3,
+            2,
+            "bare id",
+            false,
+            DEFAULT_AKID,
+        ),
+        (
+            "two groups, the store by ARN",
+            2,
+            1,
+            1,
+            "bare id",
+            true,
+            DEFAULT_AKID,
+        ),
+        (
+            "a membership another caller created",
+            2,
+            2,
+            0,
+            "membership ARN",
+            false,
+            OTHER_CREATOR_AKID,
+        ),
+    ];
+    // The other form the modelled `IdentityStoreId` pattern admits:
+    // `arn:aws[a-z-]*:identitystore::\d{12}:identitystore/<id>`, naming THIS account.
+    let store_arn = format!(
+        "arn:aws:identitystore::{}:identitystore/{STORE}",
+        engine::emulator_account_id()
+    );
+
+    for (case, groups, others, inspected, form, store_by_arn, creator) in rows {
+        let member = create_user(&router, STORE, &user_name(case, 0), case).await;
+        let mut group_ids: Vec<String> = Vec::new();
+        let mut memberships: Vec<String> = Vec::new();
+        for index in 0..groups {
+            let group = create_group(&router, STORE, &format!("{case}-group-{index}"), case).await;
+            memberships.push(join_as(&router, creator, STORE, &group, &member, case).await);
+            group_ids.push(group);
+        }
+        // Other members of the inspected group, so its listing holds more entries than the
+        // one membership under test and the comparison is against the right one.
+        for index in 0..others {
+            let other = create_user(&router, STORE, &user_name(case, index + 1), case).await;
+            join_as(&router, creator, STORE, &group_ids[inspected], &other, case).await;
+        }
+
+        let membership_id = memberships[inspected].clone();
+        let group = group_ids[inspected].clone();
+        let addressed_store = if store_by_arn {
+            store_arn.clone()
+        } else {
+            STORE.to_string()
+        };
+        let described = ok(
+            &router,
+            "DescribeGroupMembership",
+            json!({
+                "IdentityStoreId": addressed_store,
+                "MembershipId": written_membership_id(form, &membership_id),
+            }),
+            case,
+        )
+        .await;
+
+        // What the describe reports comes from the stored record: the canonical ids the
+        // create minted, the group it was created in, the member it names and a populated
+        // audit trail. Asserted before the comparisons below, so those compare two
+        // populated renderings rather than two empty ones.
+        let reported_id = string(&described, "MembershipId", case);
+        assert_eq!(
+            reported_id, membership_id,
+            "case {case:?}: expected the membership minted as {membership_id}, got {reported_id:?}"
+        );
+        assert_resource_arn(
+            described["MembershipArn"].as_str().unwrap_or_default(),
+            "membership",
+            &membership_id,
+            case,
+        );
+        let reported_group = string(&described, "GroupId", case);
+        assert_eq!(
+            reported_group, group,
+            "case {case:?}: expected the membership's group {group}, got {reported_group:?}"
+        );
+        assert_eq!(
+            described["MemberId"],
+            member_id(&member),
+            "case {case:?}: expected the stored member {member}, got {}",
+            described["MemberId"]
+        );
+        assert_eq!(
+            string(&described, "IdentityStoreId", case),
+            STORE,
+            "case {case:?}: expected the store the membership is held in, got {described}"
+        );
+        for audit_member in ["CreatedAt", "UpdatedAt"] {
+            assert!(
+                described[audit_member]
+                    .as_f64()
+                    .is_some_and(|seconds| seconds > 0.0),
+                "case {case:?}: expected a positive epoch {audit_member}, got {}",
+                described[audit_member]
+            );
+        }
+        for audit_member in ["CreatedBy", "UpdatedBy"] {
+            assert!(
+                described
+                    .get(audit_member)
+                    .and_then(Value::as_str)
+                    .is_some_and(|principal| !principal.is_empty()),
+                "case {case:?}: expected {audit_member} to name the creating principal, \
+                 got {}",
+                described.get(audit_member).unwrap_or(&Value::Null)
+            );
+        }
+
+        // One stored record, one rendering: `DescribeGroupMembershipResponse` declares the
+        // same members as the `GroupMembership` both listings report
+        // (`smithy_query(query="shape",shape="DescribeGroupMembershipResponse,GroupMembership")`),
+        // so the three readers agree on the WHOLE body, member for member, and not merely
+        // on the identifiers.
+        let in_group = listed_membership(
+            &router,
+            "ListGroupMemberships",
+            json!({ "IdentityStoreId": STORE, "GroupId": group }),
+            &membership_id,
+            case,
+        )
+        .await;
+        assert_eq!(
+            described, in_group,
+            "case {case:?}: expected DescribeGroupMembership and the group's listing to \
+             report the record identically, got {described} and {in_group}"
+        );
+        let for_member = listed_membership(
+            &router,
+            "ListGroupMembershipsForMember",
+            json!({ "IdentityStoreId": STORE, "MemberId": member_id(&member) }),
+            &membership_id,
+            case,
+        )
+        .await;
+        assert_eq!(
+            described, for_member,
+            "case {case:?}: expected DescribeGroupMembership and the member's listing to \
+             report the record identically, got {described} and {for_member}"
+        );
+    }
 }
