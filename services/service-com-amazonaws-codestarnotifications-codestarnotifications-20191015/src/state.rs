@@ -1210,6 +1210,15 @@ pub fn enum_violation(member: &str, value: &str, allowed: &[&str]) -> Option<Str
 /// (`Targets`: `@length(min: 0, max: 10)`).
 pub const MAX_TARGETS_PER_RULE: usize = 10;
 
+/// How this service states that a request would take a notification rule past
+/// [`MAX_TARGETS_PER_RULE`]: ONE text for the class, beside the bound it states, so every
+/// path refusing that bound words it the same way. It interpolates the bound itself and
+/// nothing of the request — a target's `TargetAddress` is `@sensitive`, so no address
+/// enters the text (see [`incomplete_target`]).
+pub fn over_target_limit() -> String {
+    format!("A notification rule carries at most {MAX_TARGETS_PER_RULE} targets")
+}
+
 /// The most tags one notification rule holds at once.
 ///
 /// `Tags` carries no modelled length, and tagging is the one path by which a caller can

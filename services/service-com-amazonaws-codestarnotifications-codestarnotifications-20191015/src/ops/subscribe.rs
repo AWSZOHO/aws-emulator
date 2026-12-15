@@ -255,10 +255,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 None => {
                     if rule.targets.len() >= st::MAX_TARGETS_PER_RULE {
-                        return Err(misconfigured(format!(
-                            "A notification rule carries at most {} targets",
-                            st::MAX_TARGETS_PER_RULE
-                        )));
+                        // The bound's refusal sentence is the one `crate::state` declares
+                        // beside the bound itself, as every other bound this service keeps
+                        // states its own: this path words nothing of its own that could
+                        // drift from the text the bound declares.
+                        return Err(misconfigured(st::over_target_limit()));
                     }
                     rule.targets.push(target.clone());
                     true

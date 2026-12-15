@@ -16,6 +16,9 @@
 //!   expression this service publishes for the member;
 //! * the name-already-taken refusal is the service's FIXED text: it interpolates neither
 //!   the submitted name nor the rule that holds it;
+//! * a refusal that states a bound this service keeps carries the ONE sentence declared
+//!   beside that bound, which interpolates the bound and nothing of the request, so every
+//!   path refusing a given bound states it identically;
 //! * an absent notification rule is reported from the SUBMITTED ARN, in the form the
 //!   calling operation states — the reporting path by the rule ID the ARN carries plus
 //!   the sentence telling the caller to check it, the mutating paths as
@@ -27,8 +30,10 @@
 //! `MultiServiceRouter` dispatch the emulator serves production requests with.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::notification_rule_lifecycle::{error_code, message, string, Emulator};
+use crate::tag_resource::over_tag_limit_message;
 
 /// The one text this service states for a rule-name conflict, whichever operation
 /// refuses: it states the name-uniqueness rule and interpolates nothing.
@@ -704,4 +709,249 @@ async fn a_present_rule_is_served_and_only_another_regions_endpoint_reports_it_a
             "case {case:?}: expected the reporting form over the ARN's own id, got {body}"
         );
     }
+}
+
+/// The text this service states for a request that would take a notification rule past the
+/// targets it carries: the bound is read off the constant rather than written as a literal,
+/// exactly as this target's statement of the tag bound is.
+///
+/// `pub(crate)`: one statement of the wording for the whole test target, whichever path
+/// stated it.
+pub(crate) fn over_target_limit_message() -> String {
+    format!(
+        "A notification rule carries at most {} targets",
+        codestar::state::MAX_TARGETS_PER_RULE
+    )
+}
+
+/// Bring a rule to the targets bound, `at_create` of its targets given to the create and
+/// the rest subscribed one at a time, and return its ARN — so a row can reach the bound by
+/// either route and the refusal cannot depend on how the rule got there.
+async fn rule_at_the_target_bound(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+    target_type: &str,
+    address_prefix: &str,
+    at_create: usize,
+) -> String {
+    let bound = codestar::state::MAX_TARGETS_PER_RULE;
+    let address = |index: usize| format!("{address_prefix}{index}");
+
+    let mut body = create_body(name);
+    body["Targets"] = Value::Array(
+        (0..at_create)
+            .map(|index| json!({ "TargetType": target_type, "TargetAddress": address(index) }))
+            .collect(),
+    );
+    let (status, created) = emulator
+        .post_in(region, "/createNotificationRule", &body)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the create must succeed, got {status} with {created}"
+    );
+    let arn = string(&created, "Arn");
+
+    for index in at_create..bound {
+        let (status, answer) = emulator
+            .post_in(
+                region,
+                "/subscribe",
+                &json!({
+                    "Arn": arn,
+                    "Target": { "TargetType": target_type, "TargetAddress": address(index) },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: target {index} is within the bound of {bound}, got {status} with \
+             {answer}"
+        );
+    }
+    arn
+}
+
+/// RULE: a refusal that states a bound this service keeps carries the ONE sentence declared
+/// beside that bound, which interpolates the bound itself and nothing of the request — so
+/// every path refusing a given bound states it identically, and no handler words a bound
+/// refusal of its own.
+///
+/// The rows differ along what the rule generalises over: which bound was met (the targets a
+/// rule carries, the tags it holds), which operation refused it (`Subscribe`, `TagResource`,
+/// `CreateNotificationRule`), the region the request was signed for, the route by which the
+/// rule reached the bound (given at the create, subscribed one at a time, or a mix), and the
+/// type and form of the value that would have gone past it. Each bound's sentence is built
+/// here from the bound's own constant, so a row cannot pass on a literal that has drifted
+/// from it.
+#[tokio::test]
+async fn a_bound_refusal_states_the_one_text_declared_beside_the_bound() {
+    let bound = codestar::state::MAX_TARGETS_PER_RULE;
+    let tag_bound = codestar::state::MAX_TAGS_PER_RULE;
+    let targets_text = over_target_limit_message();
+    let tags_text = over_tag_limit_message();
+
+    // Each bound declares its own sentence beside itself, and that declaration is what the
+    // wire rows below are then asserted to carry: pinning it here is what ties the sentence
+    // to its ONE declaration rather than to a wording some handler authored.
+    let declared_targets_text = codestar::state::over_target_limit();
+    let declared_tags_text = codestar::state::over_tag_limit();
+    assert_eq!(
+        declared_targets_text, targets_text,
+        "the targets bound's declared sentence must state the bound, got \
+         {declared_targets_text:?}"
+    );
+    assert_eq!(
+        declared_tags_text, tags_text,
+        "the tags bound's declared sentence must state the bound, got {declared_tags_text:?}"
+    );
+
+    let emulator = Emulator::new();
+
+    // (region, target type, address prefix, how many targets the create carried) — the
+    // types are the ones this service publishes
+    // (`codestar::state::SUPPORTED_TARGET_TYPES`).
+    let target_rows: [(&str, &str, &str, usize); 3] = [
+        (
+            "us-east-1",
+            "SNS",
+            "arn:aws:sns:us-east-1:123456789012:bound-topic-",
+            0,
+        ),
+        (
+            "eu-west-1",
+            "AWSChatbotSlack",
+            "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/bound-eng-",
+            codestar::state::MAX_TARGETS_PER_RULE,
+        ),
+        (
+            "ap-south-1",
+            "AWSChatbotMicrosoftTeams",
+            "arn:aws:chatbot::123456789012:chat-configuration/teams-channel/bound-ops-",
+            codestar::state::MAX_TARGETS_PER_RULE / 2,
+        ),
+    ];
+
+    for (index, (region, target_type, address_prefix, at_create)) in
+        target_rows.into_iter().enumerate()
+    {
+        let case = format!(
+            "the targets bound on Subscribe, {target_type} in {region}, {at_create} at the create"
+        );
+        let arn = rule_at_the_target_bound(
+            &emulator,
+            &case,
+            region,
+            &format!("target-bound-{index}"),
+            target_type,
+            address_prefix,
+            at_create,
+        )
+        .await;
+
+        let overflowing = format!("{address_prefix}{bound}");
+        let (status, body) = emulator
+            .post_in(
+                region,
+                "/subscribe",
+                &json!({
+                    "Arn": arn,
+                    "Target": { "TargetType": target_type, "TargetAddress": overflowing },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a target past the bound is a 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConfigurationException",
+            "case {case:?}: got {body}"
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, targets_text,
+            "case {case:?}: expected {targets_text:?}, got {stated:?}"
+        );
+        assert!(
+            stated.contains(&bound.to_string()),
+            "case {case:?}: the sentence states the bound {bound}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&overflowing)
+                && !stated.contains(target_type)
+                && !stated.contains(&arn),
+            "case {case:?}: nothing of the request may enter the sentence, got {stated:?}"
+        );
+    }
+
+    // The same rule on the OTHER bound this service keeps, which already takes its text from
+    // beside the bound: the tags one rule holds, refused from two different paths.
+    let tag_keys: Vec<String> = (0..=tag_bound)
+        .map(|index| format!("key-{index}"))
+        .collect();
+    let tags_object = |keys: &[String]| -> Value {
+        Value::Object(keys.iter().map(|key| (key.clone(), json!("v"))).collect())
+    };
+
+    let mut at_bound = create_body("tag-bound-host");
+    at_bound["Tags"] = tags_object(&tag_keys[..tag_bound]);
+    let host = emulator
+        .ok(
+            "the tag-bound host rule",
+            "/createNotificationRule",
+            &at_bound,
+        )
+        .await;
+    let host_arn = string(&host, "Arn");
+
+    let mut over_at_create = create_body("tag-bound-create");
+    over_at_create["Tags"] = tags_object(&tag_keys);
+
+    // (case, path, request)
+    let tag_calls: [(&str, &str, Value); 2] = [
+        (
+            "the tags bound on TagResource",
+            "/tagResource",
+            json!({ "Arn": host_arn, "Tags": tags_object(&tag_keys[tag_bound..]) }),
+        ),
+        (
+            "the tags bound on CreateNotificationRule",
+            "/createNotificationRule",
+            over_at_create,
+        ),
+    ];
+
+    for (case, path, request) in tag_calls {
+        let (status, body) = emulator.post(path, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a request past the bound is a 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "LimitExceededException",
+            "case {case:?}: got {body}"
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, tags_text,
+            "case {case:?}: expected {tags_text:?}, got {stated:?}"
+        );
+        assert!(
+            stated.contains(&tag_bound.to_string()) && !stated.contains("key-"),
+            "case {case:?}: the sentence states the bound {tag_bound} and nothing of the \
+             request, got {stated:?}"
+        );
+    }
+
+    // The two bounds are stated by different sentences, so neither row above could have
+    // passed on the other bound's text.
+    assert_ne!(
+        targets_text, tags_text,
+        "each bound states its own sentence: targets {targets_text:?}, tags {tags_text:?}"
+    );
 }
