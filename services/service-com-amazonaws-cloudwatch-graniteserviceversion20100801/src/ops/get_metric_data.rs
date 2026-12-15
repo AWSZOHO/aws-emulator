@@ -603,6 +603,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         DataSourceReport {
                             status: answer.status.clone(),
                             messages: answer.messages.clone(),
+                            uninvoked: answer.uninvoked,
                         },
                     );
                     resolution
@@ -615,6 +616,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let carried = query_reports.entry(query.id.clone()).or_default();
                     carried.status = report.status.clone().or_else(|| carried.status.clone());
                     carried.messages.extend(report.messages.iter().cloned());
+                    // A query whose expression calls several sources ran a source only where
+                    // every one of them was asked: a call refused here served none of the series
+                    // the query wanted.
+                    carried.uninvoked |= report.uninvoked;
                 }
             }
         }
@@ -713,6 +718,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // arithmetic's own report is one message about the computation of each series, so it
             // stays on each.
             let mut source_messages = source_result_messages(&answer);
+            // WHETHER this query's data was read at all is decided for the query, before its
+            // results are built: it is a property of the read and not of one series
+            // ([`served_nothing_at_all`]).
+            let unlabelled = served_nothing_at_all(&answer);
             for (at, series) in answer.series.into_iter().enumerate() {
                 let mut points: Vec<(f64, f64)> = series.points;
                 // "TimestampDescending returns the newest data first […] TimestampAscending
@@ -741,13 +750,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // (`MetricDataResult$Label`): the label the query resolves —
                     // the caller's own, the one the value carries, or the query's
                     // `Id` for an expression ([`reported_series`]) — for a result
-                    // that CARRIES data. A result whose status reports a refusal
-                    // instead of data ([`reports_a_refusal`]) carries none: there
-                    // is no data for a human-readable label to be the name of, and
-                    // WHY nothing was served is read off `StatusCode` and
-                    // `Messages`, exactly as a result refused for the account it
-                    // named reports it ([`forbidden_result`]).
-                    label: (!reports_a_refusal(&status)).then_some(series.label),
+                    // whose data was READ. A result for a query whose data source
+                    // this service never invoked ([`served_nothing_at_all`])
+                    // carries none: no source ran, so nothing served data for a
+                    // human-readable label to be the name of, and WHY nothing was
+                    // served is read off `StatusCode` and `Messages`, exactly as a
+                    // result refused for the account it named reports it
+                    // ([`forbidden_result`]).
+                    label: (!unlabelled).then_some(series.label),
                     timestamps: Some(timestamps),
                     values: Some(values),
                     status_code: Some(status),
@@ -837,17 +847,21 @@ const STATUS_PARTIAL_DATA: &str = "PartialData";
 /// connector it may not invoke.
 const STATUS_FORBIDDEN: &str = "Forbidden";
 
-/// Whether a result carrying `status` reports a REFUSAL rather than data: the read was not
-/// allowed, so no datapoint of the query was served and none could have been.
+/// Whether `answer` reports a query NOTHING was ever read for: the read was refused before any
+/// source was asked, so no datapoint of the query was served and none could have been.
 ///
-/// `Forbidden` is the one modelled `StatusCode` that says so — `Complete` and `PartialData`
-/// report how much of the range came back, and `InternalError` a failure the caller is told to
-/// retry ([`STATUS_FORBIDDEN`], the model's `StatusCode` enum). It is what decides whether the
-/// result carries a `Label`: "the human-readable label associated with the data"
-/// (`MetricDataResult$Label`) is the name of data that was served, and a refused query served
-/// none, so a refused result is reported unlabelled wherever the refusal came from.
-fn reports_a_refusal(status: &str) -> bool {
-    status == STATUS_FORBIDDEN
+/// It is what decides whether the result carries a `Label`: "the human-readable label associated
+/// with the data" (`MetricDataResult$Label`) is the name of data that was SERVED, and a query no
+/// source ever ran for has no such name — whereas a source that was asked and answered an account
+/// of its own instead of data answered FOR that query, so its result is named like any other
+/// answer of it.
+///
+/// WHO withheld the data is what this turns on rather than the status the result ends up
+/// carrying: a query refused for the account it named and one whose connector this service may
+/// not invoke are both reads this service never made, while the same modelled status relayed from
+/// a source's own answer is that source's account of a call it did serve.
+fn served_nothing_at_all(answer: &QueryAnswer) -> bool {
+    answer.forbidden || answer.uninvoked
 }
 
 /// The request member the scan order arrives on, as a refusal names it
@@ -895,6 +909,9 @@ struct QueryAnswer {
     /// What a data source SAID about this query's answer, each a `(Code, Value)` pair, reported
     /// on every result of the query.
     messages: Vec<(String, String)>,
+    /// Whether the data source this query reads was never invoked, so nothing ran to serve — or
+    /// to name — the series it asked for ([`DataSourceReport::uninvoked`]).
+    uninvoked: bool,
     /// The series to report, each with its label and its points oldest first.
     series: Vec<crate::state::metric_math::MathSeries>,
 }
@@ -971,8 +988,8 @@ fn operation_messages(
 /// request itself is answered — every other query of it is resolved — and THIS query reports the
 /// refusal, with no values at all beside it.
 ///
-/// Unlabelled, like every result that reports a refusal rather than data
-/// ([`reports_a_refusal`]): no series was served, so there is nothing a label would be the
+/// Unlabelled, like every result of a query nothing was read for
+/// ([`served_nothing_at_all`]): no source ran, so there is nothing a label would be the
 /// human-readable name of.
 fn forbidden_result(id: &str) -> MetricDataResult {
     MetricDataResult {
@@ -1357,6 +1374,7 @@ async fn answers(
                 forbidden: true,
                 status: None,
                 messages: Vec::new(),
+                uninvoked: false,
                 series: Vec::new(),
             });
             continue;
@@ -1388,6 +1406,7 @@ async fn answers(
             // said about the answer.
             status: report.status,
             messages: report.messages,
+            uninvoked: report.uninvoked,
             series: reported_series(value, query, page.start, labels),
         });
         if index > 0 && index.is_multiple_of(QUERY_YIELD_INTERVAL) {
@@ -1778,6 +1797,10 @@ struct DataSourceReport {
     status: Option<String>,
     /// What it said about the answer, each a `(Code, Value)` pair.
     messages: Vec<(String, String)>,
+    /// Whether no source RAN for this query: the call onto the connector was refused here, so
+    /// nothing was ever asked for the series the query wanted
+    /// ([`crate::state::metric_data_source::DataSourceAnswer::uninvoked`]).
+    uninvoked: bool,
 }
 
 /// What a DATA SOURCE said about one query's answer, as the messages a result carries.

@@ -40,7 +40,8 @@
 //! own policy: a connector whose resource-based policy does not grant
 //! [`DATA_SOURCE_PRINCIPAL`] the invocation is NOT invoked, and the result reports the modelled
 //! `Forbidden` status with the access-denied account that refusal is read by
-//! ([`ACCESS_DENIED_MESSAGE`]). AWS Lambda is reached the way every other service is reached from
+//! ([`ACCESS_DENIED_MESSAGE`]) — and, because no source ever ran for that query, with no name for
+//! data none of them served ([`DataSourceAnswer::uninvoked`]). AWS Lambda is reached the way every other service is reached from
 //! here —
 //! over the AWS SDK driven on the in-process callback — through the one client construction
 //! this service's Lambda hops share ([`super::alarm_actions::lambda_actions`]).
@@ -179,6 +180,15 @@ pub struct DataSourceAnswer {
     /// beside its own results — "a list of messages with additional information about the data
     /// returned" (`MetricDataResult$Messages`), which is the member such an account belongs on.
     pub messages: Vec<(String, String)>,
+    /// Whether the connector was NOT invoked at all: this service refused the call itself, so no
+    /// data source ever ran over the query's window.
+    ///
+    /// Which is what decides whether the result carries a `Label`: "the human-readable label
+    /// associated with the data" (`MetricDataResult$Label`) is the name of data a source served,
+    /// and a call no source was ever asked has no such name — as opposed to a source that WAS
+    /// asked and answered a status instead of data, whose result is the answer of a query that
+    /// did run.
+    pub uninvoked: bool,
 }
 
 /// The series the connector `call` names answers with over `window` at `period`, or the refusal
@@ -202,6 +212,8 @@ pub async fn answer(
                 FORBIDDEN_STATUS.to_string(),
                 ACCESS_DENIED_MESSAGE.to_string(),
             )],
+            // Nothing was asked of the connector, so nothing named what it would have served.
+            uninvoked: true,
         });
     }
     let event = event(call, window, period).to_string();
@@ -427,6 +439,9 @@ fn read(document: &Value) -> DataSourceOutcome {
         series,
         status,
         messages,
+        // The connector ANSWERED this — with results, or with an account of why it had none —
+        // so the query it answers is one a data source ran for.
+        uninvoked: false,
     })
 }
 
@@ -576,6 +591,7 @@ fn failed() -> DataSourceOutcome {
             TRANSLATION_NOTE_CODE.to_string(),
             LAMBDA_ERROR_MESSAGE.to_string(),
         )],
+        uninvoked: false,
     })
 }
 
@@ -590,6 +606,7 @@ fn timed_out() -> DataSourceOutcome {
             TRANSLATION_NOTE_CODE.to_string(),
             INTEGRATION_TIMED_OUT_MESSAGE.to_string(),
         )],
+        uninvoked: false,
     })
 }
 
