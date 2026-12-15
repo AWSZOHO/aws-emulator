@@ -19,7 +19,10 @@
 //!
 //! Each suite drives a table whose rows differ along what the rules generalise over — the
 //! product type (every value the model declares), the owner string the create supplied,
-//! and how many launch paths reach the product (none, one, several).
+//! and how many launch paths reach the product (none, one, several). The owning account the
+//! `Owner` facet reports is read back out of the service's own answer — the account segment
+//! of the product's `ProductARN` — rather than written into a row, so the facet is pinned to
+//! the account this catalog's products are addressed under and not to a literal.
 
 use std::collections::BTreeMap;
 
@@ -202,6 +205,138 @@ async fn the_search_facets_group_by_owning_account_and_product_source() {
         aggregation_facet(case, &found, "ProductType"),
         expected_types,
         "case {case:?}: each product counts under the catalog it came from, got {found}"
+    );
+}
+
+/// The `Owner` ATTRIBUTE strings a create may supply ("the owner of the product. Contact
+/// the product administrator for the significance of this value" —
+/// `smithy_query query="shape" shape="ProductViewSummary"`, member `Owner`), chosen to look
+/// like a facet value: a display string, a 12-digit account id that is NOT this catalog's,
+/// the product-source token itself, and a principal ARN. None of them may reach the `Owner`
+/// facet, because the facet is the account, not the attribute.
+fn owner_attributes() -> Vec<String> {
+    vec![
+        "Example Owner".to_string(),
+        // Twelve digits, well formed as an account id — and a different account from the
+        // one this catalog lives in, so a facet echoing it is visible.
+        "999999999999".to_string(),
+        "ServiceCatalog".to_string(),
+        format!("arn:aws:iam::{ACCOUNT_ID}:root"),
+    ]
+}
+
+/// The account segment of `arn` (`arn:partition:service:region:account:resource`).
+fn arn_account(case: &str, arn: &str) -> String {
+    let account = arn
+        .split(':')
+        .nth(4)
+        .unwrap_or_else(|| panic!("case {case:?}: {arn} is not an ARN with an account segment"));
+    assert!(
+        account.len() == 12 && account.chars().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: expected a 12-digit account in {arn}, got {account:?}"
+    );
+    account.to_string()
+}
+
+/// The ARN the service minted for `product_id`, read back through the ADMIN view.
+async fn product_arn(router: &MultiServiceRouter, case: &str, product_id: &str) -> String {
+    let (status, admin) = call(router, "DescribeProductAsAdmin", &json!({"Id": product_id})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the admin view of {product_id}, got {status} with {admin}"
+    );
+    admin["ProductViewDetail"]["ProductARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no ProductARN in {admin}"))
+        .to_string()
+}
+
+/// RULE 1, from the other side: the `Owner` facet value is the account this catalog's
+/// products are ADDRESSED under — the account segment of the product's own `ProductARN`,
+/// read out of the service's own answer rather than written into this suite — so no product
+/// attribute becomes a facet value however much it looks like one, and a catalog whose
+/// products carry many different `Owner` attributes still reports ONE facet value.
+#[tokio::test]
+async fn the_owner_facet_is_the_account_the_products_are_addressed_under() {
+    let router = emulator();
+    let portfolio_id =
+        create_portfolio(&router, "owner facet catalog", "acme", &[], "tok-owner-facet").await;
+
+    let owners = owner_attributes();
+    let mut account = None;
+    let mut products: Vec<(String, String, String)> = Vec::new();
+    for (index, owner) in owners.iter().enumerate() {
+        let case = format!("the product owned by {owner:?}");
+        let name = format!("owner-facet-product-{index}");
+        let product_id = create_owned_product(
+            &router,
+            &name,
+            owner,
+            "CLOUD_FORMATION_TEMPLATE",
+            &format!("tok-owner-facet-{index}"),
+        )
+        .await;
+        seed_launch_path(&router, &product_id, &portfolio_id).await;
+
+        // The account the service itself addresses this product under: every product of
+        // one catalog is addressed under the same one, which is what the facet reports.
+        let arn = product_arn(&router, &case, &product_id).await;
+        let owning_account = arn_account(&case, &arn);
+        match &account {
+            None => account = Some(owning_account.clone()),
+            Some(first) => assert_eq!(
+                &owning_account, first,
+                "case {case:?}: every product of one catalog is addressed under one account, \
+                 got {arn}"
+            ),
+        }
+        products.push((name, owner.clone(), product_id));
+    }
+    let account = account.expect("the table seeds at least one product");
+
+    // One product at a time: the single `Owner` facet value of a one-product result is the
+    // account, never that product's own owner attribute.
+    for (name, owner, product_id) in &products {
+        let case = format!("the product owned by {owner:?}");
+        let found = search(
+            &router,
+            &case,
+            &json!({"Filters": {"FullTextSearch": [name]}}),
+        )
+        .await;
+        assert_eq!(
+            aggregation_facet(&case, &found, "Owner"),
+            BTreeMap::from([(account.clone(), 1)]),
+            "case {case:?}: the Owner facet is the owning account id, got {found}"
+        );
+        let summary = searched_summary(&case, &found, product_id);
+        assert_eq!(
+            summary["Owner"].as_str(),
+            Some(owner.as_str()),
+            "case {case:?}: the summary keeps the owner attribute the create supplied, got \
+             {summary}"
+        );
+        assert_eq!(
+            summary["HasDefaultPath"].as_bool(),
+            Some(false),
+            "case {case:?}: the search reports no default path, got {summary}"
+        );
+    }
+
+    // The whole catalog: one facet value counting every product, however many distinct
+    // owner attributes those products carry.
+    let case = "the whole catalog of differently owned products";
+    let found = search(&router, case, &json!({})).await;
+    assert_eq!(
+        aggregation_facet(case, &found, "Owner"),
+        BTreeMap::from([(account.clone(), products.len() as i64)]),
+        "case {case:?}: {} differently owned products count under one account id, got {found}",
+        products.len()
+    );
+    assert_eq!(
+        aggregation_facet(case, &found, "ProductType"),
+        BTreeMap::from([("ServiceCatalog".to_string(), products.len() as i64)]),
+        "case {case:?}: every product authored here came from Service Catalog, got {found}"
     );
 }
 
