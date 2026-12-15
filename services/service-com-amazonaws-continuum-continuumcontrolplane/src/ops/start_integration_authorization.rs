@@ -85,6 +85,8 @@
 //!   with the current state of the resource.
 //! * `InternalServerException` (HTTP 500) — The request couldn't be processed because of an
 //!   internal server issue. Try again later. If the problem persists, contact AWS Support.
+//! * `ServiceQuotaExceededException` (HTTP 402) — The request would exceed a service quota.
+//!   Review your quota and request an increase if needed.
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
 //! * `ValidationException` (HTTP 400)
 
@@ -108,6 +110,7 @@ pub enum StartIntegrationAuthorizationErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }

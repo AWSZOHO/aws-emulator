@@ -11,13 +11,15 @@
 //! `UpdateEnvironment`, `ListEnvironments` comes out of this record, so the
 //! five cannot disagree about one environment.
 
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::time::SystemTime;
 
 use crate::ops::types::{
     CodeConfigurationDetails, CreateEnvironmentConfiguration, CreateEnvironmentOutput,
     EnvironmentConfiguration, EnvironmentConfigurationDetails, EnvironmentListEntry,
-    EnvironmentSourceConfiguration, GetEnvironmentOutput, ResourceNotFoundException,
+    EnvironmentSourceConfiguration, GetEnvironmentOutput, PentestAwsResources,
+    PentestConfigurationDetails, PentestConfigurationInput, ResourceNotFoundException,
     UpdateEnvironmentConfiguration, UpdateEnvironmentOutput,
 };
 use crate::state::{
@@ -53,6 +55,74 @@ pub const DEFAULT_FOCUS_MODE: &str = "COMPREHENSIVE";
 /// reproducing a documented service limit.
 pub const MAX_ENVIRONMENTS: usize = 100;
 
+/// How many tags of the caller's own one resource carries: `TagMap` documents "A
+/// resource carries at most 50 tags of your own, plus up to 3
+/// `aws:cloudformation:` tags when a CloudFormation stack creates it", and the
+/// map's own modelled ceiling of 53 is that sum — so the boundary walk cannot
+/// tell the two apart and the own-tag limit is checked here.
+pub const MAX_OWN_TAGS: usize = 50;
+
+/// The key prefix of the tags the documented allowance above is additional to:
+/// the ones a CloudFormation stack stamps on a resource it creates.
+pub const CLOUDFORMATION_TAG_PREFIX: &str = "aws:cloudformation:";
+
+/// How many tags of the caller's own a tag map carries — every key outside the
+/// [`CLOUDFORMATION_TAG_PREFIX`] allowance.
+pub fn own_tag_count(tags: &HashMap<String, String>) -> usize {
+    tags.keys()
+        .filter(|key| !key.starts_with(CLOUDFORMATION_TAG_PREFIX))
+        .count()
+}
+
+/// Whether a pentest configuration a request carried conveys no setting at all:
+/// the "empty object, or an object whose members are all null" that
+/// `PentestConfigurationInput` documents — `CreateEnvironment` rejects it, and
+/// on `UpdateEnvironment` it removes the environment's pentest configuration.
+///
+/// A member deserialised from `null` arrives as an empty list or a structure
+/// whose own members are all unset, so a member that carries nothing is read as
+/// one the request did not set.
+pub fn pentest_configuration_is_empty(requested: &PentestConfigurationInput) -> bool {
+    !sets_aws_resources(requested) && !sets_target_domain_ids(requested)
+}
+
+/// Whether the request chose the AWS resources a pentest reaches.
+fn sets_aws_resources(requested: &PentestConfigurationInput) -> bool {
+    requested
+        .aws_resources
+        .as_ref()
+        .is_some_and(|resources| !aws_resources_are_empty(resources))
+}
+
+/// Whether the request chose the target domains a pentest may use.
+fn sets_target_domain_ids(requested: &PentestConfigurationInput) -> bool {
+    requested
+        .target_domain_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty())
+}
+
+/// Whether an AWS resource set names no resource of any of the six kinds
+/// `PentestAwsResources` declares.
+fn aws_resources_are_empty(resources: &PentestAwsResources) -> bool {
+    let PentestAwsResources {
+        vpcs,
+        log_groups,
+        s3_buckets,
+        secret_arns,
+        lambda_function_arns,
+        iam_roles,
+    } = resources;
+    vpcs.as_ref().is_none_or(|list| list.is_empty())
+        && log_groups.as_ref().is_none_or(|list| list.is_empty())
+        && s3_buckets.as_ref().is_none_or(|list| list.is_empty())
+        && secret_arns.as_ref().is_none_or(|list| list.is_empty())
+        && lambda_function_arns
+            .as_ref()
+            .is_none_or(|list| list.is_empty())
+        && iam_roles.as_ref().is_none_or(|list| list.is_empty())
+}
+
 /// `arn:aws:continuum:{region}:{account}:environments/{environmentId}` —
 /// `EnvironmentArn`'s pattern
 /// (`^arn:[a-z0-9-]+:continuum:[a-z0-9-]+:[0-9]{12}:environments/[a-z0-9]+$`).
@@ -76,12 +146,62 @@ pub fn environment_not_found(environment_id: &str) -> ResourceNotFoundException 
     }
 }
 
-/// The operating policy and sources a code environment runs with, as
+/// An environment's stored configuration — the operating policy and sources a
+/// code environment runs with, and the pentest settings it holds — as
 /// `CreateEnvironmentConfiguration` / `UpdateEnvironmentConfiguration` carry it
 /// and `EnvironmentConfigurationDetails` reports it back.
 #[derive(Debug, Clone, Default)]
 pub struct EnvironmentConfig {
     pub code_configuration: Option<CodeConfig>,
+    pub pentest_configuration: Option<PentestConfig>,
+}
+
+/// An environment's stored pentest settings, as `PentestConfigurationInput`
+/// carries them and `PentestConfigurationDetails` reports them back, with the
+/// instant the settings were last written (`updatedAt`).
+#[derive(Debug, Clone)]
+pub struct PentestConfig {
+    pub aws_resources: Option<PentestAwsResources>,
+    pub target_domain_ids: Option<Vec<String>>,
+    pub updated_at: SystemTime,
+}
+
+impl PentestConfig {
+    /// The settings a request carried, written at `at`: the members it set, and
+    /// nothing for the members it left unset.
+    fn new(requested: PentestConfigurationInput, at: SystemTime) -> Self {
+        let mut created = Self {
+            aws_resources: None,
+            target_domain_ids: None,
+            updated_at: at,
+        };
+        created.apply_update(requested, at);
+        created
+    }
+
+    /// Replace each member the request sets, keep every member it leaves unset,
+    /// and record that the pentest configuration changed at `at`.
+    fn apply_update(&mut self, requested: PentestConfigurationInput, at: SystemTime) {
+        let sets_resources = sets_aws_resources(&requested);
+        let sets_domains = sets_target_domain_ids(&requested);
+        if sets_resources {
+            self.aws_resources = requested.aws_resources;
+        }
+        if sets_domains {
+            self.target_domain_ids = requested.target_domain_ids;
+        }
+        self.updated_at = at;
+    }
+
+    /// The stored settings as `PentestConfigurationDetails`, the shape a read of
+    /// the environment reports them in.
+    fn details(&self) -> PentestConfigurationDetails {
+        PentestConfigurationDetails {
+            aws_resources: self.aws_resources.clone(),
+            target_domain_ids: self.target_domain_ids.clone(),
+            updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
 }
 
 /// A code environment's stored sources and operating policy.
@@ -99,8 +219,14 @@ impl EnvironmentConfig {
     /// omitted member — the whole configuration, its `codeConfiguration`, or one
     /// policy member of it — leaves the documented default in the store rather
     /// than nothing.
-    fn from_create(requested: Option<CreateEnvironmentConfiguration>) -> Self {
-        let requested_code = requested.and_then(|configuration| configuration.code_configuration);
+    fn from_create(requested: Option<CreateEnvironmentConfiguration>, at: SystemTime) -> Self {
+        let (requested_code, requested_pentest) = match requested {
+            Some(configuration) => (
+                configuration.code_configuration,
+                configuration.pentest_configuration,
+            ),
+            None => (None, None),
+        };
         let (sources, policy) = match requested_code {
             Some(code) => (code.source_configuration, code.environment_configuration),
             None => (None, None),
@@ -132,6 +258,11 @@ impl EnvironmentConfig {
                     issue_budget: policy.issue_budget,
                 }),
             }),
+            // `PentestConfigurationInput` is stored as the create carried it;
+            // the create refuses an empty object before reaching here, so a
+            // stored pentest configuration always sets at least one member.
+            pentest_configuration: requested_pentest
+                .map(|pentest| PentestConfig::new(pentest, at)),
         }
     }
 
@@ -144,7 +275,20 @@ impl EnvironmentConfig {
     /// network policy, `patchCreationPolicy` and `scanFrequency` their policies,
     /// `focusMode` which findings the environment pursues, and `issueBudget` the
     /// per-scan cap on new issues.
-    fn apply_update(&mut self, requested: UpdateEnvironmentConfiguration) {
+    fn apply_update(&mut self, requested: UpdateEnvironmentConfiguration, at: SystemTime) {
+        // `pentestConfiguration` carries its own three-way rule: omission
+        // preserves the stored settings, an object setting no member removes
+        // them, and an object that sets members replaces exactly those.
+        match requested.pentest_configuration {
+            None => {}
+            Some(pentest) if pentest_configuration_is_empty(&pentest) => {
+                self.pentest_configuration = None;
+            }
+            Some(pentest) => match self.pentest_configuration.as_mut() {
+                Some(stored) => stored.apply_update(pentest, at),
+                None => self.pentest_configuration = Some(PentestConfig::new(pentest, at)),
+            },
+        }
         let Some(code) = requested.code_configuration else {
             return;
         };
@@ -200,6 +344,13 @@ impl EnvironmentConfig {
                     environment_configuration: code.environment_configuration.clone(),
                 }
             }),
+            // Reported only for an environment that has pentest settings:
+            // `EnvironmentConfigurationDetails$pentestConfiguration` is
+            // "Omitted when the environment has no pentest configuration".
+            pentest_configuration: self
+                .pentest_configuration
+                .as_ref()
+                .map(PentestConfig::details),
         }
     }
 }
@@ -216,6 +367,9 @@ pub struct Environment {
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
     pub configuration: EnvironmentConfig,
+    /// The tags the environment carries, keyed by tag key. A `BTreeMap` so the
+    /// store holds one stable order whatever order a request listed them in.
+    pub tags: BTreeMap<String, String>,
 }
 
 impl Environment {
@@ -228,6 +382,7 @@ impl Environment {
         environment_id: String,
         name: String,
         configuration: Option<CreateEnvironmentConfiguration>,
+        tags: Option<HashMap<String, String>>,
         at: SystemTime,
     ) -> Self {
         Self {
@@ -242,7 +397,8 @@ impl Environment {
             status_updated_at: at,
             created_at: at,
             updated_at: at,
-            configuration: EnvironmentConfig::from_create(configuration),
+            configuration: EnvironmentConfig::from_create(configuration, at),
+            tags: tags.unwrap_or_default().into_iter().collect(),
         }
     }
 
@@ -258,7 +414,7 @@ impl Environment {
             self.name = name;
         }
         if let Some(configuration) = configuration {
-            self.configuration.apply_update(configuration);
+            self.configuration.apply_update(configuration, at);
         }
         self.updated_at = at;
         // The environment is re-validated under its new configuration, so the
@@ -267,13 +423,28 @@ impl Environment {
         self.status_updated_at = at;
     }
 
-    /// `CreateEnvironment`'s output: the four members the model declares.
+    /// The tags a response reports: the stored set, or no member at all for an
+    /// environment that carries none, rather than an empty map.
+    fn tags_output(&self) -> Option<HashMap<String, String>> {
+        if self.tags.is_empty() {
+            return None;
+        }
+        Some(
+            self.tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+
+    /// `CreateEnvironment`'s output: the five members the model declares.
     pub fn create_output(&self) -> CreateEnvironmentOutput {
         CreateEnvironmentOutput {
             environment_id: self.environment_id.clone(),
             environment_arn: self.environment_arn.clone(),
             status: self.status.clone(),
             created_at: timestamp(self.created_at),
+            tags: self.tags_output(),
         }
     }
 
@@ -289,6 +460,7 @@ impl Environment {
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
             configuration: self.configuration.details(),
+            tags: self.tags_output(),
         }
     }
 

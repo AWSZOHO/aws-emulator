@@ -71,6 +71,7 @@
 //!   reason).
 //! * `statusUpdatedAt` (Timestamp) **required** — The timestamp when the status last
 //!   transitioned.
+//! * `tags` (TagMap, len 0..53) — The tags on the environment.
 //! * `updatedAt` (Timestamp) **required** — The timestamp when the environment's properties
 //!   were last updated.
 //!

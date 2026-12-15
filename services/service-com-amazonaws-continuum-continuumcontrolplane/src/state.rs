@@ -16,9 +16,10 @@
 mod environments;
 
 pub use environments::{
-    environment_arn, environment_not_found, CodeConfig, Environment, EnvironmentConfig,
+    environment_arn, environment_not_found, own_tag_count, pentest_configuration_is_empty,
+    CodeConfig, Environment, EnvironmentConfig, PentestConfig, CLOUDFORMATION_TAG_PREFIX,
     DEFAULT_FOCUS_MODE, DEFAULT_PATCH_CREATION_POLICY, DEFAULT_SCAN_FREQUENCY,
-    ENVIRONMENT_STATUS_ACTIVE, MAX_ENVIRONMENTS,
+    ENVIRONMENT_STATUS_ACTIVE, MAX_ENVIRONMENTS, MAX_OWN_TAGS,
 };
 
 use std::collections::BTreeMap;

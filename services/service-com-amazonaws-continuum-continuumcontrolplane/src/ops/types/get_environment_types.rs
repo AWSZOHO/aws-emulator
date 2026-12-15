@@ -29,5 +29,6 @@ pub struct GetEnvironmentOutput {
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
     pub configuration: EnvironmentConfigurationDetails,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

@@ -16,12 +16,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-continuum-continuumcont
 pub struct CreateEnvironmentInput {
     pub name: String,
     pub configuration: Option<CreateEnvironmentConfiguration>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#CreateEnvironmentConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateEnvironmentConfiguration {
     pub code_configuration: Option<CreateCodeConfiguration>,
+    pub pentest_configuration: Option<PentestConfigurationInput>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#CreateCodeConfiguration")]
@@ -38,5 +40,6 @@ pub struct CreateEnvironmentOutput {
     pub environment_arn: String,
     pub status: String,
     pub created_at: ::aws_smithy_types::DateTime,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

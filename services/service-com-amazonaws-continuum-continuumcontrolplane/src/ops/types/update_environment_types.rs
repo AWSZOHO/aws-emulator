@@ -23,6 +23,7 @@ pub struct UpdateEnvironmentInput {
 #[derive(Debug, Clone, Default)]
 pub struct UpdateEnvironmentConfiguration {
     pub code_configuration: Option<UpdateCodeConfiguration>,
+    pub pentest_configuration: Option<PentestConfigurationInput>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#UpdateCodeConfiguration")]

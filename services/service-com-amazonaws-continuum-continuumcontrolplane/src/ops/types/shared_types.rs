@@ -11,9 +11,151 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-continuum-continuumcontrolplane.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#Pentest")]
+#[derive(Debug, Clone, Default)]
+pub struct Pentest {
+    pub pentest_id: String,
+    pub title: String,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub assets: PentestAssets,
+    pub exclude_risk_types: Option<Vec<String>>,
+    pub service_role: Option<String>,
+    pub log_config: Option<PentestCloudWatchLog>,
+    pub vpc_config: Option<PentestVpcConfig>,
+    pub environment_id: String,
+    pub network_traffic_config: Option<PentestNetworkTrafficConfig>,
+    pub code_remediation_strategy: Option<String>,
+    pub threat_modeling_strategy: Option<String>,
+    pub clean_up_strategy: Option<String>,
+    pub disable_managed_skills: Option<Vec<String>>,
+    pub max_task_hours: Option<f64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestAssets")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestAssets {
+    pub endpoints: Option<Vec<PentestEndpoint>>,
+    pub actors: Option<Vec<PentestActor>>,
+    pub documents: Option<Vec<PentestDocumentInfo>>,
+    pub source_code: Option<Vec<PentestSourceCodeRepository>>,
+    pub integrated_repositories: Option<Vec<PentestIntegratedRepository>>,
+    pub trusted_ca_certificates: Option<Vec<PentestTrustedCaCertificate>>,
+    pub client_certificates: Option<Vec<PentestClientCertificate>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestEndpoint")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestEndpoint {
+    pub uri: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestActor")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestActor {
+    pub identifier: Option<String>,
+    pub uris: Option<Vec<String>>,
+    pub authentication: Option<PentestAuthentication>,
+    pub description: Option<String>,
+    pub enable_email_mfa: Option<bool>,
+    pub mfa_forwarding_address: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestAuthentication")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestAuthentication {
+    pub provider_type: Option<String>,
+    pub value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestDocumentInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestDocumentInfo {
+    pub s3_location: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestSourceCodeRepository")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestSourceCodeRepository {
+    pub s3_location: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestIntegratedRepository")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestIntegratedRepository {
+    pub integration_id: String,
+    pub provider_resource_id: String,
+    pub branch: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestTrustedCaCertificate")]
+#[derive(Debug, Clone)]
+pub struct PentestTrustedCaCertificate {
+    pub source: PentestCaCertificateSource,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.continuum#PentestCaCertificateSource")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PentestCaCertificateSource {
+    inlinePem(String),
+    s3Location(String),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestClientCertificate")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestClientCertificate {
+    pub name: String,
+    pub secret_arn: String,
+    pub origins: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestCloudWatchLog")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestCloudWatchLog {
+    pub log_group: Option<String>,
+    pub log_stream: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestVpcConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestVpcConfig {
+    pub vpc_arn: Option<String>,
+    pub security_group_arns: Option<Vec<String>>,
+    pub subnet_arns: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestNetworkTrafficConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestNetworkTrafficConfig {
+    pub rules: Option<Vec<PentestNetworkTrafficRule>>,
+    pub custom_headers: Option<Vec<PentestCustomHeader>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestNetworkTrafficRule")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestNetworkTrafficRule {
+    pub effect: Option<String>,
+    pub pattern: Option<String>,
+    pub network_traffic_rule_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestCustomHeader")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestCustomHeader {
+    pub name: Option<String>,
+    pub value: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
     pub message: String,
 }
 
@@ -21,6 +163,20 @@ pub struct AccessDeniedException {
 #[derive(Debug, Clone, Default)]
 pub struct InternalServerException {
     pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub message: String,
+    pub quota_code: Option<String>,
+    pub service_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ThrottlingException")]
@@ -41,6 +197,36 @@ pub struct ValidationException {
 pub struct ValidationExceptionField {
     pub path: String,
     pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestErrorInformation")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestErrorInformation {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#TargetDomainVerificationDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct TargetDomainVerificationDetails {
+    pub method: Option<String>,
+    pub dns_txt: Option<TargetDomainDnsVerification>,
+    pub http_route: Option<TargetDomainHttpVerification>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#TargetDomainDnsVerification")]
+#[derive(Debug, Clone, Default)]
+pub struct TargetDomainDnsVerification {
+    pub token: Option<String>,
+    pub dns_record_name: Option<String>,
+    pub dns_record_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#TargetDomainHttpVerification")]
+#[derive(Debug, Clone, Default)]
+pub struct TargetDomainHttpVerification {
+    pub token: Option<String>,
+    pub route_path: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#SupplyChainPolicy")]
@@ -92,12 +278,6 @@ pub struct PackageIdentity {
     pub version_range: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ConflictException")]
-#[derive(Debug, Clone, Default)]
-pub struct ConflictException {
-    pub message: String,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#SupplyChainPolicyException")]
 #[derive(Debug, Clone)]
 pub struct SupplyChainPolicyException {
@@ -109,10 +289,24 @@ pub struct SupplyChainPolicyException {
     pub expires_at: ::aws_smithy_types::DateTime,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ResourceNotFoundException")]
+#[smithy_macros::smithy(union_for = "com.amazonaws.continuum#PentestProviderResourceCapabilities")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PentestProviderResourceCapabilities {
+    Github(PentestGitHubResourceCapabilities),
+    Gitlab(PentestGitLabResourceCapabilities),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestGitHubResourceCapabilities")]
 #[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
-    pub message: String,
+pub struct PentestGitHubResourceCapabilities {
+    pub remediate_code: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestGitLabResourceCapabilities")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestGitLabResourceCapabilities {
+    pub remediate_code: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#KubernetesClusterRoleConfiguration")]
@@ -120,14 +314,6 @@ pub struct ResourceNotFoundException {
 pub struct KubernetesClusterRoleConfiguration {
     pub role_arn: String,
     pub external_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ServiceQuotaExceededException")]
-#[derive(Debug, Clone, Default)]
-pub struct ServiceQuotaExceededException {
-    pub message: String,
-    pub quota_code: Option<String>,
-    pub service_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#EnvironmentSourceConfiguration")]
@@ -175,10 +361,37 @@ pub struct IssueBudget {
     pub max_issues_per_scan: i32,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestConfigurationInput")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestConfigurationInput {
+    pub aws_resources: Option<PentestAwsResources>,
+    pub target_domain_ids: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestAwsResources")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestAwsResources {
+    pub vpcs: Option<Vec<PentestVpc>>,
+    pub log_groups: Option<Vec<String>>,
+    pub s3_buckets: Option<Vec<String>>,
+    pub secret_arns: Option<Vec<String>>,
+    pub lambda_function_arns: Option<Vec<String>>,
+    pub iam_roles: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestVpc")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestVpc {
+    pub vpc_arn: String,
+    pub security_group_arns: Vec<String>,
+    pub subnet_arns: Vec<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#EnvironmentConfigurationDetails")]
 #[derive(Debug, Clone, Default)]
 pub struct EnvironmentConfigurationDetails {
     pub code_configuration: Option<CodeConfigurationDetails>,
+    pub pentest_configuration: Option<PentestConfigurationDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#CodeConfigurationDetails")]
@@ -206,6 +419,14 @@ pub struct CodeScanSummary {
     pub completed_at: Option<::aws_smithy_types::DateTime>,
     pub failure_message: Option<String>,
     pub failure_stage: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PentestConfigurationDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct PentestConfigurationDetails {
+    pub aws_resources: Option<PentestAwsResources>,
+    pub target_domain_ids: Option<Vec<String>>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#AssociatedCollector")]
@@ -279,6 +500,10 @@ pub const DELIVERY_REASON_VALUES: &[&str] = &["ARTIFACT_READ_FAILED", "ARTIFACT_
 
 /// The values `DeliveryStatus` accepts on the wire.
 pub const DELIVERY_STATUS_VALUES: &[&str] = &["ABANDONED", "FAILED", "PENDING", "SKIPPED", "SUCCEEDED"];
+
+
+/// The values `DomainVerificationMethod` accepts on the wire.
+pub const DOMAIN_VERIFICATION_METHOD_VALUES: &[&str] = &["DNS_TXT", "HTTP_ROUTE", "PRIVATE_VPC"];
 
 
 /// The values `EnforcementMode` accepts on the wire.
@@ -413,6 +638,114 @@ pub const PATCH_CREATION_POLICY_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 pub const PATCH_FORMAT_VALUES: &[&str] = &["GIT_BINARY_DIFF", "GIT_DIFF", "GIT_MAILBOX_PATCH"];
 
 
+/// The values `PentestAuthenticationProviderType` accepts on the wire.
+pub const PENTEST_AUTHENTICATION_PROVIDER_TYPE_VALUES: &[&str] = &["AWS_IAM_ROLE", "AWS_LAMBDA", "SECRETS_MANAGER"];
+
+
+/// The values `PentestCleanUpStrategy` accepts on the wire.
+pub const PENTEST_CLEAN_UP_STRATEGY_VALUES: &[&str] = &["BEST_EFFORT_DELETE", "RETAIN_ALL"];
+
+
+/// The values `PentestCodeRemediationJobStatus` accepts on the wire.
+pub const PENTEST_CODE_REMEDIATION_JOB_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "IN_PROGRESS", "NO_CHANGE_REQUIRED", "UNKNOWN"];
+
+
+/// The values `PentestCodeRemediationStrategy` accepts on the wire.
+pub const PENTEST_CODE_REMEDIATION_STRATEGY_VALUES: &[&str] = &["AUTOMATIC", "DISABLED"];
+
+
+/// The values `PentestCodeRemediationTaskStatus` accepts on the wire.
+pub const PENTEST_CODE_REMEDIATION_TASK_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "IN_PROGRESS"];
+
+
+/// The values `PentestConfidenceLevel` accepts on the wire.
+pub const PENTEST_CONFIDENCE_LEVEL_VALUES: &[&str] = &["FALSE_POSITIVE", "HIGH", "LOW", "MEDIUM", "UNCONFIRMED"];
+
+
+/// The values `PentestContextType` accepts on the wire.
+pub const PENTEST_CONTEXT_TYPE_VALUES: &[&str] = &["CLIENT_ERROR", "ERROR", "INFO", "WARNING"];
+
+
+/// The values `PentestErrorCode` accepts on the wire.
+pub const PENTEST_ERROR_CODE_VALUES: &[&str] = &["CLIENT_ERROR", "INTERNAL_ERROR", "STOPPED_BY_USER"];
+
+
+/// The values `PentestFindingStatus` accepts on the wire.
+pub const PENTEST_FINDING_STATUS_VALUES: &[&str] = &["ACCEPTED", "ACTIVE", "FALSE_POSITIVE", "RESOLVED"];
+
+
+/// The values `PentestFindingValidationStatus` accepts on the wire.
+pub const PENTEST_FINDING_VALIDATION_STATUS_VALUES: &[&str] = &["CONFIRMED", "NOT_REPRODUCED", "NOT_VALIDATED", "VALIDATING", "VALIDATION_FAILED"];
+
+
+/// The values `PentestJobStatus` accepts on the wire.
+pub const PENTEST_JOB_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "IN_PROGRESS", "STOPPED", "STOPPING"];
+
+
+/// The values `PentestJobType` accepts on the wire.
+pub const PENTEST_JOB_TYPE_VALUES: &[&str] = &["FULL", "REVALIDATION"];
+
+
+/// The values `PentestLogType` accepts on the wire.
+pub const PENTEST_LOG_TYPE_VALUES: &[&str] = &["CLOUDWATCH"];
+
+
+/// The values `PentestNetworkTrafficRuleEffect` accepts on the wire.
+pub const PENTEST_NETWORK_TRAFFIC_RULE_EFFECT_VALUES: &[&str] = &["ALLOW", "DENY"];
+
+
+/// The values `PentestNetworkTrafficRuleType` accepts on the wire.
+pub const PENTEST_NETWORK_TRAFFIC_RULE_TYPE_VALUES: &[&str] = &["URL"];
+
+
+/// The values `PentestRepositoryAccessType` accepts on the wire.
+pub const PENTEST_REPOSITORY_ACCESS_TYPE_VALUES: &[&str] = &["PRIVATE", "PUBLIC"];
+
+
+/// The values `PentestResourceType` accepts on the wire.
+pub const PENTEST_RESOURCE_TYPE_VALUES: &[&str] = &["CODE_REPOSITORY"];
+
+
+/// The values `PentestRiskLevel` accepts on the wire.
+pub const PENTEST_RISK_LEVEL_VALUES: &[&str] = &["CRITICAL", "HIGH", "INFORMATIONAL", "LOW", "MEDIUM", "UNKNOWN"];
+
+
+/// The values `PentestRiskType` accepts on the wire.
+pub const PENTEST_RISK_TYPE_VALUES: &[&str] = &["ARBITRARY_FILE_UPLOAD", "BUSINESS_LOGIC_VULNERABILITIES", "CODE_INJECTION", "COMMAND_INJECTION", "CROSS_SITE_SCRIPTING", "CRYPTOGRAPHIC_VULNERABILITIES", "DATABASE_ACCESS", "DATABASE_MODIFICATION", "DEFAULT_CREDENTIALS", "DENIAL_OF_SERVICE", "FILE_ACCESS", "FILE_CREATION", "FILE_DELETION", "GRAPHQL_VULNERABILITIES", "INFORMATION_DISCLOSURE", "INSECURE_DESERIALIZATION", "INSECURE_DIRECT_OBJECT_REFERENCE", "JSON_WEB_TOKEN_VULNERABILITIES", "LOCAL_FILE_INCLUSION", "OTHER", "OUTBOUND_SERVICE_REQUEST", "PATH_TRAVERSAL", "PRIVILEGE_ESCALATION", "SERVER_SIDE_REQUEST_FORGERY", "SERVER_SIDE_TEMPLATE_INJECTION", "SQL_INJECTION", "UNKNOWN", "XML_EXTERNAL_ENTITY"];
+
+
+/// The values `PentestSkillType` accepts on the wire.
+pub const PENTEST_SKILL_TYPE_VALUES: &[&str] = &["FINDING_PERSONALIZATION", "LOGIN_OPTIMIZATION"];
+
+
+/// The values `PentestStepName` accepts on the wire.
+pub const PENTEST_STEP_NAME_VALUES: &[&str] = &["FINALIZING", "PENTEST", "PREFLIGHT", "STATIC_ANALYSIS"];
+
+
+/// The values `PentestStepStatus` accepts on the wire.
+pub const PENTEST_STEP_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "IN_PROGRESS", "NOT_STARTED", "STOPPED"];
+
+
+/// The values `PentestTaskExecutionStatus` accepts on the wire.
+pub const PENTEST_TASK_EXECUTION_STATUS_VALUES: &[&str] = &["ABORTED", "COMPLETED", "FAILED", "INTERNAL_ERROR", "IN_PROGRESS"];
+
+
+/// The values `PentestThreatActor` accepts on the wire.
+pub const PENTEST_THREAT_ACTOR_VALUES: &[&str] = &["AGENT", "CUSTOMER"];
+
+
+/// The values `PentestThreatModelingStrategy` accepts on the wire.
+pub const PENTEST_THREAT_MODELING_STRATEGY_VALUES: &[&str] = &["DISABLED", "EVERY_RUN", "ONCE"];
+
+
+/// The values `PentestThreatSeverity` accepts on the wire.
+pub const PENTEST_THREAT_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "INFO", "LOW", "MEDIUM"];
+
+
+/// The values `PentestThreatStatus` accepts on the wire.
+pub const PENTEST_THREAT_STATUS_VALUES: &[&str] = &["DISMISSED", "OPEN", "RESOLVED"];
+
+
 /// The values `PolicyEnforcementMode` accepts on the wire.
 pub const POLICY_ENFORCEMENT_MODE_VALUES: &[&str] = &["AUDIT", "ENFORCE"];
 
@@ -465,8 +798,20 @@ pub const SIGNAL_STRENGTH_VALUES: &[&str] = &["MODERATE", "NONE", "STRONG", "WEA
 pub const SIGNAL_TARGET_VALUE_VALUES: &[&str] = &["HIGH", "LOW", "MEDIUM"];
 
 
+/// The values `StrideCategory` accepts on the wire.
+pub const STRIDE_CATEGORY_VALUES: &[&str] = &["DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE", "INFORMATION_DISCLOSURE", "REPUDIATION", "SPOOFING", "TAMPERING"];
+
+
 /// The values `SupplyChainPolicyType` accepts on the wire.
 pub const SUPPLY_CHAIN_POLICY_TYPE_VALUES: &[&str] = &["CUSTOMER_MANAGED", "SERVICE_MANAGED"];
+
+
+/// The values `TargetDomainDnsRecordType` accepts on the wire.
+pub const TARGET_DOMAIN_DNS_RECORD_TYPE_VALUES: &[&str] = &["TXT"];
+
+
+/// The values `TargetDomainStatus` accepts on the wire.
+pub const TARGET_DOMAIN_STATUS_VALUES: &[&str] = &["FAILED", "PENDING", "UNREACHABLE", "VERIFIED"];
 
 
 /// The values `ValidationConfidenceTier` accepts on the wire.

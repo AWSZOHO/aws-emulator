@@ -15,19 +15,30 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod associate_collector_types;
+pub mod batch_delete_pentests_types;
+pub mod batch_get_pentest_findings_types;
+pub mod batch_get_pentest_job_tasks_types;
+pub mod batch_get_pentest_jobs_types;
+pub mod batch_get_pentest_threat_model_runs_types;
+pub mod batch_get_pentest_threats_types;
+pub mod batch_get_pentests_types;
+pub mod batch_get_target_domains_types;
 pub mod create_code_finding_types;
 pub mod create_code_scan_types;
 pub mod create_collector_types;
 pub mod create_environment_types;
 pub mod create_integration_types;
 pub mod create_package_decision_types;
+pub mod create_pentest_types;
 pub mod create_supply_chain_policy_exception_types;
 pub mod create_supply_chain_policy_types;
+pub mod create_target_domain_types;
 pub mod delete_collector_types;
 pub mod delete_environment_types;
 pub mod delete_integration_types;
 pub mod delete_supply_chain_policy_exception_types;
 pub mod delete_supply_chain_policy_types;
+pub mod delete_target_domain_types;
 pub mod disassociate_collector_types;
 pub mod get_code_finding_types;
 pub mod get_code_issue_artifact_types;
@@ -54,22 +65,58 @@ pub mod list_decision_evidence_types;
 pub mod list_environments_types;
 pub mod list_integrations_types;
 pub mod list_package_decisions_types;
+pub mod list_pentest_actor_messages_types;
+pub mod list_pentest_discovered_endpoints_types;
+pub mod list_pentest_findings_types;
+pub mod list_pentest_integrated_resources_types;
+pub mod list_pentest_job_tasks_types;
+pub mod list_pentest_jobs_types;
+pub mod list_pentest_threat_model_runs_types;
+pub mod list_pentest_threats_types;
+pub mod list_pentests_types;
 pub mod list_supply_chain_policies_types;
 pub mod list_supply_chain_policy_exceptions_types;
 pub mod list_tags_for_resource_types;
+pub mod list_target_domains_types;
 pub mod put_resource_policy_types;
 pub mod shared_types;
 pub mod start_integration_authorization_types;
+pub mod start_pentest_code_remediation_types;
+pub mod start_pentest_job_types;
+pub mod start_pentest_threat_model_run_types;
+pub mod stop_pentest_job_types;
+pub mod stop_pentest_threat_model_run_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_collector_types;
 pub mod update_environment_types;
 pub mod update_integration_types;
+pub mod update_pentest_finding_types;
+pub mod update_pentest_integrated_resources_types;
+pub mod update_pentest_types;
 pub mod update_supply_chain_policy_exception_types;
 pub mod update_supply_chain_policy_types;
+pub mod update_target_domain_types;
+pub mod verify_target_domain_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_collector_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_delete_pentests_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentest_findings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentest_job_tasks_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentest_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentest_threat_model_runs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentest_threats_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_pentests_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_target_domains_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_code_finding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -83,9 +130,13 @@ pub use create_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_package_decision_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_pentest_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_supply_chain_policy_exception_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_supply_chain_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_target_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_collector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -96,6 +147,8 @@ pub use delete_integration_types::*;
 pub use delete_supply_chain_policy_exception_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_supply_chain_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_target_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_collector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -149,17 +202,47 @@ pub use list_integrations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_package_decisions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_actor_messages_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_discovered_endpoints_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_findings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_integrated_resources_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_job_tasks_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_threat_model_runs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentest_threats_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_pentests_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_supply_chain_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_supply_chain_policy_exceptions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_target_domains_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_integration_authorization_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_pentest_code_remediation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_pentest_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_pentest_threat_model_run_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_pentest_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_pentest_threat_model_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -171,7 +254,17 @@ pub use update_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_pentest_finding_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_pentest_integrated_resources_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_pentest_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_supply_chain_policy_exception_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_supply_chain_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_target_domain_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use verify_target_domain_types::*;
 

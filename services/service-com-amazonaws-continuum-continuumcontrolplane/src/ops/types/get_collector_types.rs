@@ -28,5 +28,6 @@ pub struct GetCollectorOutput {
     pub kubernetes_cluster_role_arn: Option<String>,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

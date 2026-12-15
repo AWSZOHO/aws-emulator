@@ -2,7 +2,7 @@
 
 //! @op CreateEnvironment
 //! Implemented: `CreateEnvironment` mints an `environmentId` and its ARN, persists the
-//! environment record in [`crate::state`], and answers HTTP 201 with the four members the
+//! environment record in [`crate::state`], and answers HTTP 201 with the members the
 //! model declares. Every later read of the environment projects that record.
 //!
 //! ## Shape of an operation
@@ -53,6 +53,7 @@
 //!   creates a code environment with the default operating policy and no sources.
 //! * `name` (EnvironmentName, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9 _.\-]{0,254}$)
 //!   **required** — The customer-visible name of the environment.
+//! * `tags` (TagMap, len 0..53) — The tags on the environment.
 //!
 //! ## Output
 //!
@@ -64,6 +65,7 @@
 //!   unique identifier assigned to the environment.
 //! * `status` (EnvironmentStatus, one of: ACTIVE) **required** — The initial status of the
 //!   environment. Always ACTIVE on successful creation.
+//! * `tags` (TagMap, len 0..53) — The tags on the environment.
 //!
 //! ## Errors
 //!
@@ -122,6 +124,31 @@ impl From<CreateEnvironmentErrorModeled> for CreateEnvironmentError {
     }
 }
 
+/// The member path of the pentest configuration a create may carry.
+const PENTEST_CONFIGURATION_PATH: &str = "configuration.pentestConfiguration";
+
+/// The member path of the tags a create may carry.
+const TAGS_PATH: &str = "tags";
+
+/// Why a create that carries a pentest configuration setting no member at all is
+/// refused.
+const EMPTY_PENTEST_CONFIGURATION: &str =
+    "A pentest configuration must set at least one member.";
+
+/// The modelled `ValidationException` for one member of this request, worded as
+/// the model words the error and naming the member in the `fieldList` a client
+/// reads to find what to fix.
+fn validation_failure(path: &str, message: &str) -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::ValidationException(ValidationException {
+        message: message.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: message.to_string(),
+        }]),
+    })
+    .into()
+}
+
 /// The `CreateEnvironment` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -166,6 +193,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // `PentestConfigurationInput` documents that "On `CreateEnvironment`, an
+        // empty object is rejected", so a pentest configuration that sets no
+        // member is refused rather than stored as settings nothing chose.
+        if input
+            .configuration
+            .as_ref()
+            .and_then(|configuration| configuration.pentest_configuration.as_ref())
+            .is_some_and(crate::state::pentest_configuration_is_empty)
+        {
+            return Err(validation_failure(
+                PENTEST_CONFIGURATION_PATH,
+                EMPTY_PENTEST_CONFIGURATION,
+            ));
+        }
+
+        // `TagMap` admits 53 entries so that the 3 tags a CloudFormation stack
+        // adds fit beside the 50 of the caller's own; only the own-tag share of
+        // that ceiling is checked here, since the boundary walk sees one map.
+        if let Some(tags) = input.tags.as_ref() {
+            let own = crate::state::own_tag_count(tags);
+            if own > crate::state::MAX_OWN_TAGS {
+                return Err(validation_failure(
+                    TAGS_PATH,
+                    &format!(
+                        "A resource carries at most {} tags of your own, and the request carried \
+                         {own}.",
+                        crate::state::MAX_OWN_TAGS
+                    ),
+                ));
+            }
+        }
+
         let mut store = state.lock();
 
         // The store this request would grow is bounded, so a caller looping on
@@ -195,6 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment_id.clone(),
             input.name,
             input.configuration,
+            input.tags,
             now,
         );
         let output = record.create_output();

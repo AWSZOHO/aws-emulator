@@ -17,6 +17,7 @@ pub struct CreateCollectorInput {
     pub r#type: Option<String>,
     pub kubernetes_cluster_role: Option<KubernetesClusterRoleConfiguration>,
     pub client_token: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#CreateCollectorOutput")]
@@ -27,5 +28,6 @@ pub struct CreateCollectorOutput {
     pub r#type: String,
     pub status: String,
     pub created_at: ::aws_smithy_types::DateTime,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

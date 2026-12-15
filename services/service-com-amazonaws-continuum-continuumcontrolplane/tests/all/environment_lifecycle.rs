@@ -1261,3 +1261,469 @@ async fn an_unknown_environment_id_is_refused_by_every_operation_that_addresses_
         "expected an empty listing with no nextToken, got {status} ({listing})"
     );
 }
+
+/// How many tags of the caller's own one resource carries: `TagMap` documents "A resource
+/// carries at most 50 tags of your own, plus up to 3 `aws:cloudformation:` tags when a
+/// CloudFormation stack creates it" — the documented figure, written here rather than read
+/// from the implementation, so the limit itself is what these rows assert.
+const MAX_OWN_TAGS: usize = 50;
+
+/// `TagKey`'s and `TagValue`'s modelled lengths (`smithy_query shape=TagMap`: key 1..128,
+/// value 0..256).
+const MAX_TAG_KEY: usize = 128;
+const MAX_TAG_VALUE: usize = 256;
+
+/// A tag map as the JSON object a request carries and a response reports.
+fn tag_map(entries: &[(String, String)]) -> Value {
+    Value::Object(
+        entries
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect(),
+    )
+}
+
+/// `count` tags of the caller's own, plus `stack_tags` of the tags a CloudFormation stack
+/// stamps on a resource it creates.
+fn own_tags(count: usize, stack_tags: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|index| (format!("own-{index}"), format!("value-{index}")))
+        .chain(
+            (0..stack_tags)
+                .map(|index| (format!("aws:cloudformation:part-{index}"), index.to_string())),
+        )
+        .collect()
+}
+
+/// `configuration.pentestConfiguration` of a read, or `Value::Null` when the environment
+/// reports none.
+fn pentest_configuration(case: &str, body: &Value) -> Value {
+    body.get("configuration")
+        .unwrap_or_else(|| panic!("case {case:?}: expected a configuration, got {body}"))
+        .get("pentestConfiguration")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The pentest settings a read reports, with the server-written `updatedAt` taken out, so a
+/// row asserts the members the request chose and not the instant they were written.
+fn pentest_settings(case: &str, body: &Value) -> Value {
+    let mut reported = pentest_configuration(case, body);
+    if reported.is_object() {
+        assert_date_time(case, &reported, "updatedAt");
+        if let Some(object) = reported.as_object_mut() {
+            object.remove("updatedAt");
+        }
+    }
+    reported
+}
+
+/// One VPC, built from values the model's own patterns admit (`vpcArn`
+/// `^arn:[a-z0-9-]+:ec2:[a-z0-9-]+:[0-9]{12}:vpc/vpc-[a-z0-9]{8,17}$`, and the security-group
+/// and subnet ARNs of the same grammar).
+fn pentest_vpc(suffix: &str) -> Value {
+    json!({
+        "vpcArn": format!("arn:aws:ec2:{REGION}:123456789012:vpc/vpc-0a{suffix}"),
+        "securityGroupArns": [format!("arn:aws:ec2:{REGION}:123456789012:security-group/sg-0b{suffix}")],
+        "subnetArns": [format!("arn:aws:ec2:{REGION}:123456789012:subnet/subnet-0c{suffix}")],
+    })
+}
+
+/// A log-group ARN (`^arn:[a-z0-9-]+:logs:[a-z0-9-]+:[0-9]{12}:log-group:[a-zA-Z0-9_/.\-]{1,512}(:\*)?$`).
+fn pentest_log_group(name: &str) -> String {
+    format!("arn:aws:logs:{REGION}:123456789012:log-group:{name}")
+}
+
+/// An S3 bucket ARN (`^arn:[a-z0-9-]+:s3:::[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9](/[!-~]*)?$`).
+fn pentest_bucket(name: &str) -> String {
+    format!("arn:aws:s3:::{name}")
+}
+
+#[tokio::test]
+async fn the_tags_a_create_carries_are_reported_by_the_create_and_by_every_later_read() {
+    let emulator = Emulator::new();
+
+    // The rows differ along what a tag map generalises over: how many entries it holds,
+    // the key and value lengths `TagMap` admits, and whether a key is one of the caller's
+    // own or one a CloudFormation stack adds.
+    let cases: Vec<(&str, Vec<(String, String)>)> = vec![
+        ("no tags at all", Vec::new()),
+        ("one tag", vec![("team".to_string(), "platform".to_string())]),
+        ("an empty tag value", vec![("owner".to_string(), String::new())]),
+        (
+            "the longest key and value",
+            vec![("k".repeat(MAX_TAG_KEY), "v".repeat(MAX_TAG_VALUE))],
+        ),
+        ("the own-tag limit", own_tags(MAX_OWN_TAGS, 0)),
+        (
+            "own tags beside the tags a stack adds",
+            own_tags(MAX_OWN_TAGS, 3),
+        ),
+    ];
+
+    for (case, entries) in cases {
+        let mut request = json!({"name": "tagged"});
+        if !entries.is_empty() {
+            request["tags"] = tag_map(&entries);
+        }
+
+        let (status, created) = emulator.create(request.clone()).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected HTTP 201 from CreateEnvironment, got {status} ({created})"
+        );
+        let id = text(&created, "environmentId");
+
+        // An untagged environment reports no `tags` member at all rather than an empty map.
+        let expected = if entries.is_empty() {
+            Value::Null
+        } else {
+            tag_map(&entries)
+        };
+        assert_eq!(
+            created.get("tags").cloned().unwrap_or(Value::Null),
+            expected,
+            "case {case:?}: expected CreateEnvironment to report the tags it stored, got {created}"
+        );
+
+        // The read reports the STORED tags, not what the create response carried.
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            read.get("tags").cloned().unwrap_or(Value::Null),
+            expected,
+            "case {case:?}: expected GetEnvironment to report the stored tags, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_create_carrying_more_own_tags_than_the_documented_limit_is_refused() {
+    let emulator = Emulator::new();
+
+    // `TagMap`'s modelled ceiling of 53 is the own-tag limit plus the three tags a
+    // CloudFormation stack adds, so the boundary walk admits a request whose OWN tags are
+    // past the limit and the handler is what refuses it.
+    for (case, own, stack_tags, expected_status) in [
+        ("at the own-tag limit", MAX_OWN_TAGS, 0, 201),
+        ("at the limit beside three stack tags", MAX_OWN_TAGS, 3, 201),
+        ("one own tag past the limit", MAX_OWN_TAGS + 1, 0, 400),
+        ("past the limit beside stack tags", MAX_OWN_TAGS + 2, 1, 400),
+    ] {
+        let entries = own_tags(own, stack_tags);
+        let (status, body) = emulator
+            .create(json!({"name": "tag quota", "tags": tag_map(&entries)}))
+            .await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status} for {own} own tags, got {status} \
+             ({body})"
+        );
+        if expected_status != 400 {
+            continue;
+        }
+        assert_eq!(
+            (error_code(&body), text(&body, "message")),
+            (
+                "ValidationException".to_string(),
+                format!(
+                    "A resource carries at most {MAX_OWN_TAGS} tags of your own, and the request \
+                     carried {own}."
+                )
+            ),
+            "case {case:?}: expected the modelled ValidationException naming the limit, got {body}"
+        );
+        assert_eq!(
+            body["fieldList"][0]["path"].as_str(),
+            Some("tags"),
+            "case {case:?}: expected the refusal to name the tags member, got {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_created_pentest_configuration_round_trips_through_every_read() {
+    let emulator = Emulator::new();
+
+    // Each row sets a different subset of `PentestConfigurationInput`, and the read must
+    // report exactly that subset: a member the request left unset is reported by neither.
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "target domains only",
+            json!({"targetDomainIds": ["ptd-example", "ptd-second-domain"]}),
+        ),
+        (
+            "aws resources only",
+            json!({"awsResources": {"vpcs": [pentest_vpc("1234567890abcde")]}}),
+        ),
+        (
+            "every aws resource kind",
+            json!({"awsResources": {
+                "vpcs": [pentest_vpc("1234567890abcde")],
+                "logGroups": [pentest_log_group("/aws/lambda/checkout")],
+                "s3Buckets": [pentest_bucket("pentest-artifacts")],
+                "secretArns": [format!("arn:aws:secretsmanager:{REGION}:123456789012:secret:tester-creds")],
+                "lambdaFunctionArns": [format!("arn:aws:lambda:{REGION}:123456789012:function:issue-token")],
+                "iamRoles": ["arn:aws:iam::123456789012:role/PentestRole"],
+            }}),
+        ),
+        (
+            "both members",
+            json!({
+                "awsResources": {"s3Buckets": [pentest_bucket("pentest-both")]},
+                "targetDomainIds": ["ptd-both"],
+            }),
+        ),
+    ];
+
+    for (case, pentest) in cases {
+        let id = emulator
+            .create_ok(
+                case,
+                json!({
+                    "name": "pentested",
+                    "configuration": {"pentestConfiguration": pentest.clone()},
+                }),
+            )
+            .await;
+
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            pentest_settings(case, &read),
+            pentest,
+            "case {case:?}: expected the stored pentest configuration {pentest}, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_pentest_configuration_is_refused_on_create_and_removes_it_on_update() {
+    let emulator = Emulator::new();
+
+    // "On `CreateEnvironment`, an empty object is rejected" — including an object whose
+    // every member is explicitly null, and an object whose members name nothing, both of
+    // which reach a handler as members that carry no setting.
+    for (case, pentest) in [
+        ("an empty object", json!({})),
+        (
+            "every member null",
+            json!({"awsResources": null, "targetDomainIds": null}),
+        ),
+        ("an aws resource set naming nothing", json!({"awsResources": {}})),
+        (
+            "empty members",
+            json!({"awsResources": {"vpcs": [], "iamRoles": []}, "targetDomainIds": []}),
+        ),
+    ] {
+        let (status, body) = emulator
+            .create(json!({
+                "name": "empty pentest",
+                "configuration": {"pentestConfiguration": pentest},
+            }))
+            .await;
+        assert_eq!(
+            (status, error_code(&body), text(&body, "message")),
+            (
+                400,
+                "ValidationException".to_string(),
+                "A pentest configuration must set at least one member.".to_string()
+            ),
+            "case {case:?}: expected the modelled 400 ValidationException, got {status} ({body})"
+        );
+        assert_eq!(
+            body["fieldList"][0]["path"].as_str(),
+            Some("configuration.pentestConfiguration"),
+            "case {case:?}: expected the refusal to name the member, got {body}"
+        );
+    }
+
+    // The refused creates stored nothing.
+    let (status, listing) = emulator.list("").await;
+    assert_eq!(
+        (status, listing["items"].as_array().map(Vec::len)),
+        (200, Some(0)),
+        "expected a refused create to store nothing, got {status} ({listing})"
+    );
+
+    // On UpdateEnvironment the same empty object REMOVES the stored configuration, and an
+    // environment with none reports no `pentestConfiguration` member at all.
+    for (case, pentest) in [
+        ("an empty object", json!({})),
+        (
+            "every member null",
+            json!({"awsResources": null, "targetDomainIds": null}),
+        ),
+        (
+            "empty members",
+            json!({"awsResources": {"s3Buckets": []}, "targetDomainIds": []}),
+        ),
+    ] {
+        let id = emulator
+            .create_ok(
+                case,
+                json!({
+                    "name": "removable",
+                    "configuration": {"pentestConfiguration": {"targetDomainIds": ["ptd-doomed"]}},
+                }),
+            )
+            .await;
+
+        let (status, updated) = emulator
+            .update(&id, json!({"configuration": {"pentestConfiguration": pentest}}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateEnvironment, got {status} ({updated})"
+        );
+        assert_eq!(
+            pentest_configuration(case, &updated),
+            Value::Null,
+            "case {case:?}: expected the update to remove the pentest configuration, got {updated}"
+        );
+
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            pentest_configuration(case, &read),
+            Value::Null,
+            "case {case:?}: expected the removal to be stored, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_replaces_the_pentest_members_it_sets_and_preserves_the_rest() {
+    // The environment every row starts from: both members of the pentest configuration
+    // stored, so a row that omits one shows the stored value survived.
+    let stored = json!({
+        "awsResources": {"s3Buckets": [pentest_bucket("pentest-stored")]},
+        "targetDomainIds": ["ptd-stored"],
+    });
+
+    // Each row: what the update carried under `configuration`, and the pentest
+    // configuration the environment must report afterwards.
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "no configuration at all",
+            json!({"name": "renamed"}),
+            stored.clone(),
+        ),
+        (
+            "a configuration that touches only the code side",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {"scanFrequency": "P7D"},
+            }}}),
+            stored.clone(),
+        ),
+        (
+            "only the target domains",
+            json!({"configuration": {"pentestConfiguration": {
+                "targetDomainIds": ["ptd-replaced", "ptd-extra"],
+            }}}),
+            json!({
+                "awsResources": {"s3Buckets": [pentest_bucket("pentest-stored")]},
+                "targetDomainIds": ["ptd-replaced", "ptd-extra"],
+            }),
+        ),
+        (
+            "only the aws resources",
+            json!({"configuration": {"pentestConfiguration": {
+                "awsResources": {"logGroups": [pentest_log_group("/aws/lambda/replaced")]},
+            }}}),
+            json!({
+                "awsResources": {"logGroups": [pentest_log_group("/aws/lambda/replaced")]},
+                "targetDomainIds": ["ptd-stored"],
+            }),
+        ),
+        (
+            "both members at once",
+            json!({"configuration": {"pentestConfiguration": {
+                "awsResources": {"vpcs": [pentest_vpc("0987654321fedcb")]},
+                "targetDomainIds": ["ptd-both-replaced"],
+            }}}),
+            json!({
+                "awsResources": {"vpcs": [pentest_vpc("0987654321fedcb")]},
+                "targetDomainIds": ["ptd-both-replaced"],
+            }),
+        ),
+        (
+            "a set member beside one that names nothing",
+            json!({"configuration": {"pentestConfiguration": {
+                "awsResources": {"s3Buckets": [pentest_bucket("pentest-kept")]},
+                "targetDomainIds": [],
+            }}}),
+            json!({
+                "awsResources": {"s3Buckets": [pentest_bucket("pentest-kept")]},
+                "targetDomainIds": ["ptd-stored"],
+            }),
+        ),
+    ];
+
+    for (case, update, expected) in cases {
+        let emulator = Emulator::new();
+        let id = emulator
+            .create_ok(
+                case,
+                json!({
+                    "name": "mergeable",
+                    "configuration": {"pentestConfiguration": stored.clone()},
+                }),
+            )
+            .await;
+
+        let (status, updated) = emulator.update(&id, update).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateEnvironment, got {status} ({updated})"
+        );
+        assert_eq!(
+            pentest_settings(case, &updated),
+            expected,
+            "case {case:?}: expected UpdateEnvironment to report {expected}, got {updated}"
+        );
+
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            pentest_settings(case, &read),
+            expected,
+            "case {case:?}: expected the merged configuration to be stored, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_can_add_a_pentest_configuration_to_an_environment_that_has_none() {
+    let emulator = Emulator::new();
+
+    let id = emulator
+        .create_ok("no pentest configuration", json!({"name": "plain"}))
+        .await;
+    let read = emulator.get_ok("before the update", &id).await;
+    assert_eq!(
+        pentest_configuration("before the update", &read),
+        Value::Null,
+        "expected an environment created without pentest settings to report none, got {read}"
+    );
+
+    let added = json!({"targetDomainIds": ["ptd-added"]});
+    let (status, updated) = emulator
+        .update(
+            &id,
+            json!({"configuration": {"pentestConfiguration": added.clone()}}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from UpdateEnvironment, got {status} ({updated})"
+    );
+    assert_eq!(
+        pentest_settings("after the update", &updated),
+        added,
+        "expected the update to add the pentest configuration, got {updated}"
+    );
+
+    let read = emulator.get_ok("after the update", &id).await;
+    assert_eq!(
+        pentest_settings("after the update", &read),
+        added,
+        "expected the added configuration to be stored, got {read}"
+    );
+}
