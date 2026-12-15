@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartProtectedJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartProtectedJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartProtectedJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records a protected job against a PERSISTED membership and answers out of the stored
+//! record, so `GetProtectedJob` reports exactly what this call returned.
+//!
+//! Every resource check reads state: the membership must exist, the collaboration it joined
+//! must still exist, and the calling account must hold the `CAN_RUN_JOB` ability the
+//! collaboration granted it. The members the SERVICE decides are derived from state too — the
+//! result configuration falls back to the membership's stored default for a job
+//! (`crate::state::effective_job_result_configuration`) and the job-compute payer to the
+//! collaboration's payer candidate (`crate::state::job_compute_payer`).
+//!
+//! The analysis itself is RUN: a `PYSPARK` job's analysis template holds a PySpark program, so
+//! the accepted job enters `SUBMITTED` and the clock owes it the outcome of that run a span
+//! later — the program is executed in the contained interpreter this workspace embeds, over the
+//! data the configured tables of its collaboration really hold, and what it returned is written
+//! where its result configuration points (`crate::state::settle_protected_jobs`), so it settles
+//! in `SUCCESS` carrying that result, or in `FAILED` carrying what the analysis or this
+//! emulator's own bounds failed it with.
 //!
 //! ## Shape of an operation
 //!
@@ -157,20 +166,193 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartProtectedJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartProtectedJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartProtectedJob"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(StartProtectedJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let caller = st::caller_account_id().to_string();
+        let membership_id = input.membership_identifier;
+
+        let mut store = state.lock();
+
+        let Some(membership) = store.memberships.get(&membership_id).cloned() else {
+            return Err(StartProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&membership_id, &caller),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A job runs inside the collaboration the membership joined, so a membership left
+        // behind by a deleted collaboration has nothing to run against.
+        let Some(record) = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .cloned()
+        else {
+            return Err(StartProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!(
+                        "collaboration {} of membership {membership_id} not found",
+                        membership.collaboration_id
+                    ),
+                    resource_id: membership.collaboration_id,
+                    resource_type: st::RESOURCE_TYPE_COLLABORATION.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Running a job is the `CAN_RUN_JOB` ability the collaboration granted: the model's
+        // `MemberAbility` catalog (CAN_QUERY | CAN_RECEIVE_RESULTS | CAN_RUN_JOB |
+        // CAN_EXPORT_QUERY_ANALYSIS_LOG) names it, and `JobComputePaymentConfig$isResponsible`
+        // calls its holder "the member who can run queries and jobs". An account without it
+        // cannot start one.
+        let can_run_job = record.grant_for(&caller).is_some_and(|grant| {
+            grant
+                .member_abilities
+                .iter()
+                .any(|ability| ability == st::ABILITY_CAN_RUN_JOB)
+        });
+        if !can_run_job {
+            return Err(StartProtectedJobErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    // Worded as every authorization failure of this service is worded
+                    // (`st::authorization_denied_message`): the principal, the action and the
+                    // resource. This operation binds the membership identifier as its URI
+                    // label, so the membership is the resource the decision was taken on.
+                    message: Some(st::authorization_denied_message(
+                        Self::NAME,
+                        &membership.arn,
+                    )),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A named payer has to be an account of this collaboration: the cost cannot be
+        // assigned to an account the collaboration does not hold.
+        if let Some(payer) = input
+            .job_compute_payer_account_id
+            .as_deref()
+            .filter(|payer| record.grant_for(payer).is_none())
+        {
+            return Err(StartProtectedJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!(
+                        "account {payer} is not a member of collaboration {}",
+                        record.id
+                    )),
+                    reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "jobComputePayerAccountId".to_string(),
+                        message: format!(
+                            "account {payer} is not a member of collaboration {}",
+                            record.id
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // Last, AFTER the resource and request checks, so an unknown membership still answers
+        // 404 and a bad request still answers 400 at the cap: this store grows by one job per
+        // call and holds it for the life of the process, so past the cap the service answers
+        // the quota error it models (`st::MAX_PROTECTED_JOBS` is the emulator's own bound).
+        if store.protected_jobs.len() >= st::MAX_PROTECTED_JOBS {
+            return Err(
+                StartProtectedJobErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "the number of protected jobs would exceed the limit of {}",
+                            st::MAX_PROTECTED_JOBS
+                        ),
+                        quota_name: "ProtectedJobs".to_string(),
+                        quota_value: st::MAX_PROTECTED_JOBS as f64,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let started_at = ::std::time::SystemTime::now();
+        let id = st::new_uuid();
+        // Where the results go, in which format and as which role: the call's own
+        // configuration, else the membership's stored default for a job
+        // (`st::effective_job_result_configuration`). The format and the role are not members
+        // of the shape a read reports, so they travel on the stored record.
+        let (result_configuration, result_format, run_as_role_arn) =
+            match st::effective_job_result_configuration(input.result_configuration, &membership) {
+                Some((configuration, format, role)) => (Some(configuration), format, role),
+                None => (None, None, None),
+            };
+        let job = ProtectedJob {
+            id: id.clone(),
+            membership_id: membership.id.clone(),
+            membership_arn: membership.arn.clone(),
+            // Stated to the millisecond, as every instant this service reports is.
+            create_time: st::to_timestamp(started_at),
+            job_parameters: Some(input.job_parameters),
+            // The clock owes this job its run; until then it is the job the service has
+            // accepted but not finished.
+            status: st::PROTECTED_JOB_STATUS_SUBMITTED.to_string(),
+            result_configuration,
+            // Nothing has run yet, so there is no duration to report and no result to point
+            // at; the completion the clock owes fills both in.
+            statistics: None,
+            result: None,
+            error: None,
+            // Every member of `ProtectedJobWorkerComputeConfiguration` is required and the
+            // model declares no default for either, so the compute a job runs on is the one
+            // the request named and nothing where it named none.
+            compute_configuration: input.compute_configuration,
+            job_compute_payer_account_id: input
+                .job_compute_payer_account_id
+                .or_else(|| st::job_compute_payer(&record)),
+        };
+
+        store.protected_jobs.insert(
+            id.clone(),
+            st::ProtectedJobRecord {
+                job,
+                terminal_due: Some(started_at + st::PROTECTED_JOB_SETTLE_DELAY),
+                // The run falls due a span after this call: the analysis is executed then
+                // (`crate::state::settle_protected_jobs`), so the status the clock owes this
+                // job is the one its own run reaches — SUCCESS for an analysis that ran to its
+                // end, FAILED for one that raised or could not be run.
+                terminal_status: st::PROTECTED_JOB_STATUS_SUCCESS.to_string(),
+                result_format,
+                run_as_role_arn,
+            },
+        );
+        store.protected_job_order.push(id.clone());
+
+        // Answer out of the STORED record, so this response cannot differ from what
+        // GetProtectedJob reports for the same job.
+        let Some(record) = store.protected_jobs.get(&id) else {
+            return Err(StartProtectedJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("protected job {id} was not persisted")),
+                },
+            )
+            .into());
+        };
+        Ok(StartProtectedJobOutput {
+            protected_job: record.job.clone(),
+        })
     }
 }

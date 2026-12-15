@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The protected jobs of a membership: the stored jobs, and the SUMMARY a listing reports
-//! each one through.
+//! The protected jobs of a membership: the stored jobs, the SUMMARY a listing reports each one
+//! through, and the terminal status the CLOCK owes a job whose analysis has not run yet.
 //!
-//! A protected job is stored once, as the modelled `ProtectedJob`, in
-//! `CleanRoomsState::protected_jobs` — like the modelled [`Membership`], because every one
-//! of its members is absolute: nothing about a job depends on who is asking. Which
-//! membership started it is on the record itself (`ProtectedJob$membershipId`), so a
-//! listing is scoped by that rather than by a second index.
+//! A protected job is stored once, as the modelled `ProtectedJob` with what the clock owes it
+//! beside it ([`ProtectedJobRecord`]), in `CleanRoomsState::protected_jobs` — the shape itself
+//! like the modelled [`Membership`], because every one of its members is absolute: nothing
+//! about a job depends on who is asking. Which membership started it is on the record itself
+//! (`ProtectedJob$membershipId`), so a listing is scoped by that rather than by a second
+//! index.
 //!
 //! `ProtectedJobSummary` is a PROJECTION of that one record, not a second copy: the
 //! identity, the creation time, the status and the compute payer are the stored job's own
@@ -18,9 +19,12 @@
 use super::*;
 
 use crate::ops::types::{
-    IntermediateTableOutputConfiguration, ProtectedJob, ProtectedJobConfigurationDetails,
-    ProtectedJobDirectAnalysisConfigurationDetails, ProtectedJobOutputConfigurationOutput,
-    ProtectedJobReceiverConfiguration, ProtectedJobSummary,
+    IntermediateTableOutputConfiguration, MembershipProtectedJobOutputConfiguration, ProtectedJob,
+    ProtectedJobConfigurationDetails, ProtectedJobDirectAnalysisConfigurationDetails,
+    ProtectedJobMemberOutputConfigurationOutput, ProtectedJobOutputConfigurationInput,
+    ProtectedJobOutputConfigurationOutput, ProtectedJobReceiverConfiguration,
+    ProtectedJobResultConfigurationInput, ProtectedJobResultConfigurationOutput,
+    ProtectedJobS3OutputConfigurationOutput, ProtectedJobStatistics, ProtectedJobSummary,
 };
 
 /// The one `ProtectedJobAnalysisType` the model declares
@@ -124,12 +128,360 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         self.protected_job_order
             .iter()
             .rev()
-            .filter_map(|id| self.protected_jobs.get(id))
+            .filter_map(|id| self.protected_jobs.get(id).map(|record| &record.job))
             .filter(|job| job.membership_id == membership_id)
             .filter(|job| status.is_none_or(|status| job.status == status))
             .map(|job| self.protected_job_summary(job))
             .collect()
     }
+
+    /// The protected job `job_id`, but only when the membership that started it is
+    /// `membership_id`: a job is addressed under its own membership
+    /// (`/memberships/{membershipIdentifier}/protectedJobs/{protectedJobIdentifier}`), so one
+    /// membership never reads another's job.
+    pub fn protected_job(
+        &self,
+        membership_id: &str,
+        job_id: &str,
+    ) -> Option<&ProtectedJobRecord> {
+        self.protected_jobs
+            .get(job_id)
+            .filter(|record| record.job.membership_id == membership_id)
+    }
+
+    /// Materialize every protected-job transition the CLOCK already owes at `now`, CLAIMING
+    /// the run of each submitted job that has fallen due, and answer the jobs claimed.
+    ///
+    /// A job's run falls due [`PROTECTED_JOB_SETTLE_DELAY`] after the call that started it,
+    /// whether or not anybody calls again, so a reporting operation applies the ones already
+    /// owed before it answers. A transition that owes no run (a cancellation) simply lands. The
+    /// run itself is work this holds no guard for, so it is CLAIMED instead — the job enters the
+    /// catalog's running status ([`PROTECTED_JOB_STATUS_STARTED`]) and is owed nothing further,
+    /// so exactly one caller runs it and a reader meanwhile sees it running — and the outcome is
+    /// written back through [`Self::apply_protected_job_run`].
+    ///
+    /// At most [`MAX_PROTECTED_JOB_RUNS_PER_CALL`] runs are claimed, in the order the jobs were
+    /// started, so the work ONE call performs is bounded however many jobs are due at once; the
+    /// rest stay due and the next call claims them.
+    ///
+    /// It changes nothing that is not yet due: a caller reading a job inside that span sees it
+    /// SUBMITTED, and a job that has already settled is left where it is.
+    pub fn claim_due_protected_jobs(&mut self, now: SystemTime) -> Vec<ClaimedProtectedJob> {
+        // A cancellation settles without a run: the work it abandoned never happened, so there
+        // is nothing to report a result or a duration for, and nothing this call has to do
+        // beyond moving the status.
+        for record in self.protected_jobs.values_mut() {
+            if record.terminal_due.is_none_or(|due| due > now)
+                || record.terminal_status == PROTECTED_JOB_STATUS_SUCCESS
+            {
+                continue;
+            }
+            record.terminal_due = None;
+            record.job.status = record.terminal_status.clone();
+        }
+        // The runs that have fallen due, oldest first and no more of them than one call
+        // performs.
+        let due: Vec<String> = self
+            .protected_job_order
+            .iter()
+            .filter(|id| {
+                self.protected_jobs.get(*id).is_some_and(|record| {
+                    record.terminal_due.is_some_and(|due| due <= now)
+                        && record.terminal_status == PROTECTED_JOB_STATUS_SUCCESS
+                })
+            })
+            .take(MAX_PROTECTED_JOB_RUNS_PER_CALL)
+            .cloned()
+            .collect();
+        let mut claimed = Vec::new();
+        for id in due {
+            let Some(record) = self.protected_jobs.get_mut(&id) else {
+                continue;
+            };
+            record.terminal_due = None;
+            record.job.status = PROTECTED_JOB_STATUS_STARTED.to_string();
+            claimed.push(ClaimedProtectedJob {
+                job: record.job.clone(),
+                result_format: record.result_format.clone(),
+                run_as_role_arn: record.run_as_role_arn.clone(),
+            });
+        }
+        claimed
+    }
+
+    /// Write the outcome of the run of `job_id` back onto the stored job: the status it
+    /// reached, what it produced, and how long it took from its creation to `completed`.
+    pub fn apply_protected_job_run(&mut self, job_id: &str, run: JobRun, completed: SystemTime) {
+        let Some(record) = self.protected_jobs.get_mut(job_id) else {
+            return;
+        };
+        // A job a caller has since asked to cancel is no longer running this analysis: the
+        // cancellation it is heading for is what settles it, so the outcome of the abandoned
+        // run is dropped rather than written over that.
+        if record.job.status != PROTECTED_JOB_STATUS_STARTED {
+            return;
+        }
+        let elapsed = protected_job_elapsed(&record.job, completed);
+        match run {
+            JobRun::Succeeded(result) => {
+                record.job.status = PROTECTED_JOB_STATUS_SUCCESS.to_string();
+                record.job.result = result;
+                // "The duration of the protected job, from creation until job completion, in
+                // milliseconds" (`ProtectedJobStatistics$totalDurationInMillis`).
+                record.job.statistics = Some(ProtectedJobStatistics {
+                    total_duration_in_millis: Some(elapsed),
+                    billed_resource_utilization: None,
+                });
+            }
+            JobRun::Failed(error) => {
+                record.job.status = PROTECTED_JOB_STATUS_FAILED.to_string();
+                record.job.error = Some(error);
+            }
+        }
+    }
+}
+
+/// `ProtectedJobStatus` values this slice produces (model shape `ProtectedJobStatus`:
+/// SUBMITTED | STARTED | CANCELLED | CANCELLING | FAILED | SUCCESS).
+///
+/// The status a job `StartProtectedJob` has accepted is in while the clock still owes it the
+/// run of its analysis.
+pub const PROTECTED_JOB_STATUS_SUBMITTED: &str = "SUBMITTED";
+/// See [`PROTECTED_JOB_STATUS_SUBMITTED`]: the catalog's RUNNING status, which a job is in
+/// while its analysis is being executed.
+pub const PROTECTED_JOB_STATUS_STARTED: &str = "STARTED";
+/// See [`PROTECTED_JOB_STATUS_SUBMITTED`]: the status a job whose analysis ran to its end
+/// settles in, carrying what that run produced.
+pub const PROTECTED_JOB_STATUS_SUCCESS: &str = "SUCCESS";
+/// See [`PROTECTED_JOB_STATUS_SUBMITTED`]: the status a job whose analysis could not be run,
+/// or raised, settles in — carrying the category that failure falls in.
+pub const PROTECTED_JOB_STATUS_FAILED: &str = "FAILED";
+/// See [`PROTECTED_JOB_STATUS_SUBMITTED`]: a job a caller has asked to cancel is being
+/// cancelled in this status until the clock settles it in
+/// [`PROTECTED_JOB_STATUS_CANCELLED`].
+pub const PROTECTED_JOB_STATUS_CANCELLING: &str = "CANCELLING";
+/// See [`PROTECTED_JOB_STATUS_CANCELLING`].
+pub const PROTECTED_JOB_STATUS_CANCELLED: &str = "CANCELLED";
+
+/// The `ProtectedJobStatus` values a job has SETTLED in: nothing the clock or a caller does
+/// moves it again. The catalog splits into the three statuses a job is still being processed
+/// in (SUBMITTED, STARTED and CANCELLING) and these three.
+pub const PROTECTED_JOB_TERMINAL_STATUSES: [&str; 3] = [
+    PROTECTED_JOB_STATUS_CANCELLED,
+    PROTECTED_JOB_STATUS_FAILED,
+    PROTECTED_JOB_STATUS_SUCCESS,
+];
+
+/// Whether a protected job has settled: its status is one of
+/// [`PROTECTED_JOB_TERMINAL_STATUSES`], so the run is over and nothing moves it again.
+pub fn protected_job_is_terminal(status: &str) -> bool {
+    PROTECTED_JOB_TERMINAL_STATUSES.contains(&status)
+}
+
+/// How long after the call that leaves a protected job in a non-terminal status the clock owes
+/// it its terminal one — the run after `StartProtectedJob`.
+///
+/// AWS publishes no duration for a protected job's run, so this span is CHOSEN: the same one
+/// this service owes a protected query's run ([`PROTECTED_QUERY_SETTLE_DELAY`]), inside this
+/// project's 250-750 ms band for a transition the clock owes. It is deliberately non-zero, so
+/// a caller that reads the job straight after starting it still sees it SUBMITTED; the due
+/// instant is stored rather than slept on.
+pub const PROTECTED_JOB_SETTLE_DELAY: Duration = PROTECTED_QUERY_SETTLE_DELAY;
+
+/// How many protected jobs this emulator holds for the life of its process.
+///
+/// CHOSEN, like [`MAX_PROTECTED_QUERIES`] and for the same reason: the store grows by one job
+/// per start call and holds it until the process ends, so past this bound a start is answered
+/// with the quota error the operation models rather than growing without limit.
+pub const MAX_PROTECTED_JOBS: usize = 5_000;
+
+/// How many protected-job RUNS one call materialises.
+///
+/// CHOSEN, and the bound on the WORK one request performs: a job's run is a contained
+/// interpreter executing a caller's analysis, bounded on its own
+/// ([`ANALYSIS_HOST_CEILING`]), so a call that performed every run the clock happened to owe
+/// would cost that bound times the number of jobs due. One run per call keeps the product
+/// bounded by the single run; every other due run stays due, so the next call performs it and
+/// nothing the clock owes is dropped.
+pub const MAX_PROTECTED_JOB_RUNS_PER_CALL: usize = 1;
+
+/// A protected job as `StartProtectedJob` recorded it, plus what the clock owes it.
+///
+/// The modelled `ProtectedJob` is stored as-is — every one of its members is absolute, so a
+/// read reports it without deriving anything — and the two members beside it are what the
+/// RESPONSE cannot carry: the format the results are written in, which the modelled output
+/// configuration has no member for ([`ProtectedJobS3OutputConfigurationOutput`] carries the
+/// bucket and the prefix alone), and the role the run makes its own reads and writes as.
+#[derive(Debug, Clone)]
+pub struct ProtectedJobRecord {
+    /// The modelled shape, as every read of this job reports it.
+    pub job: ProtectedJob,
+    /// When the clock owes this job its terminal status, or `None` once that transition has
+    /// been materialized. See [`PROTECTED_JOB_SETTLE_DELAY`].
+    pub terminal_due: Option<SystemTime>,
+    /// The `ProtectedJobStatus` that falls due at [`Self::terminal_due`]: the outcome of the
+    /// job's own run for one `StartProtectedJob` submitted, and
+    /// [`PROTECTED_JOB_STATUS_CANCELLED`] for one a cancellation is under way on.
+    pub terminal_status: String,
+    /// The `ResultFormat` the result configuration in effect asks the results be written in
+    /// ("If you don't specify a format, results are written as CSV",
+    /// `ProtectedJobS3OutputConfigurationInput$resultFormat`), where the configuration names
+    /// an Amazon S3 location at all.
+    pub result_format: Option<String>,
+    /// The IAM role this job's run makes its own reads and writes as: the role the result
+    /// configuration in effect names (`MembershipProtectedJobResultConfiguration$roleArn`, "an
+    /// IAM role that is used by Clean Rooms to write protected job results to the result
+    /// location"). `None` where none is named, in which case the run signs with the credential
+    /// the framework hands this emulator's handlers.
+    pub run_as_role_arn: Option<String>,
+}
+
+impl ProtectedJobRecord {
+    /// A job stored in the status it is already in, with the clock owing it nothing further.
+    #[must_use]
+    pub fn settled(job: ProtectedJob) -> Self {
+        Self {
+            terminal_status: job.status.clone(),
+            job,
+            terminal_due: None,
+            result_format: None,
+            run_as_role_arn: None,
+        }
+    }
+}
+
+/// One job whose run the clock has made due and this caller has claimed
+/// ([`CleanRoomsState::claim_due_protected_jobs`]): the job itself, and the two things its run
+/// needs that the modelled shape does not carry.
+#[derive(Debug, Clone)]
+pub struct ClaimedProtectedJob {
+    /// The job as it is stored.
+    pub job: ProtectedJob,
+    /// See [`ProtectedJobRecord::result_format`].
+    pub result_format: Option<String>,
+    /// See [`ProtectedJobRecord::run_as_role_arn`].
+    pub run_as_role_arn: Option<String>,
+}
+
+/// The message every operation that addresses a stored protected job reports when the
+/// identifier names none under the membership in the path.
+///
+/// A protected job is a sub-resource of ONE membership, so the membership is what says the
+/// lookup failed in that membership's namespace rather than that the job id exists nowhere —
+/// worded as the same lookup of a protected query is
+/// ([`protected_query_not_found_message`]).
+pub fn protected_job_not_found_message(membership_id: &str, job_id: &str) -> String {
+    format!("membership {membership_id} holds no protected job {job_id}")
+}
+
+/// How long a protected job took, from its creation until it completed, in milliseconds —
+/// what `ProtectedJobStatistics$totalDurationInMillis` reports.
+///
+/// Never negative and never zero: the run falls due a span after the creation
+/// ([`PROTECTED_JOB_SETTLE_DELAY`]), so the duration of a job that completed is at least that
+/// span.
+fn protected_job_elapsed(job: &ProtectedJob, completed: SystemTime) -> i64 {
+    let created = SystemTime::UNIX_EPOCH
+        + Duration::from_nanos(u64::try_from(job.create_time.as_nanos()).unwrap_or_default());
+    let elapsed = completed
+        .duration_since(created)
+        .unwrap_or(PROTECTED_JOB_SETTLE_DELAY)
+        .max(PROTECTED_JOB_SETTLE_DELAY);
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The account that pays for a collaboration's JOB compute costs.
+///
+/// `JobComputePaymentConfig$isResponsible` documents the rule the same way its query-compute
+/// sibling does: "one or more members can be configured as payer candidates for query and job
+/// compute costs", and "an error is returned if the collaboration creator sets a FALSE value
+/// for the member who can run queries and jobs" — so the payer is the first account the
+/// creator configured as responsible for job compute, else the first account granted
+/// [`ABILITY_CAN_RUN_JOB`], in declaration order (the creator, then the `members` list). `None`
+/// when the collaboration configured neither, which leaves the optional member absent rather
+/// than guessed.
+pub fn job_compute_payer(record: &CollaborationRecord) -> Option<String> {
+    let accounts = record.party_accounts();
+    let configured = accounts.iter().find(|account| {
+        record.grant_for(account).is_some_and(|grant| {
+            grant.payment_configuration.is_some_and(|payment| {
+                payment
+                    .job_compute
+                    .is_some_and(|job_compute| job_compute.is_responsible)
+            })
+        })
+    });
+    if let Some(account) = configured {
+        return Some(account.clone());
+    }
+    accounts.into_iter().find(|account| {
+        record.grant_for(account).is_some_and(|grant| {
+            grant
+                .member_abilities
+                .iter()
+                .any(|ability| ability == ABILITY_CAN_RUN_JOB)
+        })
+    })
+}
+
+/// Where a protected job's results are written, in which format, and as which role.
+///
+/// The configuration IN EFFECT for a job is the one the call carried
+/// (`StartProtectedJobInput$resultConfiguration`, "the details needed to write the job
+/// results"), else the membership's stored `defaultJobResultConfiguration` — documented on
+/// `CreateMembershipInput$defaultJobResultConfiguration` as "the default job result
+/// configuration" — projected onto the job-side OUTPUT shape. `None` when the request named
+/// none and the membership holds no default, which leaves the optional member absent and the
+/// job's results with nowhere to go.
+///
+/// The two values beside the configuration are the ones that shape cannot carry: the
+/// `resultFormat` an Amazon S3 location is written in, and the role Clean Rooms writes it as
+/// (`MembershipProtectedJobResultConfiguration$roleArn`, "an IAM role that is used by Clean
+/// Rooms to write protected job results to the result location").
+pub fn effective_job_result_configuration(
+    requested: Option<ProtectedJobResultConfigurationInput>,
+    membership: &Membership,
+) -> Option<(ProtectedJobResultConfigurationOutput, Option<String>, Option<String>)> {
+    if let Some(requested) = requested {
+        // The input union declares ONE member, `member` — the account the results are
+        // delivered to — which names no location and no format of its own.
+        let output_configuration = match requested.output_configuration {
+            ProtectedJobOutputConfigurationInput::Member(member) => {
+                ProtectedJobOutputConfigurationOutput::Member(
+                    ProtectedJobMemberOutputConfigurationOutput {
+                        account_id: member.account_id,
+                    },
+                )
+            }
+        };
+        return Some((
+            ProtectedJobResultConfigurationOutput {
+                output_configuration,
+            },
+            None,
+            None,
+        ));
+    }
+    let default = membership.default_job_result_configuration.as_ref()?;
+    // `MembershipProtectedJobOutputConfiguration` declares one member, `s3`, whose shape is
+    // the INPUT side of the location: the output side carries the bucket and the prefix,
+    // which is what a read of the job reports, and the format travels on the record.
+    let (output_configuration, result_format) = match &default.output_configuration {
+        MembershipProtectedJobOutputConfiguration::S3(s3) => (
+            ProtectedJobOutputConfigurationOutput::S3(ProtectedJobS3OutputConfigurationOutput {
+                bucket: s3.bucket.clone(),
+                key_prefix: s3.key_prefix.clone(),
+            }),
+            s3.result_format.clone(),
+        ),
+    };
+    Some((
+        ProtectedJobResultConfigurationOutput {
+            output_configuration,
+        },
+        result_format,
+        Some(default.role_arn.clone()),
+    ))
 }
 
 #[cfg(test)]
@@ -167,11 +519,29 @@ mod tests {
     /// The membership a listing is taken under.
     struct Membership {
         id: String,
+        collaboration_id: String,
         arn: String,
     }
 
     /// A collaboration and the caller's membership in it.
     async fn membership(emulator: &Emulator, name: &str) -> Membership {
+        membership_of(
+            emulator,
+            name,
+            &["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+            None,
+        )
+        .await
+    }
+
+    /// A collaboration whose CREATOR holds `abilities`, and the caller's membership in it —
+    /// carrying `default_job_result_configuration` as its stored default for a job's results.
+    async fn membership_of(
+        emulator: &Emulator,
+        name: &str,
+        abilities: &[&str],
+        default_job_result_configuration: Option<Value>,
+    ) -> Membership {
         let (status, collaboration) = emulator
             .cleanrooms(
                 "POST",
@@ -179,7 +549,7 @@ mod tests {
                 Some(json!({
                     "name": name,
                     "creatorDisplayName": "job-owner",
-                    "creatorMemberAbilities": ["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+                    "creatorMemberAbilities": abilities,
                     "members": [],
                     "queryLogStatus": "DISABLED",
                     "jobLogStatus": "ENABLED",
@@ -191,16 +561,17 @@ mod tests {
             "setup {name:?}: CreateCollaboration answered {collaboration}"
         );
 
+        let collaboration_id = at(&collaboration, "/collaboration/id").to_string();
+        let mut body = json!({
+            "collaborationIdentifier": collaboration_id,
+            "queryLogStatus": "DISABLED",
+            "jobLogStatus": "ENABLED",
+        });
+        if let Some(configuration) = default_job_result_configuration {
+            body["defaultJobResultConfiguration"] = configuration;
+        }
         let (status, membership) = emulator
-            .cleanrooms(
-                "POST",
-                "/memberships",
-                Some(json!({
-                    "collaborationIdentifier": at(&collaboration, "/collaboration/id"),
-                    "queryLogStatus": "DISABLED",
-                    "jobLogStatus": "ENABLED",
-                })),
-            )
+            .cleanrooms("POST", "/memberships", Some(body))
             .await;
         assert_eq!(
             status, 200,
@@ -208,6 +579,7 @@ mod tests {
         );
         Membership {
             id: at(&membership, "/membership/id").to_string(),
+            collaboration_id,
             arn: at(&membership, "/membership/arn").to_string(),
         }
     }
@@ -227,10 +599,11 @@ mod tests {
 
     /// Write one protected job into the store and answer its id.
     ///
-    /// The store is seeded directly because `StartProtectedJob` is still a scaffold stub:
-    /// the rule under test here is which stored jobs a listing reports, in which order and
-    /// through which projection, so the jobs it reports are put in the store the handler
-    /// reads rather than through a call that answers 501.
+    /// The store is seeded directly because the rule under test here is which STORED jobs a
+    /// listing reports, in which order, in which status and through which projection — and a
+    /// job in a status no start call leaves one in (CANCELLED, say) is one only the store can
+    /// hold. What `StartProtectedJob` records is pinned where that rule lives
+    /// (`crate::ops::start_protected_job`, and the round trip below).
     fn seed(emulator: &Emulator, membership: &Membership, seeded: &Seeded) -> String {
         let id = st::new_uuid();
         let job = ProtectedJob {
@@ -264,7 +637,9 @@ mod tests {
         };
         let state = emulator.store();
         let mut store = state.lock();
-        store.protected_jobs.insert(id.clone(), job);
+        store
+            .protected_jobs
+            .insert(id.clone(), st::ProtectedJobRecord::settled(job));
         store.protected_job_order.push(id.clone());
         id
     }
@@ -773,5 +1148,517 @@ mod tests {
                 "case {label:?}: expected the membership resource type: {answered}"
             );
         }
+    }
+
+    /// `POST /memberships/{membershipIdentifier}/protectedJobs` — the method and URI the model
+    /// binds `StartProtectedJob` to.
+    async fn start_job(emulator: &Emulator, membership_id: &str, body: Value) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/protectedJobs"),
+                Some(body),
+            )
+            .await
+    }
+
+    /// `GET /memberships/{membershipIdentifier}/protectedJobs/{protectedJobIdentifier}`.
+    async fn get_job(emulator: &Emulator, membership_id: &str, job_id: &str) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "GET",
+                &format!("/memberships/{membership_id}/protectedJobs/{job_id}"),
+                None,
+            )
+            .await
+    }
+
+    /// An `AnalysisTemplateArn` under `membership_id`, in the form the model's pattern declares
+    /// (`^arn:aws[-a-z]*:cleanrooms:[\w]{2}-[\w]{4,9}-[\d]:[\d]{12}:membership/[\d\w-]+/analysistemplate/[\d\w-]+$`).
+    /// No create here mints one: what a job does with the analysis the ARN names is pinned
+    /// where the run lives (`crate::state::protected_job_run`, and the router's own suite).
+    fn analysis_template_arn(membership_id: &str) -> String {
+        format!(
+            "arn:aws:cleanrooms:{}:{}:membership/{membership_id}/analysistemplate/{}",
+            st::DEFAULT_REGION,
+            st::caller_account_id(),
+            st::new_uuid()
+        )
+    }
+
+    /// A minimal valid `StartProtectedJob` body: the required `type` and job parameters.
+    fn minimal_job_body(membership_id: &str) -> Value {
+        json!({
+            "type": "PYSPARK",
+            "jobParameters": { "analysisTemplateArn": analysis_template_arn(membership_id) },
+        })
+    }
+
+    /// The protected job without the members the CLOCK moves, so a round-trip comparison is not
+    /// a race against the run the job is owed.
+    fn without_clock_moved_members(job: &Value) -> Value {
+        let mut held = job.clone();
+        if let Some(members) = held.as_object_mut() {
+            for member in ["status", "statistics", "result", "error"] {
+                members.remove(member);
+            }
+        }
+        held
+    }
+
+    /// How long a poll waits for the run a job is owed to have happened.
+    ///
+    /// Generous rather than tight: the outcome is due a span after the start call, so this
+    /// deadline is only the point at which the run is declared never to have happened — a loaded
+    /// host must not be the thing that trips it.
+    const RUN_PATIENCE: Duration = Duration::from_secs(120);
+
+    /// How often that poll asks again.
+    const RUN_POLL: Duration = Duration::from_millis(25);
+
+    /// Read the job until it reports a terminal status, and answer it. Waits for the CONDITION,
+    /// never for a fixed time.
+    async fn settled(emulator: &Emulator, membership_id: &str, job_id: &str) -> Value {
+        let deadline = std::time::Instant::now() + RUN_PATIENCE;
+        loop {
+            let (status, answered) = get_job(emulator, membership_id, job_id).await;
+            assert_eq!(status, 200, "reading job {job_id} answered {answered}");
+            let job = answered["protectedJob"].clone();
+            if st::protected_job_is_terminal(at(&job, "/status")) {
+                return job;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the job never reached a terminal status, last read {job}"
+            );
+            ::tokio::time::sleep(RUN_POLL).await;
+        }
+    }
+
+    /// What a row of the start/read round-trip table expects of the members the SERVICE decides.
+    /// `Value::Null` means the member must be ABSENT from the response.
+    struct Expected {
+        result_configuration: Value,
+        compute_configuration: Value,
+        job_compute_payer_account_id: Value,
+    }
+
+    /// One row of that table: the membership the job is started against and the body it is
+    /// started with.
+    struct JobCase {
+        label: &'static str,
+        /// The creator's abilities, which decide who pays for the job compute.
+        abilities: &'static [&'static str],
+        /// The membership's stored default for a job's results.
+        default_job_result_configuration: Option<Value>,
+        /// What the call itself carries beside the required members.
+        extra: Value,
+        expected: Expected,
+    }
+
+    /// The membership default this suite stores: an Amazon S3 location, as the one member
+    /// `MembershipProtectedJobOutputConfiguration` declares.
+    fn membership_default_job_result_configuration(result_format: &str) -> Value {
+        json!({
+            "outputConfiguration": {
+                "s3": {
+                    "resultFormat": result_format,
+                    "bucket": "job-results",
+                    "keyPrefix": "runs/",
+                },
+            },
+            "roleArn": format!(
+                "arn:aws:iam::{}:role/clean-rooms-jobs",
+                st::caller_account_id()
+            ),
+        })
+    }
+
+    /// RULE: a protected job is recorded against PERSISTED membership state and every member of
+    /// the response is computed from that state — the ids and ARNs from the stored membership,
+    /// the result configuration from the request else the membership's stored default for a
+    /// job, the job-compute payer from the collaboration's payer candidate — so a later
+    /// `GetProtectedJob` reports exactly what the start call returned.
+    ///
+    /// The rows vary what the rule generalises over: where the result configuration comes from
+    /// (the call, the membership's default, nowhere), which output configuration it names,
+    /// whether the call names the compute and the payer itself, and which abilities the
+    /// collaboration granted.
+    #[tokio::test]
+    async fn start_protected_job_persists_and_get_protected_job_returns_it_unchanged() {
+        let cases = [
+            JobCase {
+                label: "no result configuration anywhere",
+                abilities: &["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+                default_job_result_configuration: None,
+                extra: json!({}),
+                expected: Expected {
+                    result_configuration: Value::Null,
+                    compute_configuration: Value::Null,
+                    // The creator holds CAN_RUN_JOB, so it is the collaboration's own payer
+                    // candidate for job compute.
+                    job_compute_payer_account_id: json!(st::caller_account_id()),
+                },
+            },
+            JobCase {
+                label: "the membership's stored default, written as CSV",
+                abilities: &["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+                default_job_result_configuration: Some(
+                    membership_default_job_result_configuration("CSV"),
+                ),
+                extra: json!({}),
+                expected: Expected {
+                    // The output side of the location carries the bucket and the prefix; the
+                    // format is no member of the shape a read reports.
+                    result_configuration: json!({
+                        "outputConfiguration": {
+                            "s3": { "bucket": "job-results", "keyPrefix": "runs/" },
+                        },
+                    }),
+                    compute_configuration: Value::Null,
+                    job_compute_payer_account_id: json!(st::caller_account_id()),
+                },
+            },
+            JobCase {
+                label: "the call's own member output, with the compute it asks for",
+                abilities: &["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+                default_job_result_configuration: Some(
+                    membership_default_job_result_configuration("PARQUET"),
+                ),
+                extra: json!({
+                    "resultConfiguration": {
+                        "outputConfiguration": { "member": { "accountId": OTHER_ACCOUNT } },
+                    },
+                    "computeConfiguration": { "worker": { "type": "CR.4X", "number": 8 } },
+                }),
+                expected: Expected {
+                    // The call's own configuration is what is in effect, so the membership's
+                    // default is not what the job reports.
+                    result_configuration: json!({
+                        "outputConfiguration": { "member": { "accountId": OTHER_ACCOUNT } },
+                    }),
+                    compute_configuration: json!({
+                        "worker": { "type": "CR.4X", "number": 8 },
+                    }),
+                    job_compute_payer_account_id: json!(st::caller_account_id()),
+                },
+            },
+            JobCase {
+                label: "a payer the call names itself",
+                abilities: &["CAN_RUN_JOB"],
+                default_job_result_configuration: None,
+                extra: json!({ "jobComputePayerAccountId": st::caller_account_id() }),
+                expected: Expected {
+                    result_configuration: Value::Null,
+                    compute_configuration: Value::Null,
+                    job_compute_payer_account_id: json!(st::caller_account_id()),
+                },
+            },
+            JobCase {
+                label: "a collaboration that granted no job ability to pay for",
+                abilities: &["CAN_RUN_JOB", "CAN_QUERY"],
+                default_job_result_configuration: None,
+                extra: json!({}),
+                expected: Expected {
+                    result_configuration: Value::Null,
+                    compute_configuration: Value::Null,
+                    job_compute_payer_account_id: json!(st::caller_account_id()),
+                },
+            },
+        ];
+
+        for (index, case) in cases.iter().enumerate() {
+            let emulator = Emulator::new();
+            let joined = membership_of(
+                &emulator,
+                &format!("job-start-collab-{index}"),
+                case.abilities,
+                case.default_job_result_configuration.clone(),
+            )
+            .await;
+
+            let mut body = minimal_job_body(&joined.id);
+            if let Some(extra) = case.extra.as_object() {
+                for (member, value) in extra {
+                    body[member.as_str()] = value.clone();
+                }
+            }
+            let parameters = body["jobParameters"].clone();
+
+            let (status, answered) = start_job(&emulator, &joined.id, body).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected HTTP 200, got {status}: {answered}",
+                case.label
+            );
+            let job = answered["protectedJob"].clone();
+
+            let id = at(&job, "/id").to_string();
+            assert!(
+                st::new_uuid().len() == id.len()
+                    && id
+                        .chars()
+                        .all(|held| held.is_ascii_hexdigit() || held == '-'),
+                "case {:?}: the id is a minted UUID, got {id:?}",
+                case.label
+            );
+            assert_eq!(
+                at(&job, "/membershipId"),
+                joined.id,
+                "case {:?}: expected the stored membership, got {job}",
+                case.label
+            );
+            assert_eq!(
+                at(&job, "/membershipArn"),
+                joined.arn,
+                "case {:?}: expected the stored membership's ARN, got {job}",
+                case.label
+            );
+            assert!(
+                job["createTime"].as_f64().is_some_and(|at| at > 0.0),
+                "case {:?}: the job carries the instant it was created, got {job}",
+                case.label
+            );
+            assert_eq!(
+                at(&job, "/status"),
+                st::PROTECTED_JOB_STATUS_SUBMITTED,
+                "case {:?}: a job the service has accepted and not run is SUBMITTED, got {job}",
+                case.label
+            );
+            assert_eq!(
+                job["jobParameters"], parameters,
+                "case {:?}: the job reports the parameters it was started with, got {job}",
+                case.label
+            );
+            assert!(
+                job.get("result").is_none()
+                    && job.get("statistics").is_none()
+                    && job.get("error").is_none(),
+                "case {:?}: nothing has run yet, so there is no result, duration or error: \
+                 {job}",
+                case.label
+            );
+            for (member, expected) in [
+                ("resultConfiguration", &case.expected.result_configuration),
+                ("computeConfiguration", &case.expected.compute_configuration),
+                (
+                    "jobComputePayerAccountId",
+                    &case.expected.job_compute_payer_account_id,
+                ),
+            ] {
+                match expected {
+                    Value::Null => assert!(
+                        job.get(member).is_none(),
+                        "case {:?}: {member} must be absent, got {job}",
+                        case.label
+                    ),
+                    expected => assert_eq!(
+                        &job[member], expected,
+                        "case {:?}: expected {member} {expected}, got {job}",
+                        case.label
+                    ),
+                }
+            }
+
+            // ROUND TRIP: the same job read back reports exactly what the start call returned,
+            // but for the members the clock moves.
+            let (status, read) = get_job(&emulator, &joined.id, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected HTTP 200 reading the job back, got {status}: {read}",
+                case.label
+            );
+            assert_eq!(
+                without_clock_moved_members(&read["protectedJob"]),
+                without_clock_moved_members(&job),
+                "case {:?}: the read must report the stored job, got {read}",
+                case.label
+            );
+        }
+    }
+
+    /// RULE: a start is refused by the STATE it was made against — a membership the store does
+    /// not hold, a membership whose collaboration is gone, a caller the collaboration granted no
+    /// `CAN_RUN_JOB` ability, and a payer the collaboration does not hold are each refused with
+    /// the error the model declares for that condition.
+    #[tokio::test]
+    async fn start_protected_job_is_refused_by_the_state_it_was_made_against() {
+        let emulator = Emulator::new();
+        let joined = membership(&emulator, "job-refusal-collab").await;
+        let unknown_membership = st::new_uuid();
+
+        // A membership the store does not hold.
+        let (status, answered) = start_job(
+            &emulator,
+            &unknown_membership,
+            minimal_job_body(&unknown_membership),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "an unknown membership is a missing resource, got {status}: {answered}"
+        );
+        assert_eq!(error_code(&answered), "ResourceNotFoundException");
+        assert_eq!(
+            error_message(&answered),
+            st::membership_not_found_message(&unknown_membership, st::caller_account_id()),
+            "the refusal must name the membership addressed: {answered}"
+        );
+        assert_eq!(at(&answered, "/resourceId"), unknown_membership);
+        assert_eq!(at(&answered, "/resourceType"), st::RESOURCE_TYPE_MEMBERSHIP);
+
+        // A payer the collaboration does not hold.
+        let mut body = minimal_job_body(&joined.id);
+        body["jobComputePayerAccountId"] = json!(OTHER_ACCOUNT);
+        let (status, answered) = start_job(&emulator, &joined.id, body).await;
+        assert_eq!(
+            status, 400,
+            "a payer outside the collaboration is invalid input, got {status}: {answered}"
+        );
+        assert_eq!(error_code(&answered), "ValidationException");
+        assert_eq!(
+            at(&answered, "/fieldList/0/name"),
+            "jobComputePayerAccountId",
+            "the refusal must name the member it is about: {answered}"
+        );
+        assert!(
+            error_message(&answered).contains(OTHER_ACCOUNT),
+            "the refusal must name the account it refused: {answered}"
+        );
+
+        // A caller the collaboration granted no CAN_RUN_JOB ability.
+        let no_jobs = membership_of(
+            &emulator,
+            "job-ability-collab",
+            &["CAN_QUERY", "CAN_RECEIVE_RESULTS"],
+            None,
+        )
+        .await;
+        let (status, answered) =
+            start_job(&emulator, &no_jobs.id, minimal_job_body(&no_jobs.id)).await;
+        assert_eq!(
+            status, 403,
+            "running a job without the ability is denied, got {status}: {answered}"
+        );
+        assert_eq!(error_code(&answered), "AccessDeniedException");
+        assert_eq!(
+            error_message(&answered),
+            st::authorization_denied_message("StartProtectedJob", &no_jobs.arn),
+            "the denial must name the principal, the action and the resource: {answered}"
+        );
+
+        // A membership whose collaboration has been deleted.
+        let (status, deleted) = emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/collaborations/{}", joined.collaboration_id),
+                None,
+            )
+            .await;
+        assert!(
+            (200..300).contains(&status),
+            "setup: DeleteCollaboration answered {status}: {deleted}"
+        );
+        let (status, answered) =
+            start_job(&emulator, &joined.id, minimal_job_body(&joined.id)).await;
+        assert_eq!(
+            status, 404,
+            "a membership whose collaboration is gone has nothing to run against, got {status}: \
+             {answered}"
+        );
+        assert_eq!(error_code(&answered), "ResourceNotFoundException");
+        assert_eq!(
+            at(&answered, "/resourceType"),
+            st::RESOURCE_TYPE_COLLABORATION,
+            "the refusal must name what was missing: {answered}"
+        );
+    }
+
+    /// RULE: a protected job is addressed under the membership that started it, so an identifier
+    /// that names no job of the membership in the path is a missing resource — even when
+    /// another membership holds a job under it.
+    #[tokio::test]
+    async fn get_protected_job_is_addressed_under_the_membership_that_started_it() {
+        let emulator = Emulator::new();
+        let owner = membership(&emulator, "job-read-collab").await;
+        let other = membership(&emulator, "other-job-read-collab").await;
+
+        let (status, started) =
+            start_job(&emulator, &owner.id, minimal_job_body(&owner.id)).await;
+        assert_eq!(status, 200, "setup: StartProtectedJob answered {started}");
+        let job_id = at(&started, "/protectedJob/id").to_string();
+
+        let rows = [
+            ("the job of another membership", other.id.clone(), job_id.clone()),
+            ("a job id nothing was created under", owner.id.clone(), st::new_uuid()),
+        ];
+        for (label, membership_id, addressed) in rows {
+            let (status, answered) = get_job(&emulator, &membership_id, &addressed).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected HTTP 404, got {status}: {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ResourceNotFoundException",
+                "case {label:?}: unexpected error code: {answered}"
+            );
+            let expected = st::protected_job_not_found_message(&membership_id, &addressed);
+            assert_eq!(
+                error_message(&answered),
+                expected,
+                "case {label:?}: expected {expected:?}: {answered}"
+            );
+            assert_eq!(
+                at(&answered, "/resourceId"),
+                addressed,
+                "case {label:?}: the refusal must name the job addressed: {answered}"
+            );
+        }
+
+        // And the membership that started it reads it.
+        let (status, answered) = get_job(&emulator, &owner.id, &job_id).await;
+        assert_eq!(status, 200, "the owning membership reads its own job: {answered}");
+        assert_eq!(at(&answered, "/protectedJob/id"), job_id);
+    }
+
+    /// RULE: the analysis a job runs is the STORED analysis template its parameters name, so a
+    /// job whose ARN names none settles in FAILED reporting the category of a referenced
+    /// resource that does not exist — never a SUCCESS with results nothing computed.
+    #[tokio::test]
+    async fn a_job_naming_an_analysis_template_nothing_holds_fails_as_a_missing_resource() {
+        let emulator = Emulator::new();
+        let joined = membership(&emulator, "job-missing-analysis-collab").await;
+        let body = minimal_job_body(&joined.id);
+        let arn = at(&body, "/jobParameters/analysisTemplateArn").to_string();
+
+        let (status, started) = start_job(&emulator, &joined.id, body).await;
+        assert_eq!(status, 200, "setup: StartProtectedJob answered {started}");
+        let job_id = at(&started, "/protectedJob/id").to_string();
+
+        let job = settled(&emulator, &joined.id, &job_id).await;
+        assert_eq!(
+            at(&job, "/status"),
+            st::PROTECTED_JOB_STATUS_FAILED,
+            "a job whose analysis does not exist did not run, got {job}"
+        );
+        assert_eq!(
+            at(&job, "/error/code"),
+            st::PROTECTED_JOB_ERROR_CODE_RESOURCE_NOT_FOUND,
+            "unexpected failure category, got {job}"
+        );
+        assert!(
+            at(&job, "/error/message").contains(&arn),
+            "the failure must name the analysis template it could not find, got {job}"
+        );
+        assert_eq!(
+            job["error"]["retry"]["retryable"].as_bool(),
+            Some(false),
+            "a job naming a template nothing holds is no more runnable on a retry, got {job}"
+        );
+        assert!(
+            job.get("result").is_none() && job.get("statistics").is_none(),
+            "a job that produced nothing reports no result and no statistics, got {job}"
+        );
     }
 }

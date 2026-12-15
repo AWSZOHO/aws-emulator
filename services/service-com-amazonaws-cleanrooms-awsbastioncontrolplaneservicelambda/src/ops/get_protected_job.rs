@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProtectedJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProtectedJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProtectedJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the STORED protected job the membership in the path started, after materializing the
+//! completion the clock already owes it (`crate::state::settle_protected_jobs`) — a job's run
+//! falls due a span after the call that started it, so a read inside that span reports it
+//! SUBMITTED and a read after it reports the outcome of that run.
+//!
+//! A job is addressed under ONE membership, so an identifier that names no job of the
+//! membership in the path is a `ResourceNotFoundException` even when another membership holds
+//! a job under it.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +149,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProtectedJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProtectedJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProtectedJob"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(GetProtectedJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let membership_id = input.membership_identifier;
+        let job_id = input.protected_job_identifier;
+
+        // The completions the clock already owes are materialized BEFORE the store's guard is
+        // taken, because a job's run is work no guard is held for.
+        st::settle_protected_jobs(&self.engine, ctx, ::std::time::SystemTime::now()).await;
+
+        let store = state.lock();
+
+        if !store.memberships.contains_key(&membership_id) {
+            return Err(GetProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(
+                        &membership_id,
+                        st::caller_account_id(),
+                    ),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        match store.protected_job(&membership_id, &job_id) {
+            Some(record) => Ok(GetProtectedJobOutput {
+                protected_job: record.job.clone(),
+            }),
+            // `resourceId` names the protected job the request addressed; `resourceType`
+            // reports the MEMBERSHIP it was addressed under, because the model's
+            // `ResourceType` catalog (CONFIGURED_TABLE | COLLABORATION | MEMBERSHIP |
+            // CONFIGURED_TABLE_ASSOCIATION) declares no protected-job value, and the message
+            // names what was not found.
+            None => Err(GetProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::protected_job_not_found_message(&membership_id, &job_id),
+                    resource_id: job_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into()),
+        }
     }
 }

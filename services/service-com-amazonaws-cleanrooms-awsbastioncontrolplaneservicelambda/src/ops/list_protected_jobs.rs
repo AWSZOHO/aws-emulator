@@ -151,7 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
@@ -163,6 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The completions the clock already owes are materialized BEFORE the store's guard is
+        // taken, because a job's run is work no guard is held for — so the status this listing
+        // reports for a job is the one a read of that job reports.
+        st::settle_protected_jobs(&self.engine, ctx, ::std::time::SystemTime::now()).await;
 
         let store = state.lock();
 

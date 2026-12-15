@@ -154,7 +154,7 @@ pub const MAX_RELATION_ROWS: usize = 20_000;
 pub const MAX_RELATION_BYTES: usize = 8 * 1024 * 1024;
 
 /// The `ResultFormat` values the model declares (shape `ResultFormat`: CSV | PARQUET).
-const RESULT_FORMAT_PARQUET: &str = "PARQUET";
+pub(crate) const RESULT_FORMAT_PARQUET: &str = "PARQUET";
 
 /// What one run of a protected query produced.
 #[derive(Debug, Clone)]
@@ -189,8 +189,9 @@ pub(crate) fn run_protected_query<Eng: Send + Sync + 'static>(
             ));
         };
         let store = state.lock();
-        statement_of(&store, query)
-            .and_then(|sql| resolve_relations(&store, query, &sql).map(|plans| (sql, plans)))
+        statement_of(&store, query).and_then(|sql| {
+            resolve_relations(&store, &query.membership_id, &sql).map(|plans| (sql, plans))
+        })
     };
     let (sql, plans) = match resolved {
         Ok(resolved) => resolved,
@@ -266,6 +267,40 @@ fn statement_of(store: &CleanRoomsState, query: &ProtectedQuery) -> Result<Strin
     }
 }
 
+/// What the engine answered for ONE statement submitted by `membership_id`: the relations the
+/// statement names, resolved and read exactly as a protected query's are, with the statement
+/// handed to the in-process SQL engine as it stands.
+///
+/// This is the whole of "run one statement of this collaboration", separated from the protected
+/// query that submits one so that the OTHER submitter of a statement over the same relations —
+/// the Spark session of a protected job ([`super::protected_job_sql`]) — resolves, reads and
+/// runs it the same way. BLOCKING, and no guard of this service is held while the statement
+/// executes: the resolution takes the guard and releases it before any object data is read.
+pub(crate) fn statement_answer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    membership_id: &str,
+    sql: &str,
+) -> Result<ResultSet, ProtectedQueryError> {
+    let resolved = {
+        let Some(state) = super::service_state(engine) else {
+            return Err(protected_query_error(
+                PROTECTED_QUERY_ERROR_CODE_INTERNAL_ERROR,
+                "The collaboration this statement runs in could not be read.".to_string(),
+            ));
+        };
+        let store = state.lock();
+        resolve_relations(&store, membership_id, sql)
+    }?;
+    let relations = load_relations(engine, &resolved)?;
+    compute(sql, &relations).map_err(|error| {
+        protected_query_error(
+            PROTECTED_QUERY_ERROR_CODE_MALFORMED_QUERY,
+            // The ENGINE's own sentence about the statement it refused.
+            error.message,
+        )
+    })
+}
+
 /// One relation as the engine holds it: the name the statement writes, the columns the
 /// analysis rules of its configured table expose, and the rows the objects at the catalog
 /// table's location decode to.
@@ -306,7 +341,7 @@ struct RelationPlan {
 /// released before any object data is read ([`load_relations`]).
 fn resolve_relations(
     store: &CleanRoomsState,
-    query: &ProtectedQuery,
+    membership_id: &str,
     sql: &str,
 ) -> Result<Vec<RelationPlan>, ProtectedQueryError> {
     let named = super::sql_referenced_tables(sql).map_err(|error| {
@@ -320,7 +355,7 @@ fn resolve_relations(
         // A name the submitting membership has no association under is not a relation of
         // this collaboration at all: nothing is loaded for it, and the statement is
         // answered by the engine the way one naming a table that is not there is.
-        let Some(table) = configured_table_for(store, &query.membership_id, &name) else {
+        let Some(table) = configured_table_for(store, membership_id, &name) else {
             continue;
         };
         let exposed = exposed_columns(store, table);
@@ -765,8 +800,6 @@ fn write_object<Eng: Send + Sync + 'static>(
     answered: &ResultSet,
     target: &ProtectedQueryS3OutputConfiguration,
 ) -> Result<ProtectedQueryS3Output, ProtectedQueryError> {
-    use ::service_com_amazonaws_s3_amazons3::state as objects;
-
     let parquet = target.result_format.eq_ignore_ascii_case(RESULT_FORMAT_PARQUET);
     let body = if parquet {
         encode_parquet(answered)
@@ -789,27 +822,77 @@ fn write_object<Eng: Send + Sync + 'static>(
         task = FIRST_RESULT_PART,
         write = super::new_uuid(),
     );
-    let Some(store) = objects::service_state(engine) else {
-        return Err(protected_query_error(
+    store_result_object(engine, &target.bucket, &key, body).map_err(|refusal| match refusal {
+        ResultObjectRefusal::NoObjectStore => protected_query_error(
             PROTECTED_QUERY_ERROR_CODE_INTERNAL_ERROR,
             "There is no object store to write the results of this protected query to."
                 .to_string(),
-        ));
-    };
-    let mut store = store.lock();
-    // A bucket the result configuration names that nothing holds is a resource the query
-    // referenced and that does not exist, rather than a write this emulator refused.
-    if store.bucket(&target.bucket).is_none() {
-        return Err(protected_query_error(
+        ),
+        // A bucket the result configuration names that nothing holds is a resource the query
+        // referenced and that does not exist, rather than a write this emulator refused.
+        ResultObjectRefusal::NoSuchBucket => protected_query_error(
             PROTECTED_QUERY_ERROR_CODE_RESOURCE_NOT_FOUND,
             format!(
                 "The bucket {} that the results of this protected query are written to does not \
                  exist.",
                 target.bucket
             ),
-        ));
+        ),
+        // The bucket is there, so what refused the write is a ceiling of the object store:
+        // the results went past the room there was to hold them.
+        ResultObjectRefusal::PastTheRoomItHad => protected_query_error(
+            PROTECTED_QUERY_ERROR_CODE_INSUFFICIENT_COMPUTE,
+            format!(
+                "The results of this protected query could not be written to the bucket {}.",
+                target.bucket
+            ),
+        ),
+    })?;
+    Ok(ProtectedQueryS3Output {
+        // The `s3://` spelling of the folder, through the scheme this workspace names an
+        // S3 location by (`service_common::s3_uri`).
+        location: format!(
+            "{scheme}://{bucket}/{folder}",
+            scheme = ::service_common::s3_uri::S3_SCHEME,
+            bucket = target.bucket
+        ),
+    })
+}
+
+/// Why a result object was not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultObjectRefusal {
+    /// There is no object store in this emulator to write it to at all.
+    NoObjectStore,
+    /// The bucket the result configuration names is one nothing holds.
+    NoSuchBucket,
+    /// The bucket is there, and the write went past the room it had.
+    PastTheRoomItHad,
+}
+
+/// Write `body` at `key` of `bucket`, through the object store's OWN write.
+///
+/// The one write both analyses of this service make — the rows a protected query answered and
+/// each result a protected job's analysis returned — so the location either reports is an
+/// address a later `GetObject` or `ListObjectsV2` really serves, and neither invents an object
+/// the store does not hold. The object is stored under the destination bucket's own default
+/// encryption, as a write that asks for none is.
+pub(crate) fn store_result_object<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    bucket: &str,
+    key: &str,
+    body: Vec<u8>,
+) -> Result<(), ResultObjectRefusal> {
+    use ::service_com_amazonaws_s3_amazons3::state as objects;
+
+    let Some(store) = objects::service_state(engine) else {
+        return Err(ResultObjectRefusal::NoObjectStore);
+    };
+    let mut store = store.lock();
+    if store.bucket(bucket).is_none() {
+        return Err(ResultObjectRefusal::NoSuchBucket);
     }
-    let encryption = objects::written_object_encryption(&store, &target.bucket, None);
+    let encryption = objects::written_object_encryption(&store, bucket, None);
     let object = objects::Object {
         etag: objects::stored_object_etag(&objects::object_etag(&body), &encryption),
         checksum: objects::stored_object_checksum(None, &body),
@@ -843,28 +926,12 @@ fn write_object<Eng: Send + Sync + 'static>(
         replication: None,
     };
     if !matches!(
-        store.put_object(&target.bucket, &key, object),
+        store.put_object(bucket, key, object),
         Some(objects::ObjectWrite::Created | objects::ObjectWrite::Replaced)
     ) {
-        // The bucket is there, so what refused the write is a ceiling of the object store:
-        // the results went past the room there was to hold them.
-        return Err(protected_query_error(
-            PROTECTED_QUERY_ERROR_CODE_INSUFFICIENT_COMPUTE,
-            format!(
-                "The results of this protected query could not be written to the bucket {}.",
-                target.bucket
-            ),
-        ));
+        return Err(ResultObjectRefusal::PastTheRoomItHad);
     }
-    Ok(ProtectedQueryS3Output {
-        // The `s3://` spelling of the folder, through the scheme this workspace names an
-        // S3 location by (`service_common::s3_uri`).
-        location: format!(
-            "{scheme}://{bucket}/{folder}",
-            scheme = ::service_common::s3_uri::S3_SCHEME,
-            bucket = target.bucket
-        ),
-    })
+    Ok(())
 }
 
 /// The folder every object of ONE query's results is written under: the effective key
@@ -896,11 +963,11 @@ pub const RESULT_PART_NAME_SUFFIX: &str = "-c000";
 /// The task number of the FIRST part of a write, which is the only part this emulator
 /// writes: one object holds every row the statement answered, so the results are one part,
 /// numbered from zero and written with the five digits a part name carries.
-const FIRST_RESULT_PART: usize = 0;
+pub(crate) const FIRST_RESULT_PART: usize = 0;
 
 /// The rows as comma-separated values: one header record naming the columns the statement
 /// answered with, then one record per row.
-fn encode_csv(answered: &ResultSet) -> Option<Vec<u8>> {
+pub(crate) fn encode_csv(answered: &ResultSet) -> Option<Vec<u8>> {
     let mut writer = ::csv::Writer::from_writer(Vec::new());
     writer
         .write_record(answered.columns.iter().map(|column| column.name.as_str()))
@@ -913,7 +980,7 @@ fn encode_csv(answered: &ResultSet) -> Option<Vec<u8>> {
 
 /// The rows as a Parquet file: one UTF-8 byte-array column per column the statement
 /// answered with, written by the Apache implementation of that format.
-fn encode_parquet(answered: &ResultSet) -> Option<Vec<u8>> {
+pub(crate) fn encode_parquet(answered: &ResultSet) -> Option<Vec<u8>> {
     use ::parquet::basic::{ConvertedType, Repetition, Type as PhysicalType};
     use ::parquet::data_type::{ByteArray, ByteArrayType};
     use ::parquet::file::properties::WriterProperties;
@@ -970,7 +1037,7 @@ fn encode_parquet(answered: &ResultSet) -> Option<Vec<u8>> {
 
 /// One answered value as the text a result file carries: a value the engine answered with,
 /// in its own storage class, rendered the way that class reads.
-fn cell_text(cell: &Cell) -> String {
+pub(crate) fn cell_text(cell: &Cell) -> String {
     match cell {
         Cell::Null => String::new(),
         Cell::Integer(number) => number.to_string(),

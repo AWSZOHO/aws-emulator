@@ -95,7 +95,7 @@ use crate::ops::types::{
     MembershipQueryComputePaymentConfig, MembershipSummary,
     MembershipSyntheticDataGenerationPaymentConfig, PaymentConfiguration, PrivacyBudgetTemplate,
     PrivacyBudgetTemplateParametersInput, PrivacyBudgetTemplateParametersOutput,
-    PrivacyBudgetTemplateSummary, PrivacyBudgetTemplateUpdateParameters, ProtectedJob,
+    PrivacyBudgetTemplateSummary, PrivacyBudgetTemplateUpdateParameters,
     ProtectedQuery,
     ProtectedQueryDistributeOutputConfigurationLocation,
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
@@ -131,6 +131,17 @@ pub use id_mapping_tables::*;
 /// through — derived from that one stored job.
 mod protected_jobs;
 pub use protected_jobs::*;
+
+/// The RUN of a protected job: the PySpark analysis its template holds, executed in the
+/// contained interpreter this workspace embeds, with what it computed written where the job's
+/// result configuration points.
+mod protected_job_run;
+pub use protected_job_run::*;
+
+/// Where the SQL a protected job's Spark session submits is planned and run: the configured
+/// tables of the collaboration the submitting membership joined.
+mod protected_job_sql;
+pub use protected_job_sql::*;
 
 /// The intermediate tables a membership holds: the relations a member with the CAN_QUERY
 /// ability creates in it, to populate from an analysis of the collaboration's data.
@@ -528,10 +539,16 @@ pub const VALIDATION_REASON_INVALID_QUERY: &str = "INVALID_QUERY";
 pub const VALIDATION_REASON_INVALID_CONFIGURATION: &str = "INVALID_CONFIGURATION";
 
 /// `AnalysisFormat` values this slice keys on (model shape `AnalysisFormat`: SQL |
-/// PYSPARK_1_0). Only a SQL analysis carries a query the service can read relations
-/// out of; a PySpark analysis is program text, so its referenced tables are the ones
-/// the caller declared.
+/// PYSPARK_1_0 | PYSPARK_2_0). Only a SQL analysis carries a query the service can read
+/// relations out of; a PySpark analysis is program text, so its referenced tables are the
+/// ones the caller declared.
 pub const ANALYSIS_FORMAT_SQL: &str = "SQL";
+
+/// What every PySpark `AnalysisFormat` the model declares begins with (PYSPARK_1_0,
+/// PYSPARK_2_0): the catalog carries one value per revision of that analysis format, and what
+/// a protected job runs is a PySpark analysis of ANY of them — `ProtectedJobType`'s one value
+/// is PYSPARK — so the family is what this service keys on rather than one revision of it.
+pub const ANALYSIS_FORMAT_PYSPARK_PREFIX: &str = "PYSPARK";
 
 /// The largest `members` list `CreateCollaboration` accepts.
 ///
@@ -935,13 +952,13 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     pub protected_query_order: Vec<String>,
     /// Protected jobs by `ProtectedJob.id`.
     ///
-    /// The modelled shape is stored as-is, like [`Membership`]: every one of its members
-    /// is absolute, so a read reports it without deriving anything, and the summary a
-    /// listing reports is a projection of this one record
-    /// ([`CleanRoomsState::protected_job_summary`]) rather than a second copy of it. The
-    /// membership that started a job is on the record itself (`ProtectedJob$membershipId`),
-    /// which is what scopes a listing to one membership.
-    pub protected_jobs: HashMap<String, ProtectedJob>,
+    /// The modelled shape is stored as-is, like [`Membership`], with what the CLOCK owes the
+    /// job beside it ([`ProtectedJobRecord`]): every one of its members is absolute, so a read
+    /// reports it without deriving anything, and the summary a listing reports is a projection
+    /// of this one record ([`CleanRoomsState::protected_job_summary`]) rather than a second
+    /// copy of it. The membership that started a job is on the record itself
+    /// (`ProtectedJob$membershipId`), which is what scopes a listing to one membership.
+    pub protected_jobs: HashMap<String, ProtectedJobRecord>,
     /// Protected job ids in start order. A listing reports them MOST RECENT FIRST
     /// (`ListProtectedJobs` "lists protected jobs, sorted by most recent job"), which is
     /// this order reversed — see [`CleanRoomsState::protected_jobs_of_membership`].
@@ -4257,5 +4274,38 @@ pub async fn settle_protected_queries<Eng: Send + Sync + 'static>(
         state
             .lock()
             .apply_protected_query_run(&id, run, SystemTime::now());
+    }
+}
+
+/// Materialize the protected-job transitions the clock owes at `now`, RUNNING the analysis of
+/// each submitted job whose completion has fallen due — at most
+/// [`MAX_PROTECTED_JOB_RUNS_PER_CALL`] of them, so the work ONE call performs is bounded by the
+/// bound on a single run however many jobs are due; the rest stay due for the next call.
+///
+/// This is what a reporting operation of the protected-job slice calls BEFORE it takes the
+/// store's guard, because a run is work no guard may be held for: the due jobs are claimed
+/// under the guard ([`CleanRoomsState::claim_due_protected_jobs`]), the guard is released,
+/// each claimed analysis is EXECUTED ([`run_protected_job`], on a thread of its own and with no
+/// guard of this service held), and the outcome is written back under the guard again
+/// ([`CleanRoomsState::apply_protected_job_run`]).
+///
+/// `ctx` is the calling request's own context, which is what the run reaches the rest of this
+/// emulator through: the engine its statements are planned and run on, and the SDK seam its
+/// own reads and writes travel over.
+pub async fn settle_protected_jobs<Eng: Send + Sync + 'static>(
+    engine: &::std::sync::Arc<Eng>,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    now: SystemTime,
+) {
+    let Some(state) = service_state(&**engine) else {
+        return;
+    };
+    let claimed = state.lock().claim_due_protected_jobs(now);
+    for job in claimed {
+        let id = job.job.id.clone();
+        let run = run_protected_job(engine, ctx, &job).await;
+        state
+            .lock()
+            .apply_protected_job_run(&id, run, SystemTime::now());
     }
 }

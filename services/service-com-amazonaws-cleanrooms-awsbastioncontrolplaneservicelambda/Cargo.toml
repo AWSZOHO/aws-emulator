@@ -26,6 +26,22 @@ service-com-amazonaws-glue-awsglue = { workspace = true }
 # the rows a query reads are decoded from, and the RESULT object a successful query writes
 # — so the location a query reports is one a later `GetObject`/`ListObjectsV2` serves.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The CONTAINED Python interpreter a protected job's PySpark analysis is EXECUTED by, and the
+# AWS SDK modules that interpreter puts on the analysis's import path — both reached through
+# the Lambda service crate, which is where this workspace's ONE embedded Python execution
+# substrate lives (`state::execution::python`). Reused rather than stood up a second time here,
+# so an analysis runs under exactly the containment and the bounds that engine already
+# enforces, and this crate adds no execution surface of its own: it supplies the analysis
+# source, the engine its statements are planned and run on, and its ceilings
+# (`crate::state::protected_job_run`) and nothing else.
+#
+# Capability class: an execution substrate. What it re-opens is answered by that engine and by
+# this crate's own module docs — the interpreter is built with the engine crate's host-reaching
+# features compiled out, its native modules are an allow-list that leaves every socket,
+# subprocess, memory-map and host-library module unregistered, the operating-system modules an
+# analysis can import are the workspace's own in-memory ones, and every bound (wall clock,
+# steps, memory, recursion, output size) lives in host code no analysis can reach.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
