@@ -22,7 +22,9 @@
 //! blocking action's own custom response), the FORM of the configured text (a compact object,
 //! a nested object, text that is not JSON at all, and text whose own last byte IS a line
 //! terminator), the status the refusal is answered under, and WHAT the rule inspected to
-//! decide — the URI path, one header, the query string — across two request verbs. Each row
+//! decide — the URI path, one header, the query string, and the caller's own address against
+//! an `IPSet` the rule REFERENCES rather than criteria it carries itself — across two request
+//! verbs. Each row
 //! also drives a request its rule does not match, so every assertion is about the answer the
 //! WEB ACL decided rather than the origin's.
 //!
@@ -73,6 +75,16 @@ const TRIGGER_VALUE: &str = "deny";
 
 /// The query string a row that inspects the query string matches on.
 const TRIGGER_QUERY: &str = "deny=now";
+
+/// The address a row whose rule references an IP SET matches on, and the header a caller
+/// states the address it comes from in — the one the edge reads a request's origin off when it
+/// reached this emulator through a forwarder, since an in-process call crosses no socket from a
+/// remote peer. The set holds the single-address prefix of that address, which is what
+/// `IPSet$Addresses` takes ("contains an array of strings that specifies zero or more IP
+/// addresses or blocks of IP addresses in CIDR notation",
+/// `smithy_query(query="shape",shape="IPSet")`).
+const TRIGGER_ADDRESS: &str = "198.51.100.7";
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
 /// One emulator with API Gateway and WAFv2 mounted on a single shared engine.
 struct Edge {
@@ -275,12 +287,25 @@ enum Inspected {
     SingleHeader,
     /// The request's query string.
     QueryString,
+    /// The address the request came from, against an `IPSet` the rule REFERENCES rather than
+    /// a component of the request the rule carries the criteria for itself.
+    IpSetMembership,
 }
 
 impl Inspected {
+    /// The addresses the `IPSet` this component's rule references holds, or `None` for a
+    /// component matched by criteria the rule itself carries.
+    fn referenced_addresses(self) -> Option<Vec<String>> {
+        match self {
+            Self::UriPath | Self::SingleHeader | Self::QueryString => None,
+            Self::IpSetMembership => Some(vec![format!("{TRIGGER_ADDRESS}/32")]),
+        }
+    }
+
     /// The `FieldToMatch`, search string and `PositionalConstraint` this component is matched
-    /// by.
-    fn statement(self) -> Value {
+    /// by, or — for a component judged against a referenced `IPSet` — the statement naming
+    /// that set by the ARN it was created under (`referenced`).
+    fn statement(self, referenced: Option<&str>) -> Value {
         match self {
             Self::UriPath => byte_match(
                 json!({ "UriPath": {} }),
@@ -295,6 +320,11 @@ impl Inspected {
             Self::QueryString => {
                 byte_match(json!({ "QueryString": {} }), TRIGGER_QUERY, "CONTAINS")
             }
+            Self::IpSetMembership => json!({
+                "IPSetReferenceStatement": {
+                    "ARN": referenced.expect("the row's rule references an ip set"),
+                }
+            }),
         }
     }
 
@@ -318,6 +348,13 @@ impl Inspected {
                 format!("/{stage}/{ORIGIN_PART}?{TRIGGER_QUERY}"),
                 Vec::new(),
             ),
+            // The address the caller states it comes from is in the referenced set, so the
+            // rule blocks the call the origin would otherwise answer.
+            Self::IpSetMembership => (
+                "GET",
+                format!("/{stage}/{ORIGIN_PART}"),
+                vec![(FORWARDED_FOR_HEADER, TRIGGER_ADDRESS)],
+            ),
         }
     }
 
@@ -327,7 +364,7 @@ impl Inspected {
     fn unmatched_call(self, stage: &str) -> (String, &'static str) {
         match self {
             Self::UriPath => (format!("/{stage}/{SIBLING_PART}"), SIBLING_BODY),
-            Self::SingleHeader | Self::QueryString => {
+            Self::SingleHeader | Self::QueryString | Self::IpSetMembership => {
                 (format!("/{stage}/{ORIGIN_PART}"), ORIGIN_BODY)
             }
         }
@@ -337,6 +374,10 @@ impl Inspected {
 /// Create a web ACL named `name` whose `DefaultAction` allows and whose one rule applies
 /// `action` to the requests `inspected` matches, carrying `extra` members (the
 /// `CustomResponseBodies` a custom response names). Answers its ARN.
+///
+/// A rule that judges the caller's ADDRESS references an `IPSet` rather than carrying its
+/// criteria itself, so the set is created first and the rule is written against the ARN it was
+/// created under.
 async fn blocking_web_acl(
     edge: &Edge,
     name: &str,
@@ -344,6 +385,28 @@ async fn blocking_web_acl(
     action: Value,
     extra: Value,
 ) -> String {
+    let referenced = match inspected.referenced_addresses() {
+        None => None,
+        Some(addresses) => {
+            let created = edge
+                .waf_ok(
+                    "CreateIPSet",
+                    json!({
+                        "Name": format!("{name}-addresses"),
+                        "Scope": SCOPE,
+                        "IPAddressVersion": "IPV4",
+                        "Addresses": addresses,
+                    }),
+                )
+                .await;
+            Some(
+                created["Summary"]["ARN"]
+                    .as_str()
+                    .expect("Summary.ARN")
+                    .to_string(),
+            )
+        }
+    };
     let mut body = json!({
         "Name": name,
         "Scope": SCOPE,
@@ -352,7 +415,7 @@ async fn blocking_web_acl(
         "Rules": [{
             "Name": "refuse",
             "Priority": 0,
-            "Statement": inspected.statement(),
+            "Statement": inspected.statement(referenced.as_deref()),
             "Action": action,
             "VisibilityConfig": visibility("refuse"),
         }],
@@ -496,15 +559,16 @@ struct Rendered {
 /// gateway-response document and nothing after it, under the length it announces — whether
 /// the document comes from the response type's own default template or from a developer's
 /// customization of it, whatever form that customization's text takes, and whatever the rule
-/// inspected to decide.
+/// inspected to decide, criteria it carries itself or a set it references.
 #[tokio::test]
 async fn a_blocked_requests_gateway_response_body_ends_at_the_rendered_document() {
     // Rows differ along: the rendering (the type's own default template, then four
     // customizations), the FORM of the customized text (a compact object, a nested object,
     // text that is not JSON at all, and text whose own last byte is a line terminator — which
     // is carried as written, so the serializer neither appends a terminator nor strips one),
-    // the status the refusal is answered under, and which component the rule inspected,
-    // across two verbs.
+    // the status the refusal is answered under, and which component the rule inspected —
+    // including the caller's own address, judged against a referenced `IPSet` rather than
+    // criteria the rule carries itself — across two verbs.
     let rows = [
         Rendered {
             case: "a block with no customization at all, matched on the URI path",
@@ -527,6 +591,15 @@ async fn a_blocked_requests_gateway_response_body_ends_at_the_rendered_document(
                    POST",
             stage: "default-query",
             inspected: Inspected::QueryString,
+            customized: None,
+            status: DEFAULT_STATUS,
+            document: DEFAULT_BODY,
+        },
+        Rendered {
+            case: "a block with no customization at all, decided by an IPSet the caller's \
+                   address is in",
+            stage: "default-ipset",
+            inspected: Inspected::IpSetMembership,
             customized: None,
             status: DEFAULT_STATUS,
             document: DEFAULT_BODY,
@@ -647,7 +720,8 @@ async fn a_custom_responses_served_body_is_the_web_acls_content_whole() {
     // (`smithy_query(query="shape",shape="ResponseContentType")`: `TEXT_PLAIN`, `TEXT_HTML`,
     // `APPLICATION_JSON`), the FORM of the content — including one whose own last byte is a
     // line terminator, which `ResponseContent`'s `^[\s\S]*$` admits — the status, and which
-    // component the rule inspected.
+    // component the rule inspected, including the caller's own address against a referenced
+    // `IPSet`.
     let rows = [
         Served {
             case: "a JSON content, compact",
@@ -664,6 +738,14 @@ async fn a_custom_responses_served_body_is_the_web_acls_content_whole() {
             status: 503,
             body: ("busy", "TEXT_PLAIN", "denied at the edge\n"),
             media_type: "text/plain",
+        },
+        Served {
+            case: "a JSON content, decided by an IPSet the caller's address is in",
+            stage: "custom-ipset",
+            inspected: Inspected::IpSetMembership,
+            status: 451,
+            body: ("listed", "APPLICATION_JSON", r#"{"waf":{"address":"listed"}}"#),
+            media_type: "application/json",
         },
         Served {
             case: "an HTML content, at the lowest status the member allows",

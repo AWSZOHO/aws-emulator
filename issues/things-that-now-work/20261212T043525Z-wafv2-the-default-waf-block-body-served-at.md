@@ -45,3 +45,22 @@ Not requirements (per-run values): stack names, Web ACL / IPSet names, ids and A
 5. GET the stage invoke URL with the matching attribute. Expect HTTP 403 with body bytes exactly `{"message":"Forbidden"}`. Observed: 403 with `{"message":"Forbidden"}\n`.
 6. Compare the response body BYTES, not a parsed JSON value (e.g. `curl -s ... | xxd | tail -1`): the emulator's last byte is 0a.
 7. A non-matching GET still returns 200, which already behaves correctly.
+
+## Resolution
+Coverage only — the trailing newline the three checks reported has no producer in the data
+plane any more, and all three replay clean. A blocked request is answered through one writer
+(`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke/gateway_refusal.rs::refusal_rendering`,
+which renders either the `WAF_FILTERED` response type's own default template through
+`default_refusal_body` or the api's `PutGatewayResponse` customization through
+`rendered_gateway_template`) and leaves the edge through
+`src/service/invoke/wire_response.rs::response_with`, which announces `content-length` as the
+rendered document's own length and appends nothing after it.
+
+What these three checks add over the already-pinned case is WHAT decided the block: one of them
+is refused by a rule that references an `IPSet` the caller's address is in rather than by
+criteria the rule carries itself. That input class is now a row of
+`tests/all/web_acl_refused_body_framing.rs` in the API Gateway crate, in both renderings a
+blocked request has (the uncustomized `WAF_FILTERED` default template and the blocking action's
+own `CustomResponse`), asserting the whole body byte for byte and the announced length of the
+document alone, beside the existing rows for a rule matching on the URI path, one header and the
+query string.
