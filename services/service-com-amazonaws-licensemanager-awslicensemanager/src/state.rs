@@ -32,7 +32,10 @@
 //! A **license asset ruleset** — the named list of rules `CreateLicenseAssetRuleset`
 //! mints and `GetLicenseAssetRuleset` reports — is stored the same way, keyed by its
 //! ARN, beside the `ClientToken` the request that minted it carried, with the rules
-//! that belong to it alone in [`asset_rulesets`].
+//! that belong to it alone in [`asset_rulesets`]. A ruleset a live **license asset
+//! group** is associated with cannot be deleted, so the group — the resource that
+//! holds that association, in [`asset_groups`] — is what the ruleset's own lifecycle
+//! is gated on.
 //!
 //! A **token** — the long-lived refresh token `CreateToken` mints and `ListTokens`
 //! reports — is stored the same way, keyed by the token id this service mints for it,
@@ -74,6 +77,11 @@ pub use grants::*;
 /// mints — and the rules that belong to it alone.
 mod asset_rulesets;
 pub use asset_rulesets::*;
+
+/// The license asset group — the named set of configurations `CreateLicenseAssetGroup`
+/// mints, which is what ASSOCIATES a ruleset — and the rules that belong to it alone.
+mod asset_groups;
+pub use asset_groups::*;
 
 /// The refresh token — the long-lived token `CreateToken` mints, `ListTokens`
 /// reports and `DeleteToken` retires — and the rules that belong to it alone.
@@ -985,6 +993,16 @@ pub struct ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// [`Self::remove_asset_ruleset`], so it holds at most one entry per stored
     /// ruleset and is bounded by [`MAX_ASSET_RULESETS`].
     pub asset_ruleset_client_tokens: BTreeMap<String, String>,
+    /// Every license asset group, keyed by its ARN, for the same reason: one record
+    /// per group, walked in one stable total order. A group is held whether it is
+    /// still active or a delete has retired it, so a second delete of one ARN answers
+    /// what the first did.
+    pub asset_groups: BTreeMap<String, StoredAssetGroup>,
+    /// The ARN each accepted `CreateLicenseAssetGroup` `ClientToken` minted, so the
+    /// repeat of a request is idempotent. Written only by
+    /// [`Self::insert_asset_group`], so it holds at most one entry per stored group
+    /// and is bounded by [`MAX_ASSET_GROUPS`].
+    pub asset_group_client_tokens: BTreeMap<String, String>,
     /// Every token, keyed by the token id this service minted for it, whether it is
     /// still available or a delete has retired it. A `BTreeMap` so `ListTokens` walks
     /// one stable, total order on every call and a page token can name the id the next
@@ -1378,6 +1396,7 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
             || self.licenses.contains_key(arn)
             || self.grants.contains_key(arn)
             || self.asset_rulesets.contains_key(arn)
+            || self.asset_groups.contains_key(arn)
     }
 
     /// The tags stored for `arn`, as the modelled `TagList`. Empty when none were
@@ -1427,7 +1446,8 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// * `arn` must name a resource the store holds, so the number of KEYS in the
     ///   outer map can never exceed the number of stored configurations and
     ///   licenses, and is therefore bounded by [`MAX_LICENSE_CONFIGURATIONS`] +
-    ///   [`MAX_LICENSES`] + [`MAX_GRANTS`] + [`MAX_ASSET_RULESETS`]. A tag map entry
+    ///   [`MAX_LICENSES`] + [`MAX_GRANTS`] + [`MAX_ASSET_RULESETS`] +
+    ///   [`MAX_ASSET_GROUPS`]. A tag map entry
     ///   is also dropped with its resource by [`Self::remove_configuration`],
     ///   [`Self::remove_license`], [`Self::remove_grant`] or
     ///   [`Self::remove_asset_ruleset`], so the map cannot outlive what it describes.

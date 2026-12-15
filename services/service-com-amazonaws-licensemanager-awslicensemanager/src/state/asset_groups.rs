@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The license-asset-group slice of this service's state: the resource
+//! `CreateLicenseAssetGroup` mints, `GetLicenseAssetGroup` reports and
+//! `DeleteLicenseAssetGroup` deletes.
+//!
+//! A **license asset group** is a named set of configurations that is ASSOCIATED WITH
+//! one or more license asset rulesets: `AssociatedLicenseAssetRulesetARNs` is
+//! `@required` on both the create and the update
+//! (`smithy_query(query="operation",operation="CreateLicenseAssetGroup")`), so a group
+//! always names at least the rulesets it was created against. That association is the
+//! one this module exists for: a ruleset a stored group names is IN USE, and the
+//! lifecycle of the ruleset is subordinate to it
+//! ([`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_ruleset_is_grouped`]).
+//!
+//! The group is stored exactly once, keyed by its ARN, beside the `ClientToken` the
+//! request that minted it carried, so a repeat of that request reports the same group
+//! instead of minting a second one — the same shape the license, the grant, the
+//! license configuration and the ruleset are held in.
+//!
+//! A group a delete has accepted is DROPPED, like the ruleset beside it: the delete
+//! answers the terminal `DELETED` status
+//! (`smithy_query(query="shape",shape="LicenseAssetGroupStatus")`) and the record goes
+//! with it, so the next read of that ARN resolves nothing and the rulesets the group
+//! was associated with are free again.
+
+use crate::ops::types::{
+    LicenseAssetGroup, LicenseAssetGroupConfiguration, LicenseAssetGroupProperty, Tag,
+};
+
+use super::{
+    fresh_id, list_rejection, tag_list_rejection, text_rejection,
+    ComAmazonawsLicensemanagerAwslicensemanagerState, ARN_SERVICE, MAX_COLLECTION_ENTRIES,
+};
+
+/// The resource portion a license-asset-group ARN carries before its id, so a
+/// generated ARN reads
+/// `arn:aws:license-manager:<region>:<account>:license-asset-group:lag-<32 hex>` —
+/// the same shape the regional resources of this service carry, with the group's own
+/// resource word.
+pub const ASSET_GROUP_ARN_RESOURCE_PREFIX: &str = "license-asset-group:";
+
+/// The prefix of a license-asset-group id, spelled like every other id this service
+/// mints: a short kind prefix followed by 32 hex characters.
+pub const ASSET_GROUP_ID_PREFIX: &str = "lag-";
+
+/// Number of hex characters after [`ASSET_GROUP_ID_PREFIX`] in a group id, the same
+/// width every id this service mints carries.
+pub const ASSET_GROUP_ID_HEX_LEN: usize = 32;
+/// How many license asset groups this emulator holds at once, matching the bound on
+/// the other resources this store keeps: every map in it is finite, so no sequence of
+/// accepted requests can grow one without end.
+pub const MAX_ASSET_GROUPS: usize = 500;
+
+/// The status a group carries from the moment `CreateLicenseAssetGroup` mints it.
+///
+/// A created group is usable at once — the modelled statuses are `ACTIVE`, `DISABLED`
+/// and `DELETED` with no transient one among them
+/// (`smithy_query(query="shape",shape="LicenseAssetGroupStatus")`) — so it is created
+/// in this terminal status and owes the clock no transition.
+pub const ASSET_GROUP_STATUS_ACTIVE: &str = "ACTIVE";
+
+/// The status `DeleteLicenseAssetGroup` answers with: the terminal value the same
+/// enum declares for a group that has been deleted.
+pub const ASSET_GROUP_STATUS_DELETED: &str = "DELETED";
+
+/// How `DeleteLicenseAssetRuleset` refuses a ruleset a stored license asset group
+/// still names.
+///
+/// Fully fixed text: the sentence interpolates nothing — not the ruleset's ARN, not
+/// its name and not how many groups hold it — because what a caller can act on is that
+/// the ruleset is still associated at all.
+pub const ASSET_RULESET_GROUPED_MESSAGE: &str = "LicenseAssetRuleset is currently associated with at least one LicenseAssetGroup and cannot be deleted.";
+
+/// How `GetLicenseAssetGroup` refuses a `LicenseAssetGroupArn` that resolves to no
+/// stored group — one that was deleted, or never created.
+///
+/// Fully fixed text, in the shape the sibling resource's read states its own
+/// ([`super::INVALID_ASSET_RULESET_ARN_MESSAGE`]): the sentence interpolates nothing,
+/// so it names neither the ARN the request carried nor the group's own name.
+pub const INVALID_ASSET_GROUP_ARN_MESSAGE: &str = "Invalid LicenseAssetGroup Arn.";
+
+/// One license asset group, as this service stores it.
+///
+/// Every member a create request carries is held here, plus the identity the service
+/// mints for it and the status it carries, so a read answers from the record rather
+/// than from the request that made it.
+#[derive(Debug, Clone)]
+pub struct StoredAssetGroup {
+    /// The minted `lag-<32 hex>` id, the last segment of [`Self::arn`].
+    pub id: String,
+    /// The group's ARN: the key this record is stored under.
+    pub arn: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// The configurations the group carries, in the order the request listed them.
+    pub configurations: Vec<LicenseAssetGroupConfiguration>,
+    /// The rulesets this group is associated with, in the order the request listed
+    /// them. A ruleset named here by a stored group cannot be deleted.
+    pub associated_ruleset_arns: Vec<String>,
+    /// The properties the group carries, absent when the request carried none.
+    pub properties: Option<Vec<LicenseAssetGroupProperty>>,
+    /// The status this group carries: [`ASSET_GROUP_STATUS_ACTIVE`] from the create
+    /// that minted it.
+    pub status: String,
+    /// The `ClientToken` of the request that minted this group, so a repeat of it
+    /// mints nothing.
+    pub client_token: String,
+}
+
+impl StoredAssetGroup {
+    /// This group as the modelled read shape, member for member.
+    ///
+    /// The members this emulator holds nothing for are the ones no call it serves
+    /// writes: `StatusMessage` is the prose a status change explains itself with, and
+    /// the two analysis instants are written by the resource discovery this emulator
+    /// runs none of, so each is reported absent rather than invented.
+    pub fn wire(&self) -> LicenseAssetGroup {
+        LicenseAssetGroup {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            license_asset_group_configurations: Some(self.configurations.clone()),
+            associated_license_asset_ruleset_ar_ns: self.associated_ruleset_arns.clone(),
+            properties: self.properties.clone(),
+            license_asset_group_arn: self.arn.clone(),
+            status: self.status.clone(),
+            status_message: None,
+            latest_usage_analysis_time: None,
+            latest_resource_discovery_time: None,
+        }
+    }
+}
+
+/// The ARN of the license asset group `id` in `region`.
+pub fn asset_group_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{ASSET_GROUP_ARN_RESOURCE_PREFIX}{id}"),
+    )
+}
+
+/// Whether `arn` is spelled like a license-asset-group ARN this service mints: one
+/// whose resource part is [`ASSET_GROUP_ARN_RESOURCE_PREFIX`] followed by an
+/// [`ASSET_GROUP_ID_PREFIX`] id of [`ASSET_GROUP_ID_HEX_LEN`] hex characters.
+///
+/// It says nothing about whether the store HOLDS one — that is
+/// [`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_group`]'s answer, and it
+/// is the store that every handler asks: text this service hands a caller and reads
+/// back is resolved against the record, never against its spelling.
+pub fn is_asset_group_arn(arn: &str) -> bool {
+    let resource = format!("{ASSET_GROUP_ARN_RESOURCE_PREFIX}{ASSET_GROUP_ID_PREFIX}");
+    arn.starts_with("arn:")
+        && arn.split_once(&resource).is_some_and(|(_, id)| {
+            id.len() == ASSET_GROUP_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
+/// The members a group-writing request persists, borrowed for validation.
+#[derive(Debug)]
+pub struct AssetGroupInput<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub configurations: &'a [LicenseAssetGroupConfiguration],
+    pub associated_ruleset_arns: &'a [String],
+    pub properties: Option<&'a [LicenseAssetGroupProperty]>,
+    pub tags: Option<&'a [Tag]>,
+}
+
+/// Why the group body `input` carries is unacceptable, or `None` when every member of
+/// it fits the store.
+///
+/// The modelled constraints — the length of `Name` and `Description`, and the ARN
+/// grammar of every entry of `AssociatedLicenseAssetRulesetARNs` — are refused before
+/// any handler runs. What is left is this service's own: the size of the lists the
+/// request carries and the length of the strings inside them.
+pub fn asset_group_input_rejection(input: &AssetGroupInput<'_>) -> Option<String> {
+    text_rejection("Name", input.name)
+        .or_else(|| text_rejection("Description", input.description))
+        .or_else(|| {
+            list_rejection(
+                "LicenseAssetGroupConfigurations",
+                input.configurations.len(),
+                MAX_COLLECTION_ENTRIES,
+            )
+        })
+        .or_else(|| {
+            input.configurations.iter().find_map(|configuration| {
+                text_rejection(
+                    "a LicenseAssetGroupConfiguration's UsageDimension",
+                    configuration.usage_dimension.as_deref(),
+                )
+            })
+        })
+        .or_else(|| {
+            list_rejection(
+                "AssociatedLicenseAssetRulesetARNs",
+                input.associated_ruleset_arns.len(),
+                MAX_COLLECTION_ENTRIES,
+            )
+        })
+        .or_else(|| input.properties.and_then(properties_rejection))
+        .or_else(|| input.tags.and_then(tag_list_rejection))
+}
+
+/// Why the properties a group carries are unacceptable, or `None` when all of them
+/// fit.
+fn properties_rejection(properties: &[LicenseAssetGroupProperty]) -> Option<String> {
+    list_rejection("Properties", properties.len(), MAX_COLLECTION_ENTRIES).or_else(|| {
+        properties.iter().find_map(|property| {
+            text_rejection("a property Key", Some(&property.key))
+                .or_else(|| text_rejection("a property Value", Some(&property.value)))
+        })
+    })
+}
+
+impl ComAmazonawsLicensemanagerAwslicensemanagerState {
+    /// The license asset group `arn` names, for a reporting operation.
+    pub fn asset_group(&self, arn: &str) -> Option<&StoredAssetGroup> {
+        self.asset_groups.get(arn)
+    }
+
+    /// The group the request carrying `client_token` minted, or `None` when no
+    /// accepted `CreateLicenseAssetGroup` has carried it. This is what makes the
+    /// repeat of a create idempotent: the second call reports this record and mints
+    /// nothing.
+    pub fn asset_group_for_client_token(&self, client_token: &str) -> Option<&StoredAssetGroup> {
+        let arn = self.asset_group_client_tokens.get(client_token)?;
+        self.asset_groups.get(arn)
+    }
+
+    /// Store a newly minted group, with the `ClientToken` it was minted under,
+    /// refusing it — and changing nothing — when the store already holds
+    /// [`MAX_ASSET_GROUPS`] or already holds a group under this ARN.
+    ///
+    /// The bound is enforced HERE, at the growth site, like every other store bound in
+    /// this module, so no handler can grow the store past it by forgetting a pre-check,
+    /// and an ARN collision can never silently replace a stored group. `false` means
+    /// nothing was stored.
+    #[must_use]
+    pub fn insert_asset_group(&mut self, group: StoredAssetGroup) -> bool {
+        if self.asset_groups.len() >= MAX_ASSET_GROUPS
+            || self.asset_groups.contains_key(&group.arn)
+        {
+            return false;
+        }
+        // The token map is written only here, so it can never name an ARN the store
+        // does not hold.
+        if !group.client_token.is_empty() {
+            self.asset_group_client_tokens
+                .insert(group.client_token.clone(), group.arn.clone());
+        }
+        self.asset_groups.insert(group.arn.clone(), group);
+        true
+    }
+
+    /// Remove the group `arn` names, with its tags and the client token it was minted
+    /// under. `None` when nothing matched.
+    ///
+    /// What the removal gives up is the group's ASSOCIATIONS: every ruleset it named
+    /// becomes deletable again, which is what makes the ordinary teardown order —
+    /// delete the group, then the rulesets it held — work.
+    pub fn remove_asset_group(&mut self, arn: &str) -> Option<StoredAssetGroup> {
+        let group = self.asset_groups.remove(arn)?;
+        self.tags.remove(arn);
+        self.asset_group_client_tokens
+            .retain(|_, minted| minted != arn);
+        Some(group)
+    }
+
+    /// Whether any stored license asset group names the ruleset `ruleset_arn`.
+    ///
+    /// This is the referential integrity `DeleteLicenseAssetRuleset` is gated on: a
+    /// ruleset an association points at cannot be deleted, so no group is ever left
+    /// naming a ruleset that is gone.
+    pub fn asset_ruleset_is_grouped(&self, ruleset_arn: &str) -> bool {
+        self.asset_groups.values().any(|group| {
+            group
+                .associated_ruleset_arns
+                .iter()
+                .any(|associated| associated == ruleset_arn)
+        })
+    }
+
+    /// A `lag-<32 hex>` id no stored group is using.
+    pub fn fresh_asset_group_id(&mut self) -> String {
+        let groups = &self.asset_groups;
+        fresh_id(
+            &mut self.id_counter,
+            ASSET_GROUP_ID_PREFIX,
+            groups.len(),
+            |candidate| groups.keys().any(|arn| arn.ends_with(candidate)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What this service mints is what it recognises: a minted group ARN is spelled
+    /// like one, and text that differs from it in any one part of the resource — the
+    /// resource word, the id prefix, the id's width or its alphabet — is not.
+    #[test]
+    fn a_minted_group_arn_is_the_only_spelling_recognised_as_one() {
+        let minted = asset_group_arn("us-west-2", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 1));
+        let cases: [(&str, String, bool); 7] = [
+            ("the minted ARN", minted.clone(), true),
+            (
+                "another Region's minted ARN",
+                asset_group_arn("eu-west-1", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 2)),
+                true,
+            ),
+            (
+                "a Region-less minted ARN",
+                asset_group_arn("", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 3)),
+                true,
+            ),
+            (
+                "a ruleset's resource word",
+                minted.replace("license-asset-group", "license-asset-ruleset"),
+                false,
+            ),
+            (
+                "another id prefix",
+                minted.replace(ASSET_GROUP_ID_PREFIX, "lar-"),
+                false,
+            ),
+            (
+                "an id one character short",
+                minted[..minted.len() - 1].to_string(),
+                false,
+            ),
+            (
+                "an id outside the hex alphabet",
+                format!("{}z", &minted[..minted.len() - 1]),
+                false,
+            ),
+        ];
+
+        for (case, arn, expected) in cases {
+            assert_eq!(
+                is_asset_group_arn(&arn),
+                expected,
+                "case {case:?}: expected is_asset_group_arn({arn:?}) to be {expected}, got {}",
+                is_asset_group_arn(&arn)
+            );
+        }
+    }
+}

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetLicenseAssetGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetLicenseAssetGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetLicenseAssetGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the one license asset group [`crate::state`] holds under the ARN the
+//! request names — its name, description, configurations, properties, associated
+//! rulesets and status — exactly as the create that minted it left them. An ARN the
+//! store resolves to no group is a modelled 400.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +146,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetLicenseAssetGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetLicenseAssetGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetLicenseAssetGroup"))
+        // A read reports stored state; the request metadata `ctx` carries decides
+        // nothing here.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetLicenseAssetGroupErrorModeled::ServerInternalException(ServerInternalException {
+                message: Some("the license asset group store is unavailable".to_string()),
+            })
+        })?;
+
+        let store = state.lock();
+        // An ARN this store resolves to no group — one that was deleted, or never
+        // created — is refused as invalid input, in the one fixed sentence this service
+        // states for an unresolvable group ARN, the shape the sibling resource's read
+        // states its own in.
+        let group = store
+            .asset_group(&input.license_asset_group_arn)
+            .ok_or_else(|| {
+                GetLicenseAssetGroupErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::INVALID_ASSET_GROUP_ARN_MESSAGE.to_string()),
+                })
+            })?;
+
+        // Every member is read off the stored record.
+        Ok(GetLicenseAssetGroupOutput {
+            license_asset_group: group.wire(),
+        })
     }
 }

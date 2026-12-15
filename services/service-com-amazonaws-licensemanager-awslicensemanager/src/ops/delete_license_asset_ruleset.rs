@@ -4,7 +4,9 @@
 //! Removes the one stored license asset ruleset [`crate::state`] holds under the ARN
 //! the request names, with its tags and the client token it was minted under, so the
 //! next `GetLicenseAssetRuleset` on that ARN resolves nothing. An ARN the store
-//! resolves to no ruleset is a modelled 400.
+//! resolves to no ruleset is a modelled 400, and so is a ruleset a stored license
+//! asset group is still associated with: that delete is refused and the ruleset is
+//! left in place.
 //!
 //! ## Shape of an operation
 //!
@@ -151,13 +153,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // The removal drops the record, its tags and the client token it was minted
-        // under, so the token is free again and nothing is left naming a ruleset the
-        // store no longer holds. An ARN that resolves to nothing — one already
-        // deleted, or never created — is refused in the same sentence this operation
-        // states for an ARN whose grammar no ruleset ARN could have.
+        // The ruleset has to BE one this store holds before anything else is said about
+        // it: an ARN that resolves to nothing — one already deleted, or never created —
+        // is refused in the same sentence this operation states for an ARN whose grammar
+        // no ruleset ARN could have.
         if store
-            .remove_asset_ruleset(&input.license_asset_ruleset_arn)
+            .asset_ruleset(&input.license_asset_ruleset_arn)
             .is_none()
         {
             return Err(
@@ -171,6 +172,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // A ruleset a stored license asset group is still associated with is IN USE, and
+        // the delete is refused rather than breaking that association: the group would
+        // otherwise be left naming a ruleset that is gone. The gate is on the
+        // association, so a group a delete has removed holds the ruleset no longer and
+        // the same call then succeeds.
+        if store.asset_ruleset_is_grouped(&input.license_asset_ruleset_arn) {
+            return Err(
+                DeleteLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::ASSET_RULESET_GROUPED_MESSAGE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // The removal drops the record, its tags and the client token it was minted
+        // under, so the token is free again and nothing is left naming a ruleset the
+        // store no longer holds.
+        store.remove_asset_ruleset(&input.license_asset_ruleset_arn);
 
         crate::state::record_mutation(Self::NAME, &input.license_asset_ruleset_arn, ctx.parts());
         Ok(DeleteLicenseAssetRulesetOutput {})

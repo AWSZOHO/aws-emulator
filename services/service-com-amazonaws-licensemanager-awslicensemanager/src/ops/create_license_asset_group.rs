@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLicenseAssetGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLicenseAssetGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLicenseAssetGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints the one license asset group [`crate::state`] holds under the ARN this
+//! operation returns: the configurations and properties the request carries, and the
+//! license asset rulesets it associates the group with. A repeat of an accepted
+//! request reports the group its `ClientToken` already minted. A ruleset ARN the store
+//! resolves to no ruleset is a modelled 400, so no group is stored naming a ruleset
+//! that does not exist.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +158,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLicenseAssetGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLicenseAssetGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLicenseAssetGroup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // The modelled lengths of `Name` and `Description` and the ARN grammar of every
+        // entry of `AssociatedLicenseAssetRulesetARNs` are refused before this handler
+        // runs. What is checked here is what the model publishes no bound for: the size
+        // of the lists the request carries and the length of the strings inside them.
+        if let Some(why) = crate::state::asset_group_input_rejection(&crate::state::AssetGroupInput {
+            name: Some(&input.name),
+            description: input.description.as_deref(),
+            configurations: &input.license_asset_group_configurations,
+            associated_ruleset_arns: &input.associated_license_asset_ruleset_ar_ns,
+            properties: input.properties.as_deref(),
+            tags: input.tags.as_deref(),
+        }) {
+            return Err(invalid_parameter(why));
+        }
+
+        let mut store = state.lock();
+
+        // `ClientToken` is the caller's idempotency key, so the repeat of an accepted
+        // create reports the group that create minted and mints nothing: one token, one
+        // group.
+        if let Some(minted) = store.asset_group_for_client_token(&input.client_token) {
+            return Ok(CreateLicenseAssetGroupOutput {
+                license_asset_group_arn: minted.arn.clone(),
+                status: minted.status.clone(),
+            });
+        }
+
+        // The association is what this resource is FOR, so every ruleset the request
+        // names has to be one this service holds: a group stored against an ARN that
+        // resolves to nothing would claim an association with a ruleset that does not
+        // exist. The whole call is refused rather than stored with the subset that did
+        // resolve.
+        if !input
+            .associated_license_asset_ruleset_ar_ns
+            .iter()
+            .all(|arn| store.asset_ruleset(arn).is_some())
+        {
+            return Err(invalid_parameter(crate::state::invalid_arn_list_message(
+                ASSOCIATED_RULESETS_MEMBER,
+            )));
+        }
+
+        let id = store.fresh_asset_group_id();
+        // A group is a resource OF the Region the request was signed for, which is the
+        // only text this service lets into the Region segment of a generated ARN.
+        let arn = crate::state::asset_group_arn(&crate::state::request_region(ctx.parts()), &id);
+        let group = crate::state::StoredAssetGroup {
+            id,
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            configurations: input.license_asset_group_configurations,
+            associated_ruleset_arns: input.associated_license_asset_ruleset_ar_ns,
+            properties: input.properties,
+            // A created group is usable at once, so it is minted in the terminal
+            // status and owes the clock no transition.
+            status: crate::state::ASSET_GROUP_STATUS_ACTIVE.to_string(),
+            client_token: input.client_token,
+        };
+        // The store is finite, and `insert_asset_group` is what enforces that: a create
+        // that would take it past its cap stores nothing. This operation models no
+        // resource-limit error, so a store this emulator cannot grow is reported on the
+        // modelled server channel rather than blamed on the request.
+        if !store.insert_asset_group(group) {
+            return Err(store_full());
+        }
+
+        // Tags supplied at create time go into the same ARN-keyed map the tagging
+        // operations use, so `ListTagsForResource` reports them. The list was already
+        // bounded above and the group is now stored, so the only way this can be refused
+        // is a bound; the half-made group goes with it.
+        if let Some(tags) = input.tags {
+            if let Err(why) = store.merge_tags(&arn, &tags) {
+                store.remove_asset_group(&arn);
+                return Err(invalid_parameter(why));
+            }
+        }
+
+        crate::state::record_mutation(Self::NAME, &arn, ctx.parts());
+        Ok(CreateLicenseAssetGroupOutput {
+            license_asset_group_arn: arn,
+            status: crate::state::ASSET_GROUP_STATUS_ACTIVE.to_string(),
+        })
     }
+}
+
+/// The wire name of the member the rulesets a group is associated with arrive at,
+/// which its refusal names.
+const ASSOCIATED_RULESETS_MEMBER: &str = "AssociatedLicenseAssetRulesetARNs";
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> CreateLicenseAssetGroupError {
+    CreateLicenseAssetGroupErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license asset group store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for a store this emulator will not grow any further.
+fn store_full() -> CreateLicenseAssetGroupError {
+    CreateLicenseAssetGroupErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some(format!(
+            "this emulator already holds the maximum of {} license asset groups",
+            crate::state::MAX_ASSET_GROUPS
+        )),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> CreateLicenseAssetGroupError {
+    CreateLicenseAssetGroupErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
 }
