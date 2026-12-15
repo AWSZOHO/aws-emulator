@@ -37,17 +37,16 @@
 //!   reads the same refusal from both rather than a sentence per operation.
 //!
 //! Both are asserted over a TABLE of every reader of this service whose page the request
-//! sizes, each with its own default and ceiling (the eleven rows below), crossed with the
+//! sizes, each with its own default and ceiling (the twelve rows below), crossed with the
 //! page sizes the rule generalises over: none at all, the range's lower bound, one item, one
 //! short of the sequence, exactly the sequence, one past it, and the reader's own ceiling.
 //! Nothing here asserts a page size the recorded calls happened to use; what is asserted is
 //! that no reader answers a page size differently from the others.
 //!
-//! `GetRecommendationSummaries` is NOT one of the rows below, because the sequence it walks is
-//! the `RecommendationSourceType` vocabulary the service reports on rather than records the
-//! account's resources grow, so its cursor names the GROUP a page resumes at instead of an
-//! offset into a selection; it applies the same page-size rule, pinned over its own table of
-//! sizes in `tests/all/summary_block_sets.rs`.
+//! `GetRecommendationSummaries` is one of those rows: its page is the summaries themselves
+//! (`@paginated` over `recommendationSummaries` with `pageSize: maxResults`), so the sequence
+//! it walks is the `RecommendationSourceType` vocabulary the service reports on and its cursor
+//! is an offset into it, resolved by the same rules as every other row's.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,7 +95,7 @@ struct PagedReader {
 }
 
 /// Every reader of this service whose page a request sizes, each with the default and the
-/// ceiling it applies the shared page-size rule with: nine of them page at the service's own
+/// ceiling it applies the shared page-size rule with: ten of them page at the service's own
 /// default under the model's 0..1000 ceiling, while `GetIdleRecommendations` and
 /// `GetEnrollmentStatusesForOrganization` are bounded lower by what their own members
 /// document.
@@ -187,6 +186,14 @@ fn readers() -> Vec<PagedReader> {
             request: json!({"resourceType": "Ec2Instance"}),
             items: "recommendationPreferencesDetails",
             identity: &["scope", "value"],
+            default_page: DEFAULT_PAGE_SIZE,
+            cap: MAX_PAGE_SIZE,
+        },
+        PagedReader {
+            operation: "GetRecommendationSummaries",
+            request: json!({}),
+            items: "recommendationSummaries",
+            identity: &["recommendationResourceType"],
             default_page: DEFAULT_PAGE_SIZE,
             cap: MAX_PAGE_SIZE,
         },
@@ -498,20 +505,12 @@ fn assert_one_invalid_token_refusal(
 
 /// Every paginated reader of this service, as the operation plus the request members it needs
 /// besides `maxResults` and `nextToken` and the output member it reports its page in: the
-/// table above, plus `GetRecommendationSummaries`, which is absent from it because its cursor
-/// names the GROUP a page resumes at rather than an offset into a selection, yet resolves a
-/// `nextToken` a request carries by the same rule.
+/// table above, read as the surfaces that resolve a `nextToken` a request carries.
 fn token_reading_surfaces() -> Vec<(&'static str, Value, &'static str)> {
-    let mut surfaces: Vec<(&'static str, Value, &'static str)> = readers()
+    readers()
         .iter()
         .map(|reader| (reader.operation, reader.request.clone(), reader.items))
-        .collect();
-    surfaces.push((
-        "GetRecommendationSummaries",
-        json!({}),
-        "recommendationSummaries",
-    ));
-    surfaces
+        .collect()
 }
 
 /// A `nextToken` no walk of this service minted is refused with the SAME sentence by every
@@ -801,6 +800,7 @@ fn selection_spellings() -> Vec<SelectionSpellings> {
             member: "scope",
             forms: vec![Value::Null, json!({})],
         },
+        list_member("GetRecommendationSummaries", "accountIds"),
     ]
 }
 
@@ -1310,8 +1310,9 @@ async fn every_spelling_of_one_requested_architecture_set_resumes_the_same_walk(
 
 /// The readers whose selection the request's REGION scopes. Compute Optimizer is regional, so
 /// each of these answers for the endpoint the request was signed for: the export jobs created
-/// at it, or the resources whose ARNs it reports and matches a requested ARN against. A reader
-/// absent from this list reports records no Region scopes — the organization's member accounts
+/// at it, the resources whose ARNs it reports and matches a requested ARN against, or the
+/// resources it counts a roll-up of (`GetRecommendationSummaries`). A reader absent from this
+/// list reports records no Region scopes — the organization's member accounts
 /// (`GetEnrollmentStatusesForOrganization`) and the account's preference records
 /// (`GetRecommendationPreferences`) — so its sequence, and so its page boundaries, are the
 /// same at every endpoint.
@@ -1325,6 +1326,7 @@ const REGION_SCOPED_READERS: &[&str] = &[
     "GetLambdaFunctionRecommendations",
     "GetLicenseRecommendations",
     "GetRDSDatabaseRecommendations",
+    "GetRecommendationSummaries",
 ];
 
 /// Regional endpoints other than the one the fixture's own calls address: a Region that reports

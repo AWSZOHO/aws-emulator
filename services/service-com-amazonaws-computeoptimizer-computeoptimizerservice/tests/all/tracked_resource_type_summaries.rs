@@ -5,11 +5,10 @@
 //!
 //! The rule under test: the groups a summary answer reports are the whole
 //! `RecommendationSourceType` vocabulary `RecommendationSummary$recommendationResourceType`
-//! names, in the order the service reports them, and ONE ACCOUNT'S ROLL-UP IS ANSWERED WHOLE —
-//! `maxResults` is "the maximum number of recommendation summaries to return with a single
-//! request", which bounds how many summarised ACCOUNTS one answer carries and never shortens the
-//! group list of the one account a request summarises ("Only one account ID can be specified per
-//! request"), so a client reads the same groups in the same order whatever size it asks for.
+//! names, in the order the service reports them, and THAT SEQUENCE IS WHAT THE ANSWER PAGES
+//! OVER — the model pages this operation over `recommendationSummaries` with `maxResults` as
+//! the page size, so a client reads those same groups, in that same order, over as many pages
+//! as the size it asks for needs.
 //!
 //! That the entries exist at all for an account whose analysis has produced nothing, and what
 //! each of them counts, is asserted in `tests/all/summary_resource_type_surface.rs` and
@@ -25,10 +24,44 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::RECOMMENDATION_SOURCE_TYPE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::TRACKED_SOURCE_TYPES;
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     emulator_with_engine, make_analysis_due, opt_in, summary_resource_types, summary_set,
 };
+
+/// The resource types a WALK of the summaries reports, `max_results` at a time: every page of
+/// the walk in order, with the token each page hands out followed to the last one, which hands
+/// out none. `max_results` is `None` for a request naming no size at all.
+async fn walked_resource_types(
+    router: &MultiServiceRouter,
+    case: &str,
+    max_results: Option<i64>,
+) -> Vec<String> {
+    let mut walked: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    loop {
+        let mut request = json!({});
+        if let Some(size) = max_results {
+            request["maxResults"] = json!(size);
+        }
+        if let Some(token) = &next_token {
+            request["nextToken"] = json!(token);
+        }
+        let answer = summary_set(router, case, request).await;
+        walked.extend(summary_resource_types(case, &answer));
+        next_token = answer["nextToken"].as_str().map(ToString::to_string);
+        if next_token.is_none() {
+            return walked;
+        }
+        assert!(
+            walked.len() <= TRACKED_SOURCE_TYPES.len(),
+            "case {case:?}: a token is handed out only while summaries remain, so a walk cannot \
+             report more than the {} the service reports on, got {walked:?}",
+            TRACKED_SOURCE_TYPES.len()
+        );
+    }
+}
 
 /// The sizes a request can ask for, as `maxResults` admits them (`@range min 0 max 1000`), with
 /// `None` for the member left out.
@@ -46,20 +79,19 @@ fn sizes(vocabulary: usize) -> Vec<Option<i64>> {
     ]
 }
 
-/// RULE: whatever size a request asks for, the answer carries the whole roll-up of the one
-/// account it summarises — every modelled `RecommendationSourceType` exactly once, in one order —
-/// and hands out no `nextToken`.
+/// RULE: whatever size a request asks for, walking the pages reports the whole roll-up of the
+/// one account it summarises — every modelled `RecommendationSourceType` exactly once, in one
+/// order — and the walk's last page hands out no `nextToken`.
 ///
 /// `maxResults` is "the maximum number of recommendation summaries to return with a single
-/// request" while `accountIds` names the one account a request summarises ("only one account ID
-/// can be specified per request"), so the size bounds the summarised ACCOUNTS an answer carries
-/// rather than the resource-type groups the one account is reported at — and an absent group is a
-/// different statement from a group whose counts are zero: it says the service does not report on
-/// that resource type at all. The groups are checked against the MODEL's own value set rather
-/// than against the order the handler walks, so a group dropped from the answer fails this test
-/// whatever list the crate keeps.
+/// request" and the model pages this operation over `recommendationSummaries` by it, so the size
+/// decides how many pages the vocabulary takes and not which groups are reported — an absent
+/// group is a different statement from a group whose counts are zero: it says the service does
+/// not report on that resource type at all. The groups are checked against the MODEL's own value
+/// set rather than against the order the handler walks, so a group dropped from the walk fails
+/// this test whatever list the crate keeps.
 #[tokio::test]
-async fn one_accounts_roll_up_is_answered_whole_whatever_size_is_asked_for() {
+async fn one_accounts_roll_up_is_walked_whole_whatever_size_is_asked_for() {
     let (router, engine) = emulator_with_engine();
     opt_in(&router).await;
     // Read with the analysis the enrollment started DUE, so the groups carry the counts a real
@@ -67,8 +99,7 @@ async fn one_accounts_roll_up_is_answered_whole_whatever_size_is_asked_for() {
     make_analysis_due(&engine);
 
     let modelled: BTreeSet<&str> = RECOMMENDATION_SOURCE_TYPE_VALUES.iter().copied().collect();
-    let reported = summary_set(&router, "no maxResults", json!({})).await;
-    let order = summary_resource_types("no maxResults", &reported);
+    let order = walked_resource_types(&router, "no maxResults", None).await;
     assert_eq!(
         order.iter().map(String::as_str).collect::<BTreeSet<&str>>(),
         modelled,
@@ -82,21 +113,11 @@ async fn one_accounts_roll_up_is_answered_whole_whatever_size_is_asked_for() {
 
     for size in sizes(modelled.len()) {
         let case = format!("maxResults={size:?}");
-        let mut request = json!({});
-        if let Some(size) = size {
-            request["maxResults"] = json!(size);
-        }
-        let answer = summary_set(&router, &case, request).await;
         assert_eq!(
-            summary_resource_types(&case, &answer),
+            walked_resource_types(&router, &case, size).await,
             order,
             "case {case:?}: expected the whole roll-up of the one account summarised, in the \
              order every other size reports it in"
-        );
-        assert!(
-            answer["nextToken"].is_null(),
-            "case {case:?}: one account's groups are the whole of this walk, so no token may be \
-             handed out, got {answer}"
         );
     }
 }
@@ -119,9 +140,9 @@ fn the_tracked_resource_types_are_the_modelled_vocabulary() {
     );
 }
 
-/// One answer reports the tracked vocabulary in the order the service reports it, and the size a
-/// request asks for changes neither the order nor the set: one account's roll-up is answered
-/// whole, so every size reports every group once and no token is handed out.
+/// A walk reports the tracked vocabulary in the order the service reports it, and the size a
+/// request asks for changes neither the order nor the set: it decides only how many pages the
+/// walk takes to report every group once.
 #[tokio::test]
 async fn the_summaries_are_reported_in_the_tracked_order() {
     let (router, engine) = emulator_with_engine();
@@ -139,21 +160,14 @@ async fn the_summaries_are_reported_in_the_tracked_order() {
     );
 
     // Rows: sizes smaller than the vocabulary, one that divides it unevenly, and one holding
-    // the lot — none of which moves a group out of the reported order or out of the answer: the
-    // size bounds the accounts summarised, and this request summarises one account.
+    // the lot — none of which moves a group out of the reported order or out of the walk.
     for max_results in [1, 3, 5, TRACKED_SOURCE_TYPES.len()] {
         let case = format!("maxResults={max_results}");
-        let answer = summary_set(&router, &case, json!({"maxResults": max_results})).await;
         assert_eq!(
-            summary_resource_types(&case, &answer),
+            walked_resource_types(&router, &case, Some(max_results as i64)).await,
             TRACKED_SOURCE_TYPES.to_vec(),
-            "case {case:?}: the answer must report exactly the tracked vocabulary, in the \
+            "case {case:?}: the walk must report exactly the tracked vocabulary, in the \
              tracked order"
-        );
-        assert!(
-            answer["nextToken"].is_null(),
-            "case {case:?}: one account's roll-up is answered whole, so there is no page to \
-             advance to, got {answer}"
         );
     }
 }

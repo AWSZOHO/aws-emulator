@@ -577,12 +577,15 @@ async fn account_ids_selects_one_account_and_refuses_more_than_one() {
     }
 }
 
-/// `maxResults` never changes WHAT is summarised, and it does not shorten the group list of the
-/// one account a request summarises: one account's roll-up is answered whole, in the same order
-/// whatever size is asked for, and with no `nextToken`, since after one account's groups there
-/// are no more pages. A token this service did not issue is refused.
+/// The summaries THEMSELVES are the paged sequence: the model pages this operation over its
+/// response list (`@paginated` with `items: recommendationSummaries`, `pageSize: maxResults`),
+/// so `maxResults` is "the maximum number of recommendation summaries to return with a single
+/// request" and a `nextToken` is handed out exactly while the sequence continues past the page.
+/// Whatever size is asked for, walking the pages reports the account's whole summary set once,
+/// in the one order, and the last page carries no token. A token this service never issued, and
+/// one another operation issued, name no page of this result set and are refused.
 #[tokio::test]
-async fn the_summary_set_is_walked_whatever_size_is_asked_for() {
+async fn the_summary_set_is_paged_by_the_size_asked_for() {
     let router = analysed_emulator().await;
 
     let unpaged = summaries_of(&get_summaries(&router, json!({})).await);
@@ -592,12 +595,13 @@ async fn the_summary_set_is_walked_whatever_size_is_asked_for() {
         unpaged.len()
     );
 
-    // Rows: the smallest size, a size that divides the set unevenly, one that holds it
-    // all, the modelled upper bound of `maxResults`, its lower bound `0` (no size asked
-    // for) and the member left out entirely.
-    let page_sizes: [Option<i64>; 6] = [
+    // Rows: the smallest size, a size that divides the set unevenly, one short of the whole
+    // set, one that holds it all, the modelled upper bound of `maxResults`, its lower bound
+    // `0` (no size asked for) and the member left out entirely.
+    let page_sizes: [Option<i64>; 7] = [
         Some(1),
         Some(2),
+        Some(unpaged.len() as i64 - 1),
         Some(unpaged.len() as i64),
         Some(1000),
         Some(0),
@@ -605,20 +609,55 @@ async fn the_summary_set_is_walked_whatever_size_is_asked_for() {
     ];
     for page_size in page_sizes {
         let case = format!("maxResults={page_size:?}");
-        let mut request = json!({});
-        if let Some(size) = page_size {
-            request["maxResults"] = json!(size);
+        // What bounds the page: the size the request names, or — for a request naming none,
+        // and for the range's lower bound `0`, which the service documents no meaning for —
+        // the service's own default, which holds this whole set in one page.
+        let bound = page_size
+            .filter(|size| *size > 0)
+            .map_or(unpaged.len(), |size| size as usize);
+        let expected_pages = unpaged.len().div_ceil(bound);
+
+        let mut walked: Vec<Value> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        // Every page carries at least one summary, so the walk takes at most one step per
+        // summary; the extra step would catch a walk that never ends.
+        for step in 0..=unpaged.len() {
+            let mut request = json!({});
+            if let Some(size) = page_size {
+                request["maxResults"] = json!(size);
+            }
+            if let Some(token) = &token {
+                request["nextToken"] = json!(token);
+            }
+            let body = get_summaries(&router, request).await;
+            let page = summaries_of(&body);
+            assert!(
+                !page.is_empty() && page.len() <= bound,
+                "case {case:?}: page {step} must carry between 1 and {bound} summaries, got {}",
+                page.len()
+            );
+            walked.extend(page);
+            pages += 1;
+            token = body["nextToken"].as_str().map(str::to_string);
+            if token.is_none() {
+                break;
+            }
         }
-        let body = get_summaries(&router, request).await;
-        assert_eq!(
-            summaries_of(&body),
-            unpaged,
-            "case {case:?}: the size asked for must not change what is summarised"
-        );
         assert!(
-            body["nextToken"].is_null(),
-            "case {case:?}: one account's roll-up is answered whole, so there is no page to \
-             advance to, got {body}"
+            token.is_none(),
+            "case {case:?}: the last page of the walk carries no nextToken, got {token:?}"
+        );
+        assert_eq!(
+            pages, expected_pages,
+            "case {case:?}: a set of {} summaries read {bound} at a time takes \
+             {expected_pages} pages, took {pages}",
+            unpaged.len()
+        );
+        assert_eq!(
+            walked, unpaged,
+            "case {case:?}: walking the pages must report the whole summary set once, in the \
+             one order"
         );
     }
 
@@ -640,6 +679,26 @@ async fn the_summary_set_is_walked_whatever_size_is_asked_for() {
             error_code(&body),
             "InvalidParameterValueException",
             "case {token:?}: expected InvalidParameterValueException, got {body}"
+        );
+    }
+
+    // A token carries the operation it was minted for, so another reader's walk cannot be
+    // resumed with this one's token and this one cannot be resumed with another's.
+    let minted = get_summaries(&router, json!({"maxResults": 1})).await["nextToken"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("a page smaller than the summary set must hand out a token"));
+    for operation in ["GetIdleRecommendations", "GetEC2InstanceRecommendations"] {
+        let (status, body) = call(&router, operation, json!({"nextToken": minted.clone()})).await;
+        assert_eq!(
+            status, 400,
+            "case {operation:?}: a summaries token names no page of another walk, got \
+             {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValueException",
+            "case {operation:?}: expected InvalidParameterValueException, got {body}"
         );
     }
 }
