@@ -410,8 +410,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut candidates = state.text_candidates(query_text);
 
+        // "The political view applies to the results of the request"
+        // (`SearchTextRequest$PoliticalView`): the view this request names, and
+        // otherwise the one the resumed query was attributed under. It is resolved
+        // before the records are narrowed, because it decides which country each
+        // record is in and so which of them the country filter admits.
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(Some(political_view)) => Some(political_view),
+            Ok(None) => retained.and_then(|context| context.political_view.clone()),
+            Err(invalid) => {
+                return Err(SearchTextErrorModeled::ValidationException(invalid).into())
+            }
+        };
+        let view = political_view.as_deref();
+
         if let Some(countries) = countries {
-            candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
+            candidates
+                .retain(|candidate| state.places[candidate.index].in_countries(countries, view));
         }
         // The search area the query is run inside — the box to stay inside, the
         // circle to stay within, and the reference position `Distance` is measured
@@ -499,16 +516,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .or_else(|| retained.and_then(|context| context.language.as_deref()));
         let language = crate::state::ResultLanguage::matched(requested_language, &query_tokens);
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(Some(political_view)) => Some(political_view),
-            Ok(None) => retained.and_then(|context| context.political_view.clone()),
-            Err(invalid) => {
-                return Err(SearchTextErrorModeled::ValidationException(invalid).into())
-            }
-        };
-        let view = political_view.as_deref();
 
         let result_items = page
             .items

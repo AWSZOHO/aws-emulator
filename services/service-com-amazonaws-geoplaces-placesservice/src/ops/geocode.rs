@@ -284,10 +284,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         }
 
+        // The view a result is ATTRIBUTED under is resolved before the records are
+        // narrowed: it decides which country each record is in, so a filter on the
+        // countries results must be in is read against it.
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(political_view) => political_view,
+            Err(invalid) => {
+                return Err(GeocodeErrorModeled::ValidationException(invalid).into())
+            }
+        };
+        let view = political_view.as_deref();
+
         if let Some(filter) = input.filter.as_ref() {
             if let Some(countries) = crate::state::non_empty(filter.include_countries.as_deref()) {
-                candidates
-                    .retain(|candidate| state.places[candidate.index].in_countries(countries));
+                candidates.retain(|candidate| {
+                    state.places[candidate.index].in_countries(countries, view)
+                });
             }
             if let Some(place_types) =
                 crate::state::non_empty(filter.include_place_types.as_deref())
@@ -339,14 +353,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         candidates.truncate(limit);
 
         let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(political_view) => political_view,
-            Err(invalid) => {
-                return Err(GeocodeErrorModeled::ValidationException(invalid).into())
-            }
-        };
         let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
 
         // "Specifies which address components to include translations for": the

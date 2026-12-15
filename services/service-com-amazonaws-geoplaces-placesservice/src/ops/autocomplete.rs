@@ -270,10 +270,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // those terms: see `PlaceRecord::completion_score`.
         let mut candidates = state.completion_candidates(query_text);
 
+        // The view a completion is ATTRIBUTED under is resolved before the records
+        // are narrowed: it decides which country each record is in, so a filter on
+        // the countries results must be in is read against it.
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(political_view) => political_view,
+            Err(invalid) => {
+                return Err(AutocompleteErrorModeled::ValidationException(invalid).into())
+            }
+        };
+        let view = political_view.as_deref();
+
         if let Some(countries) = crate::state::non_empty(
             filter.and_then(|filter| filter.include_countries.as_deref()),
         ) {
-            candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
+            candidates
+                .retain(|candidate| state.places[candidate.index].in_countries(countries, view));
         }
         if let Some(place_types) = crate::state::non_empty(
             filter.and_then(|filter| filter.include_place_types.as_deref()),
@@ -304,15 +318,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let limit = crate::state::AUTOCOMPLETE_MAX_RESULTS.page_size(input.max_results);
         candidates.truncate(limit);
 
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(political_view) => political_view,
-            Err(invalid) => {
-                return Err(AutocompleteErrorModeled::ValidationException(invalid).into())
-            }
-        };
-        let view = political_view.as_deref();
         let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
 
         // Composing the items is the one part of this handler driven by the LENGTH

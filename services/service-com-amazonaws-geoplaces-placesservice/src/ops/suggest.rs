@@ -292,10 +292,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // uses (`PlaceRecord::text_score`), partially typed words included.
         let mut candidates = state.text_candidates(query_text);
 
+        // The view a suggestion is ATTRIBUTED under is resolved before the records
+        // are narrowed: it decides which country each record is in, so a filter on
+        // the countries results must be in is read against it.
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(political_view) => political_view,
+            Err(invalid) => return Err(SuggestErrorModeled::ValidationException(invalid).into()),
+        };
+        let view = political_view.as_deref();
+
         if let Some(countries) = crate::state::non_empty(
             filter.and_then(|filter| filter.include_countries.as_deref()),
         ) {
-            candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
+            candidates
+                .retain(|candidate| state.places[candidate.index].in_countries(countries, view));
         }
         // The search area the request named — the box to stay inside, the circle
         // to stay within, and the reference position `Distance` is measured from —
@@ -324,13 +336,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let query_tokens = crate::state::normalize_tokens(query_text);
         let language =
             crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(political_view) => political_view,
-            Err(invalid) => return Err(SuggestErrorModeled::ValidationException(invalid).into()),
-        };
-        let view = political_view.as_deref();
         let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
 
         // "An optional limit for the number of results returned in a single call.

@@ -2502,11 +2502,21 @@ impl PlaceRecord {
         explanation
     }
 
-    /// Is this place in one of `codes` (alpha-2 or alpha-3 country codes)?
-    pub fn in_countries(&self, codes: &[String]) -> bool {
+    /// Is this place in one of `codes` (alpha-2 or alpha-3 country codes), as the
+    /// request's political view attributes it?
+    ///
+    /// "A list of countries that all results must be in"
+    /// (`AutocompleteFilter$IncludeCountries`): the country a result IS in is the
+    /// country the response reports for it, which is the country of the attribution
+    /// the request's view selects ([`PlaceRecord::address_in`]) — so a place a view
+    /// reattributes is in that view's country and not in the one its default
+    /// attribution names, and a result is never served under an attribution naming
+    /// a country the request's own filter excluded.
+    pub fn in_countries(&self, codes: &[String], political_view: Option<&str>) -> bool {
+        let address = self.address_in(political_view);
         codes.iter().any(|code| {
-            code.eq_ignore_ascii_case(&self.address.country_code2)
-                || code.eq_ignore_ascii_case(&self.address.country_code3)
+            code.eq_ignore_ascii_case(&address.country_code2)
+                || code.eq_ignore_ascii_case(&address.country_code3)
         })
     }
 

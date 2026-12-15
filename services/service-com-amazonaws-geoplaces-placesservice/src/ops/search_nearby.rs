@@ -220,6 +220,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut candidates = state.nearby(query_position, input.query_radius);
 
         let filter = input.filter.as_ref();
+        // The view a result is ATTRIBUTED under is resolved before the records are
+        // narrowed: it decides which country each record is in, so a filter on the
+        // countries results must be in is read against it.
+        let political_view = match crate::state::resolve_political_view(
+            input.political_view.as_deref(),
+        ) {
+            Ok(political_view) => political_view,
+            Err(invalid) => {
+                return Err(SearchNearbyErrorModeled::ValidationException(invalid).into())
+            }
+        };
+        let view = political_view.as_deref();
         // SearchNearby measures `Distance` from its own `QueryPosition` and
         // declares neither a bias nor a filter circle, so the box is the only area
         // member it has to apply — through the one function that applies them.
@@ -236,8 +248,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Each inclusion list keeps only the places it names; each exclusion list
             // drops the places it names.
             if let Some(countries) = crate::state::non_empty(filter.include_countries.as_deref()) {
-                candidates
-                    .retain(|candidate| state.places[candidate.index].in_countries(countries));
+                candidates.retain(|candidate| {
+                    state.places[candidate.index].in_countries(countries, view)
+                });
             }
             if let Some(categories) =
                 crate::state::non_empty(filter.include_categories.as_deref())
@@ -331,15 +344,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // will be returned in the default language for the entry." A position names
         // no place by name, so there is no query to resolve a language from.
         let language = crate::state::ResultLanguage::from(input.language.as_deref());
-        let political_view = match crate::state::resolve_political_view(
-            input.political_view.as_deref(),
-        ) {
-            Ok(political_view) => political_view,
-            Err(invalid) => {
-                return Err(SearchNearbyErrorModeled::ValidationException(invalid).into())
-            }
-        };
-        let view = political_view.as_deref();
 
         let result_items = page
             .items
