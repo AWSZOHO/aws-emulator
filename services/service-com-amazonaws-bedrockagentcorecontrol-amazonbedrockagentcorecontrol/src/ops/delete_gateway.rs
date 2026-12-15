@@ -8,11 +8,13 @@
 //! of it, `GetGateway` above all, resolves to the modelled `ResourceNotFoundException`.
 //! That is how a client that deletes a gateway and polls for it to disappear finishes.
 //!
-//! The deletion is a call on the gateway's own LIFECYCLE, so it waits on the status the
-//! gateway reports: one the clock has not finished creating or updating yet is left to
-//! finish and the delete is refused `ValidationException` (400) naming this operation and
-//! that status, while a gateway at rest — ready, or settled into a failed status — is
-//! removed. A repeat of a deletion already accepted reports that same gateway again.
+//! The deletion is the LAST transition of the gateway's lifecycle, so it supersedes any
+//! transition the clock still owes the gateway rather than waiting for it: the delete is
+//! accepted from every status a gateway reports — one still provisioning or updating as
+//! much as one at rest, ready or settled into a failure — because the caller is asking for
+//! the gateway to be gone and no later status of it is of any use. A repeat of a deletion
+//! already accepted reports that same gateway again. A change of the gateway's own
+//! CONFIGURATION is the call that does wait on a settled status ([`crate::ops::update_gateway`]).
 //!
 //! A gateway that still has a target attached serves no deletion at all: a target is
 //! addressed only through its gateway, so the delete is refused `ValidationException`
@@ -198,17 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still under way reports that same gateway instead of re-arming the
         // clock.
         if !record.is_deleting() {
-            // A gateway serves a call on its own lifecycle only from a status it
-            // has settled in: one the clock has not finished creating or updating
-            // is left to finish provisioning, and the caller is told to come back,
-            // rather than having a gateway that was still being built destroyed
-            // under it. Nothing is written before the refusal.
-            if let Some(refusal) =
-                crate::state::refusal_for_gateway_deletion(Self::NAME, record, now)
-            {
-                return Err(DeleteGatewayErrorModeled::ValidationException(refusal).into());
-            }
-
+            // The status the gateway reports does NOT gate this call: the deletion
+            // is the terminal transition of the gateway's own lifecycle, so it
+            // supersedes whatever transition the clock still owed the gateway
+            // (`CREATING` after a create, `UPDATING` after an update) instead of
+            // waiting for it. Only a change of the gateway's own CONFIGURATION
+            // waits on a settled status — `UpdateGateway` keeps that precondition
+            // ([`crate::state::refusal_for_gateway_change`]) — because such a
+            // change has to be applied to a gateway that is not mid-transition,
+            // while a delete asks for no later status of the gateway at all.
+            //
             // A target is addressed only THROUGH the gateway that serves it, so a
             // gateway that still has one attached is not destroyed: the delete is
             // refused as the conflict with the gateway's own dependents that it is,

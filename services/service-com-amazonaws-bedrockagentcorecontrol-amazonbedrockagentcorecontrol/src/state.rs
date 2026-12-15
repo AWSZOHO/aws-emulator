@@ -328,17 +328,17 @@ pub fn status_in_prose(status: &str) -> String {
 /// and the gateway's current status, the latter spelled as prose
 /// ([`status_in_prose`]) rather than as the wire's enum token.
 ///
-/// This wording belongs to the operations that address the gateway and its own
+/// This wording belongs to the operations that CHANGE the gateway and its own
 /// configuration. An operation on the gateway's TARGETS is refused in a
 /// different sentence, which is [`gateway_target_status_conflict`]'s.
 ///
-/// A gateway reaches a settled status on the clock, so a call on its own
-/// lifecycle — a change of its configuration, and the deletion of the gateway
-/// itself — is refused while it is still `CREATING` or `UPDATING`, or (for a
-/// change) on its way out in `DELETING`: nothing is wrong with the request's
-/// members, so `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is
-/// no `fieldList`. Which status serves which call is
-/// [`gateway_lifecycle`]'s.
+/// A gateway reaches a settled status on the clock, so a change of its own
+/// configuration is refused while it is still `CREATING` or `UPDATING`, or on
+/// its way out in `DELETING`: nothing is wrong with the request's members, so
+/// `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no
+/// `fieldList`. The gateway's own DELETION is never refused this way — it is the
+/// terminal transition of the lifecycle and supersedes one still owed. Which
+/// status serves which call is [`gateway_lifecycle`]'s.
 pub fn gateway_status_conflict(operation: &str, status: &str) -> ValidationException {
     ValidationException {
         message: format!(
@@ -4179,24 +4179,22 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 ///   create meets the transient status and the state refusal that goes with it
 ///   ([`gateway_status_conflict`], [`gateway_target_status_conflict`]);
 /// * it does not outlive the OTHER work that caller does before it comes back to
-///   the gateway. The recorded service answers the delete a client issues after
-///   it has gone off to set a role up for the gateway and read the gateway back,
-///   so by then the gateway has settled; a span a whole client sequence runs
-///   inside of would refuse that delete for a wait this emulator invented, with
-///   no remedy the client controls. Against this emulator that half-dozen calls
-///   is tens of milliseconds, not the hundreds a remote endpoint takes, so the
-///   span has to be read in calls rather than copied off a remote service's
-///   latency.
+///   the gateway, so the next WRITE that caller makes — a change of the gateway's
+///   own configuration, or a target, a rule or a rate limit on it — is served
+///   rather than refused for a wait this emulator invented and nothing outside it
+///   knows about. Against this emulator that half-dozen calls is tens of
+///   milliseconds, not the hundreds a remote endpoint takes, so the span has to
+///   be read in calls rather than copied off a remote service's latency.
 ///
 /// Between those two bounds the span is sized against the CALLS a client makes,
 /// because that is the only thing either bound is expressed in: the lower bound
 /// is one call (the mutation issued in the same breath as the create), while the
 /// upper bound is the half-dozen a client spends setting a role up for the
-/// gateway and reading the gateway back before it comes back to delete it. A
-/// span that covers the whole of that second sequence refuses a delete the
-/// recorded service answers, so this one is a small multiple of a single round
-/// trip to this endpoint and an order of magnitude below the sequence it must
-/// not outlive. It is no wait a caller has to sleep out, and each resource
+/// gateway and reading the gateway back before it comes back to write to it, so
+/// this span is a small multiple of a single round trip to this endpoint and an
+/// order of magnitude below the sequence it must not outlive. No status gate of
+/// this service decides a DELETE, so no deletion a client asks for turns on how
+/// much of this span has run. It is no wait a caller has to sleep out, and each resource
 /// family of this service chooses its own ([`RUNTIME_SETTLE_DELAY`],
 /// [`MEMORY_SETTLE_DELAY`], [`REGISTRY_SETTLE_DELAY`]).
 ///

@@ -2,28 +2,32 @@
 
 //! `DeleteGateway` against a gateway in EVERY status a gateway can report.
 //!
-//! RULE: a gateway serves a call on its own lifecycle only from a status it has SETTLED in.
+//! RULE: the deletion of a gateway is the TERMINAL transition of its lifecycle, so it
+//! supersedes any transition the clock still owes the gateway rather than waiting for one:
+//! the delete is accepted (`202`, `DELETING`) from every status the gateway reports, the
+//! gateway is readable in `DELETING` from then on, and the clock removes the record, after
+//! which every read of it is the modelled `404` `ResourceNotFoundException`.
 //! `GatewayStatus` is `CREATING | UPDATING | UPDATE_UNSUCCESSFUL | DELETING | READY | FAILED`
 //! (`smithy_query(query="shape",shape="GatewayStatus")`, re-exported as
-//! `GATEWAY_STATUS_VALUES`): `READY`, `FAILED` and `UPDATE_UNSUCCESSFUL` are where a gateway
-//! comes to rest, while `CREATING` and `UPDATING` are transitions the clock still owes it and
-//! `DELETING` is the removal an accepted deletion owes.
+//! `GATEWAY_STATUS_VALUES`), and the model puts no status precondition on the operation
+//! (`smithy_query(query="operation",operation="DeleteGateway")`: `DELETE
+//! /gateways/{gatewayIdentifier}/`, `202`, output `{gatewayId, status, statusReasons}`).
 //!
-//! So a `DeleteGateway` that arrives while a transition is still owed is REFUSED `400`
-//! `ValidationException` — with the `x-amzn-errortype` header restJson1 carries the error code
-//! in — naming this operation and the status it found, and the gateway is left alone to finish
-//! and is still readable afterwards; once it settles the identical call is accepted (`202`,
-//! `DELETING`) and the clock removes the record. A gateway at rest serves the delete straight
-//! away, whether it settled ready or into a failure it cannot leave, and a repeat of a
-//! deletion already accepted reports that same gateway without re-arming the removal
-//! (`DeleteGateway` is `@idempotent`).
+//! So whether a client's delete is SERVED never turns on how much of the provisioning window
+//! the clock has run: the rows that are mid-transition hold the service's own due instant an
+//! hour into the future, so a delete answered for them is answered from the transient status
+//! itself and not because the test outran a span. The status precondition this service does
+//! keep is on a change of the gateway's own CONFIGURATION (`tests/all/gateway_mutation.rs`,
+//! `tests/all/gateway_transient_window.rs`), which has to be applied to a gateway that is not
+//! mid-transition.
 //!
 //! The rows differ along the status the gateway is in when the delete arrives — the whole of
 //! `GatewayStatus`, which is what the rule generalises over — and
-//! [`the_rows_span_every_status_a_gateway_can_report`] pins that the two tables between them
-//! cover every value the enum declares.
+//! [`the_rows_span_every_status_a_gateway_can_report`] pins that the table covers every value
+//! the enum declares. A repeat of a deletion already accepted reports that same gateway
+//! without re-arming the removal (`DeleteGateway` is `@idempotent`).
 //!
-//! The other thing that conflicts with the deletion is a dependent the caller has to remove
+//! The one thing that does conflict with the deletion is a dependent the caller has to remove
 //! first — a target still attached, pinned in `tests/all/gateway_dependent_children.rs`.
 
 use std::collections::BTreeSet;
@@ -39,7 +43,7 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 
 use crate::gateway_transient_window::{
     authorization, create_gateway, gateway_body, gateway_record, get_gateway, hold_transient,
-    router, send, settle_now, text, update_body,
+    router, send, text, update_body,
 };
 
 /// This service's store, as the engine hands it out.
@@ -55,14 +59,13 @@ const POLL_PAUSE: Duration = Duration::from_millis(5);
 const GATEWAY_NOT_FOUND: &str = "Failed to retrieve gateway because it doesn't exist. Retry the \
                                  request with a different resource identifier.";
 
-/// The `GatewayStatus` values a gateway is still owed a transition OUT of, each with the way
-/// the refusal's sentence spells it: a gateway reporting one of these is mid-flight, so the
-/// delete waits.
-const STATUSES_THAT_REFUSE: [(&str, &str); 2] = [("CREATING", "Creating"), ("UPDATING", "Updating")];
+/// The `GatewayStatus` values the clock still owes a gateway a transition OUT of: a gateway
+/// reporting one of these is mid-flight, and the delete of it is served all the same.
+const STATUSES_IN_FLIGHT: [&str; 2] = ["CREATING", "UPDATING"];
 
 /// The `GatewayStatus` values a gateway has come to REST in: the delete is served from each of
-/// them.
-const STATUSES_THAT_SERVE: [&str; 3] = ["READY", "FAILED", "UPDATE_UNSUCCESSFUL"];
+/// them too.
+const STATUSES_AT_REST: [&str; 3] = ["READY", "FAILED", "UPDATE_UNSUCCESSFUL"];
 
 /// The status an accepted deletion itself leaves behind, which the `@idempotent` repeat is
 /// answered from.
@@ -112,15 +115,6 @@ fn error_code(body: &Value) -> String {
         .next()
         .unwrap_or_default()
         .to_string()
-}
-
-/// How this service words the refusal of an operation on a gateway whose status cannot serve
-/// it: the asking operation and the status it found, spelled as prose.
-fn status_conflict(operation: &str, status_in_prose: &str) -> String {
-    format!(
-        "{operation} operation can't be performed on gateway when it is in {status_in_prose} \
-         state. Retry the request when the gateway is in a valid state."
-    )
 }
 
 /// Put the gateway in a status at REST that no request of this service drives it into
@@ -177,10 +171,10 @@ async fn await_gone(router: &MultiServiceRouter, id: &str, case: &str) -> (u16, 
 /// How the gateway under test is brought into the status its row is about.
 #[derive(Debug, Clone, Copy)]
 enum Setup {
-    /// The transient status the create itself leaves behind, held where the service's own due
-    /// instant puts it.
+    /// The transient status the create itself leaves behind, with the service's own due
+    /// instant held an hour out.
     HeldCreate,
-    /// An update accepted on a settled gateway, its transient status held.
+    /// An update accepted on a settled gateway, its transient status held the same way.
     HeldUpdate,
     /// Settled on the clock, by polling for the status the create owes.
     Settled,
@@ -243,113 +237,27 @@ async fn gateway_in(
     id
 }
 
-/// RULE: while the clock still owes the gateway a transition, the delete of it is refused with
-/// the modelled `ValidationException` and the gateway is left alone — and the identical call is
-/// accepted once the gateway settles, which is how the client that was refused gets through.
+/// RULE: the delete is served from EVERY status a gateway reports — the two the clock still
+/// owes a transition out of, the three a gateway comes to rest in, and the one an accepted
+/// deletion itself left behind — and it is the removal of the record, not the status it found,
+/// that the acceptance owes.
+///
+/// Each row is answered through the wire: the delete reports the gateway it named in
+/// `DELETING`, the gateway is readable in `DELETING`, and once the removal the clock owes
+/// falls due every read of it is the modelled `404`. The `@idempotent` repeat reports the same
+/// gateway without re-arming that removal.
 #[tokio::test]
-async fn a_delete_is_refused_while_the_clock_still_owes_the_gateway_a_transition() {
-    // (the status the gateway reports when the delete arrives, that status as the refusal's
-    // sentence spells it, how the row gets there).
-    let rows: [(&str, &str, Setup); 2] = [
-        (
-            STATUSES_THAT_REFUSE[0].0,
-            STATUSES_THAT_REFUSE[0].1,
-            Setup::HeldCreate,
-        ),
-        (
-            STATUSES_THAT_REFUSE[1].0,
-            STATUSES_THAT_REFUSE[1].1,
-            Setup::HeldUpdate,
-        ),
-    ];
-
-    for (index, (status_wanted, status_prose, setup)) in rows.into_iter().enumerate() {
-        let case = format!("a delete while the gateway is {status_wanted}");
-        let case = case.as_str();
-        let (router, engine) = router();
-        let name = format!("heldgw{index}");
-        let id = gateway_in(&router, &engine, &name, status_wanted, setup, case).await;
-
-        let refused = delete_gateway(&router, &id).await;
-        assert_eq!(
-            (
-                refused.status,
-                error_code(&refused.body).as_str(),
-                refused.error_type.as_str()
-            ),
-            (400, "ValidationException", "ValidationException"),
-            "case {case:?}: expected HTTP 400 ValidationException, got {} {} (header {:?}, body \
-             {})",
-            refused.status,
-            error_code(&refused.body),
-            refused.error_type,
-            refused.body
-        );
-        let expected = status_conflict("DeleteGateway", status_prose);
-        assert_eq!(
-            text(&refused.body, "message"),
-            expected,
-            "case {case:?}: expected {expected:?}, got {:?}",
-            text(&refused.body, "message")
-        );
-
-        // The refused delete wrote nothing: the gateway is still there, in the status it was
-        // in, with no removal owed on it.
-        let (code, survived) = get_gateway(&router, &id).await;
-        assert_eq!(
-            (code, text(&survived, "status").as_str()),
-            (200, status_wanted),
-            "case {case:?}: the refused delete left the gateway alone, got {code} {} ({survived})",
-            text(&survived, "status")
-        );
-        let armed = gateway_record(&engine, &id).removal_due_at;
-        assert!(
-            armed.is_none(),
-            "case {case:?}: a refused delete owes no removal, got {armed:?}"
-        );
-
-        // The remedy the refusal names: once the transition the clock owed comes due, the
-        // identical call is accepted and the gateway goes.
-        settle_now(&engine, &id);
-        await_status(&router, &id, "READY", case).await;
-        let accepted = delete_gateway(&router, &id).await;
-        assert_eq!(
-            (
-                accepted.status,
-                text(&accepted.body, "gatewayId"),
-                text(&accepted.body, "status")
-            ),
-            (202, id.clone(), STATUS_WHILE_DELETING.to_string()),
-            "case {case:?}: the delete of the settled gateway is accepted, got {} ({})",
-            accepted.status,
-            accepted.body
-        );
-        let (code, gone) = await_gone(&router, &id, case).await;
-        assert_eq!(
-            (code, error_code(&gone).as_str(), text(&gone, "message")),
-            (
-                404,
-                "ResourceNotFoundException",
-                GATEWAY_NOT_FOUND.to_string()
-            ),
-            "case {case:?}: once the removal is due every read is the modelled 404, got {code} \
-             ({gone})"
-        );
-    }
-}
-
-/// RULE: a gateway that has come to REST serves the delete — whichever status it rests in —
-/// and so does one whose deletion is already under way, which the `@idempotent` repeat is
-/// answered from without re-arming the removal.
-#[tokio::test]
-async fn a_delete_is_served_from_every_status_a_gateway_has_settled_in() {
+async fn a_delete_is_served_from_every_status_a_gateway_reports() {
     // (the status the gateway reports when the delete arrives, how the row gets there). The
     // two failure statuses are ones no request of this service drives a gateway into, so their
-    // rows write the stored record; `DELETING` is the one an accepted deletion leaves behind.
-    let rows: [(&str, Setup); 4] = [
-        (STATUSES_THAT_SERVE[0], Setup::Settled),
-        (STATUSES_THAT_SERVE[1], Setup::Terminal),
-        (STATUSES_THAT_SERVE[2], Setup::Terminal),
+    // rows write the stored record; the two in-flight ones hold the service's own due instant
+    // an hour out, so the delete meets the transient status itself.
+    let rows: [(&str, Setup); 6] = [
+        (STATUSES_IN_FLIGHT[0], Setup::HeldCreate),
+        (STATUSES_IN_FLIGHT[1], Setup::HeldUpdate),
+        (STATUSES_AT_REST[0], Setup::Settled),
+        (STATUSES_AT_REST[1], Setup::Terminal),
+        (STATUSES_AT_REST[2], Setup::Terminal),
         (STATUS_WHILE_DELETING, Setup::Deleted),
     ];
 
@@ -357,7 +265,7 @@ async fn a_delete_is_served_from_every_status_a_gateway_has_settled_in() {
         let case = format!("a delete while the gateway is {status_wanted}");
         let case = case.as_str();
         let (router, engine) = router();
-        let name = format!("restgw{index}");
+        let name = format!("delgw{index}");
         let id = gateway_in(&router, &engine, &name, status_wanted, setup, case).await;
 
         // The instant the clock owes the gateway's removal at, before this row's delete: an
@@ -369,9 +277,10 @@ async fn a_delete_is_served_from_every_status_a_gateway_has_settled_in() {
             (
                 answered.status,
                 text(&answered.body, "gatewayId"),
-                text(&answered.body, "status")
+                text(&answered.body, "status"),
+                answered.error_type.as_str()
             ),
-            (202, id.clone(), STATUS_WHILE_DELETING.to_string()),
+            (202, id.clone(), STATUS_WHILE_DELETING.to_string(), ""),
             "case {case:?}: expected HTTP 202 reporting this gateway in DELETING, got {} ({})",
             answered.status,
             answered.body
@@ -413,15 +322,82 @@ async fn a_delete_is_served_from_every_status_a_gateway_has_settled_in() {
     }
 }
 
-/// The two tables above cover the WHOLE of `GatewayStatus`: the statuses that refuse the
-/// delete, the ones that serve it and the one an accepted deletion leaves behind are exactly
-/// the values the enum declares, so no status of a gateway is left unasked.
+/// RULE again, from the client sequence it is about: a client that creates a gateway, goes off
+/// to do a little other work, and comes back to delete the gateway it just made is SERVED —
+/// however much of the provisioning window has run by the time the delete arrives.
+///
+/// The gateway's due instant is held an hour out for the whole sequence, so the gateway is
+/// genuinely still `CREATING` when the delete arrives and the row cannot pass by outrunning a
+/// span: whether this host dispatches the intervening calls in microseconds or in seconds, the
+/// delete is answered the same.
+#[tokio::test]
+async fn a_delete_issued_straight_after_the_create_is_served() {
+    let (router, engine) = router();
+    let (code, created) = create_gateway(&router, &gateway_body("freshgw", "NONE", None)).await;
+    assert_eq!(
+        code, 202,
+        "setup: CreateGateway must be accepted, got {code} ({created})"
+    );
+    let id = text(&created, "gatewayId");
+    hold_transient(&engine, &id);
+
+    // The little other work the client does in between, each call answered while the gateway
+    // is still provisioning.
+    for (case, method, uri) in [
+        ("GetGateway", "GET", format!("/gateways/{id}/")),
+        ("ListGateways", "GET", "/gateways/".to_string()),
+    ] {
+        let (code, body) = send(&router, method, &uri, None).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the intervening call must be served, got {code} ({body})"
+        );
+    }
+    let (code, still_creating) = get_gateway(&router, &id).await;
+    assert_eq!(
+        (code, text(&still_creating, "status").as_str()),
+        (200, STATUSES_IN_FLIGHT[0]),
+        "setup: the gateway must still be provisioning when the delete arrives, got {code} {} \
+         ({still_creating})",
+        text(&still_creating, "status")
+    );
+
+    let answered = delete_gateway(&router, &id).await;
+    assert_eq!(
+        (
+            answered.status,
+            text(&answered.body, "gatewayId"),
+            text(&answered.body, "status")
+        ),
+        (202, id.clone(), STATUS_WHILE_DELETING.to_string()),
+        "case \"a delete right after the create\": expected HTTP 202 and DELETING, got {} ({})",
+        answered.status,
+        answered.body
+    );
+
+    let (code, gone) = await_gone(&router, &id, "a delete right after the create").await;
+    assert_eq!(
+        (code, error_code(&gone).as_str(), text(&gone, "message")),
+        (
+            404,
+            "ResourceNotFoundException",
+            GATEWAY_NOT_FOUND.to_string()
+        ),
+        "case \"a delete right after the create\": the gateway is gone once the removal is due, \
+         got {code} ({gone})"
+    );
+}
+
+/// The table above covers the WHOLE of `GatewayStatus`: the statuses the clock still owes a
+/// transition out of, the ones a gateway comes to rest in and the one an accepted deletion
+/// leaves behind are exactly the values the enum declares, so no status of a gateway is left
+/// unasked.
 #[test]
 fn the_rows_span_every_status_a_gateway_can_report() {
-    let covered: BTreeSet<&str> = STATUSES_THAT_REFUSE
+    let covered: BTreeSet<&str> = STATUSES_IN_FLIGHT
         .iter()
-        .map(|(status, _)| *status)
-        .chain(STATUSES_THAT_SERVE)
+        .copied()
+        .chain(STATUSES_AT_REST)
         .chain([STATUS_WHILE_DELETING])
         .collect();
     let declared: BTreeSet<&str> = GATEWAY_STATUS_VALUES.iter().copied().collect();
