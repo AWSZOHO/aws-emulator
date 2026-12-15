@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateFlywheel
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateFlywheel`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateFlywheel::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Mints the flywheel's ARN from the name the request chose, persists
+//! the flywheel in `CREATING` with the configuration it was called with, and answers
+//! the ARN pair the model declares. This is the ONLY file to touch for this
+//! operation.
+//!
+//! A flywheel orchestrates the training of ONE model, named either directly
+//! (`ActiveModelArn`, "to associate an existing model with the flywheel") or
+//! described for a model the flywheel is yet to train (`ModelType` with
+//! `TaskConfig`, "you need to set ModelType/TaskConfig if you are creating a
+//! flywheel for a new model"). A request that names neither describes no model at
+//! all, and one that names both over-specifies it ("do not set TaskConfig or
+//! ModelType if you specify an ActiveModelArn"): both are the invalid request this
+//! operation models. An `ActiveModelArn` that names no model this account holds is
+//! the not-found it models.
+//!
+//! `DataLakeS3Uri` names the FOLDER the data lake is created at, so the flywheel
+//! holds — and every read reports — that folder's own prefix
+//! ([`crate::state::data_lake_location`]), under which everything the data lake holds
+//! lives.
 //!
 //! ## Shape of an operation
 //!
@@ -123,6 +134,30 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{data_lake_location, flywheel_arn, model_type_of, Flywheel};
+
+/// The refusal for a request that does not describe exactly one model for the
+/// flywheel to train.
+///
+/// Built from the REQUEST, naming the member that is missing or the pair that
+/// disagrees, which is what tells a caller which half of the choice to correct.
+fn model_choice_refusal(detail: &str) -> CreateFlywheelErrorModeled {
+    invalid_request(format!("Invalid request: {detail}"))
+}
+
+/// One `InvalidRequestException` carrying `message`, for every request this handler
+/// refuses as invalid: the model gives the exception a `Reason` and a `Detail` that
+/// classify a document the service could not READ, which no refusal here is about.
+fn invalid_request(message: String) -> CreateFlywheelErrorModeled {
+    CreateFlywheelErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+        reason: None,
+        detail: None,
+    })
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -200,18 +235,176 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateFlywheel` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateFlywheelErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateFlywheel"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateFlywheelErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        // The tag bound every Comprehend resource shares, stated once in
+        // `crate::state`; only the exception wrapper is this operation's own.
+        let tags = input.tags.unwrap_or_default();
+        if let Some(message) = crate::state::too_many_tags_message(&tags) {
+            return Err(CreateFlywheelErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // The reserved-namespace rule every operation that accepts caller-supplied
+        // `Tags` applies: a key in the namespace AWS keeps for its own tags names a
+        // system tag the caller may not write, so the whole request is refused before
+        // anything is created.
+        if let Some(message) = crate::state::system_tag_message(&tags) {
+            return Err(invalid_request(message).into());
+        }
+
+        // A flywheel trains ONE model, and the request describes it in exactly one of
+        // the two ways the input models: the ARN of an existing model version, or the
+        // type and task configuration of a model the flywheel is yet to train.
+        let describes_new_model = input.model_type.is_some() || input.task_config.is_some();
+        if input.active_model_arn.is_some() && describes_new_model {
+            return Err(model_choice_refusal(
+                "do not set TaskConfig or ModelType when you specify an ActiveModelArn",
+            )
+            .into());
+        }
+        if input.active_model_arn.is_none() {
+            // Each half of the new-model description is required on its own, so the
+            // refusal names the one that is absent rather than the choice as a whole.
+            let missing = match (&input.model_type, &input.task_config) {
+                (None, _) => Some("ModelType"),
+                (Some(_), None) => Some("TaskConfig"),
+                (Some(_), Some(_)) => None,
+            };
+            if let Some(member) = missing {
+                return Err(model_choice_refusal(&format!(
+                    "{member} is required when you are creating a flywheel for a new model"
+                ))
+                .into());
+            }
+        }
+        // The task configuration a model type needs is the one its own member
+        // documents: `DocumentClassificationConfig` is "configuration required for a
+        // document classification model" and `EntityRecognitionConfig` the
+        // configuration required for an entity recognition model, so a configuration
+        // that describes the other kind of model describes none of the model asked
+        // for.
+        if let (Some(model_type), Some(task_config)) = (&input.model_type, &input.task_config) {
+            let missing = match model_type.as_str() {
+                "ENTITY_RECOGNIZER" => task_config
+                    .entity_recognition_config
+                    .is_none()
+                    .then_some("EntityRecognitionConfig"),
+                // `DOCUMENT_CLASSIFIER`, and anything the enum gains later, is
+                // described by the configuration of its own kind.
+                _ => task_config
+                    .document_classification_config
+                    .is_none()
+                    .then_some("DocumentClassificationConfig"),
+            };
+            if let Some(member) = missing {
+                return Err(model_choice_refusal(&format!(
+                    "TaskConfig.{member} is required when ModelType is {model_type}"
+                ))
+                .into());
+            }
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Decide against a store whose clock-owed changes are already materialised, so
+        // a name freed by a completed deletion is free here too and the models read
+        // below are the records they already were at `now`.
+        store.settle_document_classifiers(now);
+        store.settle_flywheels(now);
+
+        // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+        // names the flywheel it already created rather than colliding with it. The
+        // TOKEN decides, not the rest of the request — the model declares no error for
+        // a token reused with different members.
+        if let Some(token) = input.client_request_token.as_ref() {
+            if let Some(existing) = store.flywheel_idempotency_tokens.get(token).cloned() {
+                if let Some(flywheel) = store.flywheels.get(&existing) {
+                    return Ok(CreateFlywheelOutput {
+                        flywheel_arn: Some(existing),
+                        active_model_arn: flywheel.active_model_arn.clone(),
+                    });
+                }
+            }
+        }
+
+        // A flywheel that starts from an existing model starts from one this account
+        // holds: the custom models this service persists are keyed by their own ARN,
+        // so an ARN naming none of them — a model never created, one already deleted,
+        // or a model type this emulator does not persist — is the not-found this
+        // operation models. The sentence is the model-flavoured one
+        // [`crate::state::MODEL_NOT_FOUND_MESSAGE`] states for every operation that
+        // resolves a custom MODEL by its ARN, so the ARN the caller sent is not echoed
+        // back into it.
+        let mut model_type = input.model_type.clone();
+        if let Some(active_model_arn) = input.active_model_arn.as_deref() {
+            if store.custom_model(active_model_arn).is_none() {
+                return Err(CreateFlywheelErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::MODEL_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+            // The flywheel trains the kind of model it starts from, which that model's
+            // own ARN states; a create that names an active model sets no `ModelType`
+            // of its own.
+            model_type = model_type_of(active_model_arn).map(str::to_string);
+        }
+
+        // The ARN form the output member's own pattern states, rendered by the one
+        // place that states it. It carries the name and the REGION the request was
+        // signed for, so it is also the identity a second creation collides on.
+        let arn = flywheel_arn(&region, &input.flywheel_name);
+
+        // One name names one flywheel within an account and Region, so a second
+        // creation under a live ARN is the "specified resource name is already in use"
+        // this operation models, in the sentence Amazon Comprehend words that
+        // collision with: its own reason code, the uniqueness rule that was broken, and
+        // the ARN of the flywheel that already holds the name.
+        if store.flywheels.contains_key(&arn) {
+            return Err(CreateFlywheelErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(format!(
+                        "FLYWHEEL_IN_USE_MESSAGE: Flywheel names must be unique within an AWS \
+                         account and region. A flywheel with this name already exists ({arn})."
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let seq = store.mint_flywheel_seq();
+        let mut flywheel = Flywheel::creating(
+            seq,
+            arn.clone(),
+            input.flywheel_name,
+            input.data_access_role_arn,
+            // The data lake is the FOLDER this location names, so what the flywheel
+            // reports is that folder's own prefix.
+            data_lake_location(&input.data_lake_s3_uri),
+            now,
+        );
+        flywheel.active_model_arn = input.active_model_arn;
+        flywheel.task_config = input.task_config;
+        flywheel.data_security_config = input.data_security_config;
+        flywheel.model_type = model_type;
+        flywheel.tags = tags;
+        flywheel.client_request_token = input.client_request_token;
+        let active_model_arn = flywheel.active_model_arn.clone();
+        store.insert_flywheel(flywheel);
+
+        Ok(CreateFlywheelOutput {
+            flywheel_arn: Some(arn),
+            active_model_arn,
+        })
     }
 }

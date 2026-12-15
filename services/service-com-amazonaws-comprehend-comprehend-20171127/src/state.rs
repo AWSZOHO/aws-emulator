@@ -57,6 +57,12 @@
 //!   `ListEndpoints` performs.
 //! * `endpoint_idempotency_tokens` — an entry is dropped together with the endpoint
 //!   it points at, so this index cannot outgrow `endpoints`.
+//! * `flywheels` — [`MAX_FLYWHEEL_RECORDS`], enforced by the ONE insertion path,
+//!   [`ComAmazonawsComprehendComprehend20171127State::insert_flywheel`], with
+//!   oldest-first eviction. The bound also caps the lock-held `settle` sweep a
+//!   flywheel-reporting operation performs.
+//! * `flywheel_idempotency_tokens` — an entry is dropped together with the flywheel
+//!   it points at, so this index cannot outgrow `flywheels`.
 //!
 //! Every analysis-job `List*DetectionJobs` bounds the RESPONSE the same way, with
 //! [`DEFAULT_JOB_PAGE_SIZE`] and the modelled [`MAX_JOB_PAGE_SIZE`] ceiling, and
@@ -122,6 +128,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
+
+mod flywheels;
+
+pub use flywheels::*;
 
 use crate::ops::types::{
     ClassifierMetadata, DocumentClassificationJobProperties, DocumentClassifierInputDataConfig,
@@ -3122,6 +3132,17 @@ pub struct ComAmazonawsComprehendComprehend20171127State {
     /// Monotonic creation counter, the source of an endpoint's `seq` — the stable
     /// order `ListEndpoints` pages on.
     pub endpoint_seq: u64,
+    /// Every persisted flywheel, keyed by its `FlywheelArn`. Bounded by
+    /// [`MAX_FLYWHEEL_RECORDS`]: insert through [`Self::insert_flywheel`], never
+    /// directly.
+    pub flywheels: BTreeMap<String, Flywheel>,
+    /// The first flywheel ARN minted for a `ClientRequestToken`, so a retried
+    /// `CreateFlywheel` resolves to the flywheel it already created rather than
+    /// colliding with it. An entry is dropped with the flywheel it points at.
+    pub flywheel_idempotency_tokens: HashMap<String, String>,
+    /// Monotonic creation counter, the source of a flywheel's `seq` — the stable
+    /// creation order of the records.
+    pub flywheel_seq: u64,
 }
 
 impl ComAmazonawsComprehendComprehend20171127State {
@@ -3135,10 +3156,10 @@ impl ComAmazonawsComprehendComprehend20171127State {
     /// name a resource, and so a tag associated through one of them is the tag the
     /// others see. The job scan is bounded by [`MAX_ANALYSIS_JOB_RECORDS`].
     ///
-    /// A resource kind whose creating operation is still a scaffold stub (an
-    /// endpoint, a flywheel, a dataset, an entity recognizer) has no records here,
-    /// so its ARN resolves to nothing — which is what a store holding no such
-    /// resource means, and what the modelled `ResourceNotFoundException` reports.
+    /// A resource kind whose creating operation is still a scaffold stub (a dataset,
+    /// an entity recognizer) has no records here, so its ARN resolves to nothing —
+    /// which is what a store holding no such resource means, and what the modelled
+    /// `ResourceNotFoundException` reports.
     /// Callers settle the clock-owed changes first, so an ARN whose record a due
     /// deletion has already removed is not found either.
     pub fn resource_tags_mut(&mut self, resource_arn: &str) -> Option<&mut Vec<Tag>> {
@@ -3151,6 +3172,12 @@ impl ComAmazonawsComprehendComprehend20171127State {
                 .document_classifiers
                 .get_mut(resource_arn)
                 .map(|classifier| &mut classifier.tags);
+        }
+        if self.flywheels.contains_key(resource_arn) {
+            return self
+                .flywheels
+                .get_mut(resource_arn)
+                .map(|flywheel| &mut flywheel.tags);
         }
         self.analysis_jobs
             .values_mut()
