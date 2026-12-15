@@ -19,7 +19,7 @@
 //! configuration, which engine version it selected (both engine families), whether a later
 //! update moved the workgroup's state, and the Region the workgroup lives in — and over the
 //! PAGES of a listing, since the rule is about every summary a page carries rather than about
-//! the first one.
+//! the first one, and over whether the listing named a page size at all.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
@@ -272,6 +272,41 @@ async fn every_page_of_a_listing_reports_the_structure_on_each_summary() {
         seen, expected,
         "expected the {expected} workgroups of {SIGNING_REGION} across the pages, saw {seen}"
     );
+}
+
+/// A listing that names NO page size reports the structure on every summary it carries, like
+/// one that names a page size does: the plain `GET /workgroups` of a client asking for the
+/// default page is the request form this service answers with the whole first page, and the
+/// member belongs to the summary projection rather than to the paged path a request opted into.
+#[tokio::test]
+async fn a_listing_that_names_no_page_size_reports_the_structure_on_every_summary() {
+    let router = router();
+    let rows = rows();
+    given_rows(&router, &rows).await;
+
+    let (status, listed) = call(&router, "ListWorkGroups", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "ListWorkGroups naming no page size must answer 200, got {status} with {listed:?}"
+    );
+    let summaries = listed["WorkGroups"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("a listing must carry WorkGroups, got {listed:?}"));
+    let expected = rows
+        .iter()
+        .filter(|row| row.region == SIGNING_REGION)
+        .count();
+    assert_eq!(
+        summaries.len(),
+        expected,
+        "expected the {expected} workgroups of {SIGNING_REGION} on the default page, got \
+         {summaries:?}"
+    );
+    for summary in &summaries {
+        let name = summary["Name"].as_str().unwrap_or("<unnamed>").to_string();
+        assert_upgrade_agent_is_reported(&format!("the default page naming {name}"), summary);
+    }
 }
 
 /// The same structure reaches a client that addresses this service in the awsJson RPC form an
