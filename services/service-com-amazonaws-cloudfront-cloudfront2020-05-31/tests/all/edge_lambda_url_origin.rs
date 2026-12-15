@@ -734,7 +734,10 @@ pub(crate) struct Edge {
 
 impl Edge {
     /// The address a viewer dials this name at, which every dialling case needs.
-    fn dialled(&self, case: &str) -> &str {
+    ///
+    /// `pub(crate)` so a sibling suite that dials the same address over TLS reads it the same
+    /// way rather than taking the field apart again.
+    pub(crate) fn dialled(&self, case: &str) -> &str {
         self.address.as_deref().unwrap_or_else(|| {
             panic!("case {case:?}: this distribution was given no address of its own to dial")
         })
@@ -1282,7 +1285,26 @@ pub(crate) async fn dial_over_tls(
     url: String,
     sending: Option<(&str, String)>,
 ) -> (u16, String) {
+    dial_over_tls_stating(case, address, url, sending, &[]).await
+}
+
+/// [`dial_over_tls`] carrying `headers` beside the ones the client composes — for a rule about a
+/// header the VIEWER states on the encrypted half of the published address, which is the same
+/// question [`Answered::of_stating`] asks on the clear half.
+///
+/// `pub(crate)` so a sibling suite whose rows state a header over TLS uses this one client.
+pub(crate) async fn dial_over_tls_stating(
+    case: &str,
+    address: &str,
+    url: String,
+    sending: Option<(&str, String)>,
+    headers: &[(&str, &str)],
+) -> (u16, String) {
     let sending = sending.map(|(content_type, body)| (content_type.to_string(), body));
+    let stated: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
     // The port of the address this emulator opened, dialled on the loopback interface its
     // listeners are bound on: nothing here opens a connection to anywhere else.
     let port = address
@@ -1310,6 +1332,9 @@ pub(crate) async fn dial_over_tls(
                 .body(body),
             None => client.get(&url),
         };
+        let request = stated
+            .iter()
+            .fold(request, |request, (name, value)| request.header(name, value));
         let answered = request
             .send()
             .unwrap_or_else(|error| panic!("the published address did not answer {url}: {error}"));
