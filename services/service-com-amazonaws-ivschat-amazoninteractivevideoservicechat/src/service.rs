@@ -96,6 +96,12 @@
 
 mod error_document;
 
+/// What this crate renders from the model BY HAND — the nine hand-written output schemas and
+/// the enum value catalogs — pinned against the model itself, beside the whole-surface check
+/// at the foot of this file. Tests only: no non-test build reads the model.
+#[cfg(test)]
+mod model_conformance;
+
 /// This front door's AUDIT leg: every call it serves is recorded in the account's event
 /// history, where CloudTrail's `LookupEvents` reads it.
 pub mod management_events;
