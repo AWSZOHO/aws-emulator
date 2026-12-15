@@ -65,11 +65,11 @@ const POLL_BUDGET: Duration = Duration::from_secs(60);
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
 /// The modelled fault a name that resolves to no subscription is answered with.
-const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
+pub(crate) const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
 
 /// An Amazon SNS topic ARN in the Region every case signs for, which is what a
 /// subscription's delivery target has to be written as.
-fn topic_arn(topic: &str) -> String {
+pub(crate) fn topic_arn(topic: &str) -> String {
     format!("arn:aws:sns:{REGION}:{ACCOUNT}:{topic}")
 }
 
@@ -114,7 +114,7 @@ async fn describe(emulator: &Emulator, case: &str, body: &Value) -> Vec<Value> {
 
 /// The one subscription a describe narrowed to `name` reports, asserting that exactly one
 /// matched.
-async fn described(emulator: &Emulator, case: &str, name: &str) -> Value {
+pub(crate) async fn described(emulator: &Emulator, case: &str, name: &str) -> Value {
     let reported = describe(emulator, case, &json!({ "SubscriptionName": name })).await;
     assert_eq!(
         reported.len(),
@@ -134,7 +134,7 @@ fn ids(reported: &[Value]) -> Vec<String> {
 }
 
 /// The strings in the list at `pointer`, treating an absent list as an empty one.
-fn list(value: &Value, pointer: &str) -> Vec<String> {
+pub(crate) fn list(value: &Value, pointer: &str) -> Vec<String> {
     value
         .pointer(pointer)
         .and_then(Value::as_array)
@@ -179,7 +179,12 @@ fn is_creation_time(value: &str) -> bool {
 
 /// Poll the describe narrowed to `name` until the subscription it reports carries `status`,
 /// and answer that subscription. A subscription that never reaches it fails the case.
-async fn poll_until_status(emulator: &Emulator, case: &str, name: &str, status: &str) -> Value {
+pub(crate) async fn poll_until_status(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+    status: &str,
+) -> Value {
     let deadline = Instant::now() + POLL_BUDGET;
     loop {
         let reported = described(emulator, case, name).await;
@@ -196,19 +201,19 @@ async fn poll_until_status(emulator: &Emulator, case: &str, name: &str, status: 
 
 /// A category no source type this service publishes lists, as a request that names one that
 /// exists for nothing at all carries it.
-const UNPUBLISHED_CATEGORY: &str = "not-a-category";
+pub(crate) const UNPUBLISHED_CATEGORY: &str = "not-a-category";
 
 /// The sentence DMS answers an `EventCategories` entry the effective source type does not
 /// publish: the fixed text "Category : " and " not found for source type ", with the offending
 /// entry and that source type as the only variable parts.
-fn category_absent(category: &str, source_type: &str) -> String {
+pub(crate) fn category_absent(category: &str, source_type: &str) -> String {
     format!("Category : {category} not found for source type {source_type}")
 }
 
 /// A category `source_type` DOES publish, read from the catalog the service publishes
 /// ([`EVENT_CATEGORY_GROUPS`], which is what `DescribeEventCategories` reports) rather than
 /// named again here.
-fn published_category(source_type: &str) -> String {
+pub(crate) fn published_category(source_type: &str) -> String {
     EVENT_CATEGORY_GROUPS
         .iter()
         .find(|(name, _)| *name == source_type)
