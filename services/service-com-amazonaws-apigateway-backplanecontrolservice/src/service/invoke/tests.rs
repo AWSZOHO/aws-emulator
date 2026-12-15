@@ -745,3 +745,87 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
         );
     }
 }
+
+/// The body `sent` carries, as text, having asserted that the length the answer ANNOUNCES is
+/// that body's own byte count — which a byte appended after the rendered document would
+/// overstate.
+fn served_body(case: &str, sent: &RtResponse) -> String {
+    let body = sent
+        .body()
+        .bytes()
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal's body is in memory"))
+        .to_vec();
+    assert_eq!(
+        sent.headers().get("content-length"),
+        Some(body.len().to_string().as_str()),
+        "case {case:?}: expected the announced length {}, got {:?}",
+        body.len(),
+        sent.headers().get("content-length")
+    );
+    String::from_utf8(body.clone())
+        .unwrap_or_else(|_| panic!("case {case:?}: the body must be UTF-8, got {body:?}"))
+}
+
+/// RULE: the body a gateway-response refusal is served with is the rendered document and
+/// nothing after it — the serializer appends no line terminator to the body of a refusal of
+/// ANY class — and the `Content-Length` the answer announces is that body's own byte length.
+///
+/// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
+/// set a stage answers a refusal through, so no class can keep an ending of its own. They are
+/// every value of the modelled gateway response type
+/// (`smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`, read
+/// off [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`] rather than written out here) plus
+/// the class the EDGE answers through that the enum names no value for
+/// ([`REQUEST_URI_TOO_LONG_TYPE`]), each crossed with what the body is rendered FROM: the
+/// response type's own default template over a class that sets a sentence and over one that
+/// sets none — the `{"message":null}` both authorizer classes carry — and a developer's
+/// customization of that very type, whose own document has to reach the caller byte for byte.
+#[test]
+fn every_refusal_class_is_served_as_the_rendered_document_and_nothing_after_it() {
+    // A customization naming the response type that fired and nothing the CALL decides, so
+    // the document it renders to is known for every row.
+    const CUSTOM_TEMPLATE: &str = r#"{"served":"$context.error.responseType"}"#;
+    // The sentence the "class that sets one" rows carry: one of the fixed wordings this
+    // endpoint answers a refusal with, so the rendered document is an ordinary one.
+    const SENTENCE: &str = "Forbidden";
+
+    for response_type in crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES
+        .iter()
+        .copied()
+        .chain([REQUEST_URI_TOO_LONG_TYPE])
+    {
+        for (form, message) in [
+            ("a class that sets a sentence", Some(SENTENCE)),
+            ("a class that sets no message", None),
+        ] {
+            let refusal = GatewayRefusal {
+                response_type,
+                message: message.map(Cow::Borrowed),
+                error_type: None,
+                validation_detail: Cow::Borrowed(""),
+                message_member: MESSAGE_MEMBER,
+            };
+            let case = format!("{response_type}, {form}");
+            let sent = refusal_response(None, refusal.clone());
+            let served = served_body(&case, &sent);
+            assert_eq!(
+                served.trim_end(),
+                served,
+                "case {case:?}: expected nothing after the rendered document, got {served:?}"
+            );
+            // The same class under the developer's own customization of it: the body is that
+            // template's rendering exactly, with nothing appended to it either.
+            let case = format!("{case}, customized");
+            let sent = refusal_response(
+                Some(&customization(response_type, CUSTOM_TEMPLATE, None)),
+                refusal,
+            );
+            let served = served_body(&case, &sent);
+            let expected = format!(r#"{{"served":"{response_type}"}}"#);
+            assert_eq!(
+                served, expected,
+                "case {case:?}: expected the body {expected:?}, got {served:?}"
+            );
+        }
+    }
+}
