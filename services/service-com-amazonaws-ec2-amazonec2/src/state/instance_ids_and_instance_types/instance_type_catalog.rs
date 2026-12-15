@@ -40,9 +40,11 @@ mod burstable_rows;
 mod burstable_xen_rows;
 mod dense_hdd_storage_rows;
 mod dense_nvme_storage_rows;
+mod eighth_generation_graviton_general_purpose_rows;
 mod eighth_generation_graviton_network_rows;
 mod eighth_generation_graviton_storage_rows;
 mod eighth_generation_intel_compute_rows;
+mod eighth_generation_intel_memory_storage_rows;
 mod eighth_generation_intel_rows;
 mod fifth_generation_intel_compute_rows;
 mod fifth_generation_intel_memory_rows;
@@ -4717,7 +4719,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// with no local store and the memory optimized family with local NVMe devices on the newest AWS
 /// Graviton hardware, the block storage optimized COMPUTE family on that same Graviton hardware
 /// and the high frequency memory optimized family on 2nd generation Intel Xeon Scalable
-/// hardware, and the FPGA accelerated family.
+/// hardware, and the FPGA accelerated family, the eighth generation AWS Graviton general purpose
+/// families that carry hardware of their own — the one with local NVMe devices and the network
+/// optimized one — and the eighth generation Intel memory optimized families with local NVMe
+/// devices, the block storage optimized one and the network optimized one.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4799,6 +4804,12 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
             block_storage_optimized_graviton_compute_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
         )
         .chain(high_frequency_memory_rows::HIGH_FREQUENCY_MEMORY_INSTANCE_TYPE_FACTS)
+        .chain(
+            eighth_generation_graviton_general_purpose_rows::EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            eighth_generation_intel_memory_storage_rows::EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
+        )
 }
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it
