@@ -18,6 +18,12 @@
 //! mapping languages the rule says nothing about (a subtype integration's action parameters
 //! and a WebSocket api's method request parameters). The recorded case that filed the issue
 //! — `overwrite:header.authorization` on an `HTTP_PROXY` integration — is ONE row.
+//!
+//! The same refusal covers the SELECTION KEY a `ResponseParameters` map is keyed by: a key
+//! naming no HTTP status code of the range the member documents is refused `400
+//! BadRequestException`, worded with the same mapping-expression validation envelope and
+//! naming the rejected key. Its rows span the window's bounds, codes inside it, and keys that
+//! are no status code at all.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -316,6 +322,159 @@ async fn a_response_mapping_is_held_to_the_same_reserved_headers() {
                 );
             }
         }
+    }
+}
+
+/// The sentence API Gateway refuses a `ResponseParameters` selection key that names no
+/// status code of the supported range with: the same mapping-expression validation envelope,
+/// carrying the rejected key as the request spelled it.
+fn invalid_selection_key(selection_key: &str) -> String {
+    format!(
+        "Invalid mapping expression specified: Validation Result: warnings : [], errors : \
+         [Status Code {selection_key} is not valid.]"
+    )
+}
+
+#[tokio::test]
+async fn a_response_mapping_selection_key_names_a_status_of_the_supported_range() {
+    let emulator = emulator();
+
+    // The rows span what the rule generalises over: each published bound of the window
+    // ("the selection key must be a valid HTTP status code within the range of 200-599",
+    // `smithy_query(query="doc",shape="CreateIntegrationRequest",member="ResponseParameters")`)
+    // and one past it on either side, codes inside it from several classes, and the ways a
+    // key is no three-digit status code at all. `199` is the recorded case; every other row
+    // is a key the issue did not cite.
+    let keys: &[(&str, bool)] = &[
+        ("200", true),
+        ("201", true),
+        ("404", true),
+        ("503", true),
+        ("599", true),
+        ("199", false),
+        ("600", false),
+        ("100", false),
+        ("20", false),
+        ("2000", false),
+        ("+200", false),
+        ("-200", false),
+        ("2xx", false),
+        ("$default", false),
+    ];
+
+    for (index, (selection_key, accepted)) in keys.iter().enumerate() {
+        let api_id = http_api(&emulator, &format!("selection-key-{index}")).await;
+        let response_parameters = json!({ *selection_key: { "overwrite:statuscode": "202" } });
+        let request = json!({
+            "integrationType": "HTTP_PROXY",
+            "integrationUri": "https://upstream.example.com/orders",
+            "integrationMethod": "GET",
+            "payloadFormatVersion": "1.0",
+            "responseParameters": response_parameters.clone()
+        });
+        let (status, body) = create_integration(&emulator, &api_id, &request).await;
+
+        if *accepted {
+            assert_eq!(
+                status, 201,
+                "case {selection_key:?}: expected 201 from CreateIntegration, got {status} \
+                 {body}"
+            );
+            assert_eq!(
+                body.get("responseParameters"),
+                Some(&response_parameters),
+                "case {selection_key:?}: the stored mapping must be the one sent, got {body}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {selection_key:?}: expected 400 from CreateIntegration, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "BadRequestException",
+            "case {selection_key:?}: expected BadRequestException, got {body}"
+        );
+        assert_eq!(
+            as_str(&body, "message"),
+            invalid_selection_key(selection_key),
+            "case {selection_key:?}: expected {:?}, got {body}",
+            invalid_selection_key(selection_key)
+        );
+        assert_eq!(
+            integration_count(&emulator, &api_id).await,
+            0,
+            "case {selection_key:?}: a refused create must store no integration"
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_integration_refuses_a_response_mapping_keyed_outside_the_status_range() {
+    let emulator = emulator();
+    let api_id = http_api(&emulator, "selection-key-patch").await;
+
+    let stored = json!({ "200": { "overwrite:statuscode": "202" } });
+    let (status, created) = create_integration(
+        &emulator,
+        &api_id,
+        &json!({
+            "integrationType": "HTTP_PROXY",
+            "integrationUri": "https://upstream.example.com/orders",
+            "integrationMethod": "GET",
+            "payloadFormatVersion": "1.0",
+            "responseParameters": stored.clone()
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "expected 201 from CreateIntegration, got {status} {created}"
+    );
+    let integration_id = as_str(&created, "integrationId");
+    let path = format!("/v2/apis/{api_id}/integrations/{integration_id}");
+
+    // Each row is a key outside the window, spelled a different way; the patch is refused
+    // with the same envelope naming that key, and the stored mapping is untouched.
+    for selection_key in ["199", "600", "2xx", "$default"] {
+        let (status, body) = call(
+            &emulator,
+            "PATCH",
+            &path,
+            Some(json!({
+                "responseParameters": { selection_key: { "overwrite:statuscode": "500" } }
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {selection_key:?}: expected 400 from UpdateIntegration, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "BadRequestException",
+            "case {selection_key:?}: expected BadRequestException, got {body}"
+        );
+        assert_eq!(
+            as_str(&body, "message"),
+            invalid_selection_key(selection_key),
+            "case {selection_key:?}: expected {:?}, got {body}",
+            invalid_selection_key(selection_key)
+        );
+
+        let (status, fetched) = call(&emulator, "GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {selection_key:?}: expected 200 from GetIntegration, got {status} {fetched}"
+        );
+        assert_eq!(
+            fetched.get("responseParameters"),
+            Some(&stored),
+            "case {selection_key:?}: a refused patch must leave the stored mapping as it \
+             was, got {fetched}"
+        );
     }
 }
 

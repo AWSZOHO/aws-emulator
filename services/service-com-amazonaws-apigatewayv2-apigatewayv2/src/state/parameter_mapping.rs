@@ -207,16 +207,13 @@ const STATUS_CODE_DIGITS: usize = 3;
 /// How API Gateway words the refusal of a `ResponseParameters` selection key that is no HTTP
 /// status code of the supported range.
 ///
-/// The sentence is the requirement the member itself states — "the selection key must be a
-/// valid HTTP status code within the range of 200-599"
-/// (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="ResponseParameters")`)
-/// — with the window built from the bounds above, so it cannot drift from the rule it
-/// explains. Fixed text: it quotes no value of the request.
-pub fn invalid_selection_key_message() -> String {
-    format!(
-        "The selection key must be a valid HTTP status code within the range of \
-         {LOWEST_SELECTION_STATUS}-{HIGHEST_SELECTION_STATUS}."
-    )
+/// A selection key is part of the mapping a write is asked to store, so its refusal is carried
+/// in the same validation envelope every other refusal of a mapping expression is
+/// ([`mapping_validation_message`]); the one `error` it carries names the status code that is
+/// not one. Everything but that key is fixed text, and the key is echoed as the request wrote
+/// it, so the caller is told WHICH of its selection keys was rejected.
+pub fn invalid_selection_key_message(selection_key: &str) -> String {
+    mapping_validation_message(&format!("Status Code {selection_key} is not valid."))
 }
 
 /// Whether `selection_key` names an HTTP status code of the range a response-parameter
@@ -260,7 +257,7 @@ pub fn validate_integration_parameter_mappings(
     }
     for selection_key in response_parameters.keys() {
         if !selection_key_names_a_status(selection_key) {
-            return Err(invalid_selection_key_message());
+            return Err(invalid_selection_key_message(selection_key));
         }
     }
     if integration_subtype.is_some_and(|subtype| !subtype.trim().is_empty()) {
@@ -669,11 +666,21 @@ mod tests {
                      {accepted}, got {validated:?}"
                 );
                 if !*accepted {
+                    // The refusal is the mapping-expression validation envelope, and it
+                    // names the rejected key as the request spelled it.
+                    let expected = Err(format!(
+                        "Invalid mapping expression specified: Validation Result: warnings : \
+                         [], errors : [Status Code {selection_key} is not valid.]"
+                    ));
+                    assert_eq!(
+                        validated, expected,
+                        "case {selection_key:?}: expected {expected:?}, got {validated:?}"
+                    );
                     assert_eq!(
                         validated,
-                        Err(invalid_selection_key_message()),
-                        "case {selection_key:?}: expected the refusal to state the window a \
-                         selection key falls in, got {validated:?}"
+                        Err(invalid_selection_key_message(selection_key)),
+                        "case {selection_key:?}: expected the refusal to name the rejected \
+                         selection key, got {validated:?}"
                     );
                 }
             }
