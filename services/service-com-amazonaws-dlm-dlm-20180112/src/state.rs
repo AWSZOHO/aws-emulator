@@ -648,6 +648,36 @@ impl PolicyKind<'_> {
         policy_language_for(default_policy, multi_availability_zone)
     }
 
+    /// Whether the `PolicyDetails` structure IS where a policy of this kind keeps
+    /// the configuration both places declare ([`EitherPlaceConfiguration`]) — the
+    /// question an update's replacement structure is applied by
+    /// ([`LifecyclePolicyRecord::replace_either_place_configuration`] against
+    /// [`LifecyclePolicyRecord::apply_stated_either_place_configuration`]).
+    ///
+    /// For a DEFAULT policy it is: the structure carries that policy's whole
+    /// configuration — its `[Default policies only]` members and nothing else —
+    /// so a replacement of it IS a replacement of that configuration and the
+    /// members the replacement omits go back to the defaults their own
+    /// documentation publishes.
+    ///
+    /// For every other kind it is not, so a replacement structure speaks for the
+    /// members it STATES and for no other, and every member it omits keeps the
+    /// value the create or an earlier update stored. A MultiAvailabilityZone
+    /// policy states the members of that set its class takes — its
+    /// `CrossRegionCopyConfiguration` and the `[Default policies only]` members
+    /// whose own sentence names its class beside the default ones
+    /// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) — at
+    /// the REQUEST-BODY level, the one place a create of such a policy has
+    /// ([`policy_details_structure_violation`]), and the structure is built
+    /// without any of them ([`omitted_configuration_members`]), so a replacement
+    /// saying nothing about them asks for no change to them. A custom policy of
+    /// no class holds no member of the set at all (a request stating one for it
+    /// is refused, [`DefaultPolicyOnlyRequest::violation`]), so for one of those
+    /// the two treatments do the same nothing.
+    pub fn configuration_structure_holds_either_place_members(&self) -> bool {
+        matches!(self, PolicyKind::Default { .. })
+    }
+
     /// How a refusal NAMES this kind of policy, in the vocabulary the kind-only
     /// parameter refusals already use ([`DEFAULT_POLICY_KIND`],
     /// [`CUSTOM_POLICY_KIND`]) plus the name the class's own documentation gives
@@ -1267,6 +1297,14 @@ impl LifecyclePolicyRecord {
     /// member it omits goes back to the default its own documentation publishes,
     /// because the `PolicyDetails` structure a request states IS "the
     /// configuration of the lifecycle policy" rather than a patch of it.
+    ///
+    /// That holds for the kind of policy whose configuration the structure IS —
+    /// a default policy's. A kind of policy that keeps the members of this set
+    /// OUTSIDE that structure holds some of them while a replacement structure
+    /// speaks for none of them, so the update applies such a replacement through
+    /// [`Self::apply_stated_either_place_configuration`] instead and this is not
+    /// reached for one; the question is asked once, of the kind itself
+    /// ([`PolicyKind::configuration_structure_holds_either_place_members`]).
     ///
     /// The resource type is the exception the model states:
     /// `UpdateLifecyclePolicyRequest$PolicyDetails` is "the configuration of the

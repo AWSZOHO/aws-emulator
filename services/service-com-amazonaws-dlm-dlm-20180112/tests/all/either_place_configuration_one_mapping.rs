@@ -465,7 +465,10 @@ fn multi_availability_zone_create(extra: Option<Value>) -> Value {
 /// And the member of that same configuration a MultiAvailabilityZone policy
 /// alone carries takes the same path: stated inside the structure, it is applied
 /// by the create and by the update through the one mapping, and a replacement
-/// stating it nowhere takes it back to the state of a policy that carries none.
+/// stating it nowhere asks for no change to it — that kind of policy keeps the
+/// member at the request-body level, the one place a create of one has, so the
+/// structure is not the configuration whose omitted members go back to their
+/// defaults (`update_replacement_structure_and_body_level_parameters.rs`).
 #[tokio::test]
 async fn the_multi_availability_zone_member_takes_the_same_path() {
     let router = emulator();
@@ -528,8 +531,10 @@ async fn the_multi_availability_zone_member_takes_the_same_path() {
          identically, got {by_create:?} from the create and {by_update:?} from the update"
     );
 
-    // And a replacement stating the member nowhere leaves the policy carrying
-    // none of it, as the policy created without it carries none.
+    // And a replacement stating the member nowhere leaves the policy's own copy
+    // settings exactly as they were: this kind of policy holds the member
+    // outside the structure, so a structure saying nothing about it says nothing
+    // about the setting.
     let case = "a replacement stating no copy settings";
     let patched = update(
         &router,
@@ -548,8 +553,7 @@ async fn the_multi_availability_zone_member_takes_the_same_path() {
         "/PolicyDetails/CrossRegionCopyConfiguration",
     );
     assert_eq!(
-        after_reset,
-        Value::Null,
-        "case {case:?}: expected no copy settings, got {after_reset:?}"
+        after_reset, configuration,
+        "case {case:?}: expected the stored copy settings {configuration:?}, got {after_reset:?}"
     );
 }

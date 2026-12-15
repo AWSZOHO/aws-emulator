@@ -531,12 +531,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource type included, so no copy of it is left inside the stored
             // structure for a read or the `resourceTypes` filter to disagree
             // over. The structure is "the configuration of the lifecycle
-            // policy", so it replaces that configuration WHOLESALE: the members
-            // it states take effect and the ones it omits go back to their
-            // documented defaults, except the resource type an update cannot
-            // change. A policy that is not a default policy holds none of those
-            // members and may state none (refused above), so for one of those
-            // this moves nothing and replaces nothing.
+            // policy", so for the kind of policy whose configuration it IS it
+            // replaces that configuration WHOLESALE: the members it states take
+            // effect and the ones it omits go back to their documented defaults,
+            // except the resource type an update cannot change.
+            //
+            // For a kind of policy that keeps those members OUTSIDE the
+            // structure the replacement speaks only for the members it STATES,
+            // and every member it omits keeps the value the create or an earlier
+            // update stored — asking for no change to a member a replacement
+            // says nothing about is what a structure that is not the policy's
+            // configuration can ask. A MultiAvailabilityZone policy is such a
+            // kind: it states the members of the set its class takes in the
+            // request BODY, the one place a create of one has, and a replacement
+            // structure for it is complete stating none of them, so a wholesale
+            // reset would delete settings the request never named. A custom
+            // policy of no class holds no member of the set at all (refused
+            // above), so for one of those this moves nothing and replaces
+            // nothing either way. The question is asked once, of the kind
+            // ([`crate::state::PolicyKind::
+            // configuration_structure_holds_either_place_members`]).
             //
             // WHICH members the materialization stamps follows the kind of
             // policy this record IS, which this update cannot change (refused
@@ -554,10 +568,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::LifecyclePolicyRecord::replacement_configuration_kind`]).
             let stated_resource_type = policy_details.resource_type.clone();
             let kind = policy.replacement_configuration_kind(stated_resource_type.as_deref());
+            let replaces_the_configuration =
+                kind.configuration_structure_holds_either_place_members();
             let mut details = crate::state::materialized_policy_details(policy_details, kind);
             let configuration =
                 crate::state::EitherPlaceConfiguration::taken_from_policy_details(&mut details);
-            policy.replace_either_place_configuration(configuration);
+            if replaces_the_configuration {
+                policy.replace_either_place_configuration(configuration);
+            } else {
+                // The stamp is decided already: a request stating the structure
+                // wrote the configuration it holds, whichever members of this
+                // set it states.
+                policy.apply_stated_either_place_configuration(configuration);
+            }
             policy.policy_details = Some(details);
             wrote_a_member = true;
         }
