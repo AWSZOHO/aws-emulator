@@ -31,6 +31,12 @@
 //! be named under, and whether the role's own identity policy allows the invocation of the
 //! function. The recorded case is the first two rows.
 //!
+//! The second case walks the SAME rule along time rather than across configurations: every
+//! call resolves the role's grants from what IAM holds at that moment, so a standing api whose
+//! credentials role loses the invoke grant refuses the next call and one whose role is granted
+//! it again admits one — the trusted and the untrusted cell of one api, which is what the
+//! recorded steps do.
+//!
 //! What this suite does NOT own: the identity-source precondition in front of the invocation
 //! (`http_api_request_authorizer.rs`), the two decision formats and the cache
 //! (`http_api_backend_dispatch.rs`, `http_api_request_authorizer_cache_keying.rs`), and the
@@ -64,6 +70,11 @@ const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
 /// action"), and another action of the same service, which grants no invocation.
 const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
 const OTHER_LAMBDA_ACTION: &str = "lambda:GetFunction";
+
+/// The name the inline grant on a row's credentials role is written under, which is also the
+/// name the second case takes away and writes again while the api stands
+/// (`PutRolePolicy$PolicyName`).
+const INVOKE_POLICY: &str = "invoke-the-authorizer";
 
 /// The three routes every row's api serves: the ungated sibling, and the gated route whose
 /// authorizer carries the row's credentials role.
@@ -317,11 +328,11 @@ fn role_arn(name: &str) -> String {
 async fn credentials_arn(
     emulator: &MultiServiceRouter,
     case: &str,
-    row: &Row,
+    credentials: Credentials,
     name: &str,
     function_arn: &str,
 ) -> Option<String> {
-    match row.credentials {
+    match credentials {
         Credentials::Absent => None,
         Credentials::Unheld => Some(role_arn(name)),
         Credentials::Held {
@@ -349,29 +360,57 @@ async fn credentials_arn(
                 ],
             )
             .await;
-            let policy = json!({
-                "Version": "2012-10-17",
-                "Statement": [{
-                    "Effect": "Allow",
-                    "Action": allows,
-                    "Resource": function_arn,
-                }],
-            })
-            .to_string();
-            iam(
-                emulator,
-                case,
-                "PutRolePolicy",
-                &[
-                    ("RoleName", name.to_string()),
-                    ("PolicyName", "invoke-the-authorizer".to_string()),
-                    ("PolicyDocument", policy),
-                ],
-            )
-            .await;
+            written_grant(emulator, case, name, function_arn, allows).await;
             Some(role_arn(name))
         }
     }
+}
+
+/// Write the inline policy that lets the role perform `action` on the function — the
+/// `iam:PutRolePolicy` a client makes beside the role it fronts an authorizer with, and the
+/// one the second case makes again while the api stands.
+async fn written_grant(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    role: &str,
+    function_arn: &str,
+    action: &str,
+) {
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": action,
+            "Resource": function_arn,
+        }],
+    })
+    .to_string();
+    iam(
+        emulator,
+        case,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role.to_string()),
+            ("PolicyName", INVOKE_POLICY.to_string()),
+            ("PolicyDocument", policy),
+        ],
+    )
+    .await;
+}
+
+/// Take that grant back off the role — the `iam:DeleteRolePolicy` a client makes when it
+/// revokes what the gateway's session may do.
+async fn taken_grant(emulator: &MultiServiceRouter, case: &str, role: &str) {
+    iam(
+        emulator,
+        case,
+        "DeleteRolePolicy",
+        &[
+            ("RoleName", role.to_string()),
+            ("PolicyName", INVOKE_POLICY.to_string()),
+        ],
+    )
+    .await;
 }
 
 /// The function URI an `Authorizer$AuthorizerUri` names a function by: "a well-formed Lambda
@@ -597,7 +636,7 @@ async fn a_request_authorizer_is_invoked_only_under_a_role_the_gateway_may_assum
             given_ungranted_function(&emulator, &engine, case, &function, GATE_AND_BACKEND).await;
         started(&emulator, case, &function).await;
         let role = format!("authorizer-credentials-row-{index}");
-        let credentials = credentials_arn(&emulator, case, row, &role, &function_arn).await;
+        let credentials = credentials_arn(&emulator, case, row.credentials, &role, &function_arn).await;
         let (api_id, host, authorizer) = given_api(
             &emulator,
             case,
@@ -671,6 +710,108 @@ async fn a_request_authorizer_is_invoked_only_under_a_role_the_gateway_may_assum
             NO_DECISION,
             "case {case:?}: expected {NO_DECISION} for an authorizer the gateway could not \
              invoke, got {}",
+            gated.summary()
+        );
+        assert_eq!(
+            message(&gated),
+            NO_DECISION_MESSAGE,
+            "case {case:?}: expected the gateway's own sentence, got {}",
+            gated.summary()
+        );
+    }
+}
+
+/// The steps one standing api walks, in order: what its credentials role's own policies allow
+/// at that moment, and whether the gated route's authorizer reaches a decision while they do.
+///
+/// The role's trust policy never changes, so each step turns on the grant alone — and the
+/// api, the authorizer, the routes and the stage are the ones created once, so no step is a
+/// different api answering differently.
+const GRANT_STEPS: &[(&str, bool)] = &[
+    (
+        "the invoke grant the role carried when the api was created",
+        true,
+    ),
+    ("the invoke grant taken off the role", false),
+    ("the invoke grant written onto the role again", true),
+];
+
+/// RULE: the invocation of a `REQUEST` authorizer's function is made under the grants the
+/// credentials role holds AT THAT CALL, resolved from what IAM holds then — so taking the
+/// invocation away from a standing api's role refuses the next call with the gateway's own
+/// `500` and granting it again admits one, while the ungated sibling route is served
+/// throughout.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gated_route_follows_the_grant_its_credentials_role_holds_at_the_call() {
+    let case = "a standing api whose credentials role loses and regains the invocation";
+    let (emulator, engine) = emulator();
+    given_execution_role(&emulator, case).await;
+    let function = "credentials-grant-in-force";
+    let function_arn =
+        given_ungranted_function(&emulator, &engine, case, function, GATE_AND_BACKEND).await;
+    started(&emulator, case, function).await;
+    let role = "authorizer-credentials-in-force";
+    let credentials = credentials_arn(&emulator, case, ASSUMABLE, role, &function_arn)
+        .await
+        .expect("an assumable role names a credentials ARN");
+    let (_api_id, host, _authorizer) = given_api(
+        &emulator,
+        case,
+        function,
+        &function_arn,
+        Some(credentials.as_str()),
+    )
+    .await;
+
+    // The first step's grant is the one the role already carries, written again so each step
+    // states the grant in force while it runs rather than inheriting it.
+    for (step, granted) in GRANT_STEPS {
+        let case = format!("{case}: {step}");
+        let case = case.as_str();
+        match granted {
+            true => {
+                written_grant(&emulator, case, role, &function_arn, INVOKE_FUNCTION_ACTION).await;
+            }
+            false => taken_grant(&emulator, case, role).await,
+        }
+
+        // The ungated sibling needs no decision at all, so the grant decides nothing for it.
+        let open = served(&emulator, &host, OPEN_ROUTE.1).await;
+        assert_eq!(
+            open.status,
+            SERVED,
+            "case {case:?}: expected the ungated route to be served {SERVED}, got {}",
+            open.summary()
+        );
+
+        if *granted {
+            // A granted step looks again for an answer that is not the gateway's own `500`
+            // ([`DECISION_WAIT`]): what a loaded host can still refuse transiently is the RUN of
+            // the function, never the grant, which this emulator resolves per call from the
+            // records IAM holds. A step that expects the refusal asks ONCE, so a grant that was
+            // taken away has to be answered on the very next call.
+            let gated = served(&emulator, &host, GATED_ROUTE.1).await;
+            assert_eq!(
+                gated.status,
+                SERVED,
+                "case {case:?}: expected the authorizer to be invoked under the role and the \
+                 integration to answer, got {}",
+                gated.summary()
+            );
+            assert_eq!(
+                gated.text, SERVED_BODY,
+                "case {case:?}: expected the integration's own body, got {}",
+                gated.summary()
+            );
+            continue;
+        }
+
+        let gated = invoke(&emulator, &host, GATED_ROUTE.1).await;
+        assert_eq!(
+            gated.status,
+            NO_DECISION,
+            "case {case:?}: expected {NO_DECISION} while the role may not invoke the \
+             authorizer, got {}",
             gated.summary()
         );
         assert_eq!(
