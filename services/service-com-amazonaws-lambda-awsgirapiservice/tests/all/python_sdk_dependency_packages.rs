@@ -26,10 +26,13 @@
 //! DISTRIBUTION — and one oversized expression — per invocation, so no single run of it
 //! carries the first import of the whole installation and every run stays a fraction of the
 //! span the emulator allows one (`state::execution::HOST_WAIT_CEILING`), however loaded the
-//! host it runs on is.
+//! host it runs on is. A row the emulator answers with one of this host's own bounds instead
+//! of a run is driven again for as long as the emulator keeps answering ([`Driving`]), so what
+//! a row reads is a run that really happened and no row is decided by how fast this host
+//! happens to be running.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -649,33 +652,73 @@ async fn given_function(
     await_function_active(router, case, name).await;
 }
 
-/// How long a case keeps driving its invocation again while the answer reports a bound of the
-/// HOST this test binary runs on rather than what the run came to
-/// ([`crate::invoke_request_id::is_host_bound`]).
+/// How long a case waits for the EMULATOR to ANSWER the invocation it is driving before the
+/// wait is a failure.
 ///
-/// Those bounds belong to no suite: the run slots an invocation waits for and the host time
-/// one run may take are shared by every suite of this binary, so a run of a row's own work
-/// that was given up for the CPU says nothing about the rule and is made again rather than
-/// read. What ends that driving is the CONDITION — an answer that is a run of the handler —
-/// and never a count of attempts, which runs out on a loaded host while the rule still holds.
-/// The budget is taken generously from what the emulator itself allows ONE invocation, the
-/// wait for a run slot ([`PERMIT_WAIT`]) and the span one run may take
-/// ([`HOST_WAIT_CEILING`]), with room for several answers of that kind in a row; it is spent
-/// only while such answers keep coming, so a host that is serving runs never waits here at
-/// all.
-const HOST_BOUND_BUDGET: Duration = PERMIT_WAIT
+/// What this bounds is the emulator going QUIET, and never how many answers of its own HOST
+/// bounds a row is given ([`crate::invoke_request_id::is_host_bound`]). Those bounds belong to
+/// no suite: the run slots an invocation waits for and the host time one run may take are
+/// shared by every suite of this binary, so a run of a row's own work that was given up for
+/// the CPU says nothing about the rule and is made again rather than read. What ends that
+/// driving is the CONDITION — an answer that is a run of the handler — so a row the emulator
+/// keeps answering is driven again however many such answers a loaded host costs it, and the
+/// only failure the wait itself can state is an attempt the emulator never answered at all.
+///
+/// The span is taken from what the emulator allows ONE invocation — the wait for a run slot
+/// ([`PERMIT_WAIT`]) and the host time one run may take ([`HOST_WAIT_CEILING`]) — with room
+/// for the answer to be built and carried beside it, so no answer the emulator gives inside
+/// its own bounds can spend it however loaded the host is. It is spent per ANSWER
+/// ([`Driving`]) and not over the row, because each answer of a host bound costs the emulator
+/// a whole span of its own: a budget spent over the row would admit a fixed few of them, which
+/// is a count of attempts in all but name and runs out on a loaded host while the rule still
+/// holds.
+const ANSWER_CEILING: Duration = PERMIT_WAIT
     .saturating_add(HOST_WAIT_CEILING)
-    .saturating_mul(4);
+    .saturating_mul(2);
+
+/// The wait one row's invocation is driven under: [`ANSWER_CEILING`] from the LAST answer the
+/// emulator gave rather than from the first attempt.
+struct Driving {
+    /// When an attempt the emulator has not answered becomes a failure. Read off the runtime's
+    /// own clock, so a test driving the spans states them rather than sleeping them out
+    /// ([`the_wait_on_an_invocation_is_spent_per_answer_and_never_over_the_row`]).
+    deadline: ::tokio::time::Instant,
+}
+
+impl Driving {
+    /// Open the wait: [`ANSWER_CEILING`] from now, which every answer starts again.
+    fn opened() -> Self {
+        Self {
+            deadline: ::tokio::time::Instant::now() + ANSWER_CEILING,
+        }
+    }
+
+    /// Record that the emulator ANSWERED the attempt being driven, and answer whether that
+    /// answer came inside the span the emulator allows one invocation.
+    ///
+    /// The span starts again from this answer, so a row driven again because its answer
+    /// reported one of this host's own bounds has none of its wait spent: the emulator decided
+    /// that attempt inside its own bounds and said so, which is it working on the row rather
+    /// than going quiet about it.
+    fn answered(&mut self) -> bool {
+        let now = ::tokio::time::Instant::now();
+        let inside = now <= self.deadline;
+        self.deadline = now + ANSWER_CEILING;
+        inside
+    }
+}
 
 /// Invoke `name` with `event`, and answer what the handler returned.
 ///
 /// An answer reporting one of this host's own bounds instead of a run is driven again, looking
-/// again every [`LOOK_AGAIN`] until a run answers or [`HOST_BOUND_BUDGET`] is spent, so a row
-/// is read from a run that really happened.
+/// again every [`LOOK_AGAIN`] until a run answers, so a row is read from a run that really
+/// happened. The wait is on the emulator ANSWERING ([`Driving`]), not on a span of this host's
+/// clock spent over the row.
 async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Value) -> Value {
-    let deadline = Instant::now() + HOST_BOUND_BUDGET;
+    let mut driving = Driving::opened();
     loop {
         let answered = invoked_once(router, name, event).await;
+        let came_in_time = driving.answered();
         if !crate::invoke_request_id::is_host_bound(answered.status, &answered.text()) {
             assert_eq!(
                 answered.status,
@@ -694,12 +737,84 @@ async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Va
             return answered.json();
         }
         assert!(
-            Instant::now() < deadline,
-            "case {case:?}: every invocation was answered with one of this emulator's own host \
-             bounds rather than a run of the handler: {}",
+            came_in_time,
+            "case {case:?}: this emulator answered nothing for {ANSWER_CEILING:?}, which is \
+             longer than it allows one invocation; the answer it then gave reported one of its \
+             own host bounds rather than a run of the handler: {}",
             answered.text()
         );
         tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// RULE: a wait on work this emulator owes is bounded by the span the emulator itself allows
+/// that work, spent from the last time the emulator got further with it — here, from its last
+/// answer — and never by one fixed span shared across however many answers the host's load
+/// costs the row. So a row the emulator keeps answering is never failed for how many of its own
+/// host bounds it was answered, while an attempt it never answers fails the row inside one
+/// span.
+///
+/// The rows differ along what the rule generalises over: how long the emulator takes over one
+/// answer (a fraction of the span, the whole of it, past it), how many answers in a row it
+/// gives — including far more of them, over far longer, than one span of the wait — and whether
+/// the answers stop coming. Nothing here waits on this host's own clock: every span is STATED
+/// and the runtime's clock advanced over it, so the rows read the same on a loaded host as on
+/// an idle one.
+#[tokio::test(start_paused = true)]
+async fn the_wait_on_an_invocation_is_spent_per_answer_and_never_over_the_row() {
+    let one_invocation = PERMIT_WAIT.saturating_add(HOST_WAIT_CEILING);
+    // The guard on the constant itself: a wait given less than the span the emulator allows one
+    // invocation would fail a row for an answer the emulator gave inside its own bounds.
+    assert!(
+        ANSWER_CEILING >= one_invocation,
+        "the wait must allow at least the span the emulator allows one invocation, \
+         {one_invocation:?}, got {ANSWER_CEILING:?}"
+    );
+    let past_the_span = ANSWER_CEILING + Duration::from_millis(1);
+    /// How long the emulator took over one answer, and whether the row may be driven on after
+    /// it.
+    type Answered = (Duration, bool);
+    // (the case, the answers one wait is given, in order)
+    let rows: Vec<(&str, Vec<Answered>)> = vec![
+        (
+            "one answer well inside the span",
+            vec![(ANSWER_CEILING / 4, true)],
+        ),
+        (
+            "an answer that took the whole span",
+            vec![(ANSWER_CEILING, true)],
+        ),
+        ("no answer for longer than the span", vec![(past_the_span, false)]),
+        (
+            // Twelve answers over six spans of the wait: more of them, and far more time, than
+            // a budget spent over the row could ever admit.
+            "answers at half a span each, for far longer than the span itself",
+            vec![(ANSWER_CEILING / 2, true); 12],
+        ),
+        (
+            "answers that keep coming, then one that never does",
+            vec![
+                (ANSWER_CEILING / 2, true),
+                (ANSWER_CEILING / 2, true),
+                (ANSWER_CEILING / 2, true),
+                (past_the_span, false),
+            ],
+        ),
+    ];
+    for (case, answers) in rows {
+        let mut driving = Driving::opened();
+        let opened = ::tokio::time::Instant::now();
+        for (index, (took, may_go_on)) in answers.into_iter().enumerate() {
+            ::tokio::time::advance(took).await;
+            let answered = driving.answered();
+            assert_eq!(
+                answered, may_go_on,
+                "case {case:?}: answer {index} given {took:?} after the one before it, {:?} into \
+                 the wait, must report {may_go_on} for having come inside {ANSWER_CEILING:?}, \
+                 got {answered}",
+                ::tokio::time::Instant::now().duration_since(opened)
+            );
+        }
     }
 }
 
