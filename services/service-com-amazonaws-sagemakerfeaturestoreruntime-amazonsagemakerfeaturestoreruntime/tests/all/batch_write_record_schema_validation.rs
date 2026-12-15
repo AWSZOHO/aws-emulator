@@ -334,11 +334,12 @@ fn required_missing(feature_name: &str) -> String {
 }
 
 /// The statement a record naming a feature its group's schema does not declare earns,
-/// naming the group.
-fn undefined_features(group: &str) -> String {
+/// naming the undeclared names the record posted and then the group.
+fn undefined_features(group: &str, names: &[&str]) -> String {
     format!(
-        "Validation Error: Provided values for Feature(s) contain invalid entries which \
-         don't exist in FeatureGroup [{group}]."
+        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
+         FeatureGroup [{group}].",
+        names.join(", ")
     )
 }
 
@@ -409,7 +410,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("colour", "teal")
             ]),
             "D1",
-            undefined_features(GROUP),
+            undefined_features(GROUP, &["colour"]),
         ),
         (
             "two features the schema does not declare",
@@ -421,7 +422,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("size", "XL")
             ]),
             "D1",
-            undefined_features(GROUP),
+            undefined_features(GROUP, &["colour", "size"]),
         ),
         (
             // The refusal names the group the record was written to, so the same stray
@@ -434,7 +435,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("units", "3")
             ]),
             "D1",
-            undefined_features(OTHER_GROUP),
+            undefined_features(OTHER_GROUP, &["units"]),
         ),
         (
             // A feature of the declared schema that holds one value: its value is in
@@ -724,7 +725,7 @@ async fn a_batch_whose_every_entry_is_refused_answers_errors_and_no_unprocessed_
     assert_eq!(
         messages[1..],
         [
-            undefined_features(GROUP),
+            undefined_features(GROUP, &["colour"]),
             required_missing(EVENT_TIME_FEATURE),
             value_as_string_required("weight"),
         ],

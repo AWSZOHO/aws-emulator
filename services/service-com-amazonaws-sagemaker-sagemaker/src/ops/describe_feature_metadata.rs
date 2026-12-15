@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeFeatureMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeFeatureMetadata`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeFeatureMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Shows the metadata for a feature within a feature group": the feature is read from the
+//! schema of the feature group it is asked of — the `FeatureDefinitions`
+//! `CreateFeatureGroup` declared and `UpdateFeatureGroup`'s `FeatureAdditions` grew — so a
+//! name outside that schema is a feature of nothing here and earns the modelled
+//! `ResourceNotFound`, as does a name no live feature group answers to.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +154,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeFeatureMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeFeatureMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeFeatureMetadata"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `FeatureGroupNameOrArn`: the ARN prefix is optional, so a group's ARN and its
+        // bare name read the one group — reduced by the crate's own helper, which every
+        // reader that takes either form uses.
+        let name = crate::state::name_from_arn_or_name(&input.feature_group_name);
+
+        let mut store = state.lock();
+        let Some(group) = store.feature_group_mut(name) else {
+            // Never a 200 with empty fields: a caller cannot tell that from a feature whose
+            // metadata is empty. `ResourceNotFound` is the modelled refusal, and it is also
+            // what a group whose deletion the clock already completed answers.
+            return Err(
+                DescribeFeatureMetadataErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::feature_group_not_found(name)),
+                })
+                .into(),
+            );
+        };
+
+        // The only write this reporting call makes: the provisioning, and the outcome of
+        // the group's last update, the clock already owed. Both were due at their stored
+        // instant whether or not anybody read a feature's metadata.
+        let settled = group.settle_status(::std::time::SystemTime::now());
+        let group_arn = group.arn.clone();
+        let group_name = group.name.clone();
+
+        // "Shows the metadata for a feature within a feature group": the features a group
+        // has are its `FeatureDefinitions`, so a name outside them is a feature of nothing
+        // here and the modelled `ResourceNotFound` is the answer.
+        let Some(definition) = group.feature_definition(&input.feature_name) else {
+            return Err(
+                DescribeFeatureMetadataErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::feature_not_found(
+                        &input.feature_name,
+                        &group_name,
+                    )),
+                })
+                .into(),
+            );
+        };
+        let feature_type = definition.feature_type.clone();
+        // "A timestamp indicating when the feature was created": a feature declared by the
+        // create was created with the group, and one `UpdateFeatureGroup`'s
+        // `FeatureAdditions` added was created when that addition was accepted
+        // (`crate::state::FeatureGroup::feature_creation_time`).
+        let created_at = group.feature_creation_time(&input.feature_name);
+        drop(store);
+
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &group_arn, ctx);
+        }
+
+        Ok(DescribeFeatureMetadataOutput {
+            feature_group_arn: group_arn,
+            feature_group_name: group_name,
+            feature_name: input.feature_name,
+            feature_type,
+            creation_time: crate::state::timestamp(created_at),
+            // "A timestamp indicating when the metadata for the feature group was modified.
+            // For example, if you add a parameter describing the feature, the timestamp
+            // changes to reflect the last time you" (clipped) — it is the FEATURE's
+            // metadata that moves it, which nothing has changed since the feature was
+            // created: `UpdateFeatureMetadata`, the one operation that writes a
+            // description or parameters, is still scaffolded, so no feature here carries
+            // either and none has been modified since it came into being.
+            last_modified_time: crate::state::timestamp(created_at),
+            // "The description you added to describe the feature" and "the key-value pairs
+            // that you added to describe the feature": added by `UpdateFeatureMetadata`
+            // alone, so a feature of this emulator carries neither and the members are
+            // absent rather than empty.
+            description: None,
+            parameters: None,
+        })
     }
 }

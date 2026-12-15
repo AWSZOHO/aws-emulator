@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one whose outcome the clock owes and the two configuration changes are in
         // force as soon as this call is accepted.
         if let Some(additions) = input.feature_additions {
-            apply_feature_additions(group, additions)?;
+            apply_feature_additions(group, additions, now)?;
             group.begin_asynchronous_update(now);
         }
         if let Some(online_store) = input.online_store_config {
@@ -327,6 +327,7 @@ const STORAGE_TYPE_STANDARD_V2: &str = "Standard_V2";
 fn apply_feature_additions(
     group: &mut crate::state::FeatureGroup,
     additions: Vec<FeatureDefinition>,
+    now: ::std::time::SystemTime,
 ) -> Result<(), UpdateFeatureGroupError> {
     // A feature group's schema is a map from feature name to type, so a name it already
     // holds cannot be added again: the addition would have neither a single type nor a
@@ -385,6 +386,14 @@ fn apply_feature_additions(
         .into());
     }
 
+    // WHEN each added feature became a feature of this group: this call is what introduces
+    // it, so its own creation time is this instant rather than the group's
+    // (`crate::state::FeatureGroup::feature_created_at`).
+    for addition in &additions {
+        group
+            .feature_created_at
+            .insert(addition.feature_name.clone(), now);
+    }
     group.feature_definitions.extend(additions);
     Ok(())
 }

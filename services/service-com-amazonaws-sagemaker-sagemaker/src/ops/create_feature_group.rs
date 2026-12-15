@@ -363,6 +363,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn: arn.clone(),
                 record_identifier_feature_name: input.record_identifier_feature_name,
                 event_time_feature_name: input.event_time_feature_name,
+                // WHEN each declared feature became a feature of this group: this create
+                // is what introduces them, so each is created with the group
+                // (`crate::state::FeatureGroup::feature_created_at`).
+                feature_created_at: input
+                    .feature_definitions
+                    .iter()
+                    .map(|definition| (definition.feature_name.clone(), now))
+                    .collect(),
                 feature_definitions: input.feature_definitions,
                 online_store_config: input.online_store_config,
                 offline_store_config,

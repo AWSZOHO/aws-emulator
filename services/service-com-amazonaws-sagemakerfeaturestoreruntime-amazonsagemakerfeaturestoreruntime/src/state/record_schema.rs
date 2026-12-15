@@ -46,15 +46,21 @@ pub fn required_feature_missing(feature_name: &str) -> String {
 }
 
 /// The refusal a write answers for a record naming a feature the group's schema does not
-/// declare.
+/// declare: the names the record posted that the group declares no feature under, then the
+/// group they were written to.
 ///
-/// The refusal names the FEATURE GROUP rather than the stray feature: what the record
-/// contains does not fit the group it was written to, and "Features cannot be removed from
-/// a feature group" — so the caller's remedy is the group's own schema.
-pub fn undefined_features(group: &str) -> String {
+/// The VARIABLE parts are the undeclared names, in the order the record posted them, and
+/// the feature group the write was made to; everything else is fixed text. A name the
+/// record states more than once is named ONCE — a record holds one value per feature name
+/// ([`crate::state::held_feature_values`]), so a repeated name is one name the group does
+/// not declare — and the naming is the write-side counterpart of the read-side wording
+/// ([`crate::state::undefined_feature_names`]), so neither plane leaves a caller guessing
+/// which of the names it stated the group has no column for.
+pub fn undefined_features(group: &str, names: &[&str]) -> String {
     format!(
-        "Validation Error: Provided values for Feature(s) contain invalid entries which \
-         don't exist in FeatureGroup [{group}]."
+        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
+         FeatureGroup [{group}].",
+        names.join(", ")
     )
 }
 
@@ -71,7 +77,7 @@ pub fn undefined_features(group: &str) -> String {
 /// counterpart of this rule).
 ///
 /// EVERY name the request states is read, not one per feature name: a request naming a stray
-/// feature twice states it twice.
+/// feature twice states it twice, and the refusal names it once.
 pub fn undefined_feature_refusal(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     record: &[crate::ops::types::FeatureValue],
@@ -90,11 +96,22 @@ fn undefined_feature_refusal_declared(
     // record naming any other belongs to no such group. Where NO schema was recorded there
     // is nothing to hold the names against, and the two features the definition fixes are
     // all that is known of the group.
-    (!declared.is_empty()
-        && record
-            .iter()
-            .any(|posted| !declared.contains_key(posted.feature_name.as_str())))
-    .then(|| undefined_features(&definition.name))
+    if declared.is_empty() {
+        return None;
+    }
+    // The names the group declares no feature under, in the order the record posted them and
+    // each named once. Held against a set rather than a scan of what is collected so far, so
+    // a record of the modelled `Record`'s unbounded length costs one lookup per posted entry
+    // rather than one per entry already collected.
+    let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    let mut undefined: Vec<&str> = Vec::new();
+    for posted in record {
+        let name = posted.feature_name.as_str();
+        if !declared.contains_key(name) && named.insert(name) {
+            undefined.push(name);
+        }
+    }
+    (!undefined.is_empty()).then(|| undefined_features(&definition.name, &undefined))
 }
 
 /// The refusal a write answers for a feature whose value is NOT in `ValueAsString` while

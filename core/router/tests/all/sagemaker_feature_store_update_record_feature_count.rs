@@ -45,7 +45,8 @@ const EVENT_TIME_FEATURE: &str = "event_time";
 /// The ceiling is a rule of the CALL, and a call only reaches it with features the group
 /// has: the features a feature group has are the `FeatureDefinitions` it was created with,
 /// so a posted name outside them is refused for THAT by every write of this data plane
-/// (`Provided values for Feature(s) contain invalid entries…`) and would never be counted.
+/// (`Provided values for Feature(s) [<the undeclared names>] which don't exist…`) and would
+/// never be counted.
 const MOST_FEATURES_NAMED: usize = 250;
 
 /// The event time the seeded record is written with, so an update that posts none keeps

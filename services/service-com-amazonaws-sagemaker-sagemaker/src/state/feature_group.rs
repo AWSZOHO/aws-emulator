@@ -309,6 +309,22 @@ pub fn feature_already_exists(feature_name: &str) -> String {
     format!("Validation Error: Feature [{feature_name}] already exists.")
 }
 
+/// How SageMaker words a read of the metadata of a feature the group holds no feature
+/// under: the `Resource Not Found:` prefix every absence of this service's Feature Store
+/// section is worded with ([`feature_group_not_found`]), then the feature and the group it
+/// was asked of.
+///
+/// A group's features are the `FeatureDefinitions` it was created with and the ones
+/// `FeatureAdditions` added, so a name outside them denotes no feature to report metadata
+/// for — distinct from a group that does not exist, which is worded by the group's own
+/// template. Both names are as the REQUEST spelled them.
+pub fn feature_not_found(feature_name: &str, group_name: &str) -> String {
+    format!(
+        "Resource Not Found: Amazon SageMaker can't find a Feature with name {feature_name} \
+         in FeatureGroup {group_name}"
+    )
+}
+
 /// The feature names a `FeatureGroup` may not declare, from `FeatureDefinitions`' own
 /// doc: "FeatureNames cannot be any of the following: is_deleted, write_time,
 /// api_invocation_time" — Feature Store writes those three columns itself.
@@ -374,9 +390,44 @@ pub struct FeatureGroup {
     /// ([`FeatureGroup::is_released`]), whether or not a sweep has dropped the record
     /// yet — the way [`Cluster::removal_due_at`] carries the same fact.
     pub removal_due_at: Option<SystemTime>,
+    /// WHEN each feature of this group's schema became one, keyed by its `FeatureName`.
+    ///
+    /// A FEATURE's own creation time is not the group's: a group is created with the
+    /// `FeatureDefinitions` its create declared, and "you can add features for your feature
+    /// group using the FeatureAdditions request parameter" (`UpdateFeatureGroup`) adds more
+    /// later, so the instant a feature came into being is recorded per feature — which is
+    /// what `DescribeFeatureMetadata` reports as a feature's `CreationTime`. A feature this
+    /// map holds no instant for falls back to the group's own `creation_time`
+    /// ([`Self::feature_creation_time`]).
+    pub feature_created_at: BTreeMap<String, SystemTime>,
 }
 
 impl FeatureGroup {
+    /// The `FeatureDefinition` this group declares under `feature_name`, or `None` for a
+    /// name no feature of this group has.
+    ///
+    /// The group's schema is the list `CreateFeatureGroup` declared and
+    /// `UpdateFeatureGroup`'s `FeatureAdditions` grew, so a name outside it is a feature of
+    /// no group here however many other groups declare it.
+    pub fn feature_definition(
+        &self,
+        feature_name: &str,
+    ) -> Option<&crate::ops::types::FeatureDefinition> {
+        self.feature_definitions
+            .iter()
+            .find(|definition| definition.feature_name == feature_name)
+    }
+
+    /// WHEN `feature_name` became a feature of this group ([`Self::feature_created_at`]):
+    /// the instant the addition that introduced it was accepted, or the group's own
+    /// creation time for a feature the create declared.
+    pub fn feature_creation_time(&self, feature_name: &str) -> SystemTime {
+        self.feature_created_at
+            .get(feature_name)
+            .copied()
+            .unwrap_or(self.creation_time)
+    }
+
     /// Materialise the `Creating` -> `Created` transition the clock already owes — or the
     /// `Creating` -> `CreateFailed` one, for a group whose offline store could not be
     /// created ([`Self::failure_reason`]).

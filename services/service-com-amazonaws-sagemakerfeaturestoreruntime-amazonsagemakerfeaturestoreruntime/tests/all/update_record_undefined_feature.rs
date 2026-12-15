@@ -362,15 +362,16 @@ fn reported_errors(body: &Value) -> Vec<(String, String)> {
 }
 
 /// The statement a write naming a feature its group's schema does not declare earns, naming
-/// the feature group the write was made to.
+/// the undeclared names the write posted and then the feature group it was made to.
 ///
 /// The wording is the data plane's one statement of this rule
 /// (`crate::state::record_schema::undefined_features`), which the whole-record writes of the
 /// crate already answer.
-fn undefined_features(group: &str) -> String {
+fn undefined_features(group: &str, names: &[&str]) -> String {
     format!(
-        "Validation Error: Provided values for Feature(s) contain invalid entries which \
-         don't exist in FeatureGroup [{group}]."
+        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
+         FeatureGroup [{group}].",
+        names.join(", ")
     )
 }
 
@@ -470,7 +471,11 @@ async fn an_update_naming_a_feature_the_groups_schema_does_not_declare_is_refuse
         let text = error_message(&body);
         assert_eq!(
             (status, code.as_str(), text.as_str()),
-            (400, "ValidationError", undefined_features(group).as_str()),
+            (
+                400,
+                "ValidationError",
+                undefined_features(group, &stray_names).as_str()
+            ),
             "case {case:?}: expected HTTP 400 ValidationError stating the rule, got {status} \
              {code:?} with message {text:?}"
         );
@@ -495,10 +500,10 @@ async fn an_update_naming_a_feature_the_groups_schema_does_not_declare_is_refuse
 
 #[tokio::test]
 async fn the_same_undeclared_name_is_refused_by_every_write_of_the_plane() {
-    for (case, group, features, _) in stray_rows() {
+    for (case, group, features, stray_names) in stray_rows() {
         let emulator = Emulator::new();
         emulator.seed().await;
-        let expected = undefined_features(group);
+        let expected = undefined_features(group, &stray_names);
 
         // The whole-record write: the same names, with the two features the group requires
         // stated so the only rule left to break is this one.
@@ -548,6 +553,137 @@ async fn the_same_undeclared_name_is_refused_by_every_write_of_the_plane() {
             "case {case:?}: expected UpdateRecord to state the same rule, got {status} \
              {code:?} with message {text:?}"
         );
+    }
+}
+
+/// One row of the naming table: the case, the group written to, the features posted beside
+/// the group's two key features, and the undeclared names the refusal must list, in order.
+type NamingCase<'a> = (&'a str, &'a str, Value, Vec<&'a str>);
+
+#[tokio::test]
+async fn the_refusal_lists_the_undeclared_names_the_write_posted() {
+    // The class the naming spans: HOW MANY names the group does not declare, WHERE they
+    // stand among names it does declare, which value MEMBER states them, whether a name is
+    // posted once or twice, and which GROUP decides what "undeclared" means. The order is
+    // the one the request posted, never a sorted or a canonical one, so a row posts two
+    // strays in reverse alphabetical order.
+    let rows: Vec<NamingCase> = vec![
+        (
+            "one undeclared name",
+            GROUP,
+            json!([feature("colour", "teal")]),
+            vec!["colour"],
+        ),
+        (
+            "two undeclared names, posted in reverse alphabetical order",
+            GROUP,
+            json!([feature("size", "XL"), feature("colour", "teal")]),
+            vec!["size", "colour"],
+        ),
+        (
+            "three undeclared names interleaved with declared values",
+            GROUP,
+            json!([
+                feature("colour", "teal"),
+                feature("label", "gold"),
+                feature("region", "eu"),
+                feature("units", "3"),
+                feature("size", "XL")
+            ]),
+            vec!["colour", "region", "size"],
+        ),
+        (
+            // A record holds one value per feature name, so a name posted twice is ONE
+            // name the group does not declare.
+            "the same undeclared name posted twice",
+            GROUP,
+            json!([feature("colour", "teal"), feature("colour", "blue")]),
+            vec!["colour"],
+        ),
+        (
+            // The member a value is stated in is a property of the feature, so a name no
+            // feature of the group belongs to is listed whichever member carries its value.
+            "an undeclared name whose value is a list, beside a declared one",
+            GROUP,
+            json!([
+                list_feature("colour", &["teal", "blue"]),
+                feature("ratio", "-0.125"),
+                list_feature("sizes", &["XL"])
+            ]),
+            vec!["colour", "sizes"],
+        ),
+        (
+            // `label` is a feature of the FIRST group: what is undeclared is decided by the
+            // group written to, and the refusal names that group.
+            "a name only the other group declares, posted to this one",
+            OTHER_GROUP,
+            json!([feature("label", "gold"), feature("weight", "1.5")]),
+            vec!["label"],
+        ),
+    ];
+
+    for (case, group, features, undeclared) in rows {
+        let emulator = Emulator::new();
+        emulator.seed().await;
+        let before = emulator.served_record(group).await;
+        let expected = undefined_features(group, &undeclared);
+
+        // The whole-record write the recorded run exercised, and the bulk write and the
+        // partial write beside it: one rule, named one way.
+        let mut record = key_features(group);
+        for posted in features.as_array().expect("the posted features") {
+            record.push(posted.clone());
+        }
+        let record = Value::Array(record);
+
+        let (status, body) = emulator.put_record(group, &record).await;
+        let code = error_code(&body);
+        let text = error_message(&body);
+        assert_eq!(
+            (status, code.as_str(), text.as_str()),
+            (400, "ValidationError", expected.as_str()),
+            "case {case:?}: expected PutRecord to name the undeclared features, got {status} \
+             {code:?} with message {text:?}"
+        );
+
+        let (status, body) = emulator.batch_write_record(group, &record).await;
+        let errors = reported_errors(&body);
+        assert_eq!(
+            (status, errors.as_slice()),
+            (
+                200,
+                [("ValidationError".to_owned(), expected.clone())].as_slice()
+            ),
+            "case {case:?}: expected BatchWriteRecord to name the same features for the \
+             entry, got {status} with body {body:?}"
+        );
+
+        let (status, body) = emulator.update_record(group, &features).await;
+        let code = error_code(&body);
+        let text = error_message(&body);
+        assert_eq!(
+            (status, code.as_str(), text.as_str()),
+            (400, "ValidationError", expected.as_str()),
+            "case {case:?}: expected UpdateRecord to name the undeclared features, got \
+             {status} {code:?} with message {text:?}"
+        );
+
+        // None of the three writes stored anything: the refusal is the whole answer.
+        let after = emulator.served_record(group).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected the refused writes to leave the record as it was \
+             ({before:?}), got {after:?}"
+        );
+        for name in undeclared {
+            let served = emulator.served_value(group, name).await;
+            assert_eq!(
+                served,
+                Value::Null,
+                "case {case:?}: expected the store to hold no value under {name:?}, got \
+                 {served:?}"
+            );
+        }
     }
 }
 
