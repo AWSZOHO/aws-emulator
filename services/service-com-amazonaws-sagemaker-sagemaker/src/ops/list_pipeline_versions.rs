@@ -2,9 +2,10 @@
 
 //! @op ListPipelineVersions
 //! IMPLEMENTED: reports one `PipelineVersionSummary` per VERSION the named pipeline holds
-//! — the version id, the instant the call that minted it recorded, the aliases that call
-//! assigned and the run last started from that version — filtered by the `CreatedAfter` /
-//! `CreatedBefore` bounds, ordered by `SortOrder` and paged by `MaxResults` / `NextToken`.
+//! — the version id, the instant the call that minted it recorded, the display name,
+//! description and aliases that version carries and the run last started from it —
+//! filtered by the `CreatedAfter` / `CreatedBefore` bounds, ordered by `SortOrder` and
+//! paged by `MaxResults` / `NextToken`.
 //! A pipeline the account does not hold is refused with the modelled `ResourceNotFound`
 //! rather than answered with an empty list. Nothing is written: a version listing reports
 //! what the calls that minted and ran those versions recorded.
@@ -217,20 +218,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     pipeline_arn: Some(pipeline.arn.clone()),
                     pipeline_version_id: Some(*id),
                     creation_time: Some(crate::state::timestamp(version.creation_time)),
-                    // "The description" of a pipeline version is what
-                    // `UpdatePipelineVersion` sets, and that operation is not written yet,
-                    // so no version holds one. "The display name of the pipeline version"
-                    // every version carries from the moment it is minted
-                    // (`crate::state::Pipeline::version_display_name`), exactly as
-                    // `DescribePipeline` reports it for the same version.
-                    pipeline_version_description: None,
+                    // "The description of the pipeline version" as the call that set it
+                    // recorded it, and "the display name of the pipeline version" every
+                    // version carries from the moment it is minted
+                    // (`crate::state::Pipeline::version_display_name`) — both exactly as
+                    // `DescribePipeline` reports them for the same version.
+                    pipeline_version_description: pipeline.version_description(*id),
                     pipeline_version_display_name: pipeline.version_display_name(*id),
                     // "The most recent pipeline execution created from this pipeline
                     // version", as the start that performed it recorded on the version, so
                     // a version nothing ran reports none.
                     last_execution_pipeline_execution_arn: version.last_execution_arn.clone(),
                     // The aliases this version holds, as the call that minted it assigned
-                    // them; a version with no alias reports none.
+                    // them and a later update moved them; a version with no alias reports
+                    // none.
                     pipeline_version_aliases: pipeline.version_aliases_of(*id),
                 },
             ));

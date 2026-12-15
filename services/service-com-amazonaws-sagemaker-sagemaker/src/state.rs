@@ -3854,13 +3854,16 @@ pub const LINEAGE_GROUP_ENTITY: &str = "LineageGroup";
 pub const PIPELINE_ENTITY: &str = "Pipeline";
 
 /// How this service states a pipeline version a request named by ID that the pipeline it
-/// names has no version for: the pipeline's ARN, then the id nothing answers to.
+/// names has no version for: the pipeline's ARN, then the id nothing answers to, as the
+/// service words that refusal — `Pipeline <arn> does not have Version <id>`, with the
+/// version spelled the way the console labels one.
 ///
-/// Stated once here because three operations resolve a version of a pipeline the same way
-/// — the describe of a pipeline, the start of an execution and the listing of a pipeline's
-/// executions — so none of them can word the one fact differently.
+/// Stated once here because four operations resolve a version of a pipeline the same way
+/// — the describe of a pipeline, the start of an execution, the listing of a pipeline's
+/// executions and the update of a version — so none of them can word the one fact
+/// differently.
 pub fn pipeline_version_id_not_found(pipeline_arn: &str, version: i64) -> String {
-    format!("Pipeline {pipeline_arn} does not have a version with id {version}.")
+    format!("Pipeline {pipeline_arn} does not have Version {version}")
 }
 
 /// How this service states a pipeline version a request named by ALIAS that no version of

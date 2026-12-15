@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePipelineVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePipelineVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePipelineVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: changes the members ONE version of a pipeline carries — its display name,
+//! its description and the aliases assigned to it — on the version record the call that
+//! minted it wrote, so every reader of that version (the describe of the pipeline and the
+//! version listing) reports what this call set. A member the request leaves out is left as
+//! it was, an alias another version of the same pipeline holds is the modelled
+//! `ConflictException` rather than a silent move, and a pipeline or a version id the
+//! account does not hold is the modelled `ResourceNotFound`.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +147,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePipelineVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePipelineVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePipelineVersion"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The update names its pipeline by ARN; the store is keyed by name, so the ARN is
+        // reduced the way every other ARN reader in this service reduces it.
+        let name = crate::state::name_from_arn_or_name(&input.pipeline_arn).to_string();
+        let region = crate::state::request_region(ctx);
+
+        // "An alias can't appear in both lists": an alias named in both the additions and
+        // the removals says nothing about where it should end up, so the request is refused
+        // before anything is written rather than resolved by whichever list is applied last.
+        let added: Vec<String> = input
+            .pipeline_version_alias_operations
+            .as_ref()
+            .and_then(|operations| operations.add.clone())
+            .unwrap_or_default();
+        let removed: Vec<String> = input
+            .pipeline_version_alias_operations
+            .as_ref()
+            .and_then(|operations| operations.remove.clone())
+            .unwrap_or_default();
+        if let Some(both) = added.iter().find(|alias| removed.contains(alias)) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::pipeline_version_alias_in_both_lists(both),
+            ));
+        }
+
+        let mut store = state.lock();
+
+        let Some(pipeline) = store.pipelines.get_mut(&name) else {
+            // Never a 200 for a pipeline nothing holds: a deleted pipeline is exactly as
+            // unresolvable as one nobody created.
+            return Err(UpdatePipelineVersionErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::does_not_exist(
+                    crate::state::PIPELINE_ENTITY,
+                    &crate::state::resource_arn(&region, crate::state::PIPELINE_ARN_KIND, &name),
+                )),
+            })
+            .into());
+        };
+
+        // "The pipeline version ID to update" — a version id this pipeline does not hold
+        // names nothing this account holds, so there is nothing to update.
+        let version = input.pipeline_version_id;
+        let Some(held) = pipeline
+            .versions
+            .get(&version)
+            .map(|record| record.aliases.clone())
+        else {
+            return Err(UpdatePipelineVersionErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::pipeline_version_id_not_found(
+                    &pipeline.arn,
+                    version,
+                )),
+            })
+            .into());
+        };
+
+        // "If you assigned an alias to another version of the same pipeline, you must
+        // remove it from that version before you add it here": an alias names ONE version
+        // of a pipeline, so an addition that would take it from another version is refused
+        // rather than quietly moving it — the client's own removal is what moves an alias.
+        if let Some(alias) = added.iter().find(|alias| {
+            pipeline
+                .version_of_alias(alias)
+                .is_some_and(|holder| holder != version)
+        }) {
+            return Err(UpdatePipelineVersionErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::pipeline_version_alias_already_assigned(alias)),
+            })
+            .into());
+        }
+
+        // The aliases the version holds AFTER this call: the removals go first, so a call
+        // that removes and adds the same count stays inside the bound, and an addition the
+        // version already holds is not held twice.
+        let mut aliases: Vec<String> = held
+            .into_iter()
+            .filter(|alias| !removed.contains(alias))
+            .collect();
+        for alias in added {
+            if !aliases.contains(&alias) {
+                aliases.push(alias);
+            }
+        }
+        // "After the update, the version can have up to 10 aliases": a request that would
+        // leave it holding more changes nothing.
+        if aliases.len() > crate::state::PIPELINE_VERSION_ALIASES_PER_VERSION {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::pipeline_version_alias_limit_exceeded(aliases.len()),
+            ));
+        }
+
+        let arn = pipeline.arn.clone();
+        let Some(record) = pipeline.versions.get_mut(&version) else {
+            // The version was resolved above under this same lock, so nothing can have
+            // taken it away; it is answered as unresolvable rather than panicked on.
+            return Err(UpdatePipelineVersionErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::pipeline_version_id_not_found(&arn, version)),
+            })
+            .into());
+        };
+        // Each member is replaced only where the request named it: "the display name of the
+        // pipeline version" and "the description of the pipeline version" are what this
+        // call changes, and a member it left out is not a request to clear the value the
+        // version holds.
+        if let Some(display_name) = input.pipeline_version_display_name {
+            record.display_name = Some(display_name);
+        }
+        if let Some(description) = input.pipeline_version_description {
+            record.description = Some(description);
+        }
+        record.aliases = aliases;
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdatePipelineVersionOutput {
+            pipeline_arn: Some(arn),
+            pipeline_version_id: Some(version),
+        })
     }
 }

@@ -42,6 +42,18 @@ pub struct PipelineVersion {
     /// started inside one timestamp's resolution are still ordered by which start
     /// happened second.
     pub last_execution_arn: Option<String>,
+    /// "The display name of the pipeline version"
+    /// (`PipelineVersionSummary$PipelineVersionDisplayName`) as a call NAMED it, which is
+    /// what `UpdatePipelineVersion` sets. `None` while no call has named one, which is
+    /// what leaves the version shown under the default name its id gives it
+    /// ([`Pipeline::version_display_name`]) — stored apart from that default so a version
+    /// a call later renames is told from one nothing ever named.
+    pub display_name: Option<String>,
+    /// "The description of the pipeline version"
+    /// (`PipelineVersionSummary$PipelineVersionDescription`) as a call set it. A version no
+    /// call has described holds none, and there is no default to fall back on: a reader
+    /// reports the member as absent rather than as an empty description.
+    pub description: Option<String>,
 }
 
 impl PipelineVersion {
@@ -55,6 +67,11 @@ impl PipelineVersion {
             creation_time,
             aliases,
             last_execution_arn: None,
+            // Neither member is named by the call that MINTS a version — only
+            // `UpdatePipelineVersion` sets them — so a freshly minted version carries the
+            // display name its id defaults to and no description at all.
+            display_name: None,
+            description: None,
         }
     }
 }
@@ -75,16 +92,72 @@ pub fn default_pipeline_version_display_name(version: i64) -> String {
     format!("V{version}")
 }
 
+/// The most aliases one version of a pipeline may hold once a call has finished changing
+/// them: "after the update, the version can have up to 10 aliases" (`AliasOperations`),
+/// which is also the length `PipelineVersionAliasList` admits in one request.
+pub const PIPELINE_VERSION_ALIASES_PER_VERSION: usize = 10;
+
 impl Pipeline {
     /// The display name the version `version` of this pipeline is shown under, or `None`
     /// for a version id this pipeline does not hold.
     ///
-    /// Every version it DOES hold has one: a version no call has named is shown under the
-    /// default name its id gives it ([`default_pipeline_version_display_name`]).
+    /// Every version it DOES hold has one: the name a call NAMED it
+    /// ([`PipelineVersion::display_name`]), and while no call has named one the default
+    /// name its id gives it ([`default_pipeline_version_display_name`]).
     #[must_use]
     pub fn version_display_name(&self, version: i64) -> Option<String> {
-        self.versions
-            .contains_key(&version)
-            .then(|| default_pipeline_version_display_name(version))
+        self.versions.get(&version).map(|held| {
+            held.display_name
+                .clone()
+                .unwrap_or_else(|| default_pipeline_version_display_name(version))
+        })
     }
+
+    /// "The description of the pipeline version" `version` of this pipeline, as the call
+    /// that set it recorded it.
+    ///
+    /// `None` both for a version id this pipeline does not hold and for a version no call
+    /// has described: a description has no default, so there is nothing for a reader to
+    /// report until one is set.
+    #[must_use]
+    pub fn version_description(&self, version: i64) -> Option<String> {
+        self.versions
+            .get(&version)
+            .and_then(|held| held.description.clone())
+    }
+}
+
+/// How this service states an alias a request asked to add to a version while ANOTHER
+/// version of the same pipeline holds it — the refusal `AliasOperations$Add` documents
+/// ("if you assigned an alias to another version of the same pipeline, you must remove it
+/// from that version before you add it here").
+///
+/// The ALIAS is the only part of the sentence the request decides: the service states the
+/// other holder as "a different version" rather than naming it, so a client is told which
+/// alias to remove and from where without the refusal leaking which version holds it.
+#[must_use]
+pub fn pipeline_version_alias_already_assigned(alias: &str) -> String {
+    format!(
+        "Alias '{alias}' is already assigned to a different version. Remove it from the other \
+         version first."
+    )
+}
+
+/// How this service states an alias a request named in BOTH the aliases to add and the
+/// aliases to remove — "an alias can't appear in both lists" (`AliasOperations`).
+#[must_use]
+pub fn pipeline_version_alias_in_both_lists(alias: &str) -> String {
+    format!("Alias '{alias}' can't appear in both the aliases to add and the aliases to remove.")
+}
+
+/// How this service states an alias change that would leave a version holding more than
+/// the aliases one version may hold — "after the update, the version can have up to 10
+/// aliases" ([`PIPELINE_VERSION_ALIASES_PER_VERSION`]).
+#[must_use]
+pub fn pipeline_version_alias_limit_exceeded(requested: usize) -> String {
+    format!(
+        "After the update, the pipeline version can have up to \
+         {PIPELINE_VERSION_ALIASES_PER_VERSION} aliases, but the update would leave it with \
+         {requested}."
+    )
 }
