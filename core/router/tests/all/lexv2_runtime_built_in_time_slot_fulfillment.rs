@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a built-in `AMAZON.Time` slot hands the FULFILMENT code hook, across the
-//! three services that own the halves of one turn: the Lex Models V2 control plane
-//! holds the bot whose intent declares the slot and the alias that names a
-//! function, Lambda holds and runs that function, and the Lex Runtime V2 data
-//! plane interprets the answer, reaches fulfilment and applies the reply.
+//! What a built-in `AMAZON.Time` slot hands a code hook, across the three services
+//! that own the halves of one turn: the Lex Models V2 control plane holds the bot
+//! whose intent declares the slot and the alias that names a function, Lambda holds
+//! and runs that function, and the Lex Runtime V2 data plane interprets the answer,
+//! takes the passes the bot enabled and applies the reply.
 //!
 //! RULE: a slot of a built-in type that NORMALIZES its values holds the reading
 //! that type makes of what was said — `Value$interpretedValue` is "the value that
@@ -27,6 +27,11 @@
 //! reading itself is pinned as a unit in the runtime crate
 //! (`services/service-com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0`,
 //! the `state::built_in_slot_types` tests and the `built_in_time_ranges` suite).
+//!
+//! The same reading reaches the DIALOG pass, which is the pass a hook branches on to
+//! decide whether it still has to disambiguate: a hook asking whether the slot it was
+//! handed carries a determined value is asking whether the words settled on one, so an
+//! answer the type reads several ways reaches it with the candidates alone.
 //!
 //! The rows span what the rule generalises over: which range was named (each of the
 //! four the type publishes, so the suite is not about one of them), how it was said
@@ -72,6 +77,10 @@ const CODE_HOOK_INTERFACE_VERSION: &str = "1.0";
 /// the pass the intent's `fulfillmentCodeHook` enables.
 const FULFILMENT_SOURCE: &str = "FulfillmentCodeHook";
 
+/// The `invocationSource` of the pass taken while the dialog is still being
+/// conducted, which is the pass the intent's `dialogCodeHook` enables.
+const DIALOG_SOURCE: &str = "DialogCodeHook";
+
 /// The session attribute the function writes the pass it was invoked for into.
 const SOURCE_ATTRIBUTE: &str = "source";
 /// The session attribute the function writes the slot object it was handed into.
@@ -106,6 +115,39 @@ def handler(event, context):
                 "source": event["invocationSource"],
                 "slot": json.dumps(slots.get("deliveryTime"), sort_keys=True),
             },
+        },
+    }
+"#;
+
+/// The function the alias names where BOTH passes are enabled.
+///
+/// It answers FROM THE EVENT, recording the slot object it was handed under the pass it
+/// was invoked for, so a row reads what each pass itself was given; the record is kept
+/// in the session attributes, which every reply carries forward. The dialog pass hands
+/// the dialog back to the engine ("the next action is determined by Amazon Lex V2",
+/// `DialogActionType`) and the fulfilment pass concludes the intent.
+const BOTH_PASSES_HANDLER_SOURCE: &str = r#"
+import json
+
+
+def handler(event, context):
+    state = event["sessionState"]
+    intent = state["intent"]
+    slots = intent.get("slots") or {}
+    source = event["invocationSource"]
+    attributes = dict(state.get("sessionAttributes") or {})
+    attributes[source] = json.dumps(slots.get("deliveryTime"), sort_keys=True)
+    if source == "FulfillmentCodeHook":
+        action = {"type": "Close"}
+        returned = {"name": intent["name"], "state": "Fulfilled"}
+    else:
+        action = {"type": "Delegate"}
+        returned = {"name": intent["name"]}
+    return {
+        "sessionState": {
+            "dialogAction": action,
+            "intent": returned,
+            "sessionAttributes": attributes,
         },
     }
 "#;
@@ -166,7 +208,11 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn create(router: &MultiServiceRouter, lambda_arn: &str) -> Self {
+    /// `dialog_hook` enables the intent's `dialogCodeHook` beside its fulfilment one:
+    /// "invokes the Lambda function for every turn of the conversation"
+    /// (`DialogCodeHookSettings$enabled`), the setting that decides whether a turn takes
+    /// a dialog pass at all.
+    async fn create(router: &MultiServiceRouter, lambda_arn: &str, dialog_hook: bool) -> Self {
         let created = lex_ok(
             router,
             "CreateBot",
@@ -200,13 +246,15 @@ impl Fixture {
 
         // The intent hands its FULFILMENT to a function: "indicates whether a
         // Lambda function should be invoked to fulfill a specific intent"
-        // (`FulfillmentCodeHookSettings$enabled`). Its dialog is the engine's own,
-        // so the only pass a turn takes is the fulfilment one.
+        // (`FulfillmentCodeHookSettings$enabled`). Unless `dialog_hook` asks for the
+        // dialog pass too, its dialog is the engine's own and the only pass a turn
+        // takes is the fulfilment one.
         let intents = format!("{locales}/{LOCALE}/intents");
         let authored = json!({
             "intentName": INTENT,
             "sampleUtterances": [{"utterance": UTTERANCE}],
             "fulfillmentCodeHook": {"enabled": true},
+            "dialogCodeHook": {"enabled": dialog_hook},
         });
         let intent = lex_ok(
             router,
@@ -439,7 +487,7 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
         HANDLER_SOURCE,
     )
     .await;
-    let fixture = Fixture::create(&router, &function).await;
+    let fixture = Fixture::create(&router, &function, false).await;
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
@@ -536,6 +584,136 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             read.body["sessionState"]["intent"]["slots"][SLOT], echoed,
             "case {case:?}: GetSession must report the value the turn stored, got {}",
             read.body
+        );
+    }
+}
+
+/// The slot object one pass of `attributes` recorded, as the JSON the function wrote.
+fn recorded(case: &str, attributes: &Value, source: &str, turn: &Value) -> Value {
+    let written = attributes[source].as_str().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the {source} pass must have recorded the slot it was handed, \
+             got {turn}"
+        )
+    });
+    serde_json::from_str(written).unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: the recorded slot must be the JSON the hook wrote ({error}): \
+             {written}"
+        )
+    })
+}
+
+/// RULE: the reading the slot's built-in type made is what the DIALOG pass is handed, so
+/// a value is reported to it exactly where the words settled on ONE of the candidate
+/// readings — an answer the type reads several ways reaches the hook with the candidates
+/// in `resolvedValues` and NO determined value, which is how a hook tells an answer it
+/// must still disambiguate from one it may act on.
+#[tokio::test]
+async fn the_dialog_pass_is_handed_a_determined_value_only_where_the_words_name_one() {
+    // The rows span what the rule generalises over: how many readings the words name
+    // (several, one), how the hour was written (digits, the English word for it, with and
+    // without the words for the clock face), what settles the reading (a meridiem, a
+    // 24-hour reading, a word naming one time, a range word), and the case it was written
+    // in. (case, what was said, the value due, the resolutions due)
+    let rows: [(&str, &str, Option<&str>, &[&str]); 7] = [
+        // Two readings of one clock face: the type determined neither.
+        (
+            "an hour in digits with the words for the clock face",
+            "10 o'clock",
+            None,
+            &["10:00", "22:00"],
+        ),
+        (
+            "an hour named by its own word, in another case",
+            "Ten O'Clock",
+            None,
+            &["10:00", "22:00"],
+        ),
+        (
+            "the clock face written without the apostrophe",
+            "8 oclock",
+            None,
+            &["08:00", "20:00"],
+        ),
+        (
+            "an hour named by its word alone",
+            "eleven",
+            None,
+            &["11:00", "23:00"],
+        ),
+        // One reading: the words settled on it, so it is the value determined.
+        (
+            "an hour whose meridiem names its half of the day",
+            "10 am",
+            Some("10:00"),
+            &["10:00"],
+        ),
+        ("a reading only the evening has", "22:00", Some("22:00"), &["22:00"]),
+        // A span of the day, which resolves to the code the type publishes for it.
+        ("a range of the day", "in the evening", Some("EV"), &["EV"]),
+    ];
+
+    let router = build_router();
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
+        &router,
+        "lex-time-slot-dialog",
+        BOTH_PASSES_HANDLER_SOURCE,
+    )
+    .await;
+    let fixture = Fixture::create(&router, &function, true).await;
+
+    for (index, (case, said, interpreted, resolved)) in rows.iter().enumerate() {
+        let case = *case;
+        let session = format!("time-dialog-{index}");
+
+        // The opening turn takes a dialog pass of its own, at which nothing has been
+        // said for the slot yet: the hook is handed no value for it at all.
+        let opened = turn(&router, &fixture, &session, case, UTTERANCE).await;
+        let opening = opened["sessionState"]["sessionAttributes"].clone();
+        assert_eq!(
+            recorded(case, &opening, DIALOG_SOURCE, &opened),
+            Value::Null,
+            "case {case:?}: the opening pass must be handed the slot unfilled, got {opened}"
+        );
+
+        let answered = turn(&router, &fixture, &session, case, said).await;
+        let attributes = answered["sessionState"]["sessionAttributes"].clone();
+        let handed = recorded(case, &attributes, DIALOG_SOURCE, &answered);
+        let value = &handed["value"];
+        assert_eq!(
+            (
+                value["interpretedValue"].as_str(),
+                value["originalValue"].as_str(),
+                value["resolvedValues"].clone(),
+            ),
+            (*interpreted, Some(*said), json!(resolved)),
+            "case {case:?}: the dialog pass must be handed {interpreted:?} as the value \
+             determined for the slot, beside the words the user said and the resolutions \
+             {resolved:?}, got {handed}"
+        );
+        // The INVARIANT the rule is: a value is reported to the hook exactly where the
+        // words name one resolution, so a hook branching on its absence takes the
+        // disambiguation branch for every ambiguous answer and for no settled one.
+        assert_eq!(
+            value.get("interpretedValue").is_some(),
+            resolved.len() == 1,
+            "case {case:?}: a value is determined exactly where the words name one \
+             resolution, got {handed}"
+        );
+
+        // The passes of one turn are handed ONE value, and it is the conversation's: the
+        // fulfilment pass that follows the delegated dialog pass saw the same slot, and
+        // so does the turn's own session state.
+        assert_eq!(
+            recorded(case, &attributes, FULFILMENT_SOURCE, &answered),
+            handed,
+            "case {case:?}: both passes of the turn must be handed the one value the \
+             slot holds, got {answered}"
+        );
+        assert_eq!(
+            answered["sessionState"]["intent"]["slots"][SLOT], handed,
+            "case {case:?}: the turn must report the slot the hook was handed, got {answered}"
         );
     }
 }
