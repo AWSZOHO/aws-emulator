@@ -5,13 +5,20 @@
 //! Reports one channel's alert log: "List the alerts for a channel with optional
 //! filtering based on alert state."
 //!
-//! REPORTING ONLY — it reads the alerts the channel's record holds
-//! (`crate::state::ChannelAlerts`), narrows them with the request's
+//! REPORTING ONLY — it reads the alerts recorded for the channel id the path
+//! names (`crate::state::ChannelAlerts`), narrows them with the request's
 //! `StateFilter` and pages over them; it raises, clears and deletes nothing, so
 //! a later caller sees exactly the log this call saw. Nothing in this emulator
-//! ingests media and so nothing observes an alert condition: a channel whose log
+//! ingests media and so nothing observes an alert condition: an id whose log
 //! no `ChannelRecord::raise_alert` has written lists no alerts, which is the
 //! store's answer and not a fixed one.
+//!
+//! The log is read BY ID and the channel is not resolved first: an id this
+//! account holds no channel under has had nothing observed on it, so it holds
+//! no alert — an empty page, never the modelled `NotFoundException`, whose
+//! absence from this read is recorded behaviour
+//! (`crate::state::ComAmazonawsMedialiveMedialiveState::reported_channel_alerts`
+//! states the rule and the recordings behind it).
 
 //!
 //! An alert's `PipelineId` is "The ID of the pipeline this alert is associated
@@ -218,22 +225,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(::std::time::SystemTime::now());
         let state = &*state;
 
-        // A deleted channel's record is KEPT in its terminal state, so its alerts
-        // go on being reported; only an id that names no channel at all is a 404.
-        let channel = state.channels.get(&input.channel_id).ok_or_else(|| {
-            ListAlertsErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message("Channel", &input.channel_id)),
-            })
-        })?;
-
-        // The alerts the channel reports: the log, narrowed by the request's
-        // `StateFilter` and by the pipelines the channel's class gives it.
-        // `ChannelAlert$PipelineId` is "The ID of the pipeline this alert is
-        // associated with", and a pipeline the class has not got is not one an
-        // alert of this channel can be associated with — the rule the store
-        // applies when an alert is recorded, asked again here because a later
-        // class write is what decides which pipelines the channel has.
-        let reportable = channel.reportable_alerts(state_filter);
+        // The alerts this id's log holds, narrowed by the request's
+        // `StateFilter` — the service's one reader of that log
+        // ([`crate::state::ComAmazonawsMedialiveMedialiveState::reported_channel_alerts`]).
+        //
+        // The log is read by ID, and the channel is NOT resolved first: an alert
+        // is a condition the service observed on a channel, so an id nothing was
+        // ever observed on holds no alert, which is an EMPTY PAGE and not a
+        // missing resource — the modelled `NotFoundException` is not something
+        // this read answers, and the emptiness of the log never decides the
+        // status. A deleted channel's record is kept, so its alerts go on being
+        // reported too. For a channel this account holds, the reader applies the
+        // pipeline rule `ChannelAlert$PipelineId` states: a pipeline the
+        // channel's CURRENT class has not got is not one an alert of it can be
+        // associated with, whichever class the alert was recorded under.
+        let reportable = state.reported_channel_alerts(&input.channel_id, state_filter);
         // The page the cursor reports, and the token beside it — absent on the
         // last page, which the shared rule decides.
         let (alerts, next_token): (Vec<ChannelAlert>, Option<String>) =

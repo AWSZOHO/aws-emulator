@@ -228,6 +228,42 @@ impl ChannelAlerts {
     }
 }
 
+impl super::ComAmazonawsMedialiveMedialiveState {
+    /// The alerts REPORTED for the channel id `channel_id`, narrowed by
+    /// `filter`, in the order the service set them — what `ListAlerts` serves.
+    ///
+    /// Keyed by the id ALONE, and so defined for every id of the channel
+    /// grammar: an alert is the service's observation of a condition on a
+    /// channel ("An alert on a channel"), so reading the alerts of an id is
+    /// reading that log, not reading the channel. An id this account holds no
+    /// channel under has had nothing observed on it, which is the EMPTY log —
+    /// an empty page rather than a missing resource, so no reader of this log
+    /// refuses an id for naming no channel.
+    ///
+    /// RECORDED behaviour, and the channel listing's OWN rule rather than one
+    /// every alert surface shares: the wire corpus `simparity-wire-aws-v1`
+    /// answers `GET /prod/channels/<id this account holds no channel
+    /// under>/alerts` with 200 and an empty `alerts` list (fixture
+    /// `medialive-channel-alerts-on-an-idle-channel`, step `task#9`), while the
+    /// cluster listing answers the same shape of request with its modelled 404
+    /// (`medialive-cluster-alerts-on-a-node-less-cluster`, step `task#8`) — so
+    /// a cluster is still resolved by its own reader and only this log is not.
+    ///
+    /// A channel this account DOES hold reports its log through
+    /// [`super::ChannelRecord::reportable_alerts`], which is where the pipeline
+    /// rule of an alert's association lives.
+    pub fn reported_channel_alerts(
+        &self,
+        channel_id: &str,
+        filter: Option<&str>,
+    ) -> Vec<&ChannelAlertRecord> {
+        self.channels
+            .get(channel_id)
+            .map(|channel| channel.reportable_alerts(filter))
+            .unwrap_or_default()
+    }
+}
+
 /// Project one stored alert onto the model's `ChannelAlert` shape.
 ///
 /// Every member comes from the record: nothing is read out of the request that

@@ -806,54 +806,90 @@ async fn a_channel_with_no_observed_alert_reports_an_empty_list() {
     }
 }
 
-/// Rule: `ChannelId` is "The unique ID of the channel", so an id that names no
-/// channel of this account is the operation's modelled 404 `NotFoundException`,
-/// worded the way every other not-found refusal of this service is. A channel
-/// that EXISTS and holds no alert is the other half of the rule, and answers the
-/// empty list — `a_channel_with_no_observed_alert_reports_an_empty_list` above
-/// pins it for every state a channel reaches.
+/// Rule: this listing reports the ALERT LOG kept for the channel id the path
+/// names, and does not resolve the channel first — an alert is a condition the
+/// service observed on a channel, so an id this account holds no channel under
+/// has had nothing observed on it and its log is EMPTY. An empty log is an empty
+/// page, so the answer is the success the model declares (200 with `alerts`
+/// present and empty and no `nextToken`), never the modelled
+/// `NotFoundException`: the emptiness of the log decides nothing about the
+/// status. The other half of the same rule —  a channel that EXISTS and holds no
+/// alert — is `a_channel_with_no_observed_alert_reports_an_empty_list` above.
 ///
 /// The rows are ids OF THE SHAPE this service mints — decimal digits — that no
-/// channel of this account carries, against the request members the listing
-/// reads; an id outside that grammar is a malformed request rather than an
-/// absent channel, which `request_validation_refusals` pins.
+/// channel of this account carries, spanning the forms such an id takes: the
+/// shortest one, the seven-digit width this service mints at (below and above
+/// its own mint range), and one far longer than any id it could mint. An id
+/// outside that grammar is a malformed request rather than a log of its own,
+/// which `request_validation_refusals` pins, and the channel READS still refuse
+/// these ids, which the describe below pins: it is this log, not the id, that is
+/// defined for every spelling.
 #[tokio::test]
-async fn an_id_that_names_no_channel_is_a_not_found() {
+async fn an_id_that_names_no_channel_reports_an_empty_log() {
     let (router, engine) = medialive_with_engine();
-    // One real channel with a real alert, so a 404 is about the id in the path
-    // and not about an empty store.
+    // One real channel with a real alert, so an empty page is about the id in
+    // the path and not about an empty store.
     let channel_id = channel(&router, "present-channel", None).await;
     raise(&engine, &channel_id, "InputNotDetected", None, Some(0), at(0));
 
-    for absent in ["0", "9999999", "1000000000000"] {
+    for absent in ["0", "0000000", "9999999", "1000001", "1000000000000"] {
         assert_ne!(
             absent, channel_id,
             "setup: the absent id {absent:?} must not be the created channel"
         );
         for query in [
             Vec::new(),
+            vec![("stateFilter", "ALL".to_string())],
             vec![("stateFilter", "SET".to_string())],
+            vec![("stateFilter", "CLEARED".to_string())],
             vec![("maxResults", "1".to_string())],
+            vec![("nextToken", "0".to_string())],
         ] {
             let (status, body) = list(&router, absent, &query).await;
             assert_eq!(
-                status, 404,
-                "case {absent:?} with {query:?}: expected 404, got {status}: {body}"
+                status, 200,
+                "case {absent:?} with {query:?}: expected 200, got {status}: {body}"
             );
             assert_eq!(
-                error_code(status, &body),
-                "NotFoundException",
-                "case {absent:?}: expected NotFoundException, got {body}"
+                body["alerts"],
+                json!([]),
+                "case {absent:?} with {query:?}: expected the empty log such an id holds, got \
+                 {body}"
             );
             assert_eq!(
-                error_message(&body),
-                not_found_message("Channel", absent),
-                "case {absent:?}: expected the service's shared not-found wording, got {body}"
+                body.get("nextToken"),
+                None,
+                "case {absent:?} with {query:?}: an empty page hands out no token, got {body}"
             );
         }
+        // Reporting a log nothing wrote does not write one: the store holds the
+        // one created channel and nothing under the id that was read.
+        assert_eq!(
+            logged(&engine, absent),
+            0,
+            "case {absent:?}: reading an empty log must record nothing under that id"
+        );
+
+        // The CHANNEL reads are unchanged: the same id is still the modelled 404
+        // there, because those operations do resolve the channel.
+        let (status, body) = call(&router, "GET", &format!("/prod/channels/{absent}"), None).await;
+        assert_eq!(
+            status, 404,
+            "case {absent:?}: expected DescribeChannel to still answer 404, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(status, &body),
+            "NotFoundException",
+            "case {absent:?}: expected DescribeChannel's NotFoundException, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            not_found_message("Channel", absent),
+            "case {absent:?}: expected the service's shared not-found wording, got {body}"
+        );
     }
 
-    // The channel that DOES hold an alert still reports it, so the refusals
+    // The channel that DOES hold an alert still reports it, so the empty pages
     // above are about those ids alone.
     let (status, body) = list(&router, &channel_id, &[]).await;
     assert_eq!(status, 200, "expected ListAlerts to answer 200, got {status}: {body}");
@@ -862,6 +898,28 @@ async fn an_id_that_names_no_channel_is_a_not_found() {
         1,
         "expected the channel's own log to still report its alert, got {body}"
     );
+
+    // ... and no read above minted a channel under the id it was addressed to:
+    // the account still holds exactly the one that was created.
+    let (status, listed) = call(&router, "GET", "/prod/channels", None).await;
+    assert_eq!(status, 200, "expected ListChannels to answer 200, got {status}: {listed}");
+    assert_eq!(
+        reported_ids_of_channels(&listed),
+        vec![channel_id],
+        "expected the account to hold only the created channel, got {listed}"
+    );
+}
+
+/// The `id` of every channel `ListChannels` reported, in the order it reported
+/// them (`ListChannelsResponse$Channels`, jsonName `channels`).
+fn reported_ids_of_channels(body: &Value) -> Vec<String> {
+    body["channels"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|channel| channel["id"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// Rule: listing alerts is a REPORT — it changes nothing a later caller sees, so
