@@ -16,6 +16,12 @@
 //! shapes are `@range(min: 1, max: 100)` — the codegen-job member with `@default(100)`,
 //! the other three with no default at all.
 //!
+//! Each row carries that model fact, so the expected fallback bound of a row is the value
+//! the model supplies for ITS member — the `@default` of the one list whose `maxResults`
+//! therefore reaches its handler already filled in, and the ceiling of the `@range` for
+//! the three whose member reaches it absent — rather than one number assumed for the whole
+//! service.
+//!
 //! Each row drives one list, so the bound is exercised from every operation that derives
 //! one — the two the derivation was written out in (`ListComponents` and `ListThemes`) and
 //! the two that now share it. Every case goes through the router: routing,
@@ -45,6 +51,13 @@ const OTHER_ENVIRONMENT: &str = "production";
 /// this test.
 const MAX_RESULTS_FLOOR: i32 = 1;
 const MAX_RESULTS_CEILING: i32 = 100;
+
+/// The `@default` the one member that carries one declares, from
+/// `smithy_query(query="operation", operation="ListCodegenJobs")` — `"default": 100` on
+/// `ListCodegenJobsRequest$maxResults`. Spelled out separately from the ceiling above, so a
+/// service whose default stops being that number fails this test rather than reading as the
+/// ceiling by coincidence.
+const CODEGEN_JOBS_MAX_RESULTS_DEFAULT: i32 = 100;
 
 /// How many records each row creates in the addressed app environment: one more than the
 /// largest page `maxResults` admits, so a request naming no page size cannot serve the
@@ -140,6 +153,13 @@ struct Listed {
     operation: &'static str,
     /// The last path segment of the collection, as this service's `@http` URIs spell it.
     segment: &'static str,
+    /// The `@default` this operation's `maxResults` member declares, if any, from
+    /// `smithy_query(query="operation", operation="ListComponents,ListForms,ListThemes,\
+    /// ListCodegenJobs")`: `"default": 100` on the codegen-job member, `"default": null`
+    /// on the other three. A member declaring one arrives at its handler already filled in
+    /// by the request walk; a member declaring none arrives absent, and the fallback is
+    /// the ceiling of the `@range` its target shape is modelled with.
+    max_results_default: Option<i32>,
 }
 
 /// Every operation of this crate that derives a page bound from `maxResults`, one row
@@ -149,23 +169,35 @@ fn lists() -> Vec<Listed> {
         Listed {
             operation: "ListComponents",
             segment: "components",
+            max_results_default: None,
         },
         Listed {
             operation: "ListThemes",
             segment: "themes",
+            max_results_default: None,
         },
         Listed {
             operation: "ListForms",
             segment: "forms",
+            max_results_default: None,
         },
         Listed {
             operation: "ListCodegenJobs",
             segment: "codegen-jobs",
+            max_results_default: Some(CODEGEN_JOBS_MAX_RESULTS_DEFAULT),
         },
     ]
 }
 
 impl Listed {
+    /// The bound a request that names no `maxResults` is served this list's page under:
+    /// the value the model supplies for this operation's member — its `@default` where the
+    /// member declares one, and otherwise the maximum of the `@range` its target shape is
+    /// modelled with.
+    fn fallback_bound(&self) -> i32 {
+        self.max_results_default.unwrap_or(MAX_RESULTS_CEILING)
+    }
+
     /// Where this collection of an app environment is created and listed.
     fn uri(&self, environment: &str) -> String {
         format!(
@@ -285,7 +317,8 @@ impl Listed {
 
 /// The page sizes the rows are walked under: both published bounds of `maxResults`, two
 /// sizes inside the range that cut the records into a different number of pages, and no
-/// `maxResults` at all — which falls back to the operation's own ceiling.
+/// `maxResults` at all — which falls back to the value the model supplies for that row's
+/// member, i.e. [`Listed::fallback_bound`].
 fn page_sizes() -> Vec<Option<i32>> {
     vec![
         None,
@@ -297,13 +330,14 @@ fn page_sizes() -> Vec<Option<i32>> {
 }
 
 /// Every list of this service bounds its page the same way: at the `maxResults` the
-/// request named, and at the largest page its `maxResults` shape admits when the request
-/// names none — so a request naming no page size is served one page of exactly that many
-/// records whichever list it asks, and walking the pages still enumerates every record of
-/// the addressed app environment exactly once.
+/// request named, and — when the request names none — at the value the model supplies for
+/// that operation's member, its `@default` where the member declares one and the maximum of
+/// its `@range` where it does not. So a request naming no page size is served one page of
+/// exactly that many records whichever list it asks, and walking the pages still enumerates
+/// every record of the addressed app environment exactly once.
 #[tokio::test]
 async fn every_list_serves_the_same_page_bound() {
-    let mut default_page_lengths: Vec<(&'static str, usize)> = Vec::new();
+    let mut default_page_lengths: Vec<(Listed, usize)> = Vec::new();
 
     for row in lists() {
         // A fresh store per row, so the records of the addressed app environment are
@@ -318,9 +352,9 @@ async fn every_list_serves_the_same_page_bound() {
         }
 
         for max_results in page_sizes() {
-            // The bound the rule derives: what the request asked for, or the ceiling of
-            // the modelled range when it asked for nothing.
-            let bound = max_results.unwrap_or(MAX_RESULTS_CEILING) as usize;
+            // The bound the rule derives: what the request asked for, or the value this
+            // row's own model fact supplies when it asked for nothing.
+            let bound = max_results.unwrap_or(row.fallback_bound()) as usize;
 
             let (walked, pages) = row.walk(&router, max_results).await;
             assert_eq!(
@@ -355,18 +389,30 @@ async fn every_list_serves_the_same_page_bound() {
             );
         }
 
-        // Naming no `maxResults` serves the same page as naming the ceiling: the fallback
-        // IS that ceiling, not some smaller size of this operation's own.
+        // Naming no `maxResults` serves the same page as naming this row's own fallback
+        // bound outright: the fallback IS the value the model supplies for its member, not
+        // some smaller size of this operation's own.
+        let fallback = row.fallback_bound();
         let absent = row.page(&router, None, None).await;
-        let at_the_ceiling = row.page(&router, Some(MAX_RESULTS_CEILING), None).await;
+        let at_the_fallback = row.page(&router, Some(fallback), None).await;
         assert_eq!(
             absent.entity_ids(),
-            at_the_ceiling.entity_ids(),
+            at_the_fallback.entity_ids(),
             "case {}: a request naming no maxResults must be served the same page as one naming \
-             the ceiling {MAX_RESULTS_CEILING}, got {} records against {}",
+             the {fallback} its member's model fact ({:?}) supplies, got {} records against {}",
             row.operation,
+            row.max_results_default,
             absent.entity_ids().len(),
-            at_the_ceiling.entity_ids().len()
+            at_the_fallback.entity_ids().len()
+        );
+        assert_eq!(
+            absent.entity_ids().len(),
+            fallback as usize,
+            "case {}: a request naming no maxResults must be served the {fallback} records its \
+             member's model fact ({:?}) supplies, got {:?}",
+            row.operation,
+            row.max_results_default,
+            absent.entity_ids().len()
         );
         assert!(
             absent.next_token().is_some(),
@@ -375,7 +421,7 @@ async fn every_list_serves_the_same_page_bound() {
             row.operation,
             absent.body
         );
-        default_page_lengths.push((row.operation, absent.entity_ids().len()));
+        default_page_lengths.push((row, absent.entity_ids().len()));
 
         // One past each published bound is refused at the boundary rather than corrected
         // to a page size: the derivation never admits a value outside the modelled range.
@@ -395,14 +441,31 @@ async fn every_list_serves_the_same_page_bound() {
         }
     }
 
-    // The fallback is ONE value for the whole service: every list served the same number
-    // of records to a request that named no page size.
-    let expected = MAX_RESULTS_CEILING as usize;
-    for (operation, length) in &default_page_lengths {
+    // Each list fell back to the bound ITS member's model fact supplies — and because the
+    // codegen-job member's `@default` is the same number as the ceiling the three members
+    // without a default fall back to, that is ONE value for the whole service: every list
+    // served the same number of records to a request that named no page size.
+    for (row, length) in &default_page_lengths {
+        let expected = row.fallback_bound() as usize;
         assert_eq!(
             *length, expected,
-            "case {operation}: a request naming no maxResults must be served {expected} records, \
-             got {length} (every list: {default_page_lengths:?})"
+            "case {}: a request naming no maxResults must be served the {expected} records its \
+             member's model fact ({:?}) supplies, got {length} (every list: \
+             {default_page_lengths:?})",
+            row.operation, row.max_results_default
+        );
+    }
+    let (first_operation, first_length) = default_page_lengths
+        .first()
+        .map(|(row, length)| (row.operation, *length))
+        .expect("every row of the table is walked");
+    for (row, length) in &default_page_lengths {
+        assert_eq!(
+            *length, first_length,
+            "case {}: the fallback page size is one value for the whole service, so this list \
+             must serve a request naming no maxResults the same {first_length} records \
+             {first_operation} serves it, got {length} (every list: {default_page_lengths:?})",
+            row.operation
         );
     }
 }
