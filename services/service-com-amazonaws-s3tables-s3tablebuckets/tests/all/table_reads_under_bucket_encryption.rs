@@ -499,18 +499,24 @@ async fn a_bucket_encryption_write_changes_the_configuration_a_read_reports_and_
                 actual = described.text("createdAt"),
                 expected = after[table].created_at
             );
-            // A row reports WHEN the record last changed on every row, while the read
-            // answers its modification pair only once something has MODIFIED the table —
-            // nothing in this suite does, so the read answers neither member and the row
-            // stands at the instant the table was created.
-            for member in ["modifiedAt", "modifiedBy"] {
-                assert!(
-                    described.body.get(member).is_none(),
-                    "case {label:?}: table {table:?}: a table nothing has modified answers \
-                     no {member}, got {actual:?}",
-                    actual = described.body.get(member)
-                );
-            }
+            // Both views report WHEN the record last changed, while only the read says
+            // WHO changed it — and it says so only once something has MODIFIED the
+            // table. Nothing in this suite does, so the read answers no modifier and
+            // both views stand at the instant the table was created.
+            assert!(
+                described.body.get("modifiedBy").is_none(),
+                "case {label:?}: table {table:?}: a table nothing has modified answers \
+                 no modifiedBy, got {actual:?}",
+                actual = described.body.get("modifiedBy")
+            );
+            assert_eq!(
+                described.text("modifiedAt"),
+                after[table].created_at,
+                "case {label:?}: table {table:?}: a table nothing has modified reports \
+                 modifiedAt as {actual:?}, not the {expected:?} it was created at",
+                actual = described.text("modifiedAt"),
+                expected = after[table].created_at
+            );
             assert_eq!(
                 after[table].modified_at, after[table].created_at,
                 "case {label:?}: table {table:?}: an unmodified table's row reports the \

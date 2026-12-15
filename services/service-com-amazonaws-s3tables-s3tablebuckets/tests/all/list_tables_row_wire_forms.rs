@@ -493,12 +493,9 @@ async fn every_list_tables_row_reports_date_time_instants_and_the_minted_table_i
         );
         let described_created = described.text("createdAt");
         // What every row must report for `modifiedAt`: the instant the record last
-        // CHANGED. The read answers its modification pair only once something has
-        // MODIFIED the table, so for a record that still stands as its create left it
-        // the instant a row carries is the create's.
-        let described_modified = described
-            .optional_text("modifiedAt")
-            .unwrap_or_else(|| described_created.clone());
+        // CHANGED, which the read of the same record answers too — the create's instant
+        // for a record that still stands as its create left it.
+        let described_modified = described.text("modifiedAt");
 
         // Four views of the same listing: the whole bucket, narrowed by the namespace the
         // table sits in now, narrowed by a prefix of its name, and walked one row per page.

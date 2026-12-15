@@ -234,16 +234,21 @@ async fn a_rename_moves_the_one_stored_table_to_its_new_coordinates() {
         let version_token = before.text("versionToken");
         let warehouse = before.text("warehouseLocation");
         let created_at = timestamp_seconds(&before.body, "createdAt", case);
-        // Nothing has modified the table yet, so the read answers neither member of the
-        // modification pair — the rename below is the change that stamps one.
-        for member in ["modifiedAt", "modifiedBy"] {
-            assert!(
-                before.body.get(member).is_none(),
-                "case {case:?}: a table nothing has modified answers no {member}, got \
-                 {actual:?}",
-                actual = before.body.get(member)
-            );
-        }
+        // Nothing has modified the table yet, so the read answers no modifier — while the
+        // instant it last changed is the create's, until the rename below changes it.
+        assert!(
+            before.body.get("modifiedBy").is_none(),
+            "case {case:?}: a table nothing has modified answers no modifiedBy, got \
+             {actual:?}",
+            actual = before.body.get("modifiedBy")
+        );
+        assert_eq!(
+            timestamp_seconds(&before.body, "modifiedAt", case),
+            created_at,
+            "case {case:?}: a table nothing has modified last changed when it was created, \
+             got {body}",
+            body = before.body
+        );
 
         let target_namespace = step.new_namespace.unwrap_or(SOURCE_NAMESPACE);
         let target_name = step.new_name.unwrap_or(MOVED_TABLE);

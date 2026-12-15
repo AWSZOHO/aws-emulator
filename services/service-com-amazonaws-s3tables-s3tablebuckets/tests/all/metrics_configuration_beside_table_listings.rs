@@ -245,12 +245,10 @@ async fn assert_rows(
              of the same table reports",
             actual = row.get("createdAt")
         );
-        // A row reports WHEN the record last changed on every row; the read answers its
-        // modification pair only once something has MODIFIED the table, so the instant a
-        // row carries for a record nothing has changed since its create is the create's.
-        let expected_modified = described
-            .optional_text("modifiedAt")
-            .unwrap_or_else(|| described.text("createdAt"));
+        // Both views report WHEN the record last changed, so a row carries the instant
+        // the read of the same table reports — the create's for a record nothing has
+        // changed since.
+        let expected_modified = described.text("modifiedAt");
         assert_eq!(
             row.get("modifiedAt").and_then(Value::as_str),
             Some(expected_modified.as_str()),

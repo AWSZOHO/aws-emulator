@@ -7,14 +7,16 @@
 //! modules, and `types/mod.rs` re-exports them all.
 //!
 //! Every member the response shape marks `@required` is a plain (non-`Option`)
-//! field here, so the generated walk writes it on every success. The
-//! modification pair — `modifiedAt` and `modifiedBy` — is NOT among them: a
-//! table carries a modification stamp only once something has changed it since
-//! its create, so each is an `Option` the walk writes only when the record
-//! carries one. That is why the RESPONSE is declared from this crate's overlay
-//! model (`smithy-model/local-additions.json`, see
+//! field here, so the generated walk writes it on every success — `modifiedAt`
+//! included: a read reports the instant the record last changed on every
+//! success, which is the create's instant until something modifies the table.
+//! `modifiedBy` is the one member of this shape that is NOT among them: a table
+//! carries the IDENTITY of a modifier only once something has changed it since
+//! its create, so it is an `Option` the walk writes only when the record carries
+//! one. That is why the RESPONSE is declared from this crate's overlay model
+//! (`smithy-model/local-additions.json`, see
 //! `smithy-model/LOCAL-ADDITIONS.md`) rather than from the published snapshot,
-//! which marks both `@required`: the overlay restates the shape against the
+//! which marks it `@required` too: the overlay restates the shape against the
 //! snapshot's own targets, so every other member and every constraint is
 //! captured exactly as the snapshot spells it, and nothing about the wire is
 //! hand-written.
@@ -50,7 +52,7 @@ pub struct GetTableOutput {
     pub created_at: ::aws_smithy_types::DateTime,
     pub created_by: String,
     pub managed_by_service: Option<String>,
-    pub modified_at: Option<::aws_smithy_types::DateTime>,
+    pub modified_at: ::aws_smithy_types::DateTime,
     pub modified_by: Option<String>,
     pub owner_account_id: String,
     pub format: String,

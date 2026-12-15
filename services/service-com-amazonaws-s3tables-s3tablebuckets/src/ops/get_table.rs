@@ -253,14 +253,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // replica, so the member that reports a managed table's replication carries
             // nothing.
             managed_by_service: table.managed_by_service.clone(),
-            // WHEN the table was last modified and by WHICH account, as the
-            // record carries them: a create is no modification, so a table
-            // nothing has changed since its create answers NEITHER member, and
-            // both are answered together from the change that wrote them.
-            modified_at: table
-                .modification
-                .as_ref()
-                .map(|modification| ::aws_smithy_types::DateTime::from(modification.at)),
+            // WHEN the table was last modified and by WHICH account. The
+            // INSTANT is answered on every read: a record that nothing has
+            // changed since its create last changed when it was created, so it
+            // reports the create's instant until a modification writes its own
+            // ([`crate::state::Table::last_changed_at`]) — the same instant the
+            // listing row of the table reports. The IDENTITY is a modification
+            // that actually happened, so a table nothing has changed since its
+            // create answers no `modifiedBy`, and the account is read from the
+            // change that wrote it.
+            modified_at: ::aws_smithy_types::DateTime::from(table.last_changed_at()),
             modified_by: table
                 .modification
                 .as_ref()

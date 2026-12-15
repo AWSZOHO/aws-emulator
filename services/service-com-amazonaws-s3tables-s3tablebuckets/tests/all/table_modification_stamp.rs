@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a table carries a modification stamp, across every class of write that
-//! reaches one record.
+//! WHEN a table reports a last-modified instant and a modifier, across every
+//! class of write that reaches one record.
 //!
-//! RULE — a table's modification stamp stands for a modification that actually
-//! happened: the record carries none until an operation CHANGES the table, so
-//! `GetTable` answers `modifiedAt` and `modifiedBy` — "the date and time the
-//! table was last modified on" and "the ID of the account that last modified
-//! the table" — only from the first such change on, and before one it answers
-//! NEITHER member. The two travel together, because neither fact exists without
-//! the other, and the account is the 12-digit id (`AccountId`: `@length(12, 12)`,
-//! `@pattern("^[0-9].*$")`) of the account that made that change. Neither a read
-//! nor a REFUSED write is a change, so neither puts a stamp on the record.
+//! RULE — a read of a resource reports the instant the record last CHANGED on
+//! every success: a record nothing has changed since its create last changed
+//! when it was created, so `GetTable` answers `modifiedAt` — "the date and time
+//! the table was last modified on" — as the create's instant until a write
+//! changes the table, and as that write's instant from then on. The IDENTITY of
+//! the modifier stands for a modification that actually happened, so
+//! `modifiedBy` — "the ID of the account that last modified the table" — is
+//! answered only from the first such change on, as the 12-digit id (`AccountId`:
+//! `@length(12, 12)`, `@pattern("^[0-9].*$")`) of the account that made it.
+//! Neither a read nor a REFUSED write is a change, so neither moves the instant
+//! nor puts an identity on the record.
 //!
-//! The other view of the same record keeps its own shape: a `ListTables` row's
-//! `modifiedAt` is answered on every row and never says WHO changed the table,
-//! so it reports the instant the record last changed — the create's until
-//! something modifies the table, and the change's from then on (recorded
-//! behaviour: a listing row of a freshly created table carries the member,
-//! while a read of the same table carries neither member of the pair).
+//! The other view of the same record agrees: a `ListTables` row's `modifiedAt`
+//! is answered on every row and never says WHO changed the table, so a read and
+//! the listing row of one table report the same instant.
 //!
 //! The rows span what the rule generalises over: how the record was written (a
 //! caller's `CreateTable`, a create describing the table's metadata, and the
@@ -29,8 +28,9 @@
 //!
 //! The response shape itself is declared from this crate's overlay model
 //! (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`),
-//! because the published snapshot marks both members `@required`; the last test
-//! here pins that the overlay restates the snapshot in everything else.
+//! because the published snapshot marks the modifier's id `@required` as well;
+//! the last test here pins that the overlay restates the snapshot in everything
+//! else.
 
 use serde_json::{json, Value};
 
@@ -227,17 +227,27 @@ async fn set_up(emulator: &Emulator, bucket: &str, case: &Case) -> Subject {
     }
 }
 
-/// Assert `read` carries NEITHER member of the modification pair, the answer for
-/// a record nothing has changed since its create.
-fn assert_no_stamp(read: &Reply, case: &str) {
+/// Assert `read` answers the instant of a record nothing has changed since its
+/// create — the create's own — and no modifier id at all.
+fn assert_unmodified(read: &Reply, created_at: &str, case: &str) {
     assert_status(read, 200, "GetTable", case);
-    for member in ["modifiedAt", "modifiedBy"] {
-        assert!(
-            read.body.get(member).is_none(),
-            "case {case:?}: a table nothing has modified answers no {member}, got {actual:?}",
-            actual = read.body.get(member)
-        );
-    }
+    let modified_at = read.body.get("modifiedAt");
+    assert!(
+        modified_at.is_some_and(Value::is_string),
+        "case {case:?}: every read answers modifiedAt as an RFC 3339 date-time string, got \
+         {modified_at:?}"
+    );
+    assert_eq!(
+        timestamp_seconds(&read.body, "modifiedAt", case),
+        timestamp_seconds(&json!({ "createdAt": created_at }), "createdAt", case),
+        "case {case:?}: a table nothing has modified last changed when it was created, got \
+         {modified_at:?} against a create at {created_at:?}"
+    );
+    assert!(
+        read.body.get("modifiedBy").is_none(),
+        "case {case:?}: a table nothing has modified answers no modifiedBy, got {actual:?}",
+        actual = read.body.get("modifiedBy")
+    );
 }
 
 /// Assert `read` carries BOTH members, the account that made the change and an
@@ -382,7 +392,11 @@ async fn a_table_answers_its_modification_pair_for_exactly_the_writes_that_chang
                 emulator.get_table_by_arn(REGION, &subject.table_arn).await,
             ),
         ] {
-            assert_no_stamp(&read, &format!("{label} / before, addressed by {form}"));
+            assert_unmodified(
+                &read,
+                &subject.created_at,
+                &format!("{label} / before, addressed by {form}"),
+            );
         }
         let listed_before = row_modified_at(&emulator, &subject, &format!("{label} / before")).await;
         assert_eq!(
@@ -392,8 +406,9 @@ async fn a_table_answers_its_modification_pair_for_exactly_the_writes_that_chang
         );
 
         // Reading it again changes nothing: a read is not a modification.
-        assert_no_stamp(
+        assert_unmodified(
             &emulator.get_table_by_arn(REGION, &subject.table_arn).await,
+            &subject.created_at,
             &format!("{label} / read twice over"),
         );
 
@@ -416,8 +431,9 @@ async fn a_table_answers_its_modification_pair_for_exactly_the_writes_that_chang
             status = refused.status,
             body = refused.body
         );
-        assert_no_stamp(
+        assert_unmodified(
             &emulator.get_table_by_arn(REGION, &subject.table_arn).await,
+            &subject.created_at,
             &format!("{label} / after a refused rename"),
         );
 
@@ -430,7 +446,11 @@ async fn a_table_answers_its_modification_pair_for_exactly_the_writes_that_chang
             .await;
         if case.change == Change::None {
             for (form, read) in [("the triple", &by_triple), ("the table ARN", &by_arn)] {
-                assert_no_stamp(read, &format!("{label} / after, addressed by {form}"));
+                assert_unmodified(
+                    read,
+                    &subject.created_at,
+                    &format!("{label} / after, addressed by {form}"),
+                );
             }
             let listed = row_modified_at(&emulator, &subject, &format!("{label} / after")).await;
             assert_eq!(
@@ -480,13 +500,13 @@ const OVERLAY: &str = include_str!(concat!(
     "/smithy-model/local-additions.json"
 ));
 
-/// The shape the overlay restates with two requirements fewer than the snapshot
+/// The shape the overlay restates with one requirement fewer than the snapshot
 /// declares.
 const RESPONSE_SHAPE: &str = "com.amazonaws.s3tables#GetTableResponse";
 
-/// The members of it the snapshot marks `@required` and the overlay leaves
-/// optional, because a table nothing has modified answers with neither.
-const RELAXED_MEMBERS: &[&str] = &["modifiedAt", "modifiedBy"];
+/// The member of it the snapshot marks `@required` and the overlay leaves
+/// optional, because a table nothing has modified answers without it.
+const RELAXED_MEMBERS: &[&str] = &["modifiedBy"];
 
 /// The `shapes` object of one model document.
 fn model_shapes(model: &str) -> Value {
@@ -559,7 +579,7 @@ fn is_target_stub(declaration: &Value) -> bool {
 /// the overlay does not restate, or changes a target, value set or constraint
 /// fails here rather than silently narrowing what this service reports.
 #[test]
-fn the_local_additions_overlay_restates_the_snapshot_but_for_the_modification_pair() {
+fn the_local_additions_overlay_restates_the_snapshot_but_for_the_modifier_identity() {
     let snapshot = model_shapes(SNAPSHOT);
     let overlay = model_shapes(OVERLAY);
     let restated = overlay

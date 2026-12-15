@@ -5,14 +5,15 @@
 //!
 //! Two rules, both about the same read:
 //!
-//! 1. every member `GetTableResponse` marks `@required` is on EVERY success, and
-//!    the modification pair — `modifiedBy`, "the ID of the account that last
-//!    modified the table", beside the `modifiedAt` that says when — is answered
-//!    only once something HAS modified the table: a table that still stands as
-//!    its create left it carries neither key (recorded behaviour), and both
-//!    appear together from the first change on. A strongly typed client reads a
-//!    required member unconditionally, so a response that leaves one off is a
-//!    missing-field failure against the emulator where AWS always answers.
+//! 1. every member `GetTableResponse` marks `@required` is on EVERY success —
+//!    `modifiedAt`, the instant the record last changed, included, which is the
+//!    create's instant on a table nothing has changed since — while `modifiedBy`,
+//!    "the ID of the account that last modified the table", is answered only once
+//!    something HAS modified the table: a table that still stands as its create
+//!    left it carries no such key (recorded behaviour), and it appears from the
+//!    first change on. A strongly typed client reads a required member
+//!    unconditionally, so a response that leaves one off is a missing-field
+//!    failure against the emulator where AWS always answers.
 //! 2. the read is decided against the resource-based policy attached to the
 //!    table: an explicit `Deny` matching the action and the table refuses it
 //!    with 403 `AccessDeniedException` and IAM's explicit-deny sentence, and the
@@ -50,9 +51,10 @@ const ACCESS_DENIED: &str = "AccessDeniedException";
 /// the `output` members carrying `"required": true`). The optional members
 /// (`namespaceId`, `metadataLocation`, `managedByService`, `tableBucketId`,
 /// `managedTableInformation`) are deliberately NOT here: a read answers those
-/// only where the record carries them. Nor is the modification pair
-/// (`modifiedAt`, `modifiedBy`), which a table answers only once something has
-/// modified it — the rule the rows below cross every case with.
+/// only where the record carries them. Nor is `modifiedBy`, which a table answers
+/// only once something has modified it — the rule the rows below cross every case
+/// with. `modifiedAt` IS here: a record that nothing has changed since its create
+/// last changed when it was created, so the instant is answered on every read.
 const REQUIRED_MEMBERS: &[&str] = &[
     "name",
     "type",
@@ -62,6 +64,7 @@ const REQUIRED_MEMBERS: &[&str] = &[
     "warehouseLocation",
     "createdAt",
     "createdBy",
+    "modifiedAt",
     "ownerAccountId",
     "format",
 ];
@@ -216,16 +219,20 @@ async fn every_required_member_of_a_table_read_is_answered_under_both_addressing
         ] {
             let case = format!("{case}, addressed by {mode}");
             assert_whole_record(&read, &case);
-            // A table nothing has changed since its create has not been
-            // modified at all, so neither member of the modification pair is
-            // answered.
-            for member in ["modifiedBy", "modifiedAt"] {
-                assert!(
-                    read.body.get(member).is_none(),
-                    "case {case:?}: an unchanged table answers no {member}, got {actual:?}",
-                    actual = read.body.get(member)
-                );
-            }
+            // A table nothing has changed since its create has not been modified
+            // by anybody, so the modifier's id is not answered — while the
+            // instant it last changed is, and is the create's own.
+            assert!(
+                read.body.get("modifiedBy").is_none(),
+                "case {case:?}: an unchanged table answers no modifiedBy, got {actual:?}",
+                actual = read.body.get("modifiedBy")
+            );
+            assert_eq!(
+                timestamp_seconds(&read.body, "modifiedAt", &case),
+                timestamp_seconds(&read.body, "createdAt", &case),
+                "case {case:?}: an unchanged table last changed when it was created, got {body}",
+                body = read.body
+            );
         }
     }
 }

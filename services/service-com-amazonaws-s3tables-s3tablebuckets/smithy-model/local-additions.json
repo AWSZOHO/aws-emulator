@@ -47,7 +47,10 @@
         "managedByService": { "target": "smithy.api#String" },
         "modifiedAt": {
           "target": "smithy.api#Timestamp",
-          "traits": { "smithy.api#timestampFormat": "date-time" }
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#timestampFormat": "date-time"
+          }
         },
         "modifiedBy": { "target": "com.amazonaws.s3tables#AccountId" },
         "ownerAccountId": {

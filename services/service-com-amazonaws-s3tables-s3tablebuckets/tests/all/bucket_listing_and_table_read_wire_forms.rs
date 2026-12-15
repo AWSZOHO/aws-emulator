@@ -12,9 +12,9 @@
 //! `"timestampFormat": "date-time"` on all three), and the value is the stored record's
 //! instant, so the text a row carries is the text the read of the same record carries —
 //! whichever view produced the row, and whichever form addressed the read. A table read
-//! answers its modification pair (`modifiedAt` beside the `modifiedBy` that says who) only
-//! once something has MODIFIED the table, so a read of one nothing has changed since its
-//! create carries neither member.
+//! answers `modifiedAt`, the instant the record last changed, on every success — the
+//! create's instant until something modifies the table — and the `modifiedBy` that says
+//! WHO changed it only once something has MODIFIED the table.
 //!
 //! RULE 2 — every IDENTIFIER this service MINTS is a canonical hyphenated UUID (8-4-4-4-12,
 //! lowercase): a `tableBucketId`, a `namespaceId` and the id segment after `/table/` in a
@@ -388,14 +388,16 @@ async fn both_addressing_forms_of_a_table_read_report_the_same_wire_forms() {
         let by_arn = emulator.get_table_by_arn(fixture.region, &table_arn).await;
         assert_eq!(by_arn.status, 200, "case {case:?}: GetTable by the ARN: {by_arn:?}");
 
-        let mut instants: Vec<(String, Option<String>)> = Vec::new();
+        let mut instants: Vec<(String, String)> = Vec::new();
         for (form, read) in [("the triple", &by_triple), ("the table ARN", &by_arn)] {
             let case = format!("{case} / addressed by {form}");
 
             // RULE 1: the create's instant is a JSON string in the modelled date-time
-            // format. The modification pair is answered only once something has MODIFIED
-            // the table, and both members travel together; where it is answered, the
-            // record was last modified no earlier than it was created.
+            // format, and so is the instant the record last changed, which every read
+            // answers. The modifier's id is answered only once something has MODIFIED the
+            // table; where it is answered, the record was last modified no earlier than it
+            // was created, and where it is not, the record last changed when it was
+            // created.
             let actual = read.body.get("createdAt");
             assert!(
                 actual.is_some_and(Value::is_string),
@@ -403,22 +405,27 @@ async fn both_addressing_forms_of_a_table_read_report_the_same_wire_forms() {
                  {actual:?}"
             );
             let created_at = timestamp_seconds(&read.body, "createdAt", &case);
-            match (read.body.get("modifiedAt"), read.body.get("modifiedBy")) {
-                (None, None) => {}
-                (Some(_), Some(_)) => {
-                    let modified_at = timestamp_seconds(&read.body, "modifiedAt", &case);
-                    assert!(
-                        modified_at >= created_at,
-                        "case {case:?}: the table was last modified at {modified_at}, before it \
-                         was created at {created_at}"
-                    );
-                }
-                (at, by) => panic!(
-                    "case {case:?}: the modification pair is answered together or not at all, \
-                     got modifiedAt {at:?} beside modifiedBy {by:?}"
-                ),
+            let listed_modified = read.body.get("modifiedAt");
+            assert!(
+                listed_modified.is_some_and(Value::is_string),
+                "case {case:?}: expected modifiedAt to be an RFC 3339 date-time string, got \
+                 {listed_modified:?}"
+            );
+            let modified_at = timestamp_seconds(&read.body, "modifiedAt", &case);
+            if read.body.get("modifiedBy").is_some() {
+                assert!(
+                    modified_at >= created_at,
+                    "case {case:?}: the table was last modified at {modified_at}, before it \
+                     was created at {created_at}"
+                );
+            } else {
+                assert_eq!(
+                    modified_at, created_at,
+                    "case {case:?}: nothing has modified the table, so it last changed when \
+                     it was created at {created_at}, got {modified_at}"
+                );
             }
-            instants.push((read.text("createdAt"), read.optional_text("modifiedAt")));
+            instants.push((read.text("createdAt"), read.text("modifiedAt")));
 
             // RULE 2: the three minted ids the read reports are canonical UUIDs, and the
             // two container ids are the ones the reads of those containers report.
