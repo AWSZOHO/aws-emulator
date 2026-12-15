@@ -2053,32 +2053,42 @@ pub const MAX_NETWORK_ANALYZER_CONFIGURATIONS: usize = 100;
 /// [`MAX_DESTINATION_TOKENS`].
 pub const MAX_NETWORK_ANALYZER_CONFIGURATION_TOKENS: usize = MAX_NETWORK_ANALYZER_CONFIGURATIONS;
 
-/// The resource kinds a log-level override addresses.
+/// The resource kinds a log-level override addresses, in the order the service lists them.
 ///
 /// `ResourceType` is an unconstrained string in the model
-/// (`smithy_query(query="shape", shape="ResourceType")`), so this set comes from the
-/// member's own documentation — "The type of resource, which can be WirelessDevice,
-/// WirelessGateway, or FuotaTask" — and is listed in that order.
-pub const LOG_LEVEL_RESOURCE_TYPES: &[&str] = &["WirelessDevice", "WirelessGateway", "FuotaTask"];
+/// (`smithy_query(query="shape", shape="ResourceType")`), so the set is a RUNTIME rule:
+/// its members come from the member's own documentation — "The type of resource, which
+/// can be WirelessDevice, WirelessGateway, or FuotaTask" — and the order is the one this
+/// service's own refusal lists them in, which is neither that sentence's order nor the
+/// order a table of these values is walked in. Membership is read from the whole slice,
+/// so which kinds are admitted does not depend on where each sits here.
+pub const LOG_LEVEL_RESOURCE_TYPES: &[&str] = &["FuotaTask", "WirelessGateway", "WirelessDevice"];
 
 /// The most log-level overrides one account holds, as `PutResourceLogLevel`'s own
 /// documentation states the limit: "A limit of 200 log level override can be set per
 /// account."
 pub const MAX_RESOURCE_LOG_LEVEL_OVERRIDES: usize = 200;
 
+/// The member a log-level refusal names: the SHAPE member the value reached
+/// (`smithy_query(query="operation", operation="GetResourceLogLevel")` — `ResourceType`,
+/// bound `@httpQuery("resourceType")`), and not the spelling the query string carries it
+/// under.
+const LOG_LEVEL_RESOURCE_TYPE_MEMBER: &str = "ResourceType";
+
 /// The `ValidationException` body for a `ResourceType` outside
 /// [`LOG_LEVEL_RESOURCE_TYPES`].
 ///
 /// The model leaves `ResourceType` unconstrained, so the boundary validator cannot
-/// refuse a value outside the documented set and every log-level operation refuses it
-/// here, through this one function, with the sentence template this service words a
-/// refused member value with.
+/// refuse a value outside the accepted set and every log-level operation refuses it
+/// here, through this one function, in the sentence this service's OWN checks state a
+/// refused member value with
+/// ([`crate::service::refusal_wording::accepted_value_set_message`]).
 pub fn unsupported_log_level_resource_type(resource_type: &str) -> ValidationException {
     ValidationException {
-        message: Some(format!(
-            "1 validation error detected: Value '{resource_type}' at 'resourceType' failed to \
-             satisfy constraint: Member must satisfy enum value set: [{}]",
-            LOG_LEVEL_RESOURCE_TYPES.join(", ")
+        message: Some(crate::service::refusal_wording::accepted_value_set_message(
+            LOG_LEVEL_RESOURCE_TYPE_MEMBER,
+            resource_type,
+            LOG_LEVEL_RESOURCE_TYPES,
         )),
     }
 }

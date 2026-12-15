@@ -19,8 +19,12 @@
 //!   (`service_common::validation_message::in_hashed_enum_order`). The order is computed
 //!   from the declared values themselves, so it belongs to the enumerated TYPE and a type
 //!   the model gains needs no row anywhere.
-//! * which values an enumerated type's set HOLDS, for the one type this service publishes
-//!   a wider set of than the shipped model declares ([`PUBLISHED_ENUM_VALUE_SETS`]).
+//! * which values an enumerated type's set HOLDS, for the types this service publishes a
+//!   wider set of than the shipped model declares ([`PUBLISHED_ENUM_VALUE_SETS`]). A model
+//!   snapshot is a snapshot of the service, so the set a caller corrects its request from is
+//!   the set the SERVICE holds values for and not the one the snapshot happens to declare;
+//!   what ADMITS a value is still the snapshot, which is what every stated set here says
+//!   about the refusal and nothing about the check.
 //! * which numeric ceiling a clause states, for a member this service enforces one BELOW the
 //!   model's declared `@range` maximum ([`super::enforced_ceilings`]).
 //! * which expressions it PUBLISHES exactly as the model writes them, anchors included
@@ -35,6 +39,12 @@
 //!   service differ in the value half alone.
 //! * that a request naming NONE of a set of alternative members is refused with one clause
 //!   naming the whole set ([`super::alternative_members`]).
+//! * how a check of the service's OWN states the same class — for a member the shipped model
+//!   leaves UNCONSTRAINED, where no modelled constraint exists for the front door to refuse
+//!   against and the accepted set is a runtime rule ([`accepted_value_set_message`]). Both
+//!   differences belong to that writer rather than to this service's words: the member is
+//!   named by the SHAPE member the value reached rather than by the spelling its binding
+//!   carries it under, and the set is listed against the colon instead of a space behind it.
 //! * whether the clause states the rejected VALUE at all, which is a property of the
 //!   stack that fronts the refused operation and so is decided in
 //!   [`super::refusal_envelope`]: the words for both stacks are composed here, over the
@@ -58,6 +68,33 @@ use smithy_server_runtime::{Refusal, Refused};
 /// table of it ([`stated`]).
 pub const PUBLISHED_EXPRESSION_TYPES: &[&str] = &["RuleName", "MqttTopic", "SnsTopic"];
 
+/// `IdentifierType`'s admissible values as this service PUBLISHES them, a wider set than the
+/// shipped model's enum declares (`smithy_query(query="shape", shape="IdentifierType")` lists
+/// `PartnerAccountId`, `DevEui`, `GatewayEui`, `WirelessDeviceId` and `WirelessGatewayId`
+/// alone). An event configuration is addressed by a FUOTA task's id as well, and the refusal
+/// of a value outside the set is where the service states the whole of it — for every member
+/// targeting the type, so the event-configuration reader and writer state one set.
+///
+/// Order is not stated here: every set is listed in the order the front door walks its own
+/// table of it ([`stated`]).
+pub const PUBLISHED_IDENTIFIER_TYPES: &[&str] = &[
+    "PartnerAccountId",
+    "DevEui",
+    "GatewayEui",
+    "FuotaTaskId",
+    "WirelessDeviceId",
+    "WirelessGatewayId",
+];
+
+/// `WirelessGatewayServiceType`'s admissible values as this service PUBLISHES them, a wider
+/// set than the shipped model's enum declares (`smithy_query(query="shape",
+/// shape="WirelessGatewayServiceType")` lists `CUPS` and `LNS` alone). A gateway reaches this
+/// endpoint over the CoAP transport and the claim protocol too, and the refusal of a value
+/// outside the set is the one place a caller discovering the gateway protocols reads them.
+///
+/// Order is not stated here, for the same reason as the set above.
+pub const PUBLISHED_WIRELESS_GATEWAY_SERVICE_TYPES: &[&str] = &["CUPS", "LNS", "CoAP", "CLAIM"];
+
 /// The enumerated types whose admissible set this service publishes other than the shipped
 /// model declares it: one row per type, the model's declared values beside the service's.
 ///
@@ -65,10 +102,20 @@ pub const PUBLISHED_EXPRESSION_TYPES: &[&str] = &["RuleName", "MqttTopic", "SnsT
 /// carried. Which values a member ADMITS is still the model's: a value the shipped enum
 /// does not declare is refused by the boundary validator before any handler runs, and this
 /// table only decides what the refusal SAYS the service accepts.
-const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'static> = &[(
-    crate::ops::types::EXPRESSION_TYPE_VALUES,
-    PUBLISHED_EXPRESSION_TYPES,
-)];
+const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'static> = &[
+    (
+        crate::ops::types::EXPRESSION_TYPE_VALUES,
+        PUBLISHED_EXPRESSION_TYPES,
+    ),
+    (
+        crate::ops::types::IDENTIFIER_TYPE_VALUES,
+        PUBLISHED_IDENTIFIER_TYPES,
+    ),
+    (
+        crate::ops::types::WIRELESS_GATEWAY_SERVICE_TYPE_VALUES,
+        PUBLISHED_WIRELESS_GATEWAY_SERVICE_TYPES,
+    ),
+];
 
 /// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
 /// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
@@ -213,6 +260,50 @@ pub fn enum_value_set_message(member_path: &str, published: &[&str]) -> String {
     validation_message::envelope_over(std::slice::from_ref(&clause)).unwrap_or(clause)
 }
 
+/// How the layer that refuses a MODELLED constraint punctuates an enumerated set: the list a
+/// space behind the colon, which is the rendering every clause above carries.
+const LISTED_BEHIND_A_SPACE: &str = "enum value set: [";
+
+/// How the service's own check punctuates it: the list pressed against the colon.
+const LISTED_AGAINST_THE_COLON: &str = "enum value set:[";
+
+/// The whole message the service's OWN check states for a value outside the set a member
+/// ACCEPTS, where the shipped model leaves that member unconstrained — a plain string shape,
+/// so the set is a runtime rule and no modelled constraint exists for the front door to refuse
+/// against.
+///
+/// Everything the sentence shares with a modelled-constraint refusal comes from the shared
+/// layers that write those: the clause, the requirement's wording and the envelope over it.
+/// Two things are this writer's own, and both are visible in every refusal it states:
+///
+/// * `member` is the SHAPE member the value reached, which for a member bound into the query
+///   string is not the spelling that binding carries it under — what the boundary validator
+///   would report — so a caller maps the clause back to the request field the model names;
+/// * the set is listed against the colon ([`LISTED_AGAINST_THE_COLON`]) rather than a space
+///   behind it.
+///
+/// `accepted` is stated in the order it is written, since a set no enum declares reaches no
+/// table of admissible values to be walked from, and the rejected value is quoted in the
+/// clause.
+///
+/// TOTAL: one clause is always an envelope, so the shared layer cannot decline it — and a
+/// handler refusing a request must have a sentence to refuse it with, so it falls back to the
+/// clause rather than to no message at all.
+#[must_use]
+pub fn accepted_value_set_message(member: &str, value: &str, accepted: &[&str]) -> String {
+    let clause = Violation {
+        path: member.to_string(),
+        kind: ViolationKind::EnumValue(
+            accepted.iter().map(|value| (*value).to_string()).collect(),
+        ),
+        value: Some(value.to_string()),
+        sensitive: false,
+    }
+    .message()
+    .replacen(LISTED_BEHIND_A_SPACE, LISTED_AGAINST_THE_COLON, 1);
+    validation_message::envelope_over(std::slice::from_ref(&clause)).unwrap_or(clause)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +340,17 @@ mod tests {
                 crate::ops::types::SUPPORTED_RF_REGION_VALUES,
                 "[CN470, EU433, AU915, EU868, AS923-1, AS923-2, CN779, AS923-3, AS923-4, KR920, \
                  IN865, RU864, US915]",
+            ),
+            (
+                "the event-configuration identifier types, published wider",
+                crate::ops::types::IDENTIFIER_TYPE_VALUES,
+                "[PartnerAccountId, WirelessGatewayId, DevEui, FuotaTaskId, WirelessDeviceId, \
+                 GatewayEui]",
+            ),
+            (
+                "the gateway service types, published wider",
+                crate::ops::types::WIRELESS_GATEWAY_SERVICE_TYPE_VALUES,
+                "[LNS, CUPS, CoAP, CLAIM]",
             ),
         ];
 
@@ -433,6 +535,51 @@ mod tests {
              Member must satisfy enum value set: [RuleName, MqttTopic, SnsTopic]",
             "expected the one enumerated sentence, got {stated:?}"
         );
+    }
+
+    /// RULE: a check of the service's own, for a member the model leaves unconstrained,
+    /// names the SHAPE member and lists the accepted set against the colon, with the
+    /// rejected value quoted. The rows differ along the member, the rejected value and the
+    /// size of the accepted set.
+    #[test]
+    fn the_services_own_check_states_its_own_member_and_punctuation() {
+        // (case, the member, the rejected value, the accepted set, the whole sentence)
+        let rows: &[(&str, &str, &str, &[&str], &str)] = &[
+            (
+                "the log-level resource type, the set this service accepts",
+                "ResourceType",
+                "Gateway",
+                crate::state::LOG_LEVEL_RESOURCE_TYPES,
+                "1 validation error detected: Value 'Gateway' at 'ResourceType' failed to \
+                 satisfy constraint: Member must satisfy enum value set:[FuotaTask, \
+                 WirelessGateway, WirelessDevice]",
+            ),
+            (
+                "an empty value, which is still quoted",
+                "ResourceType",
+                "",
+                crate::state::LOG_LEVEL_RESOURCE_TYPES,
+                "1 validation error detected: Value '' at 'ResourceType' failed to satisfy \
+                 constraint: Member must satisfy enum value set:[FuotaTask, WirelessGateway, \
+                 WirelessDevice]",
+            ),
+            (
+                "a one-value set, stated as it is written",
+                "SomeMember",
+                "nope",
+                &["Only"],
+                "1 validation error detected: Value 'nope' at 'SomeMember' failed to satisfy \
+                 constraint: Member must satisfy enum value set:[Only]",
+            ),
+        ];
+
+        for (case, member, value, accepted, expected) in rows {
+            let stated = accepted_value_set_message(member, value, accepted);
+            assert_eq!(
+                stated, *expected,
+                "case {case:?}: expected the service's own sentence, got {stated:?}"
+            );
+        }
     }
 
     /// RULE: an authentication refusal keeps the framework's own wording.

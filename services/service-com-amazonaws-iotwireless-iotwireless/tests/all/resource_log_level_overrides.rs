@@ -495,8 +495,9 @@ async fn a_resource_type_outside_the_documented_set_is_refused() {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             assert!(
-                message.contains("resourceType"),
-                "case {case:?}: the refusal must name the member it refused, got {body}"
+                message.contains("ResourceType"),
+                "case {case:?}: the refusal must name the member it refused, by the shape \
+                 member's own name, got {body}"
             );
         }
     }
