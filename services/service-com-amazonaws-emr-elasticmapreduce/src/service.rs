@@ -91,6 +91,12 @@
 //! request carrying both a cluster id the service cannot use and another unusable member
 //! is refused for the CLUSTER — which is what the recorded `ListSteps` carrying an
 //! unresolvable cluster id beside an undeclared step state answers.
+//!
+//! And it is where the `@pattern` this model declares for a string member is APPLIED: the
+//! framework's constraint walk declares that expression and cannot compile it, so a value
+//! outside it would otherwise reach a handler and be stored or served
+//! ([`declared_patterns`]). The refusal is stated in the same two envelopes and the same
+//! order as every other refusal of a request's arguments above.
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service, Violation,
@@ -101,6 +107,7 @@ use std::sync::Arc;
 
 use crate::ops::types::InvalidRequestException;
 
+pub mod declared_patterns;
 pub mod editors_plane;
 pub mod enum_value_sets;
 pub mod request_layer;
@@ -481,6 +488,30 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                 }
             }
             let served = ServedOperation::of(operation);
+            // The `@pattern` a member of this model declares is a rule about the REQUEST,
+            // and the boundary validator declares the ones this model writes without
+            // applying them: a value outside one is refused HERE, before the handler reads
+            // or writes anything, so the read path and the write path answer one member's
+            // expression alike ([`declared_patterns`]).
+            let outside_a_declared_pattern = {
+                let protocol = svc.definition().wire_protocol(req);
+                declared_patterns::refused_values::<Eng>(operation, protocol.protocol(), req)
+            };
+            if !outside_a_declared_pattern.is_empty() {
+                let answered = self
+                    .pattern_refusal_response(
+                        served,
+                        operation,
+                        svc,
+                        req,
+                        ctx,
+                        &outside_a_declared_pattern,
+                    )
+                    .await;
+                if let Some(response) = answered {
+                    return response;
+                }
+            }
             let (response, refused) = SERVED_OPERATION
                 .scope(
                     served,
@@ -523,6 +554,55 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                 None => response,
             }
         })
+    }
+
+    /// The refusal of a value outside the `@pattern` the member carrying it declares, in the
+    /// order and the envelope this service refuses a request's arguments in
+    /// ([`declared_patterns`]).
+    ///
+    /// The order is the one the framework-refusal tail above restores, for the same reason:
+    /// Amazon EMR resolves the cluster a cluster-scoped request names, and the instance
+    /// profile a launch names, before it checks the request's other members — unless the
+    /// offending member IS the cluster id, which is then the member being answered for.
+    ///
+    /// `None` only when there is no sentence to state — no violation to word, or a protocol
+    /// that cannot carry the refusal — in which case the request is served exactly as it was,
+    /// the same direction the tail takes when it cannot re-serialize a chosen shape.
+    async fn pattern_refusal_response(
+        &self,
+        served: ServedOperation,
+        operation: &str,
+        svc: &dyn Service,
+        req: &aws_smithy_runtime_api::http::Request,
+        ctx: &OperationContext<'_>,
+        violations: &[Violation],
+    ) -> Option<aws_smithy_runtime_api::http::Response> {
+        let message = declared_patterns::validation_envelope(violations)?;
+        let on_cluster_id = violations
+            .iter()
+            .any(|violation| structure_steps(&violation.path) == [CLUSTER_ID_MEMBER]);
+        if !on_cluster_id {
+            if let Some(first) = self.cluster_first_response(served, svc, req) {
+                return Some(first);
+            }
+        }
+        if let Some(first) = job_flow_role_first_response(operation, svc, req, ctx).await {
+            return Some(first);
+        }
+        // A value the operation's OWN input shape carries is Amazon EMR's own check of its
+        // input, and so its own modelled client error wherever the operation declares one —
+        // the identity an SDK client branching on `emr.exceptions.InvalidRequestException`
+        // catches. An operation that declares no client error keeps the generic validator's.
+        if served.models_client_error {
+            let refusal = InvalidRequestException {
+                error_code: None,
+                message: Some(message.clone()),
+            };
+            if let Some(response) = modelled_refusal_response(svc, req, refusal) {
+                return Some(response);
+            }
+        }
+        validation_refusal_response(svc, req, message)
     }
 
     /// The refusal the served operation would have answered for the `ClusterId` the
