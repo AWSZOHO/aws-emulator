@@ -188,16 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Tagging is a MERGE: a key the stream already carries takes the new value,
         // a key it does not is added. The per-resource ceiling is therefore checked
         // against the UNION, not against the request alone (whose size the modeled
-        // `@length` on `ResourceTags` already bounds), and nothing is written when
-        // the union would exceed it.
-        let merged = stream
-            .tags
-            .keys()
-            .map(String::as_str)
-            .chain(input.tags.keys().map(String::as_str))
-            .collect::<::std::collections::BTreeSet<_>>()
-            .len();
-        if merged > crate::state::MAX_TAGS_PER_RESOURCE {
+        // `@length` on `ResourceTags` already bounds), by the one helper beside the
+        // ceiling (`crate::state::merged_tags_over_ceiling`) that the `ResourceARN`
+        // surface asks too, and nothing is written when the union would exceed it.
+        if let Some(merged) = crate::state::merged_tags_over_ceiling(
+            stream.tags.keys().map(String::as_str),
+            input.tags.keys().map(String::as_str),
+        ) {
             return Err(
                 TagStreamErrorModeled::TagsPerResourceExceededLimitException(
                     TagsPerResourceExceededLimitException {

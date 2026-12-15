@@ -48,6 +48,9 @@ service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { worksp
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod::dir!` declares one
+# module per `tests/all/<name>.rs`, so a new suite is a new file and nothing lists it.
+automod = { workspace = true }
 # The data-endpoint tests dial the address `GetDataEndpoint` announces, in THIS process,
 # as a client handed that address does: tokio's socket and byte-stream halves carry the
 # HTTP exchange on the transport the announced scheme names. Both are the versions this

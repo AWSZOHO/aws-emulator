@@ -185,14 +185,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // A tag under a key the resource already carries REPLACES that key's value, so
-        // only the keys that are new count towards the ceiling. The whole request is
-        // refused before anything is written, so a refused call leaves the tag map as it
-        // was.
-        let mut merged = stored.clone();
-        for tag in input.tags {
-            merged.insert(tag.key, tag.value);
-        }
-        if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+        // only the keys that are new count towards the ceiling, which is measured by the
+        // one helper beside it (`crate::state::merged_tags_over_ceiling`) that the stream
+        // surface asks too. The whole request is refused before anything is written, so a
+        // refused call leaves the tag map as it was.
+        if crate::state::merged_tags_over_ceiling(
+            stored.keys().map(String::as_str),
+            input.tags.iter().map(|tag| tag.key.as_str()),
+        )
+        .is_some()
+        {
             return Err(
                 TagResourceErrorModeled::TagsPerResourceExceededLimitException(
                     TagsPerResourceExceededLimitException {
@@ -206,7 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        *stored = merged;
+        for tag in input.tags {
+            stored.insert(tag.key, tag.value);
+        }
 
         // The record changed, so its optimistic-concurrency token is re-minted: a
         // `CurrentVersion` read before this write is a stale read from here on. The ARN

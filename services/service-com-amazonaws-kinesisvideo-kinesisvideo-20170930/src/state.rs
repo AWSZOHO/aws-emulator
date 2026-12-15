@@ -708,6 +708,30 @@ impl Stream {
 /// request's tags are MERGED into the ones a stream already holds.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
+/// How many tags a resource would carry once `added` is MERGED into `stored`, when that
+/// many is past [`MAX_TAGS_PER_RESOURCE`] — `None` when the merge fits.
+///
+/// Tagging is a merge: a key the resource already carries takes the new value and a key
+/// it does not is added, so the ceiling is measured against the UNION of the two key sets
+/// rather than against the request alone (whose size the modeled `@length` on the input's
+/// tag member already bounds). Both surfaces this service models — the one keyed on a bare
+/// `ResourceARN` and the one keyed on `StreamName`/`StreamARN` — ask THIS function, so the
+/// count the two refuse on is the one count, and each keeps its own refusal sentence.
+///
+/// Answering the merged count rather than a bare yes/no is what lets a caller state it.
+#[must_use]
+pub fn merged_tags_over_ceiling<'a>(
+    stored: impl IntoIterator<Item = &'a str>,
+    added: impl IntoIterator<Item = &'a str>,
+) -> Option<usize> {
+    /// The one body, non-generic so each caller's iterator pair adds no second copy of it.
+    fn count_over_ceiling(keys: &mut dyn Iterator<Item = &str>) -> Option<usize> {
+        let merged = keys.collect::<std::collections::BTreeSet<&str>>().len();
+        (merged > MAX_TAGS_PER_RESOURCE).then_some(merged)
+    }
+    count_over_ceiling(&mut stored.into_iter().chain(added))
+}
+
 /// `TagKey`'s modeled minimum length, from
 /// `smithy_query(query="shape", shape="TagKey")` (`@length(min: 1, max: 128)`).
 pub const MIN_TAG_KEY_LENGTH: usize = 1;
