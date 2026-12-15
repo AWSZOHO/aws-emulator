@@ -14,6 +14,10 @@
 //! each schema (its name, its Avro document, whether it belongs to a domain), and the
 //! form of the `nextToken` offered. The bundled issue's own step — `ListSchemas` with no
 //! parameters at all — is one row among them.
+//!
+//! The second half of this file drives the RESOLUTION a reported timestamp carries, the
+//! rule `ListSchemas` reports its summaries' `Date` members under, over every read of this
+//! crate that reports one.
 
 use serde_json::{json, Number, Value};
 
@@ -21,6 +25,7 @@ use crate::dataset_group_lifecycle::{
     avro_schema, create_active_group, create_dataset, create_schema, error_code, list_all, Emulator,
     ACCOUNT, REGION,
 };
+use crate::event_trackers::{create_tracker, INTERACTIONS};
 
 /// One schema a row creates: its name, its Avro document, and the `Domain` it is created
 /// with (`None` for a schema outside a Domain dataset group).
@@ -342,6 +347,7 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
     let group = create_active_group(&emulator, "reported-timestamps-dsg", "timestamps").await;
     let mut schema_arns: Vec<String> = Vec::new();
     let mut dataset_arns: Vec<String> = Vec::new();
+    let mut interactions_dataset = String::new();
     for dataset_type in TIMESTAMP_DATASET_TYPES {
         let name = format!("reported-timestamps-{}", dataset_type.to_ascii_lowercase());
         let schema_arn = create_schema(
@@ -351,11 +357,47 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
             "timestamps",
         )
         .await;
-        dataset_arns.push(
-            create_dataset(&emulator, &group, &schema_arn, dataset_type, "timestamps").await,
-        );
+        let dataset_arn =
+            create_dataset(&emulator, &group, &schema_arn, dataset_type, "timestamps").await;
+        if *dataset_type == INTERACTIONS {
+            interactions_dataset = dataset_arn.clone();
+        }
+        dataset_arns.push(dataset_arn);
         schema_arns.push(schema_arn);
     }
+
+    // An event tracker of that group: its record is the one remaining resource of this
+    // crate that a read reports a created resource's timestamps from.
+    let (tracker_arn, _tracking_id) = create_tracker(
+        &emulator,
+        &group,
+        "reported-timestamps-tracker",
+        "the event tracker",
+    )
+    .await;
+
+    // And a schema replacement applied to the group's Item interactions dataset, so that
+    // dataset's describe also carries the NESTED timestamps of a `latestDatasetUpdate`.
+    // The replacement declares the same fields as the schema it replaces, which is what
+    // `UpdateDataset` requires of one.
+    let replacement = create_schema(
+        &emulator,
+        "reported-timestamps-replacement",
+        &avro_schema(INTERACTIONS),
+        "the schema replacement",
+    )
+    .await;
+    let (status, body) = emulator
+        .call(
+            "UpdateDataset",
+            json!({"datasetArn": &interactions_dataset, "schemaArn": &replacement}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the schema replacement\": expected UpdateDataset to answer 200, got {status} \
+         {body:?}"
+    );
 
     // A published recipe's catalog timestamps are reported through the same helper, so a
     // recipe read is a row too.
@@ -369,9 +411,9 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
         .unwrap_or_else(|| panic!("case \"the recipe catalog\": expected a recipe, got {body:?}"))
         .to_string();
 
-    // Each row is one read: the listings at two page sizes, the catalog reads, and each
-    // describe of a created resource. The issue's own step — `ListSchemas` with no
-    // parameters — is the first row.
+    // Each row is one read: the listings at two page sizes, the catalog reads, the event
+    // tracker's own reads, and each describe of a created resource. The issue's own step —
+    // `ListSchemas` with no parameters — is the first row.
     let mut rows: Vec<(String, &str, Value)> = vec![
         ("ListSchemas".to_string(), "ListSchemas", json!({})),
         (
@@ -400,6 +442,21 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
             "DescribeRecipe".to_string(),
             "DescribeRecipe",
             json!({"recipeArn": recipe_arn}),
+        ),
+        (
+            "ListEventTrackers".to_string(),
+            "ListEventTrackers",
+            json!({}),
+        ),
+        (
+            "ListEventTrackers in a group".to_string(),
+            "ListEventTrackers",
+            json!({"datasetGroupArn": group}),
+        ),
+        (
+            "DescribeEventTracker".to_string(),
+            "DescribeEventTracker",
+            json!({"eventTrackerArn": tracker_arn}),
         ),
     ];
     for schema_arn in &schema_arns {
@@ -437,6 +494,39 @@ async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
                  fractional digits, got {digits} in {number}"
             );
         }
+    }
+
+    // A timestamp NESTED inside a reported resource is reported at the same resolution:
+    // the updated dataset describes a `latestDatasetUpdate`, whose own two timestamps the
+    // walk above covered — asserted here so a describe that stopped reporting the nesting
+    // could not quietly empty that row.
+    let case = "the updated dataset's latestDatasetUpdate";
+    let (status, body) = emulator
+        .call("DescribeDataset", json!({"datasetArn": interactions_dataset}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDataset to answer HTTP 200, got {status} {body:?}"
+    );
+    let mut nested: Vec<(String, Number)> = Vec::new();
+    reported_timestamps(
+        &body["dataset"]["latestDatasetUpdate"],
+        "$.dataset.latestDatasetUpdate",
+        &mut nested,
+    );
+    assert_eq!(
+        nested.len(),
+        2,
+        "case {case:?}: expected the update's creation and last-updated timestamps, got \
+         {body:?}"
+    );
+    for (path, number) in &nested {
+        let digits = fractional_digits(number, case);
+        assert!(
+            digits <= MAX_FRACTIONAL_DIGITS,
+            "case {case:?}: expected {path} to carry at most {MAX_FRACTIONAL_DIGITS} fractional \
+             digits, got {digits} in {number}"
+        );
     }
 }
 

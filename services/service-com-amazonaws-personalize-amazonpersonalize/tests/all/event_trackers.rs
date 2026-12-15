@@ -70,7 +70,7 @@ fn expected_tracker_arn(name: &str) -> String {
 /// The dataset type an event tracker's events are appended to: "Amazon Personalize then
 /// appends the event data to the Item interactions dataset of the dataset group you specify
 /// in your event tracker" (`smithy_query(query="doc", shape="CreateEventTracker")`).
-const INTERACTIONS: &str = "Interactions";
+pub(crate) const INTERACTIONS: &str = "Interactions";
 
 /// Create a dataset group that already holds the Item interactions dataset an event tracker
 /// appends its events to, and return the group's ARN.
@@ -92,7 +92,7 @@ async fn create_trackable_group(emulator: &Emulator, name: &str, case: &str) -> 
 }
 
 /// Create an event tracker in `group_arn` and return its ARN and tracking id.
-async fn create_tracker(
+pub(crate) async fn create_tracker(
     emulator: &Emulator,
     group_arn: &str,
     name: &str,
