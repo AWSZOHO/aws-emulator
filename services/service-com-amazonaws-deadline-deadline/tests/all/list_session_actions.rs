@@ -427,17 +427,15 @@ fn shared_members(action: &Value) -> Vec<(&'static str, Value)> {
 
 /// Which members of a listed action are absent, out of those a worker fills in only by
 /// reporting.
+///
+/// `progressPercent` is not one of them: the action's record carries a completion percentage
+/// from the moment the scheduler created it, so the summary reports one for every action
+/// (`crate::session_action_numbers` owns that rule).
 fn absent_reported_members(action: &Value) -> Vec<&'static str> {
-    [
-        "startedAt",
-        "endedAt",
-        "workerUpdatedAt",
-        "progressPercent",
-        "manifests",
-    ]
-    .into_iter()
-    .filter(|member| action.get(member).is_none())
-    .collect()
+    ["startedAt", "endedAt", "workerUpdatedAt", "manifests"]
+        .into_iter()
+        .filter(|member| action.get(member).is_none())
+        .collect()
 }
 
 #[tokio::test]
@@ -547,7 +545,7 @@ async fn a_listed_action_carries_what_its_worker_has_reported() {
         );
         assert_eq!(
             absent_reported_members(&assigned).len(),
-            5,
+            4,
             "case {case:?}: expected an unreported action to carry nothing the worker has not \
              reported, got {assigned}"
         );

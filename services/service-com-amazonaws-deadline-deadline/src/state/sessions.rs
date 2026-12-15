@@ -358,9 +358,20 @@ pub struct SessionAction {
     pub ended_at: Option<SystemTime>,
     /// When the worker last reported anything about this action.
     pub worker_updated_at: Option<SystemTime>,
-    pub process_exit_code: Option<i32>,
+    /// The exit code of the process this action ran, as its worker reported it.
+    ///
+    /// A session action's record carries this NUMBER from the moment the scheduler creates
+    /// the action — nothing has run, so no process has exited any other way — and a worker's
+    /// report replaces it. It is not an "absent until reported" member: a run whose process
+    /// exited zero is reported as zero, which is how a client decides the run succeeded.
+    pub process_exit_code: i32,
     pub progress_message: Option<String>,
-    pub progress_percent: Option<f32>,
+    /// How much of this action its worker has reported complete, as a percentage.
+    ///
+    /// Carried from creation in the same way as [`Self::process_exit_code`]: an action
+    /// nothing has run yet is none of the way through it, so the record holds zero and the
+    /// read reports that zero rather than omitting the member.
+    pub progress_percent: f32,
     pub manifests: Vec<crate::ops::types::TaskRunManifestPropertiesResponse>,
 }
 
@@ -374,9 +385,9 @@ impl SessionAction {
     ///
     /// Every member is the stored action's, built where the action is stored so a listing and
     /// a read of the action itself cannot drift apart: what the scheduler told the worker to
-    /// do, the status the action carries, and — only once the worker has reported them — when
-    /// it started and ended, when that report arrived, how far it had got and the manifests of
-    /// its task run.
+    /// do, the status the action carries, the completion percentage its record holds, and —
+    /// only once the worker has reported them — when it started and ended, when that report
+    /// arrived and the manifests of its task run.
     pub fn summary(&self) -> SessionActionSummary {
         SessionActionSummary {
             session_action_id: self.session_action_id.clone(),
@@ -384,7 +395,9 @@ impl SessionAction {
             started_at: self.started_at.map(crate::state::timestamp),
             ended_at: self.ended_at.map(crate::state::timestamp),
             worker_updated_at: self.worker_updated_at.map(crate::state::timestamp),
-            progress_percent: self.progress_percent,
+            // The record holds a percentage for every action, so the listing reports one for
+            // every action — zero for one nothing has run yet.
+            progress_percent: Some(self.progress_percent),
             // The manifests of a task run are the ones the worker reported for this action;
             // an action it reported none for has none to report.
             manifests: (!self.manifests.is_empty()).then(|| self.manifests.clone()),
@@ -483,9 +496,9 @@ impl Session {
             started_at: None,
             ended_at: None,
             worker_updated_at: None,
-            process_exit_code: None,
+            process_exit_code: 0,
             progress_message: None,
-            progress_percent: None,
+            progress_percent: 0.0,
             manifests: Vec::new(),
         });
         session_action_id

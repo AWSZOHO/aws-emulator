@@ -101,7 +101,9 @@ fn schedule_of(body: &Value) -> &Value {
 ///
 /// The rows differ along what the rule generalises over: sub-second precision, and the
 /// era of the instant (the epoch itself, a leap day, past the turn of the century).
-/// `expected` is the instant as the `date-time` format renders it. A numeric UTC offset
+/// `expected` is the instant as THIS SERVICE renders a `date-time`: RFC 3339 at the `Z`
+/// offset with the fractional-second component three digits wide, whatever width the
+/// request sent (`tests/all/date_time_wire_form.rs` owns that rule). A numeric UTC offset
 /// is deliberately NOT a row: the framework's own date-time reader refuses one
 /// ("Smithy does not support timezone offsets in RFC-3339 date times"), and no AWS SDK
 /// serializes one, so the `Z` form is the whole of the wire contract.
@@ -113,8 +115,8 @@ async fn a_date_time_schedule_round_trips_as_an_rfc3339_string() {
             "utc zulu",
             "2026-01-01T00:00:00Z",
             "2026-01-02T00:00:00Z",
-            "2026-01-01T00:00:00Z",
-            "2026-01-02T00:00:00Z",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-02T00:00:00.000Z",
         ),
         (
             "sub-second precision",
@@ -127,22 +129,22 @@ async fn a_date_time_schedule_round_trips_as_an_rfc3339_string() {
             "a leap day",
             "2028-02-29T12:00:00Z",
             "2028-03-01T12:00:00Z",
-            "2028-02-29T12:00:00Z",
-            "2028-03-01T12:00:00Z",
+            "2028-02-29T12:00:00.000Z",
+            "2028-03-01T12:00:00.000Z",
         ),
         (
             "past the turn of the century",
             "2099-12-31T23:59:59Z",
             "2100-01-01T00:00:00Z",
-            "2099-12-31T23:59:59Z",
-            "2100-01-01T00:00:00Z",
+            "2099-12-31T23:59:59.000Z",
+            "2100-01-01T00:00:00.000Z",
         ),
         (
             "the unix epoch itself",
             "1970-01-01T00:00:00Z",
             "1970-01-02T00:00:00Z",
-            "1970-01-01T00:00:00Z",
-            "1970-01-02T00:00:00Z",
+            "1970-01-01T00:00:00.000Z",
+            "1970-01-02T00:00:00.000Z",
         ),
     ];
 

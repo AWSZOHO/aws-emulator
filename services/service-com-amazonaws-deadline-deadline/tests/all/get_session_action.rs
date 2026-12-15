@@ -258,6 +258,31 @@ impl Fixture {
         action
     }
 
+    /// The summaries `ListSessionActions` answers for `job_id` under this fixture's farm and
+    /// queue, which must succeed.
+    ///
+    /// `GET /2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}/session-actions`, from
+    /// `smithy_query(query="operation", operation="ListSessionActions")`. Shared with the
+    /// suite that drives what a read reports for the numbers an action's record carries
+    /// (`crate::session_action_numbers`), which holds a listing to the single read.
+    pub(crate) async fn listed_actions(&self, case: &str, job_id: &str) -> Vec<Value> {
+        let (status, body) = self
+            .emulator
+            .get(&format!(
+                "{}/{job_id}/session-actions",
+                jobs_path(&self.farm_id, &self.queue_id)
+            ))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListSessionActions to answer 200, got {status} with {body}"
+        );
+        body.get("sessionActions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a sessionActions list, got {body}"))
+    }
+
     /// Poll the schedule until it hands the worker at least one action, and answer them.
     ///
     /// A created job reaches the status its tasks can be scheduled in by the clock, so this
@@ -331,14 +356,16 @@ fn handed_actions(case: &str, response: &Value) -> Vec<Handed> {
 
 /// Which members of a read action are absent, as a sorted list, out of those a worker fills
 /// in only by reporting.
+///
+/// `processExitCode` and `progressPercent` are NOT among them: an action's record carries a
+/// number for each from the moment the scheduler created it, so a read reports both
+/// whatever the worker has said (`crate::session_action_numbers` owns that rule).
 fn absent_reported_members(action: &Value) -> Vec<&'static str> {
     [
         "startedAt",
         "endedAt",
         "workerUpdatedAt",
-        "processExitCode",
         "progressMessage",
-        "progressPercent",
         "manifests",
         "acquiredLimits",
     ]
@@ -401,7 +428,7 @@ async fn a_session_action_reports_the_definition_the_scheduler_handed_its_worker
             );
             assert_eq!(
                 absent_reported_members(&read).len(),
-                8,
+                6,
                 "case {case:?}: expected the unreported {kind} action to carry nothing the worker \
                  has not reported, got {read}"
             );
@@ -547,11 +574,22 @@ async fn a_session_action_reports_the_outcome_its_worker_gave_it() {
             "case {case:?}: expected the action the worker reported on to carry when it started \
              and when that report arrived, got {read}"
         );
-        for member in ["processExitCode", "progressPercent", "progressMessage"] {
+        // A message is reported only where the worker sent one.
+        assert_eq!(
+            read.get("progressMessage"),
+            report.get("progressMessage"),
+            "case {case:?}: expected progressMessage to read back as reported, got {read}"
+        );
+        // The exit code and the completion percentage are carried by the action's record from
+        // the moment it was created, so each reads back as the worker reported it, or as the
+        // zero the record holds where this report said nothing about it.
+        for (member, unreported) in [("processExitCode", json!(0)), ("progressPercent", json!(0.0))]
+        {
+            let expected = report.get(member).cloned().unwrap_or(unreported);
             assert_eq!(
                 read.get(member),
-                report.get(member),
-                "case {case:?}: expected {member} to read back as reported, got {read}"
+                Some(&expected),
+                "case {case:?}: expected {member} {expected}, got {read}"
             );
         }
         // The manifests of a task run are the ones the worker reported, and an action it

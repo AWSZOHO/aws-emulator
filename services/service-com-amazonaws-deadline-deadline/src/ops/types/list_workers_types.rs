@@ -10,10 +10,10 @@
 //! derive cannot serve:
 //!
 //! * `createdAt` and `updatedAt` both carry `@timestampFormat("date-time")`
-//!   (`smithy_query(query="shape", shape="WorkerSummary")`), and the vendored codegen never
-//!   chains `.with_timestamp_format(..)`, so a derived member schema would put an epoch
-//!   NUMBER on the wire where the model requires an RFC 3339 string — the reason
-//!   `get_worker_types` states in full for `GetWorkerOutput`;
+//!   (`smithy_query(query="shape", shape="WorkerSummary")`), and the derive captures no
+//!   member-level trait at all — the form, and the one fractional-second width this service
+//!   publishes its instants at, come from its protocol seam (`crate::service`), which is why
+//!   the two members below declare no format of their own;
 //! * the summary reports the worker's own `arn`, which the on-disk model does not declare on
 //!   this shape at all, and a Rust field with no member behind it is a compile error for the
 //!   derive;
@@ -105,16 +105,15 @@ impl WorkerSummary {
         worker_summary_member!("hostProperties", Structure, 3);
     pub const M_STATUS: ::aws_smithy_schema::Schema = worker_summary_member!("status", String, 4);
     pub const M_LOG: ::aws_smithy_schema::Schema = worker_summary_member!("log", Structure, 5);
-    /// `@timestampFormat("date-time")` — the chain the macro cannot emit.
+    /// `@timestampFormat("date-time")` in the model; the form and the width are the protocol
+    /// seam's, as this module's header says.
     pub const M_CREATED_AT: ::aws_smithy_schema::Schema =
-        worker_summary_member!("createdAt", Timestamp, 6)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        worker_summary_member!("createdAt", Timestamp, 6);
     pub const M_CREATED_BY: ::aws_smithy_schema::Schema =
         worker_summary_member!("createdBy", String, 7);
     /// `@timestampFormat("date-time")`, as for `createdAt`.
     pub const M_UPDATED_AT: ::aws_smithy_schema::Schema =
-        worker_summary_member!("updatedAt", Timestamp, 8)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        worker_summary_member!("updatedAt", Timestamp, 8);
     pub const M_UPDATED_BY: ::aws_smithy_schema::Schema =
         worker_summary_member!("updatedBy", String, 9);
     /// The member the model does not declare, appended after the model's own ten and in the

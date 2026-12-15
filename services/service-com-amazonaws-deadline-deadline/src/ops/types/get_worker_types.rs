@@ -10,11 +10,16 @@
 //! reason every hand-written schema of this crate shares — `createdAt` and
 //! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="operation", operation="GetWorker")` reports
-//! `"timestampFormat": "date-time"` on each), and the vendored codegen never chains
-//! `.with_timestamp_format(..)`, so a derived member schema would put an epoch NUMBER on
-//! the wire where the model requires an RFC 3339 string — and the worker's own `arn`, which
+//! `"timestampFormat": "date-time"` on each) — and the worker's own `arn`, which
 //! the on-disk model does not declare on this shape at all, so no derived shape could carry
 //! a field for it.
+//!
+//! The two timestamp members are declared WITHOUT a format of their own, exactly as the
+//! derive leaves them: this service's protocol seam (`crate::service`) supplies the declared
+//! `date-time` form for every format-less timestamp member, at the one fractional-second
+//! width this service publishes, and a member that declares the format itself is the one
+//! thing that seam leaves alone — which would answer that member at a different width from
+//! every other instant the service reports.
 //!
 //! Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` schema
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
@@ -89,16 +94,15 @@ impl GetWorkerOutput {
     pub const M_STATUS: ::aws_smithy_schema::Schema =
         get_worker_output_member!("status", String, 4);
     pub const M_LOG: ::aws_smithy_schema::Schema = get_worker_output_member!("log", Structure, 5);
-    /// `@timestampFormat("date-time")` — the chain the macro cannot emit.
+    /// `@timestampFormat("date-time")` in the model; the form and the width are the protocol
+    /// seam's, as this module's header says.
     pub const M_CREATED_AT: ::aws_smithy_schema::Schema =
-        get_worker_output_member!("createdAt", Timestamp, 6)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        get_worker_output_member!("createdAt", Timestamp, 6);
     pub const M_CREATED_BY: ::aws_smithy_schema::Schema =
         get_worker_output_member!("createdBy", String, 7);
     /// `@timestampFormat("date-time")`, as for `createdAt`.
     pub const M_UPDATED_AT: ::aws_smithy_schema::Schema =
-        get_worker_output_member!("updatedAt", Timestamp, 8)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        get_worker_output_member!("updatedAt", Timestamp, 8);
     pub const M_UPDATED_BY: ::aws_smithy_schema::Schema =
         get_worker_output_member!("updatedBy", String, 9);
     /// The member the model does not declare, appended after the model's own ten and in the

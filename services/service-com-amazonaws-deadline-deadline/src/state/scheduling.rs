@@ -341,7 +341,7 @@ impl ComAmazonawsDeadlineDeadlineState {
             action.started_at = Some(at);
         }
         if let Some(percent) = info.progress_percent {
-            action.progress_percent = Some(percent);
+            action.progress_percent = percent;
         }
         // What the worker reports is bounded by the model BEFORE this handler runs, so what
         // one action holds is bounded too: `progressMessage` is `len 0..4096` and
@@ -354,7 +354,7 @@ impl ComAmazonawsDeadlineDeadlineState {
             action.progress_message = Some(message.clone());
         }
         if let Some(code) = info.process_exit_code {
-            action.process_exit_code = Some(code);
+            action.process_exit_code = code;
         }
         if let Some(manifests) = info.manifests.as_ref() {
             action.manifests = manifests

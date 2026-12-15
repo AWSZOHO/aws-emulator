@@ -11,11 +11,14 @@
 //! `createdAt` and
 //! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="shape", shape="BudgetSummary")` reports
-//! `"timestampFormat": "date-time"` on both), and the vendored codegen never chains
-//! `.with_timestamp_format(..)`, so a derived member schema would put an epoch NUMBER on
-//! the wire where the model requires an RFC 3339 string. The second is the summary's own
+//! `"timestampFormat": "date-time"` on both). The second is the summary's own
 //! `arn`, which the snapshot declares on this shape no more than on any other of this
 //! service (see `smithy-model/LOCAL-ADDITIONS.md`).
+//!
+//! Both timestamp members are declared WITHOUT a format of their own, as the derive leaves
+//! them: this service's protocol seam (`crate::service`) supplies the declared `date-time`
+//! form for every format-less timestamp member, at the one fractional-second width this
+//! service publishes, and leaves a member that declares the format itself alone.
 //!
 //! Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` schema
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
@@ -98,16 +101,15 @@ impl BudgetSummary {
     pub const M_USAGES: ::aws_smithy_schema::Schema = budget_summary_member!("usages", Structure, 5);
     pub const M_CREATED_BY: ::aws_smithy_schema::Schema =
         budget_summary_member!("createdBy", String, 6);
-    /// `@timestampFormat("date-time")` — the chain the macro cannot emit.
+    /// `@timestampFormat("date-time")` in the model; the form and the width are the protocol
+    /// seam's, as this module's header says.
     pub const M_CREATED_AT: ::aws_smithy_schema::Schema =
-        budget_summary_member!("createdAt", Timestamp, 7)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        budget_summary_member!("createdAt", Timestamp, 7);
     pub const M_UPDATED_BY: ::aws_smithy_schema::Schema =
         budget_summary_member!("updatedBy", String, 8);
     /// `@timestampFormat("date-time")`, as for `createdAt`.
     pub const M_UPDATED_AT: ::aws_smithy_schema::Schema =
-        budget_summary_member!("updatedAt", Timestamp, 9)
-            .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
+        budget_summary_member!("updatedAt", Timestamp, 9);
     pub const M_DESCRIPTION: ::aws_smithy_schema::Schema =
         budget_summary_member!("description", String, 10);
     /// The member the snapshot does not declare, appended after the model's own eleven and

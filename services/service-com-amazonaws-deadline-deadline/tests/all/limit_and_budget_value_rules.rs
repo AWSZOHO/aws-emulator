@@ -171,9 +171,15 @@ async fn a_budget_schedule_that_does_not_start_before_it_ends_is_refused() {
             .get("schedule")
             .and_then(|schedule| schedule.get("fixed"))
             .unwrap_or_else(|| panic!("case {case:?}: expected schedule.fixed in {read}"));
+        // The window the service ANSWERS for those two instants: every date-time this service
+        // writes carries three fractional-second digits, so an instant on the second closes
+        // `.000Z` (`crate::date_time_wire_form` owns that rule).
         assert_eq!(
             (string_at(fixed, "startTime"), string_at(fixed, "endTime")),
-            (held_start.to_string(), held_end.to_string()),
+            (
+                "2030-01-01T00:00:00.000Z".to_string(),
+                "2030-02-01T00:00:00.000Z".to_string()
+            ),
             "case {case:?}: expected the refused update to leave the window it held, got {read}"
         );
     }

@@ -226,9 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at: action.started_at.map(crate::state::timestamp),
             ended_at: action.ended_at.map(crate::state::timestamp),
             worker_updated_at: action.worker_updated_at.map(crate::state::timestamp),
-            process_exit_code: action.process_exit_code,
+            // The exit code and the completion percentage the action's record holds. Every
+            // action carries both from the moment the scheduler created it, so a zero is
+            // reported as zero rather than read as "the worker said nothing".
+            process_exit_code: Some(action.process_exit_code),
             progress_message: action.progress_message.clone(),
-            progress_percent: action.progress_percent,
+            progress_percent: Some(action.progress_percent),
             // The manifests of a task run are the ones the worker reported for this action;
             // an action it reported none for has none to report.
             manifests: (!action.manifests.is_empty()).then(|| action.manifests.clone()),

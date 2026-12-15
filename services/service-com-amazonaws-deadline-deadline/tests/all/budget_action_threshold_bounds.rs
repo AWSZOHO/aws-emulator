@@ -57,11 +57,14 @@ fn action(threshold: f64) -> Value {
 /// The `startTime` every create of this suite sends, as an SDK serializes a `date-time`.
 const SCHEDULE_START: &str = "2026-01-01T00:00:00Z";
 
-/// The `endTime` every create of this suite sends. Whole seconds, so the string the read
-/// reports is the string the request sent: the `date-time` writer trims a trailing zero
-/// from a fractional second, a form `tests/all/date_time_wire_form.rs` covers by comparing
-/// the INSTANT instead.
+/// The `endTime` every create of this suite sends.
 const SCHEDULE_END: &str = "2026-01-02T00:00:00Z";
+
+/// The two instants above as this service REPORTS them: it publishes every date-time at
+/// millisecond precision, so an instant on the second closes `.000Z`
+/// (`tests/all/date_time_wire_form.rs` owns that rule).
+const SCHEDULE_START_REPORTED: &str = "2026-01-01T00:00:00.000Z";
+const SCHEDULE_END_REPORTED: &str = "2026-01-02T00:00:00.000Z";
 
 /// A `CreateBudget` body carrying `actions`, with every other member the model requires.
 fn create_body(display_name: &str, queue_id: &str, actions: Value) -> Value {
@@ -372,7 +375,10 @@ async fn an_action_threshold_at_or_inside_the_modeled_range_is_accepted() {
             "case {case:?}: expected the thresholds to read back as sent, got {read}"
         );
         let schedule = fixed_schedule_of(&read);
-        for (member, sent) in [("startTime", SCHEDULE_START), ("endTime", SCHEDULE_END)] {
+        for (member, sent) in [
+            ("startTime", SCHEDULE_START_REPORTED),
+            ("endTime", SCHEDULE_END_REPORTED),
+        ] {
             let reported = schedule.get(member).unwrap_or_else(|| {
                 panic!("case {case:?}: expected a {member} in {schedule}")
             });

@@ -17,9 +17,12 @@
 //! The second test asserts the rule on the WIRE, over one row per implemented path that
 //! reports an instant: the single-resource reads and the listings of the farm, queue, fleet,
 //! storage-profile, limit, budget, worker, queue-fleet-association and job families. The
-//! third asserts it for a NESTED member — a budget's schedule reaches its two instants
-//! through a union and a structure — in both directions, since what a request carries for
-//! such a member is read with the same format it is written with.
+//! third asserts the WIDTH every one of those instants is written at — RFC 3339 leaves the
+//! fractional-second component optional and its width to the writer, and this service
+//! publishes its instants at millisecond resolution. The fourth asserts the form for a
+//! NESTED member — a budget's schedule reaches its two instants through a union and a
+//! structure — in both directions, since what a request carries for such a member is read
+//! with the same format it is written with.
 //!
 //! The harness (`Emulator`) and the fleet helpers are the ones the other suites drive the
 //! service with, so every call goes through routing, deserialization, constraint validation,
@@ -440,6 +443,147 @@ async fn every_reported_instant_is_a_date_time_string() {
             }
         }
     }
+}
+
+/// Every member name this model binds to a timestamp through a STRUCTURE or union member —
+/// the JSON keys an instant travels under. A list's element and a map's key or value are
+/// skipped: they carry no name of their own on the wire.
+fn timestamp_member_names(model: &Value) -> std::collections::BTreeSet<String> {
+    let shapes = model
+        .get("shapes")
+        .and_then(Value::as_object)
+        .expect("the model must declare shapes");
+    let mut names = std::collections::BTreeSet::new();
+    for (shape_id, shape) in shapes {
+        if !shape_id.starts_with(NAMESPACE) {
+            continue;
+        }
+        let Some(members) = shape.get("members").and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, node) in members {
+            if targets_a_timestamp(shapes, node) {
+                names.insert(name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// Every date-time string `document` carries under one of `names`, at any nesting depth, as
+/// `(path, text)`.
+fn date_time_values(
+    names: &std::collections::BTreeSet<String>,
+    path: &str,
+    document: &Value,
+    found: &mut Vec<(String, String)>,
+) {
+    match document {
+        Value::Object(members) => {
+            for (name, value) in members {
+                let child = format!("{path}.{name}");
+                match value.as_str() {
+                    Some(text) if names.contains(name) => found.push((child, text.to_string())),
+                    _ => date_time_values(names, &child, value, found),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                date_time_values(names, &format!("{path}[{index}]"), item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How many fractional-second digits a date-time string carries, or `None` for one that
+/// carries no fractional component at all.
+///
+/// `pub(crate)` because the same width is asserted on the instants a worker reports for a
+/// session action (`crate::session_action_numbers`).
+pub(crate) fn fractional_digits(text: &str) -> Option<usize> {
+    let (_, fraction) = text.strip_suffix('Z')?.split_once('.')?;
+    Some(fraction.len())
+}
+
+/// The rule for the WIDTH of a date-time: RFC 3339 makes the fractional-second component
+/// optional and leaves its width to the writer, and this service publishes every instant at
+/// MILLISECOND resolution — exactly three digits, written even when they are `.000`, and
+/// never the five or six digits a finer instant holds.
+///
+/// The rows are every document an implemented path reports an instant in — the service's own
+/// minted instants — plus a budget whose caller-supplied schedule names one instant finer
+/// than a millisecond and one exactly on the second, so the table spans what the rule
+/// generalises over: who wrote the instant, and what width it was written at.
+#[tokio::test]
+async fn every_date_time_carries_a_three_digit_fractional_second() {
+    let names = timestamp_member_names(&model());
+    let emulator = Emulator::new();
+    let mut rows = reported_documents(&emulator).await;
+
+    // A caller-supplied window: a microsecond-precision start and a whole-second end. The
+    // width the read answers is this service's own, not the width the request carried.
+    let farm_id = emulator.farm("Width farm").await;
+    let queue_id = emulator.queue(&farm_id, "Width queue").await;
+    let (status, body) = emulator
+        .post(
+            &format!("/2023-10-12/farms/{farm_id}/budgets"),
+            budget_body(
+                "Width budget",
+                &queue_id,
+                "2026-03-04T05:06:07.123456Z",
+                "2026-03-05T05:06:07Z",
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "CreateBudget: expected 200, got {status} with {body}");
+    let budget_id = string_at(&body, "budgetId");
+    let (status, budget) = emulator
+        .get(&format!("/2023-10-12/farms/{farm_id}/budgets/{budget_id}"))
+        .await;
+    assert_eq!(status, 200, "GetBudget: expected 200, got {status} with {budget}");
+    let schedule = budget
+        .get("schedule")
+        .and_then(|schedule| schedule.get("fixed"))
+        .unwrap_or_else(|| panic!("expected schedule.fixed in {budget}"));
+    assert_eq!(
+        (
+            schedule.get("startTime").and_then(Value::as_str),
+            schedule.get("endTime").and_then(Value::as_str),
+        ),
+        (
+            Some("2026-03-04T05:06:07.123Z"),
+            Some("2026-03-05T05:06:07.000Z"),
+        ),
+        "case \"a caller-supplied window\": expected the finer instant truncated to its \
+         milliseconds and the whole-second one closed with .000, got {schedule}"
+    );
+    rows.push(Reported {
+        case: "a caller-supplied window".to_string(),
+        document: budget,
+    });
+
+    let mut checked = 0_usize;
+    for row in &rows {
+        let mut found = Vec::new();
+        date_time_values(&names, "$", &row.document, &mut found);
+        for (path, text) in found {
+            assert_eq!(
+                fractional_digits(&text),
+                Some(3),
+                "case {:?}: expected {path} to carry a three-digit fractional second, got \
+                 {text:?}",
+                row.case
+            );
+            checked += 1;
+        }
+    }
+    // A floor, so a walk that found nothing cannot pass as agreement.
+    assert!(
+        checked >= 15,
+        "the walk must have reached the instants these paths report, got {checked}"
+    );
 }
 
 /// The rule for a NESTED member, in both directions: the two instants of a budget's fixed
