@@ -16,12 +16,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 pub mod fleet_events;
+pub mod instance_limits;
 pub mod managed_locations;
 pub mod matchmaking;
 pub mod session_search;
 pub mod upload_session;
 
 pub use fleet_events::*;
+pub use instance_limits::*;
 pub use managed_locations::*;
 pub use matchmaking::*;
 

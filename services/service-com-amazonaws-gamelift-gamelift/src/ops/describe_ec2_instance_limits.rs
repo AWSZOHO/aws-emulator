@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEC2InstanceLimits
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEC2InstanceLimits`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEC2InstanceLimits::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the account's Amazon EC2 instance allowance, and how much of it is in use, for
+//! ONE hosting location: the `Location` the request names, or, since "all requests must
+//! specify an Amazon Web Services Region (either explicitly or as your default settings)",
+//! the Region the request is served in when it names none.
+//!
+//! The allowance is a per-(instance type, location) account quota
+//! ([`crate::state::EC2_INSTANCE_LIMIT_PER_LOCATION`]), so every instance type the service
+//! supports has one and the report covers the whole supported set, narrowed to the one type
+//! an `EC2InstanceType` names: "Optionally, specify a single instance type to retrieve
+//! information for." What differs per type and per location is the utilisation beside it,
+//! which is counted off the stored fleets
+//! ([`crate::state::ComAmazonawsGameliftGameliftState::ec2_instances_in_use`]).
+//!
+//! A reporting operation: it reads the limits and nothing else, so the only state it writes
+//! is the status changes the clock had already made due (`state.tick`).
 //!
 //! ## Shape of an operation
 //!
@@ -186,18 +193,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEC2InstanceLimits` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEC2InstanceLimitsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEC2InstanceLimits"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeEC2InstanceLimitsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "All requests must specify an Amazon Web Services Region (either explicitly or as
+        // your default settings). To get the limit for a remote location, you must also
+        // specify the location." The Region is the one the request is served in, and it is
+        // the location asked about unless the request names a remote one.
+        let region = crate::state::request_region(ctx);
+        let location = input.location.clone().unwrap_or_else(|| region.clone());
+
+        // The usage half of the report: how many instances of each type the account's fleets
+        // are running in that location. Counted once for the whole report, so every type it
+        // covers is read off one view of the store.
+        let in_use = state.ec2_instances_in_use(&region, &location);
+
+        // "Do not specify a value for this parameter to retrieve limits for all instance
+        // types" (`EC2InstanceType`'s own doc), so a request that names none is answered for
+        // every instance type this service supports: the values the modelled
+        // `EC2InstanceType` enum declares, which the boundary walk has already refused
+        // anything outside of, so a named type is always one of them.
+        let named = input.ec2_instance_type.as_deref();
+        let requested: &[&str] = match &named {
+            Some(instance_type) => ::std::slice::from_ref(instance_type),
+            None => E_C2_INSTANCE_TYPE_VALUES,
+        };
+
+        // One entry per reported instance type: the account's allowance for it in this
+        // location, and how much of that allowance the stored fleets are using.
+        let limits: Vec<EC2InstanceLimit> = requested
+            .iter()
+            .map(|instance_type| EC2InstanceLimit {
+                ec2_instance_type: Some((*instance_type).to_string()),
+                current_instances: Some(in_use.get(*instance_type).copied().unwrap_or(0)),
+                instance_limit: Some(crate::state::EC2_INSTANCE_LIMIT_PER_LOCATION),
+                location: Some(location.clone()),
+            })
+            .collect();
+
+        Ok(DescribeEC2InstanceLimitsOutput {
+            ec2_instance_limits: Some(limits),
+        })
     }
 }
