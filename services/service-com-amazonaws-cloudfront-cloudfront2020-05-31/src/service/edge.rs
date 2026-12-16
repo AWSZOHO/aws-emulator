@@ -3421,6 +3421,12 @@ fn origin_request_headers(
 /// reason `allViewerExceptHostHeader` exists for such an origin. An origin carrying no
 /// `CustomOriginConfig` is read as one here, exactly as [`origin_uri`] reads it when it
 /// chooses the scheme the origin is addressed over.
+///
+/// What travels as the origin's own name is its AUTHORITY ([`origin_access::origin_authority`]),
+/// never a URI path inside the value: `Host` states the `host[:port]` the request was sent to,
+/// and a `DomainName` that names the resource in a path beneath this emulator's own endpoint —
+/// the form a bucket of this emulator is published at — carries that path in the request's PATH,
+/// which [`origin_uri`] has already written it into.
 fn origin_request_host<'a>(
     origin: &'a Origin,
     keyed: &forwarding::CacheKeyParameters,
@@ -3432,7 +3438,7 @@ fn origin_request_host<'a>(
     if forwards_viewer_host && origin.custom_origin_config.is_some() {
         return viewer_host;
     }
-    &origin.domain_name
+    origin_access::origin_authority(&origin.domain_name)
 }
 
 /// One answer the edge reached for the origin to produce, and what the metrics read it by:

@@ -71,6 +71,40 @@ const GENERATED_ID_HEX_DIGITS: usize = 12;
 /// the role's name nor anything a template could state.
 const ROLE_ID_PREFIX: &str = "AROA";
 
+/// The address this emulator serves `bucket`'s REST surface at, which is what each of the three
+/// DNS-name attributes `AWS::S3::Bucket` publishes carries: this emulator's own endpoint with
+/// the bucket as the first path segment beneath it. A client on the machine this emulator runs
+/// on resolves none of AWS's endpoint hosts, so a published host in Amazon S3's own endpoint
+/// zone is an address every request against it fails to CONNECT to.
+///
+/// This target drives the router in process and opens no socket, so the authority is the base
+/// the framework reports for such an emulator ([`unserved_authority`]).
+fn published_bucket_address(bucket: &str) -> String {
+    format!("{}/{bucket}", unserved_authority())
+}
+
+/// The address this emulator serves `bucket`'s STATIC-WEBSITE surface at, which is what its
+/// `WebsiteURL` carries: the reserved data-plane path Amazon S3 answers that surface under,
+/// beneath the same endpoint — read from the owning crate
+/// (`service::website_endpoint::website_plane_prefix`, the one declaration of that path, which
+/// `s3_website_published_address.rs` pins) rather than spelled again here.
+fn published_bucket_website_url(bucket: &str) -> String {
+    format!(
+        "https://{}{}",
+        unserved_authority(),
+        ::service_com_amazonaws_s3_amazons3::service::website_endpoint::website_plane_prefix(bucket)
+    )
+}
+
+/// The authority of the base an emulator served on no port at all reports for itself
+/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so that nothing
+/// resolves it).
+fn unserved_authority() -> &'static str {
+    let base = ::smithy_server_runtime::UNSERVED_URL_BASE;
+    base.split_once("://")
+        .map_or(base, |(_scheme, authority)| authority)
+}
+
 /// The emulator with the services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them: the stack really creates its domain, its bucket, its
 /// role, its function, its log group and its alarm in the services that own them.
@@ -692,23 +726,22 @@ async fn every_output_of_a_deployed_pipeline_carries_the_value_its_service_repor
         }
 
         // The published attributes of each type, built on the identity the same response
-        // reported: the five DNS names `AWS::S3::Bucket` publishes, and the ARN the uniform
-        // naming gives the types that publish only one.
+        // reported: the ARN the uniform naming gives the types that publish only one, the four
+        // ADDRESSES `AWS::S3::Bucket` publishes — each the address THIS emulator serves that
+        // bucket at ([`published_bucket_address`], [`published_bucket_website_url`]) rather than
+        // a host in Amazon S3's own endpoint zone, which resolves nowhere near this process.
         for (key, expected) in [
             ("BucketArn", format!("arn:aws:s3:::{bucket}")),
-            ("BucketDomainName", format!("{bucket}.s3.amazonaws.com")),
+            ("BucketDomainName", published_bucket_address(&bucket)),
             (
                 "BucketDualStackDomainName",
-                format!("{bucket}.s3.dualstack.{REGION}.amazonaws.com"),
+                published_bucket_address(&bucket),
             ),
             (
                 "BucketRegionalDomainName",
-                format!("{bucket}.s3.{REGION}.amazonaws.com"),
+                published_bucket_address(&bucket),
             ),
-            (
-                "BucketWebsiteURL",
-                format!("http://{bucket}.s3-website-{REGION}.amazonaws.com"),
-            ),
+            ("BucketWebsiteURL", published_bucket_website_url(&bucket)),
             ("RoleArn", format!("arn:aws:iam::{ACCOUNT_ID}:role/{role}")),
             (
                 "LogGroupArn",

@@ -62,8 +62,8 @@ use super::cloudformation_cloudfront_handler_supplied_config_members::{
 };
 use super::cloudfront_dialled_edge_address_over_a_private_s3_origin::dial;
 use super::cloudfront_oac_s3_origin_edge::{
-    awaited_deployment, call, edge_listener_authority, is_published_edge_address, put_object,
-    regional_endpoint, view, API_VERSION, CLOUDFRONT_HOST,
+    awaited_deployment, call, edge_listener_authority, is_published_edge_address, origin_domain,
+    put_object, regional_endpoint, view, API_VERSION, CLOUDFRONT_HOST,
 };
 use super::query_wire::{element, opt_element, outputs_of, physical_ids_of};
 
@@ -416,10 +416,8 @@ async fn a_stack_provisioned_distribution_serves_its_declared_root_object() {
             read.text()
         );
         // The host the edge reads the origin at, as CloudFront holds it: what the template's
-        // `Fn::GetAtt [<bucket>, RegionalDomainName]` resolved to. The assertion is the
-        // PROPERTY the rule needs — the bucket output names the very origin this distribution
-        // reads — rather than the spelling that attribute happens to carry, which is the
-        // subject of its own open issue.
+        // `Fn::GetAtt [<bucket>, RegionalDomainName]` resolved to — the address this emulator
+        // serves that bucket at.
         let origin_host = element(&element(&read.text(), "Origins"), "DomainName");
         assert!(
             !origin_host.is_empty(),
@@ -492,8 +490,8 @@ async fn a_stack_provisioned_distribution_serves_its_declared_root_object() {
         //    it at the origin.
         // The two relays of one value agree: what the stack published for the bucket is the
         // host the distribution's own configuration reads the origin at. A CONSISTENCY check
-        // only — it says nothing about whether that host is an address anything answers on,
-        // which is the subject of the open issue about that attribute.
+        // only — that the published value is an address this emulator answers on for the bucket
+        // is `bucket_published_addresses.rs`'s own subject, over every endpoint base.
         assert_eq!(
             outputs.get("BucketDomainName").map(String::as_str),
             Some(origin_host.as_str()),
@@ -501,6 +499,11 @@ async fn a_stack_provisioned_distribution_serves_its_declared_root_object() {
              reads, got {:?}",
             outputs.get("BucketDomainName")
         );
+        // Both addressings Amazon S3 serves one bucket's objects under, so the refusal is the
+        // BUCKET's and not one addressing's: the Region's path-style endpoint, which names the
+        // bucket in the path, and the bucket's own virtual-hosted host, which names it in the
+        // host. (The address the STACK published is a third, read in
+        // `bucket_published_addresses.rs`.)
         for (addressing, host, path) in [
             (
                 "path-style",
@@ -509,7 +512,7 @@ async fn a_stack_provisioned_distribution_serves_its_declared_root_object() {
             ),
             (
                 "virtual-hosted-style",
-                origin_host.clone(),
+                origin_domain(&bucket),
                 format!("/{}", row.first_key),
             ),
         ] {

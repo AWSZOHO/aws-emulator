@@ -8,9 +8,14 @@
 //! the resource TYPE publishes, in the identifier form the OWNING service produces,
 //! including the identifiers and endpoint names that service ASSIGNS (a distribution id
 //! and the address its edge is published at, a REST API's id and its root resource id, a
-//! bucket's four DNS names). A read of an attribute no type publishes can never resolve, so
+//! bucket's own addresses). A read of an attribute no type publishes can never resolve, so
 //! it fails the deployment rather than reporting an output with no value or an invented one —
 //! and the two halves of the rule are asserted side by side.
+//!
+//! An address is published as one THIS emulator answers on, never as the host AWS's own zone
+//! would name: `bucket_published_addresses.rs` reads that rule over every endpoint base this
+//! emulator can be reached at, and the bucket rows here are the values it produces on the base
+//! these cases are served at.
 //!
 //! What the rows span: both template spellings (YAML short form and JSON long form), every
 //! CloudFront type whose `Ref` is a service-assigned id (a distribution, an origin access
@@ -152,6 +157,36 @@ struct Case {
 
 const BUCKET: &str = "cdn-origin-bucket";
 
+/// The address this emulator serves [`BUCKET`]'s REST surface at, which is what each of the
+/// bucket's three published DNS-name attributes carries: this emulator's own endpoint with the
+/// bucket beneath it. The router these cases drive is served on no port at all, so the
+/// authority is the base the framework reports for such a process
+/// (`smithy_server_runtime::UNSERVED_URL_BASE`).
+///
+/// `bucket_published_addresses.rs` reads the same rule over every endpoint base this emulator
+/// can be reached at; here it is the value the output has to carry.
+fn published_bucket_address() -> String {
+    format!("{}/{BUCKET}", unserved_authority())
+}
+
+/// The address this emulator serves [`BUCKET`]'s STATIC-WEBSITE surface at, which is what its
+/// `WebsiteURL` carries: the reserved data-plane path Amazon S3 answers that surface under
+/// (`service::website_endpoint::website_plane_prefix`), beneath the same endpoint.
+fn published_bucket_website_url() -> String {
+    format!(
+        "https://{}{}",
+        unserved_authority(),
+        ::service_com_amazonaws_s3_amazons3::service::website_endpoint::website_plane_prefix(BUCKET)
+    )
+}
+
+/// The authority of the base an emulator served on no port at all reports for itself.
+fn unserved_authority() -> &'static str {
+    ::service_common::data_plane_addressing::url_authority(
+        ::smithy_server_runtime::UNSERVED_URL_BASE,
+    )
+}
+
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -210,7 +245,10 @@ fn cases() -> Vec<Case> {
                 "        Comment: the content-delivery estate\n",
                 "        Origins:\n",
                 "          - Id: the-bucket\n",
-                "            DomainName: cdn-origin-bucket.s3.amazonaws.com\n",
+                // The address the STACK publishes for its own bucket, which is the address
+                // this emulator serves that bucket at: the value a template deploying a
+                // distribution over a bucket of the same stack really writes.
+                "            DomainName: !GetAtt Bucket.RegionalDomainName\n",
                 "            S3OriginConfig:\n",
                 "              OriginAccessIdentity: ''\n",
                 "            OriginAccessControlId: !Ref Oac\n",
@@ -265,19 +303,19 @@ fn cases() -> Vec<Case> {
                 ),
                 (
                     "BucketDomainName",
-                    Expect::Exact(format!("{BUCKET}.s3.amazonaws.com")),
+                    Expect::Exact(published_bucket_address()),
                 ),
                 (
                     "BucketRegionalDomainName",
-                    Expect::Exact(format!("{BUCKET}.s3.{REGION}.amazonaws.com")),
+                    Expect::Exact(published_bucket_address()),
                 ),
                 (
                     "BucketDualStackDomainName",
-                    Expect::Exact(format!("{BUCKET}.s3.dualstack.{REGION}.amazonaws.com")),
+                    Expect::Exact(published_bucket_address()),
                 ),
                 (
                     "BucketWebsiteURL",
-                    Expect::Exact(format!("http://{BUCKET}.s3-website-{REGION}.amazonaws.com")),
+                    Expect::Exact(published_bucket_website_url()),
                 ),
                 (
                     "OacRef",
@@ -331,7 +369,7 @@ fn cases() -> Vec<Case> {
                             value
                                 .split_once('|')
                                 .is_some_and(|(domain, id)| {
-                                    domain == format!("{BUCKET}.s3.{REGION}.amazonaws.com")
+                                    domain == published_bucket_address()
                                         && is_cloudfront_id(id)
                                 })
                         },

@@ -198,6 +198,15 @@ pub struct OriginAccess {
     /// names a bucket; `None` for an origin whose resource policy is not one this emulator
     /// reads.
     s3_object: Option<S3Object>,
+    /// The PATH the bucket is addressed under at [`Self::host`], leading `/` included
+    /// (`/<bucket>`), for an origin addressed PATH-STYLE at this emulator's own endpoint
+    /// ([`emulator_served_bucket`]) — and EMPTY for one addressed virtual-hosted-style, where
+    /// the host names the bucket and the path is the object's alone.
+    ///
+    /// It is what the resource-policy read this module composes itself addresses the bucket by
+    /// ([`bucket_policy`]): a bucket reached at an address of this emulator's is named in the
+    /// path, because the authority answers for every bucket this emulator holds.
+    bucket_path: String,
 }
 
 /// The Amazon S3 object one origin request addresses, as a bucket policy names it.
@@ -248,6 +257,13 @@ pub fn of_fetch(
 }
 
 /// What the ORIGIN ACCESS CONTROL of `origin` makes of one fetch.
+///
+/// The origin is read at either of the two addresses a bucket is published at: the host form
+/// Amazon S3's own zone gives it, and the address a service of THIS emulator published the
+/// bucket at ([`emulator_served_bucket`]) — the one a client on this machine can reach, and so
+/// the one a stack deploying a distribution over a bucket of this emulator carries in its
+/// origin. Both name one bucket; they differ only in where the bucket's name sits, which is
+/// what [`OriginAccess::bucket_path`] carries.
 fn of_origin_access_control(
     store: &ComAmazonawsCloudfrontCloudfront20200531State,
     distribution: &StoredDistribution,
@@ -262,6 +278,25 @@ fn of_origin_access_control(
         return None;
     }
     let signing_name = signing_name(&config.origin_access_control_origin_type)?;
+    // An `s3` origin addressed at THIS EMULATOR'S OWN endpoint, which is the address a service
+    // of this emulator publishes for a bucket it holds ([`emulator_served_bucket`]).
+    if config.origin_access_control_origin_type == S3_ORIGIN_TYPE {
+        if let Some((authority, bucket)) = emulator_served_bucket(&origin.domain_name) {
+            return Some(OriginAccess {
+                signing_name,
+                region: region_of_host(&authority, signing_name),
+                host: authority,
+                source_arn: distribution.arn.clone(),
+                principals: vec![SERVICE_PRINCIPAL.to_string()],
+                s3_object: object_addressed(
+                    &bucket,
+                    method,
+                    key_under_the_bucket(&bucket, object_path),
+                ),
+                bucket_path: format!("/{bucket}"),
+            });
+        }
+    }
     // `Origin$DomainName` is caller-supplied, so what this reads it as is a HOSTNAME or
     // nothing: an origin whose domain name is not one names no endpoint of any service, and a
     // control over it signs no request rather than composing one from whatever it says.
@@ -276,6 +311,7 @@ fn of_origin_access_control(
         source_arn: distribution.arn.clone(),
         principals: vec![SERVICE_PRINCIPAL.to_string()],
         s3_object,
+        bucket_path: String::new(),
     })
 }
 
@@ -312,9 +348,25 @@ fn of_origin_access_identity(
         .origin_access_identities
         .values()
         .find(|identity| origin_access_identity_reference(&identity.id) == reference)?;
-    // Read as a HOSTNAME or not at all, for the reason [`of_origin_access_control`] gives.
-    let host = dns_host(&host_of(&origin.domain_name))?;
-    let s3_object = s3_object(&host, method, object_path)?;
+    // The bucket the origin addresses, at either of the two addresses one is published at: the
+    // host form Amazon S3's own zone gives it, read as a HOSTNAME or not at all for the reason
+    // [`of_origin_access_control`] gives, and the address a service of THIS emulator published
+    // the bucket at ([`emulator_served_bucket`]), where the bucket is named in the path.
+    let (host, bucket_path, s3_object) = match emulator_served_bucket(&origin.domain_name) {
+        Some((authority, bucket)) => {
+            let object = object_addressed(
+                &bucket,
+                method,
+                key_under_the_bucket(&bucket, object_path),
+            )?;
+            (authority, format!("/{bucket}"), object)
+        }
+        None => {
+            let host = dns_host(&host_of(&origin.domain_name))?;
+            let object = s3_object(&host, method, object_path)?;
+            (host, String::new(), object)
+        }
+    };
     Some(OriginAccess {
         signing_name: S3_ORIGIN_TYPE,
         region: region_of_host(&host, S3_ORIGIN_TYPE),
@@ -328,6 +380,7 @@ fn of_origin_access_identity(
             identity.s3_canonical_user_id.clone(),
         ],
         s3_object: Some(s3_object),
+        bucket_path,
     })
 }
 
@@ -389,6 +442,11 @@ fn signing_name(origin_type: &str) -> Option<&'static str> {
 ///   `<id>.data.mediastore.<region>.amazonaws.com`) that such a reading does not place.
 /// * The reserved LOCAL addressing a plane served at this emulator's shared endpoint is
 ///   announced at ([`announced_plane_label`]).
+/// * The PATH-STYLE address this emulator serves an Amazon S3 BUCKET at
+///   ([`emulator_served_bucket`]), which is the address a service of this emulator publishes for
+///   a bucket it holds: a bucket's name is a LABEL of AWS's own host form and a PATH SEGMENT of
+///   the one address a client on this machine can reach, so that form answers for the `s3` type
+///   exactly as the host form does.
 pub(crate) fn addresses_an_origin_of_type(
     origin_type: &str,
     domain_name: &str,
@@ -401,6 +459,9 @@ pub(crate) fn addresses_an_origin_of_type(
     if announced_plane_label(domain_name)
         .is_some_and(|plane| names_the_services_endpoint(plane, signing_name))
     {
+        return Some(true);
+    }
+    if signing_name == S3_ORIGIN_TYPE && emulator_served_bucket(domain_name).is_some() {
         return Some(true);
     }
     // Read as a HOSTNAME or not at all, for the reason [`of_origin_access_control`] gives: a
@@ -469,13 +530,22 @@ fn announced_plane_label(domain_name: &str) -> Option<&str> {
 /// The bucket, the action and the object ARN one fetch of an S3 origin is judged over, or
 /// `None` when the origin's host names no bucket or the viewer's method asks no S3 action
 /// this maps.
+///
+/// The origin is addressed VIRTUAL-HOSTED-STYLE here — the host names the bucket — so the whole
+/// path is the key, whatever it spells.
 fn s3_object(host: &str, method: &str, object_path: &str) -> Option<S3Object> {
     let bucket = s3_bucket_of_host(host)?;
+    let key = object_path.trim_start_matches('/');
+    object_addressed(&bucket, method, key)
+}
+
+/// The action and the object ARN one fetch of `key` in `bucket` is judged over — `None` when
+/// the viewer's method asks no S3 action this maps.
+fn object_addressed(bucket: &str, method: &str, key: &str) -> Option<S3Object> {
     let action = S3_OBJECT_ACTIONS
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(method))
         .map(|(_, action)| *action)?;
-    let key = object_path.trim_start_matches('/');
     Some(S3Object {
         // An S3 object's ARN leaves the Region and the account fields empty, because a
         // bucket name is globally unique: `arn:aws:s3:::<bucket>/<key>`, which is how a
@@ -483,6 +553,80 @@ fn s3_object(host: &str, method: &str, object_path: &str) -> Option<S3Object> {
         resource: format!("arn:aws:s3:::{bucket}/{key}"),
         action,
     })
+}
+
+/// The KEY one fetch of a bucket addressed PATH-STYLE at this emulator's own endpoint reaches:
+/// the origin request's path without the bucket's own leading segment
+/// ([`emulator_served_bucket`]), which is where that addressing names the bucket.
+///
+/// The segment is taken off ONCE and only where it really is the bucket's, on a SEGMENT boundary
+/// (`service_common::data_plane_addressing::first_segment`, the tree's one reading of a path's
+/// first segment, which [`emulator_served_bucket`] reads the bucket through as well): a key
+/// written under a prefix named after the bucket keeps that prefix, and a first segment that
+/// merely BEGINS with the bucket's name is no bucket segment at all — exactly as for the
+/// virtual-hosted addressing ([`s3_object`]), where the whole path is the key. Reading a segment
+/// as the bucket that is not one would take the policy decision over a different object from the
+/// one the fetch addresses.
+fn key_under_the_bucket<'p>(bucket: &str, object_path: &'p str) -> &'p str {
+    match ::service_common::data_plane_addressing::first_segment(object_path) {
+        Some((first, under)) if first == bucket => under.trim_start_matches('/'),
+        _ => object_path.trim_start_matches('/'),
+    }
+}
+
+/// The `host[:port]` and the BUCKET of an Amazon S3 origin addressed at THIS EMULATOR'S OWN
+/// endpoint — `None` for a `DomainName` that is not such an address.
+///
+/// A client on the machine this emulator runs on resolves none of AWS's endpoint hosts, so a
+/// bucket of this emulator is published at the endpoint this emulator is reached at, with the
+/// bucket as the first segment of the PATH beneath it: "both the virtual-hosted-style requests
+/// and the path-style requests are supported" (`GetObject`'s own documentation), and an endpoint
+/// reached at an address has no name a bucket's label could be prefixed to. That is the form the
+/// Amazon S3 crate announces for a bucket it holds and the form a CloudFormation stack publishes
+/// as its bucket's `RegionalDomainName`, so it is the `Origin$DomainName` a distribution
+/// deployed over a bucket of this emulator carries.
+///
+/// Read as THIS EMULATOR'S address and nothing else: `Origin$DomainName` is caller-supplied,
+/// and a path under a host somewhere else names no bucket of this emulator. Which hosts are this
+/// emulator's own is the tree's shared reading, and the SAME one the publisher of such an address
+/// resolves it through (`service_common::data_plane_addressing`'s
+/// `host_names_the_bound_interface`, the first leg of `announced_bound_emulator_authority`): the
+/// loopback interface by any of its spellings, the address an operator bound this emulator on, and
+/// any host under a wildcard bind, where the operator exposed the port deliberately. Beside it
+/// stands the host this emulator reports for itself when it is served on no port at all
+/// ([`unserved_emulator_host`]), which is that publisher's own fallback. So publisher and consumer
+/// cannot disagree about which address is this emulator's.
+///
+/// The authority and the bucket are read on a SEGMENT boundary (`first_segment`, the tree's one
+/// reading of a path's first segment), and the segment has to spell a name Amazon S3 holds a
+/// bucket under (`service_common::s3_bucket_name`) — so an address whose first segment is not a
+/// bucket name names no bucket.
+pub(crate) fn emulator_served_bucket(domain_name: &str) -> Option<(String, String)> {
+    use ::service_common::data_plane_addressing::{
+        first_segment, host_names_the_bound_interface, host_only, url_authority,
+    };
+
+    let addressed = url_authority(domain_name);
+    let separator = addressed.find('/')?;
+    let (authority, path) = addressed.split_at(separator);
+    let names_this_emulator = host_names_the_bound_interface(authority)
+        || host_only(authority).eq_ignore_ascii_case(unserved_emulator_host());
+    if !names_this_emulator {
+        return None;
+    }
+    let (bucket, _under) = first_segment(path)?;
+    ::service_common::s3_bucket_name::is_well_formed(bucket)
+        .then(|| (authority.to_string(), bucket.to_string()))
+}
+
+/// The host this emulator reports for itself when it is served on no port at all — the authority
+/// of the framework's own unserved base ([`::smithy_server_runtime::UNSERVED_URL_BASE`], a name
+/// RFC 6761 reserves so that nothing resolves it), which is what an emulator embedded in another
+/// process publishes its addresses under.
+fn unserved_emulator_host() -> &'static str {
+    ::service_common::data_plane_addressing::url_authority(
+        ::smithy_server_runtime::UNSERVED_URL_BASE,
+    )
 }
 
 /// The bucket an Amazon S3 endpoint host names, or `None` for a host that is not one.
@@ -784,14 +928,19 @@ fn under_an_aws_endpoint_zone(host: &str) -> bool {
 /// Read the policy of the bucket an `s3` origin names, through that bucket's own
 /// `GetBucketPolicy` (`GET /{Bucket}?policy`, answered with the document as the payload).
 ///
-/// Addressed virtual-hosted-style at the origin's OWN host, so the document read is the one
-/// held by the bucket the distribution's configuration names, and signed the way the fetch
-/// itself is — the read is part of serving this viewer request, so it is bounded by the same
-/// origin read timeout.
+/// Addressed at the origin's OWN address, so the document read is the one held by the bucket
+/// the distribution's configuration names: virtual-hosted-style at the host AWS publishes for a
+/// bucket, where the host names the bucket and the policy sub-resource is the whole path, and
+/// PATH-STYLE under the bucket's own segment where the origin is addressed at this emulator's
+/// own endpoint ([`OriginAccess::bucket_path`]). It is signed the way the fetch itself is — the
+/// read is part of serving this viewer request, so it is bounded by the same origin read
+/// timeout.
 ///
-/// Two bounds on a read composed from a caller-supplied `DomainName`: the host — a DNS name
-/// by the time an access carries it ([`dns_host`]) — must be under one of the zones AWS
-/// serves its endpoints in ([`AWS_ENDPOINT_ZONES`]), and a document longer than
+/// Two bounds on a read composed from a caller-supplied `DomainName`: the address must be one
+/// this emulator serves — a host under one of the zones AWS serves its endpoints in
+/// ([`AWS_ENDPOINT_ZONES`]; the host is a DNS name by the time an access carries it,
+/// [`dns_host`]), or this emulator's own endpoint, which is what an access carrying a bucket
+/// path was built from ([`emulator_served_bucket`]) — and a document longer than
 /// [`MAX_POLICY_DOCUMENT_BYTES`] is not read. Either way nothing is known about what the
 /// origin grants, which leaves the control's own instruction standing.
 async fn bucket_policy(
@@ -799,14 +948,23 @@ async fn bucket_policy(
     access: &OriginAccess,
     read_timeout: Duration,
 ) -> PolicyRead {
-    if !under_an_aws_endpoint_zone(&access.host) {
+    if access.bucket_path.is_empty() && !under_an_aws_endpoint_zone(&access.host) {
         ::tracing::debug!(
             origin = %access.host,
             "this origin's host names no AWS endpoint, so no resource policy of it is read"
         );
         return PolicyRead::Unreadable;
     }
-    let uri = format!("https://{}/?{BUCKET_POLICY_QUERY}", access.host);
+    // `GET /{Bucket}?policy` — the bucket named where the origin's own address names it: as the
+    // whole host, whose path is then the sub-resource alone, or as the first path segment.
+    let uri = match access.bucket_path.is_empty() {
+        true => format!("https://{}/?{BUCKET_POLICY_QUERY}", access.host),
+        false => format!(
+            "https://{host}{bucket}?{BUCKET_POLICY_QUERY}",
+            host = access.host,
+            bucket = access.bucket_path
+        ),
+    };
     let built = ::http::Request::builder()
         .method("GET")
         .uri(&uri)
@@ -1095,6 +1253,9 @@ mod tests {
                     s3_bucket_of_host(host).unwrap_or_default()
                 ),
             }),
+            // Virtual-hosted-style: the host names the bucket, so there is no bucket segment
+            // in the path ([`OriginAccess::bucket_path`]).
+            bucket_path: String::new(),
         }
     }
 
@@ -1109,6 +1270,158 @@ mod tests {
              \"Principal\":{{\"Service\":\"{principal}\"}},\"Action\":\"{action}\",\
              \"Resource\":\"{resource}\"{condition}}}]}}"
         )
+    }
+
+    /// RULE: an Amazon S3 origin addressed at THIS EMULATOR'S OWN endpoint names the bucket in
+    /// the first PATH segment beneath that endpoint's authority, and such an address is an `s3`
+    /// origin exactly as the host form AWS publishes is — while an address under any other host
+    /// names no bucket of this emulator at all.
+    ///
+    /// The rows span what the reading generalises over: the authority forms a client reaches
+    /// this emulator at (a loopback address with a port, another loopback address, the loopback
+    /// NAME, a bracketed IPv6 literal, and the host an emulator served on no port at all reports
+    /// for itself), the paths beneath them (the bucket alone, a bucket with a key, a bucket with
+    /// a nested key, a bucket name carrying dots), and the values that name no such bucket (a
+    /// host of AWS's own, a host of nobody's, an authority with no path at all, a first segment
+    /// that is no bucket name, and one that merely BEGINS with a bucket's name).
+    #[test]
+    fn an_s3_origin_at_this_emulators_endpoint_names_its_bucket_in_the_path() {
+        /// One row: the case, the `Origin$DomainName` read, and the authority and bucket it
+        /// names — `None` for an address that names no bucket of this emulator.
+        struct Row {
+            case: &'static str,
+            domain_name: &'static str,
+            names: Option<(&'static str, &'static str)>,
+        }
+        /// One row, spelled once.
+        fn row(
+            case: &'static str,
+            domain_name: &'static str,
+            names: Option<(&'static str, &'static str)>,
+        ) -> Row {
+            Row {
+                case,
+                domain_name,
+                names,
+            }
+        }
+        let rows = [
+            row(
+                "a loopback address with a port, the bucket alone",
+                "127.0.0.1:9297/private-origin",
+                Some(("127.0.0.1:9297", "private-origin")),
+            ),
+            row(
+                "another loopback address, a bucket and a key",
+                "127.0.0.2:38251/private-origin/index.html",
+                Some(("127.0.0.2:38251", "private-origin")),
+            ),
+            row(
+                "the loopback name, a nested key",
+                "localhost:9297/private-origin/assets/index.html",
+                Some(("localhost:9297", "private-origin")),
+            ),
+            row(
+                "a bracketed IPv6 literal",
+                "[::1]:8443/private-origin/index.html",
+                Some(("[::1]:8443", "private-origin")),
+            ),
+            row(
+                "an emulator served on no port at all",
+                "emulator.invalid/private-origin/index.html",
+                Some(("emulator.invalid", "private-origin")),
+            ),
+            row(
+                "a bucket name carrying dots",
+                "127.0.0.1:9297/reports.example.archive/index.html",
+                Some(("127.0.0.1:9297", "reports.example.archive")),
+            ),
+            row(
+                "the host form AWS publishes",
+                "private-origin.s3.us-east-1.amazonaws.com",
+                None,
+            ),
+            row("a host of nobody's", "origin.example.com/private-origin", None),
+            row("this emulator's authority with no path", "127.0.0.1:9297", None),
+            row(
+                "a first segment that is no bucket name",
+                "127.0.0.1:9297/UPPERCASE/index.html",
+                None,
+            ),
+            row("an empty first segment", "127.0.0.1:9297//index.html", None),
+        ];
+        for Row {
+            case,
+            domain_name,
+            names,
+        } in rows
+        {
+            let read = emulator_served_bucket(domain_name);
+            let read = read
+                .as_ref()
+                .map(|(authority, bucket)| (authority.as_str(), bucket.as_str()));
+            assert_eq!(
+                read, names,
+                "case {case:?}: expected {names:?} for {domain_name:?}, got {read:?}"
+            );
+            // Such an address is an `s3` origin, and no other type's: the pairing rule a
+            // configuration's origin access control is admitted by reads the same answer.
+            let fronts_s3 = addresses_an_origin_of_type(S3_ORIGIN_TYPE, domain_name, None);
+            if names.is_some() {
+                assert_eq!(
+                    fronts_s3,
+                    Some(true),
+                    "case {case:?}: expected {domain_name:?} to address an s3 origin, got \
+                     {fronts_s3:?}"
+                );
+                assert_eq!(
+                    addresses_an_origin_of_type("lambda", domain_name, None),
+                    Some(false),
+                    "case {case:?}: expected {domain_name:?} to address no lambda origin"
+                );
+            }
+        }
+    }
+
+    /// RULE: the KEY a fetch of a path-style address reaches is the path under the bucket's own
+    /// first SEGMENT — and a segment that is not the bucket's is part of the key.
+    ///
+    /// The rows span what the reading generalises over: the bucket alone, a key, a nested key, a
+    /// key written under a prefix named after the bucket itself, and a first segment that merely
+    /// begins with the bucket's name — the case a prefix test without a segment boundary would
+    /// read as the bucket and so judge the wrong object.
+    #[test]
+    fn the_key_of_a_path_style_fetch_is_the_path_under_the_buckets_own_segment() {
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("the bucket alone", "mybucket", "/mybucket", ""),
+            ("a key", "mybucket", "/mybucket/index.html", "index.html"),
+            (
+                "a nested key",
+                "mybucket",
+                "/mybucket/assets/index.html",
+                "assets/index.html",
+            ),
+            (
+                "a key under a prefix named after the bucket",
+                "mybucket",
+                "/mybucket/mybucket/index.html",
+                "mybucket/index.html",
+            ),
+            (
+                "a first segment that merely begins with the bucket's name",
+                "mybucket",
+                "/mybucketx/index.html",
+                "mybucketx/index.html",
+            ),
+        ];
+        for (case, bucket, object_path, expected) in rows {
+            let key = key_under_the_bucket(bucket, object_path);
+            assert_eq!(
+                key, *expected,
+                "case {case:?}: expected the key {expected:?} under {bucket:?} for \
+                 {object_path:?}, got {key:?}"
+            );
+        }
     }
 
     /// Every origin type the service admits names a service, and the signing name it names is
