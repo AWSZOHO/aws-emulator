@@ -544,6 +544,91 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_its_own_terminat
     }
 }
 
+/// RULE: a refusal a method's AUTHORIZER took is answered through the gateway response of the
+/// class the failure belongs to, carrying THAT response type's own default body — so a
+/// credential the endpoint could not authenticate earns the `ACCESS_DENIED` response's own
+/// sentence, while the sentence reporting what evaluating an authorization document decided is
+/// worded only for a refusal an evaluation really produced.
+///
+/// Rows span every class a user-pool authorizer's decision reports, plus the refusal of the
+/// SAME response type that an evaluation DID produce, which keeps its own sentence: the two
+/// share one status, so the body is all a client has to tell them apart.
+#[test]
+fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
+    /// The sentence a refusal an EVALUATION produced states, with the clause naming the
+    /// outcome that evaluation reached.
+    const EVALUATED_DENY: &str = "User is not authorized to access this resource with an \
+                                  explicit deny in an identity-based policy";
+    /// One row: what was refused, the refusal itself, and the response type, status and body
+    /// it owes.
+    struct Refused {
+        case: &'static str,
+        refusal: GatewayRefusal,
+        response_type: &'static str,
+        status: &'static str,
+        expected: String,
+    }
+    let cases = vec![
+        Refused {
+            case: "a presented value the user-pool authorizer admits nobody for",
+            refusal: cognito_refusal(cognito_user_pools::Refusal::Unauthorized),
+            response_type: "UNAUTHORIZED",
+            status: "401",
+            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Refused {
+            case: "a trusted pool's token whose own expiry has passed",
+            refusal: cognito_refusal(cognito_user_pools::Refusal::Expired),
+            response_type: "UNAUTHORIZED",
+            status: "401",
+            expected: r#"{"message":"The incoming token has expired"}"#.to_string(),
+        },
+        Refused {
+            // The credential never authenticated, so nothing evaluated a document for it and
+            // there is no evaluation outcome to state.
+            case: "a token of a trusted pool whose signature does not verify",
+            refusal: cognito_refusal(cognito_user_pools::Refusal::Unverified),
+            response_type: ACCESS_DENIED_TYPE,
+            status: "403",
+            expected: r#"{"Message":"Access Denied"}"#.to_string(),
+        },
+        Refused {
+            // The other half of the same response type: a caller the endpoint DID identify,
+            // refused by what evaluating an authorization document decided about it.
+            case: "an authorization document denying an identified caller",
+            refusal: access_denied(EVALUATED_DENY.to_string()),
+            response_type: ACCESS_DENIED_TYPE,
+            status: "403",
+            expected: format!(r#"{{"Message":"{EVALUATED_DENY}"}}"#),
+        },
+    ];
+    for row in &cases {
+        let response_type = row.refusal.response_type();
+        assert_eq!(
+            response_type, row.response_type,
+            "case {:?}: expected the {:?} gateway response, got {response_type:?}",
+            row.case, row.response_type
+        );
+        let status = crate::state::default_gateway_status_code(response_type);
+        assert_eq!(
+            status,
+            Some(row.status),
+            "case {:?}: expected the response type's own {:?}, got {status:?}",
+            row.case,
+            row.status
+        );
+        let body = default_refusal_body(&row.refusal);
+        let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
+            panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
+        });
+        assert_eq!(
+            text, row.expected,
+            "case {:?}: expected {:?}, got {text:?}",
+            row.case, row.expected
+        );
+    }
+}
+
 /// One api's customization of `response_type`: the `application/json` template it answers that
 /// type's body with, and the status code it answers it under where it sets one of its own.
 fn customization(

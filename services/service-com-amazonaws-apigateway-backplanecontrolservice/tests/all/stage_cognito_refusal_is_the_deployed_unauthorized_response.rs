@@ -75,11 +75,11 @@ const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 const EXPIRED_MESSAGE: &str = "The incoming token has expired";
 
 /// The refusal of ANOTHER response type the same stage answers: a token claiming a pool this
-/// authorizer trusts that does not verify against that pool's published key set is the
-/// authorizer DENYING the call, `403` through `ACCESS_DENIED`, with its sentence under the
-/// IAM-shaped `Message` member.
+/// authorizer trusts that does not verify against that pool's published key set is a credential
+/// the authorizer could not authenticate, `403` through `ACCESS_DENIED`, carrying that response
+/// type's own default sentence under the IAM-shaped `Message` member.
 const DENIED_STATUS: u16 = 403;
-const DENIED_MESSAGE: &str = "User is not authorized to access this resource";
+const DENIED_MESSAGE: &str = "Access Denied";
 
 /// The customization this suite publishes for `UNAUTHORIZED`: a status of its own, a template
 /// naming both of the refusal's own context values, and two header mappings — the documented

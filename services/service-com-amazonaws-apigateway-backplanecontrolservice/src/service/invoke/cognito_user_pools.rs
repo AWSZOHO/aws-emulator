@@ -50,8 +50,10 @@
 //! of this endpoint distinguish them: a token whose own `exp` has elapsed carries the sentence
 //! of an EXPIRED token at that same `401`, and a token that claims a pool this authorizer
 //! TRUSTS as its issuer and does not VERIFY against that pool's published key set — a value
-//! presenting itself as a credential that pool never signed — is refused as the authorizer
-//! denying the call, `403`. A token that passes all of the rules AUTHORIZES the call, and its
+//! presenting itself as a credential that pool never signed — is refused through the
+//! `ACCESS_DENIED` gateway response at `403`, carrying that response type's own default body,
+//! because nothing evaluated an authorization document for a value that authenticated nobody.
+//! A token that passes all of the rules AUTHORIZES the call, and its
 //! claim set is published to the integration as `$context.authorizer.claims.<name>`
 //! ([`Authorized::claims`]), which is where a mapping template reads the signed-in user from.
 //!
@@ -101,8 +103,9 @@ pub enum Decision {
 /// its refusals is answered through except the two this endpoint words differently: the token
 /// whose own `exp` has elapsed, which carries the sentence of an expired token at that same
 /// `401`, and the token that claims a TRUSTED pool and does not verify against it, which is
-/// answered as the authorizer denying the call. Which of the three a failed check belongs to is
-/// what this names, so the rule lives beside the checks and not in the serving.
+/// answered through the `403` of the `ACCESS_DENIED` gateway response and that response type's
+/// own default body. Which of the three a failed check belongs to is what this names, so the
+/// rule lives beside the checks and not in the serving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// The authorizer does not admit what the request presented, and nothing about the failure
@@ -117,7 +120,9 @@ pub enum Refusal {
     Expired,
     /// The request presented a token claiming a pool this authorizer TRUSTS as its issuer whose
     /// signature does not check out against that pool's published key set: a value presenting
-    /// itself as a credential of a trusted pool that the pool never signed.
+    /// itself as a credential of a trusted pool that the pool never signed. No authorization
+    /// document was evaluated for it, so the refusal is the `ACCESS_DENIED` gateway response's
+    /// own default body rather than what an evaluation decided.
     Unverified,
 }
 

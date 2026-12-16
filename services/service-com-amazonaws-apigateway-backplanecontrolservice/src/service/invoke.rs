@@ -3206,21 +3206,23 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
 /// match, a method scope the token does not claim. Two classes this endpoint words differently:
 /// a token whose own `exp` has elapsed carries the sentence of an expired token at that same
 /// `401` ([`EXPIRED_IDENTITY_TOKEN`]), and a token claiming a pool the authorizer TRUSTS that
-/// does not verify against that pool's published key set is refused as the authorizer DENYING
-/// the call — the same `403` [`access_denied`] a `CUSTOM` authorizer's refusal earns, carrying
-/// the sentence every refusal of this class states
-/// ([`custom_authorizer::NOT_AUTHORIZED_MESSAGE`]) and nothing after it: no policy was evaluated
-/// here, so there is no evaluation outcome for a closing clause to name, where a `CUSTOM`
-/// authorizer's refusal closes with the clause naming the outcome the returned document's
+/// does not verify against that pool's published key set is answered through the `ACCESS_DENIED`
+/// gateway response, carrying THAT response type's own default body ([`ACCESS_DENIED`]).
+///
+/// Which body the `403` carries is the distinction between a credential that did not
+/// authenticate and one that authenticated and may not make this call. Nothing evaluated an
+/// authorization document for a token whose signature did not check out — the call never
+/// reached a policy — so there is no evaluation outcome to state, and the refusal is the
+/// response type's own sentence. The IAM-shaped sentence ([`access_denied`]) is what the api's
+/// resource policy, an `AWS_IAM` caller's identity-based policy and a `CUSTOM` authorizer's
+/// returned document are refused with, each closing with the clause naming the outcome their
 /// evaluation reached ([`custom_authorizer::decided`]). A developer's customization of an
-/// authorization failure (`ACCESS_DENIED`) reaches both kinds of authorizer.
+/// authorization failure (`ACCESS_DENIED`) reaches both bodies, both being that type.
 fn cognito_refusal(refusal: cognito_user_pools::Refusal) -> GatewayRefusal {
     match refusal {
         cognito_user_pools::Refusal::Unauthorized => UNAUTHORIZED,
         cognito_user_pools::Refusal::Expired => EXPIRED_IDENTITY_TOKEN,
-        cognito_user_pools::Refusal::Unverified => {
-            access_denied(custom_authorizer::NOT_AUTHORIZED_MESSAGE.to_string())
-        }
+        cognito_user_pools::Refusal::Unverified => ACCESS_DENIED,
     }
 }
 

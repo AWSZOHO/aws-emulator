@@ -26,7 +26,8 @@
 //! > signature does not check out against that pool's published key set — a value presenting
 //! > itself as a credential that pool never signed — is refused as the authorizer DENYING the
 //! > call, answered through the same `ACCESS_DENIED` gateway response a `CUSTOM` authorizer's
-//! > denial is: `403` `{"Message":"User is not authorized to access this resource"}`. A token
+//! > denial is, carrying THAT response type's own default body: `403`
+//! > `{"Message":"Access Denied"}`. A token
 //! > that passes every one of those checks reaches the integration, with its claims readable as
 //! > `$context.authorizer.claims.<name>`.
 //!
@@ -76,10 +77,12 @@ const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 const EXPIRED_MESSAGE: &str = "The incoming token has expired";
 
 /// The `403` a token claiming a TRUSTED pool that does not verify against that pool's key set
-/// earns — the authorizer denying the call — and the sentence it carries, in the IAM-shaped
-/// `Message` member an authorization refusal states its sentence under.
+/// earns — the authorizer refusing a credential it could not authenticate — and the sentence it
+/// carries, in the IAM-shaped `Message` member an `ACCESS_DENIED` refusal states its sentence
+/// under. Nothing evaluated an authorization document for such a value, so the body is the
+/// response type's own default rather than what an evaluation decided.
 const DENIED: u16 = 403;
-const DENIED_MESSAGE: &str = "User is not authorized to access this resource";
+const DENIED_MESSAGE: &str = "Access Denied";
 
 /// The sentence the `API_CONFIGURATION_ERROR` / `AUTHORIZER_CONFIGURATION_ERROR` gateway
 /// responses carry: the `500` that must never answer a question about a token.

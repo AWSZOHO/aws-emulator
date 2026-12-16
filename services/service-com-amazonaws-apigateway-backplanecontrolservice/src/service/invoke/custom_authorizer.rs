@@ -276,11 +276,11 @@ pub(super) enum Judged {
 /// outcome that evaluation reached ([`EXPLICIT_DENY_CLAUSE`], [`no_allow_clause`]); the bare
 /// sentence stands alone only where there was no document to evaluate.
 ///
-/// `pub(super)` because it is the sentence an AUTHORIZER's refusal of a call carries whichever
-/// kind of authorizer took the decision: a `COGNITO_USER_POOLS` authorizer that evaluated the
-/// presented token and does not accept it refuses the call with this sentence
-/// ([`super::cognito_refusal`]) rather than holding a second copy of it.
-pub(super) const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to access this resource";
+/// Confined to this module, because it states the outcome of an EVALUATION: an authorizer that
+/// refused a call before any document was evaluated — a `COGNITO_USER_POOLS` authorizer that
+/// could not verify the presented token at all — is answered through the same response type's
+/// own default body instead ([`super::ACCESS_DENIED`], [`super::cognito_refusal`]).
+const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to access this resource";
 
 /// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by when a `Deny` statement of the returned
 /// document matched the method addressed.

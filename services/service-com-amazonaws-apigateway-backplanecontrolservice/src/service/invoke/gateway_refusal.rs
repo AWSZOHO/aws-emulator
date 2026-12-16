@@ -710,15 +710,52 @@ pub(super) fn bad_request_parameters(missing: &[String]) -> GatewayRefusal {
 /// The body's member is the IAM-shaped [`AUTHORIZATION_MESSAGE_MEMBER`] rather than the
 /// [`MESSAGE_MEMBER`] every other gateway response carries, because that is the body API
 /// Gateway answers an authorization refusal with.
+///
+/// The sentence is what EVALUATING an authorization document decided about a caller the
+/// endpoint had already identified, so it is worded only where a document really was
+/// evaluated: the api's own resource policy, an `AWS_IAM` caller's identity-based policy, or
+/// the document a `CUSTOM` authorizer returned. A refusal of the same response type that no
+/// evaluation produced carries the response type's own default body instead
+/// ([`ACCESS_DENIED`]).
 pub(super) fn access_denied(message: String) -> GatewayRefusal {
     GatewayRefusal {
-        response_type: "ACCESS_DENIED",
+        response_type: ACCESS_DENIED_TYPE,
         message: Some(Cow::Owned(message)),
-        error_type: Some("AccessDeniedException"),
+        error_type: Some(ACCESS_DENIED_EXCEPTION),
         validation_detail: Cow::Borrowed(""),
         message_member: AUTHORIZATION_MESSAGE_MEMBER,
     }
 }
+
+/// The gateway response type an authorization failure is answered through, and the unit a
+/// developer's customization of that class is keyed by; see [`access_denied`] and
+/// [`ACCESS_DENIED`].
+pub(super) const ACCESS_DENIED_TYPE: &str = "ACCESS_DENIED";
+
+/// The exception class the endpoint reports every refusal answered through
+/// [`ACCESS_DENIED_TYPE`], which is what an SDK reads the class of a `403` off.
+pub(super) const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
+/// The credential the request presented for a method an AUTHORIZER gates could not be
+/// AUTHENTICATED, so no authorization document was evaluated for it at all: `403` through
+/// [`ACCESS_DENIED_TYPE`], carrying that response type's OWN default body —
+/// `{"Message":"Access Denied"}`, fixed text, with nothing of the request and nothing of
+/// state in it.
+///
+/// This is the OTHER half of the one `403` an authorizer refuses a call with. The sentence
+/// [`access_denied`] words reports the outcome an evaluation reached for a caller the endpoint
+/// identified; a value that never authenticated reached no evaluation, so there is no outcome
+/// to word and the endpoint answers the gateway response's own sentence. Both are this status
+/// and this response type, so the BODY is the only signal a client has for telling "the
+/// credential you presented is not valid" from "your credential may not call this method" —
+/// and a developer's `PutGatewayResponse` customization of the type reaches both.
+pub(super) const ACCESS_DENIED: GatewayRefusal = GatewayRefusal {
+    response_type: ACCESS_DENIED_TYPE,
+    message: Some(Cow::Borrowed("Access Denied")),
+    error_type: Some(ACCESS_DENIED_EXCEPTION),
+    validation_detail: Cow::Borrowed(""),
+    message_member: AUTHORIZATION_MESSAGE_MEMBER,
+};
 
 /// The SigV4 credential an `AWS_IAM` method's caller presented does not authenticate: the
 /// access key id names no credential this emulator holds, or the signature is not the one

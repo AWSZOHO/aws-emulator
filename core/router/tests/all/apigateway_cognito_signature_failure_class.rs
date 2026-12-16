@@ -17,10 +17,12 @@
 //! > segments, nothing signed it — and a signed token whose `iss` names no user pool the
 //! > authorizer's `providerARNs` list, authorized nobody: `401` `{"message":"Unauthorized"}`,
 //! > fixed text. A value the authorizer DID read as a signed token of a pool it TRUSTS, whose
-//! > signature does not check out against that pool's published key set, is that authorizer
-//! > denying the call: `403`, through the same `ACCESS_DENIED` gateway response a `CUSTOM`
-//! > authorizer's denial is answered through, so its sentence travels in that response's
-//! > IAM-shaped `Message` member. The two stages are ORDERED — the issuer is settled before the
+//! > signature does not check out against that pool's published key set, is a credential that
+//! > authorizer could not authenticate: `403`, through the same `ACCESS_DENIED` gateway response
+//! > a `CUSTOM` authorizer's denial is answered through, carrying THAT response type's own
+//! > default sentence in its IAM-shaped `Message` member — nothing evaluated an authorization
+//! > document for a value that authenticated nobody, so there is no evaluation outcome to
+//! > state. The two stages are ORDERED — the issuer is settled before the
 //! > signature — so the same unverifiable bytes earn `401` at an authorizer that does not list
 //! > their pool and `403` at one that does. Neither class reaches the integration.
 //!
@@ -66,10 +68,11 @@ const UNAUTHORIZED: u16 = 401;
 const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 
 /// The status and sentence a token of a TRUSTED pool that does not verify against that pool's
-/// published key set earns: the authorizer denying the call, whose sentence travels in the
-/// IAM-shaped `Message` member of the `ACCESS_DENIED` gateway response.
+/// published key set earns: a credential the authorizer could not authenticate, answered with
+/// the `ACCESS_DENIED` gateway response's own default sentence in its IAM-shaped `Message`
+/// member.
 const DENIED: u16 = 403;
-const DENIED_MESSAGE: &str = "User is not authorized to access this resource";
+const DENIED_MESSAGE: &str = "Access Denied";
 
 /// The sentence the `API_CONFIGURATION_ERROR` / `AUTHORIZER_CONFIGURATION_ERROR` gateway
 /// responses carry — the `500` that must never answer a question about a token.

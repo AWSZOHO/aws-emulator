@@ -71,11 +71,11 @@ const UNAUTHORIZED: u16 = 401;
 const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 
 /// The status and sentence a token claiming a TRUSTED pool that does not verify against that
-/// pool's key set earns: the authorizer denying the call, which the data plane answers through
-/// the same `ACCESS_DENIED` gateway response a `CUSTOM` authorizer's refusal is answered
-/// through — so the sentence travels in that response's IAM-shaped `Message` member.
+/// pool's key set earns: a credential the authorizer could not authenticate, which the data
+/// plane answers through the `ACCESS_DENIED` gateway response, carrying that response type's
+/// own default sentence in its IAM-shaped `Message` member.
 const DENIED: u16 = 403;
-const DENIED_MESSAGE: &str = "User is not authorized to access this resource";
+const DENIED_MESSAGE: &str = "Access Denied";
 
 /// The sentence the `API_CONFIGURATION_ERROR` / `AUTHORIZER_CONFIGURATION_ERROR` gateway
 /// responses carry — the `500` that must never answer a token question.
