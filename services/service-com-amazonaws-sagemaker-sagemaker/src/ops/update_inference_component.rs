@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .flatten()
             .filter_map(|specification| specification.container.as_ref()?.image.as_deref())
         {
-            let deployed = crate::state::deployed_image(&*self.engine, ctx, image, resolved_at).await;
+            let deployed = crate::state::deployed_image(&*self.engine, ctx, image, resolved_at);
             deployed_images.insert(image.to_string(), deployed);
         }
 

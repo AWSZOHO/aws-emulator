@@ -265,19 +265,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // container": a model nothing asked to isolate is not isolated.
         let enable_network_isolation = Some(input.enable_network_isolation.unwrap_or(false));
         // What the model's containers DEPLOY, resolved once here so every hosting resource
-        // replays one resolution: each container's image path as specified, that path at the
-        // digest the registry holding it reports — the repository the path names, at the
-        // address this emulator answers that registry at, with the tag replaced by that digest
+        // replays one resolution: each container's image path as specified, and that path at
+        // the digest the registry holding it reports — the registry and repository the path
+        // names, byte for byte, with only the tag replaced by that digest
         // (see `crate::state::image_digest`). Resolved BEFORE this service's store is
-        // reached, because the registry whose digest and address it reads is another
-        // service's.
+        // reached, because the registry whose digest it reads is another service's.
         let created_at = ::std::time::SystemTime::now();
         let hosted: Vec<&ContainerDefinition> = primary_container
             .iter()
             .chain(containers.iter().flatten())
             .collect();
         let deployed_images =
-            crate::state::deployed_model_images(&*self.engine, ctx, &hosted, created_at).await;
+            crate::state::deployed_model_images(&*self.engine, ctx, &hosted, created_at);
 
         let mut store = state.lock();
         // The store is bounded, so a caller varying `ModelName` cannot grow it without

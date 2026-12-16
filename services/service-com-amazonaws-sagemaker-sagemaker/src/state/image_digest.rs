@@ -218,31 +218,28 @@ pub fn resolved_image_digest<Eng: Send + Sync + 'static>(
 /// for the model resolved to the `ResolvedImage`"
 /// (`smithy_query(query="shape",shape="DeployedImage")`).
 ///
-/// Two parts of the value are this emulator's: the DIGEST, and the ADDRESS the registry
-/// component names. The resolved path is the path of the image "hosted in this
-/// `ProductionVariant`" — read by splitting it on its first `/` and asking that authority for
-/// the repository at that digest — and here the registry hosting it is the one this emulator
-/// answers on, so the registry's labels are published over an address that leads back to this
-/// process rather than into a zone AWS serves its own endpoints in
-/// ([`super::served_image_path`]). The repository components are the caller's own, which is
-/// what lets a client that pins or audits a deployment compare the resolved path against the
-/// repository it asked for, and `SpecifiedImage` is the path the caller wrote, verbatim.
+/// ONE part of the value is this emulator's: the DIGEST. Everything ahead of it — the registry
+/// authority and the repository components — is the path the caller specified, byte for byte
+/// ([`super::image_at_digest`], which only replaces the qualifier of the last component): the
+/// resolved path is a PROVENANCE value, what a client that pins or audits a deployment compares
+/// against the `SpecifiedImage` it asked for, so the registry it names is the registry the model
+/// was created against and never an address of this process. `SpecifiedImage` is that same path
+/// with the qualifier the caller wrote, verbatim.
 ///
 /// Resolved on the WRITE path that records the reference, at the instant `at`, so every
 /// reader replays one resolution: an image pushed to the same tag afterwards does not change
 /// what an already-created resource reports, and no read changes what a later caller sees.
 #[must_use]
-pub async fn deployed_image<Eng: Send + Sync + 'static>(
+pub fn deployed_image<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &str,
     at: ::std::time::SystemTime,
 ) -> crate::ops::types::DeployedImage {
     let digest = resolved_image_digest(engine, ctx, image);
-    let resolved = super::image_at_digest(image, &digest);
     crate::ops::types::DeployedImage {
         specified_image: Some(image.to_string()),
-        resolved_image: Some(super::served_image_path(engine, ctx, &resolved).await),
+        resolved_image: Some(super::image_at_digest(image, &digest)),
         resolution_time: Some(super::timestamp(at)),
     }
 }
@@ -253,19 +250,17 @@ pub async fn deployed_image<Eng: Send + Sync + 'static>(
 ///
 /// A container that names no image path deploys none, so it contributes no entry.
 #[must_use]
-pub async fn deployed_model_images<Eng: Send + Sync + 'static>(
+pub fn deployed_model_images<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     containers: &[&crate::ops::types::ContainerDefinition],
     at: ::std::time::SystemTime,
 ) -> Vec<crate::ops::types::DeployedImage> {
-    let mut deployed = Vec::new();
-    for container in containers {
-        if let Some(image) = container.image.as_deref() {
-            deployed.push(deployed_image(engine, ctx, image, at).await);
-        }
-    }
-    deployed
+    containers
+        .iter()
+        .filter_map(|container| container.image.as_deref())
+        .map(|image| deployed_image(engine, ctx, image, at))
+        .collect()
 }
 
 /// Fill in what SageMaker itself resolves for one container of an inference
