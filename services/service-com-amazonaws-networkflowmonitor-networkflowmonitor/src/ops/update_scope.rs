@@ -182,10 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let to_delete = input.resources_to_delete.unwrap_or_default();
 
         // Before the store is reached at all: neither list this request carries
-        // may name more targets than one scope holds. `TargetResourceList`'s own
-        // `@length(1, 99)` already caps them, so this is the belt the monitor
-        // lists wear too (`state::request_overflow`) — one request can never
-        // allocate past the ceiling the stored list is held to below.
+        // may name more targets than one scope holds. `TargetResourceList` carries
+        // `@length(1, 1000)`, so the boundary validator lets far more than that
+        // through — this is the belt the monitor lists wear too
+        // (`state::request_overflow`), so one request can never allocate past the
+        // ceiling the stored list is held to below.
         for (member, named) in [
             ("resourcesToAdd", to_add.len()),
             ("resourcesToDelete", to_delete.len()),
@@ -219,10 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Network Flow Monitor generates metrics for the Region it runs in, so a
         // target this request would ADD has to name the Region the request is made
-        // in. Every refusal below happens BEFORE anything is written, so the scope
-        // a refused update names is left exactly as it was.
-        if to_add.iter().any(|target| target.region != region) {
-            return Err(UpdateScopeErrorModeled::ValidationException(cross_region_target()).into());
+        // in — the same rule `CreateScope` holds the list it stores to, decided in
+        // the one place that states it (`state::cross_region_targets`). Every
+        // refusal below happens BEFORE anything is written, so the scope a refused
+        // update names is left exactly as it was.
+        if let Some(refusal) = crate::state::cross_region_targets(&to_add, &region) {
+            return Err(UpdateScopeErrorModeled::ValidationException(refusal).into());
         }
 
         // One target named in both lists says two contradictory things about it,
@@ -293,19 +296,6 @@ fn holds_owner(targets: &[TargetResource], owner: &str) -> bool {
     targets.iter().any(|target| {
         crate::state::target_account_id(&target.target_identifier.target_id) == owner
     })
-}
-
-/// The modelled 400 for a target this request would add from another Region.
-///
-/// A constant for the condition: which entry of the list was wrong is the
-/// caller's own input, and the rule is the same for every one of them.
-fn cross_region_target() -> ValidationException {
-    ValidationException {
-        message: Some(crate::state::refusal_message(
-            "invalid input -> (invalid targets -> (The target region must match the \
-             service region -> (for the specified target resource)))",
-        )),
-    }
 }
 
 /// The modelled 400 for a request that would remove the scope's owner account,

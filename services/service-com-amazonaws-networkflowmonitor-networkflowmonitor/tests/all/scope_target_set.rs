@@ -45,10 +45,10 @@ fn rows() -> Vec<Row> {
     let a = target(&account(1), REGION);
     let b = target(&account(2), REGION);
     let c = target(&account(3), REGION);
-    // The same account in another Region, and the same Region with another
-    // account: each differs in ONE member of a target's identity, so neither is a
-    // repeat of `a`.
-    let a_elsewhere = target(&account(1), "eu-west-1");
+    // Another account in the same Region: a target's identity is its (Region,
+    // target type, account) triple, and every target of one create names the Region
+    // the create is made in, so the account is what distinguishes one pair from
+    // another here (`scope_create_target_rules.rs` pins the Region rule itself).
 
     // A long list in which every pair is named twice, built as
     // [p0, p0, p1, p1, ...]: the count dimension of the rule.
@@ -98,11 +98,6 @@ fn rows() -> Vec<Row> {
                 c.clone(),
             ],
             stored: vec![a.clone(), b.clone(), c.clone()],
-        },
-        Row {
-            case: "the same account in two Regions is two targets",
-            requested: vec![a.clone(), a_elsewhere.clone(), a.clone()],
-            stored: vec![a.clone(), a_elsewhere.clone()],
         },
         Row {
             case: "the same Region with two accounts is two targets",

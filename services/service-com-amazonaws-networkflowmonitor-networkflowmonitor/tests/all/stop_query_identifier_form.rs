@@ -31,7 +31,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{await_condition, recent_window, targets, Answer, Emulator};
+use crate::harness::{await_condition, recent_window, targets, Answer, Emulator, REGION};
 
 /// Which of the three top-contributors lifecycles a row drives: each binds its own
 /// stop, under its own collection and owner kind.
@@ -85,7 +85,7 @@ impl Plane {
     pub async fn new() -> Self {
         let emulator = Emulator::new();
         let scope = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             scope.status, 200,

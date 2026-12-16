@@ -362,7 +362,7 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
     // A real scope exists, so a refusal is about the id's form and not about an empty
     // store.
     let live = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     assert_eq!(
         live.status, OK,
@@ -392,7 +392,7 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
         let case = format!("{} / the live scope id", op.operation);
         let emulator = Emulator::new();
         let live = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         let answer = op.call(&emulator, &live.text("scopeId")).await;
         assert_ne!(
@@ -421,7 +421,7 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
 async fn a_well_formed_scope_id_the_store_does_not_hold_is_the_operations_resolution_error() {
     let emulator = Emulator::new();
     let live = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let live_id = live.text("scopeId");
 
@@ -504,7 +504,7 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
     let retired = emulator
         .create_scope_in(
             extra_region(0),
-            json!({ "targets": targets(&[("210987654321", "eu-west-1")]) }),
+            json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
         )
         .await;
     let retired_arn = retired.text("scopeArn");
@@ -882,7 +882,7 @@ async fn a_success_outside_the_rule_keeps_200() {
     let emulator = Emulator::new();
 
     let scope = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let scope_id = scope.text("scopeId");
     let scope_arn = scope.text("scopeArn");

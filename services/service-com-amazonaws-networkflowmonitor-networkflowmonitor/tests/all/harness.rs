@@ -483,13 +483,16 @@ impl Emulator {
     /// A scope holding one target, and the `scopeArn` it was minted with — the
     /// parent every monitor test needs.
     ///
+    /// Its target names the Region this emulator signs for: a scope's targets
+    /// name the Region its create is made in, whichever Region that is.
+    ///
     /// It carries a fixed `clientToken`, so a test that needs the parent scope
     /// more than once is answered with the SAME scope (the `@idempotent` replay)
     /// rather than asking for a second one the account's quota has no slot for.
     pub async fn scope_for_monitors(&self) -> String {
         let created = self
             .create_scope(json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", self.region.as_str())]),
                 "clientToken": client_token(0),
             }))
             .await;

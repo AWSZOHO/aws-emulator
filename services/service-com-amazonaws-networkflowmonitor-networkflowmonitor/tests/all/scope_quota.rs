@@ -118,7 +118,7 @@ async fn listed_scope_ids(emulator: &Emulator) -> Vec<String> {
 /// The create bodies the quota table spans: rows differ along the target count,
 /// whether a `clientToken` is carried, and whether `tags` are.
 fn create_bodies() -> Vec<(&'static str, Value)> {
-    // 25 targets: the count dimension, well inside `TargetResourceList`'s 1..99.
+    // 25 targets: the count dimension, well inside `TargetResourceList`'s 1..1000.
     let many: Vec<(String, String)> = (0..25)
         .map(|index| {
             (
@@ -139,18 +139,18 @@ fn create_bodies() -> Vec<(&'static str, Value)> {
         (
             "a clientToken and tags",
             json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", REGION)]),
                 "clientToken": client_token(31),
                 "tags": { "owner": "net-team" }
             }),
         ),
         (
-            "three targets spanning accounts and Regions",
+            "three targets spanning accounts",
             json!({
                 "targets": targets(&[
-                    ("111111111111", "eu-west-1"),
-                    ("222222222222", "ap-southeast-2"),
-                    ("333333333333", "us-east-2"),
+                    ("111111111111", REGION),
+                    ("222222222222", REGION),
+                    ("333333333333", REGION),
                 ])
             }),
         ),
@@ -212,7 +212,7 @@ async fn concurrent_creates_of_one_target_leave_exactly_one_winner() {
         ("the caller's own account", vec![(ACCOUNT_ID, REGION)]),
         (
             "two accounts in one target list",
-            vec![("111111111111", REGION), ("222222222222", "eu-west-1")],
+            vec![("111111111111", REGION), ("222222222222", REGION)],
         ),
     ] {
         let emulator = Emulator::new();
@@ -253,7 +253,9 @@ async fn concurrent_creates_of_one_target_leave_exactly_one_winner() {
 #[tokio::test]
 async fn each_region_holds_its_own_scope_and_a_delete_frees_the_slot() {
     let emulator = Emulator::new();
-    let body = json!({ "targets": targets(&[(ACCOUNT_ID, "us-east-1")]) });
+    // A scope's targets name the Region its create is signed for, so each Region's
+    // body is built for the Region that create is made in.
+    let body = |region: &str| json!({ "targets": targets(&[(ACCOUNT_ID, region)]) });
 
     // One scope per Region, over Regions the issue does not cite, plus the
     // harness's own: each create is accepted, and the second create in the SAME
@@ -261,7 +263,7 @@ async fn each_region_holds_its_own_scope_and_a_delete_frees_the_slot() {
     let mut minted: Vec<String> = Vec::new();
     for index in 0..4usize {
         let region = extra_region(index);
-        let created = emulator.create_scope_in(region, body.clone()).await;
+        let created = emulator.create_scope_in(region, body(region)).await;
         assert_eq!(
             created.status, 200,
             "case {region}: a Region's own slot must take a scope, got {} with body {}",
@@ -270,7 +272,7 @@ async fn each_region_holds_its_own_scope_and_a_delete_frees_the_slot() {
         minted.push(created.text("scopeId"));
         assert_quota_refusal(
             &format!("a second scope in {region}"),
-            &emulator.create_scope_in(region, body.clone()).await,
+            &emulator.create_scope_in(region, body(region)).await,
         );
     }
     // Each Region's scope was really stored, read back through the reader that
@@ -295,7 +297,7 @@ async fn each_region_holds_its_own_scope_and_a_delete_frees_the_slot() {
         200,
         "the delete must succeed"
     );
-    let again = emulator.create_scope_in(freed, body.clone()).await;
+    let again = emulator.create_scope_in(freed, body(freed)).await;
     assert_eq!(
         again.status, 200,
         "case {freed}: a freed slot must take a new scope, got {} with body {}",
@@ -310,7 +312,7 @@ async fn each_region_holds_its_own_scope_and_a_delete_frees_the_slot() {
     assert_quota_refusal(
         &format!("another Region ({}) is still occupied", extra_region(1)),
         &emulator
-            .create_scope_in(extra_region(1), body.clone())
+            .create_scope_in(extra_region(1), body(extra_region(1)))
             .await,
     );
 }
@@ -324,14 +326,16 @@ async fn the_store_is_bounded_across_regions_too() {
     const MAX_SCOPES: usize = 100;
 
     let emulator = Emulator::new();
-    let body = json!({ "targets": targets(&[(ACCOUNT_ID, "us-east-1")]) });
+    // Every create is signed for its own Region, and a scope's targets name the
+    // Region its create is made in.
+    let body = |region: &str| json!({ "targets": targets(&[(ACCOUNT_ID, region)]) });
     // Region strings a credential scope can carry (what `state::request_region`
     // accepts), which is the input a caller actually controls here — not a
     // published Region list.
     let named: Vec<String> = (0..=MAX_SCOPES).map(|index| format!("r{index}-1")).collect();
 
     for (index, region) in named.iter().take(MAX_SCOPES).enumerate() {
-        let created = emulator.create_scope_in(region, body.clone()).await;
+        let created = emulator.create_scope_in(region, body(region)).await;
         assert_eq!(
             created.status, 200,
             "case {index} ({region}): every create up to the ceiling succeeds, got {} with body {}",
@@ -339,7 +343,7 @@ async fn the_store_is_bounded_across_regions_too() {
         );
     }
     let past = emulator
-        .create_scope_in(&named[MAX_SCOPES], body.clone())
+        .create_scope_in(&named[MAX_SCOPES], body(&named[MAX_SCOPES]))
         .await;
     assert_eq!(
         past.status, 402,

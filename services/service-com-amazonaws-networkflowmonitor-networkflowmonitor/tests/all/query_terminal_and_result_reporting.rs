@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::harness::{recent_window, targets, Answer, Emulator, PAST_PROVISIONING};
+use crate::harness::{recent_window, targets, Answer, Emulator, PAST_PROVISIONING, REGION};
 
 /// Longer than `nfm::state::QUERY_COMPLETION_DELAY`, so a poll after this wait is
 /// one the clock already owes the terminal status to.
@@ -83,7 +83,7 @@ impl Plane {
     async fn new() -> Self {
         let emulator = Emulator::new();
         let scope = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             scope.status, 200,

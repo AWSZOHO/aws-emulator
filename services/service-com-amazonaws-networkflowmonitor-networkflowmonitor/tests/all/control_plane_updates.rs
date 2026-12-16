@@ -232,12 +232,6 @@ fn scope_update_rows() -> Vec<ScopeUpdate> {
             expected: vec![(first, REGION)],
         },
         ScopeUpdate {
-            case: "remove a target the scope holds in another Region",
-            initial: vec![(first, REGION), (second, "eu-west-1")],
-            body: json!({ "resourcesToDelete": targets(&[(second, "eu-west-1")]) }),
-            expected: vec![(first, REGION)],
-        },
-        ScopeUpdate {
             case: "add and remove different targets in one call",
             initial: vec![(first, REGION), (second, REGION)],
             body: json!({

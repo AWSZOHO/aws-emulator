@@ -479,7 +479,7 @@ async fn a_refusal_the_front_door_decides_closes_at_its_sentence() {
             method: "POST",
             uri: "/scopes".to_string(),
             body: Some(json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", REGION)]),
                 "clientToken": client_token(62),
             })),
             status: 402,

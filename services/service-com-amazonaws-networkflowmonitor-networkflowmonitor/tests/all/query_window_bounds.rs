@@ -95,7 +95,7 @@ impl Plane {
     async fn new() -> Self {
         let emulator = Emulator::new();
         let scope = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             scope.status, 200,

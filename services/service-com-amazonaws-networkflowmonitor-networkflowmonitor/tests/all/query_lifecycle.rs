@@ -35,7 +35,7 @@ use service_com_amazonaws_networkflowmonitor_networkflowmonitor as nfm;
 
 use crate::harness::{
     epoch_seconds_ago, is_uuid_shaped, recent_window, seconds_ago, targets, Answer, Emulator,
-    PAST_PROVISIONING,
+    PAST_PROVISIONING, REGION,
 };
 
 /// Longer than `nfm::state::QUERY_COMPLETION_DELAY`, so a poll after this wait is
@@ -94,7 +94,7 @@ impl Plane {
     async fn new() -> Self {
         let emulator = Emulator::new();
         let scope = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             scope.status, 200,

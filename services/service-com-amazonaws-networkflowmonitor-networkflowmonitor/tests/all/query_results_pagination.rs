@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::harness::{extra_region, recent_window, targets, Answer, Emulator};
+use crate::harness::{extra_region, recent_window, targets, Answer, Emulator, REGION};
 
 /// How long a poll for a status the clock owes keeps looking before it gives up.
 /// Deliberately far longer than the span a fresh resource or query settles after,
@@ -110,7 +110,7 @@ impl Plane {
         let emulator = Emulator::new();
 
         let scope = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             scope.status, 200,
@@ -125,7 +125,7 @@ impl Plane {
         let second = emulator
             .create_scope_in(
                 extra_region(0),
-                json!({ "targets": targets(&[("210987654321", "us-east-2")]) }),
+                json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
             )
             .await;
         assert_eq!(

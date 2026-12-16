@@ -202,18 +202,23 @@ pub const MAX_MONITOR_RESOURCES: usize = 100;
 pub const MIN_MONITOR_LOCAL_RESOURCES: usize = 1;
 
 /// The most targets one scope's `targets` list holds, and the most targets one
-/// request may name in either of `UpdateScope`'s two lists.
+/// request may name in `CreateScope`'s `targets` or in either of `UpdateScope`'s
+/// two lists.
 ///
 /// The scope counterpart of [`MAX_MONITOR_RESOURCES`], for the same reason: a
 /// target's identity includes its caller-chosen `accountId`, so without a ceiling
-/// a caller repeating `UpdateScope` with fresh account ids would grow one stored
-/// record — and the work every later call does over it — without limit.
-/// `TargetResourceList` carries `@length(1, 99)` on `UpdateScope`'s own members,
-/// so the boundary validator already caps ONE request's lists; this is what caps
-/// what the STORE ends up holding across calls. A request that would leave a
-/// scope past it is refused with the modelled `ValidationException` (HTTP 400,
-/// naming the member), the refusal `UpdateScope` models for a member it will not
-/// accept.
+/// a caller naming fresh account ids — all at once in a create, or a few per
+/// `UpdateScope` — would grow one stored record, and the work every later call
+/// does over it, without limit. `TargetResourceList` carries `@length(1, 1000)`
+/// on `CreateScope`'s `targets` and on both of `UpdateScope`'s members
+/// (`smithy_query(query="operation",operation="CreateScope,UpdateScope")`), so the
+/// boundary validator lets ten times this many targets reach a handler: EVERY
+/// write path of a scope's `targets` is held to this ceiling itself — the create
+/// on the list it would store, the update on the list it would leave behind — so a
+/// scope past it can neither be minted nor grown into. A request that would leave
+/// a scope past it is refused with the modelled `ValidationException` (HTTP 400,
+/// naming the member), the refusal both operations model for a member they will
+/// not accept.
 pub const MAX_SCOPE_TARGETS: usize = 100;
 
 /// How many `clientToken`s of already-applied updates a monitor remembers, so a
@@ -888,6 +893,35 @@ pub fn too_many_targets(named: usize) -> String {
         "{named} targets, more than the {MAX_SCOPE_TARGETS} one scope holds in \
          this emulator"
     )
+}
+
+/// The Region rule every target a request WRITES into a scope is held to, as the
+/// modelled 400 such a request is refused with — or `None` when every target in
+/// `targets` names `region`.
+///
+/// Network Flow Monitor generates metrics for the Region it runs in, so a target
+/// a request would store or add has to name the Region the request is made in.
+/// Both write paths of a scope's `targets` decide it here — `CreateScope` on the
+/// list it would store, `UpdateScope` on the list it would add — so one
+/// Region/account pair is admissible through both of them or through neither.
+///
+/// The message is a constant for the condition: which entry of the list named
+/// another Region is the caller's own input, and the rule is the same for every
+/// one of them, so the position of the offending entry does not change the
+/// wording.
+pub fn cross_region_targets(
+    targets: &[TargetResource],
+    region: &str,
+) -> Option<ValidationException> {
+    targets
+        .iter()
+        .any(|target| target.region != region)
+        .then(|| ValidationException {
+            message: Some(refusal_message(
+                "invalid input -> (invalid targets -> (The target region must match the \
+                 service region -> (for the specified target resource)))",
+            )),
+        })
 }
 
 /// Which member of an `UpdateMonitor` request this service will not accept on the

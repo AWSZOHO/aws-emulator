@@ -177,7 +177,7 @@ async fn delete_scope_is_refused_while_a_monitor_references_the_scope() {
         // about one scope's references.
         let emulator = Emulator::new();
         let created = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             created.status, 200,
@@ -306,12 +306,12 @@ async fn only_the_addressed_scopes_own_monitors_block_its_delete() {
     // Two scopes in one store, each in its own Region (the account's scope quota is
     // per Region).
     let watched = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let free = emulator
         .create_scope_in(
             extra_region(0),
-            json!({ "targets": targets(&[("210987654321", "eu-west-1")]) }),
+            json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
         )
         .await;
     for (case, answer) in [("the watched scope", &watched), ("the free scope", &free)] {

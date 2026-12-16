@@ -10,7 +10,11 @@
 //! scope that Region was asked for. A scope is a per-account/Region singleton
 //! ([`crate::state::SCOPE_QUOTA`]), so a create that would claim a second slot in
 //! the Region the request is made in is refused with the modelled
-//! `ServiceQuotaExceededException`.
+//! `ServiceQuotaExceededException`. The `targets` it would store are held to the
+//! same two rules `UpdateScope` holds the list it would leave behind to — at most
+//! [`crate::state::MAX_SCOPE_TARGETS`] of them, each naming the Region the request
+//! is made in ([`crate::state::cross_region_targets`]) — so this operation mints
+//! no scope that `UpdateScope` would refuse to edit.
 //!
 //! ## Shape of an operation
 //!
@@ -216,11 +220,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Not a replay, so this request would claim a scope slot: a scope is a
-        // per-account/Region singleton, so the request is refused when this
-        // account already holds one in the Region the request is made in. The
-        // check runs under the SAME lock that mints below, so two concurrent
-        // creates serialize into one winner and every later one is refused.
+        // A scope's `targets` is a set keyed by (Region, target type, account), so
+        // a create stores the request's list as a set too: a Region/account pair
+        // named twice is stored once, and the record holds the same targets whether
+        // a pair was named here or added later by `UpdateScope`.
+        let targets = crate::state::deduped_entries(&input.targets);
+
+        // The list this create would STORE is held to exactly what `UpdateScope`
+        // holds the list it would leave behind to, so a scope this service will not
+        // edit is one it never mints either.
+        //
+        // The ceiling first: `TargetResourceList` carries `@length(1, 1000)`, so the
+        // boundary validator lets ten times the ceiling one scope is held to
+        // (`state::MAX_SCOPE_TARGETS`) reach this handler. Without this the cap
+        // could be sidestepped by creating the oversized scope instead of growing
+        // one into it — and the record that resulted could never be edited again,
+        // because the update decides the same ceiling on the list it would leave
+        // behind, even for a request that only removes targets.
+        if targets.len() > crate::state::MAX_SCOPE_TARGETS {
+            return Err(CreateScopeErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "targets",
+                    crate::state::too_many_targets(targets.len()),
+                ),
+            )
+            .into());
+        }
+
+        // Then the Region rule: Network Flow Monitor generates metrics for the
+        // Region it runs in, so every target this create would store has to name
+        // the Region the request is made in — the rule `UpdateScope` holds an
+        // addition to, in the one place that states it.
+        if let Some(refusal) = crate::state::cross_region_targets(&targets, &region) {
+            return Err(CreateScopeErrorModeled::ValidationException(refusal).into());
+        }
+
+        // Not a replay and a list this service will hold, so this request would
+        // claim a scope slot: a scope is a per-account/Region singleton, so the
+        // request is refused when this account already holds one in the Region the
+        // request is made in. The check runs under the SAME lock that mints below,
+        // so two concurrent creates serialize into one winner and every later one
+        // is refused.
         if state.scopes_in_region(&region) >= crate::state::SCOPE_QUOTA {
             return Err(CreateScopeErrorModeled::ServiceQuotaExceededException(
                 crate::state::quota_exceeded(
@@ -243,12 +283,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // A scope's `targets` is a set keyed by (Region, target type, account), so
-        // a create stores the request's list as a set too: a Region/account pair
-        // named twice is stored once, and the record holds the same targets whether
-        // a pair was named here or added later by `UpdateScope`.
-        let targets = crate::state::deduped_entries(&input.targets);
 
         let sequence = state.next_sequence();
         let scope_id = crate::state::scope_id(sequence);

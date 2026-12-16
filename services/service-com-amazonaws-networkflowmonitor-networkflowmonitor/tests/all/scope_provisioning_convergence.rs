@@ -47,7 +47,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "one target, no tags, no clientToken",
             region: REGION,
-            body: json!({ "targets": targets(&[("123456789012", "us-east-1")]) }),
+            body: json!({ "targets": targets(&[("123456789012", REGION)]) }),
         },
         Row {
             case: "two targets and tags",
@@ -55,7 +55,7 @@ fn rows() -> Vec<Row> {
             body: json!({
                 "targets": targets(&[
                     ("123456789012", "eu-central-1"),
-                    ("210987654321", "eu-west-1"),
+                    ("210987654321", "eu-central-1"),
                 ]),
                 "tags": { "team": "net", "env": "test" }
             }),
@@ -66,8 +66,8 @@ fn rows() -> Vec<Row> {
             body: json!({
                 "targets": targets(&[
                     ("111111111111", "ap-northeast-1"),
-                    ("222222222222", "ap-southeast-1"),
-                    ("333333333333", "ap-south-1"),
+                    ("222222222222", "ap-northeast-1"),
+                    ("333333333333", "ap-northeast-1"),
                 ]),
                 "clientToken": client_token(91)
             }),

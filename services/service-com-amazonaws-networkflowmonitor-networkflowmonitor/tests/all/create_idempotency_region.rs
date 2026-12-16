@@ -51,55 +51,68 @@ fn assert_slot_taken(case: &str, answer: &Answer) {
 }
 
 /// One row of the cross-Region scope table: the Region the token minted its scope in,
-/// the Regions that then reuse the SAME token, and the bodies both carry.
+/// the Regions that then reuse the SAME token, and what both bodies ask for.
+///
+/// A scope's targets name the Region its create is made in, so a row carries the
+/// ACCOUNT each body's single target names and the body is built per Region
+/// ([`scope_body`]).
 struct ScopeRow {
     case: &'static str,
     minting_region: &'static str,
     reusing_regions: Vec<&'static str>,
-    /// The body the minting create carries, without its `clientToken`.
-    minted_body: Value,
-    /// The body each reusing create carries, without its `clientToken`: the same ask
-    /// as the minting one in most rows, a DIFFERENT one in the row that shows a token
-    /// reused in another Region is not even a conflict there.
-    reused_body: Value,
+    /// The account the minting create's target names.
+    minted_account: &'static str,
+    /// The account each reusing create's target names: the same ask as the minting
+    /// one in most rows, a DIFFERENT one in the row that shows a token reused in
+    /// another Region is not even a conflict there.
+    reused_account: &'static str,
+    /// The tags both bodies carry, for the row that carries any.
+    tags: Option<Value>,
+}
+
+/// The `CreateScope` body whose one target names `account` in `region`, carrying
+/// `tags` when the row has any and no `clientToken` ([`with_token`] adds that).
+fn scope_body(account: &str, region: &str, tags: Option<&Value>) -> Value {
+    let mut body = json!({ "targets": targets(&[(account, region)]) });
+    if let Some(tags) = tags {
+        body["tags"] = tags.clone();
+    }
+    body
 }
 
 fn scope_rows() -> Vec<ScopeRow> {
-    let one_target = json!({ "targets": targets(&[(ACCOUNT_ID, "us-east-1")]) });
-    let other_target = json!({ "targets": targets(&[("111111111111", "us-east-1")]) });
-    let tagged = json!({
-        "targets": targets(&[(ACCOUNT_ID, "us-east-1")]),
-        "tags": { "env": "prod" },
-    });
-
     vec![
         ScopeRow {
             case: "the harness Region mints, one other Region reuses the token",
             minting_region: REGION,
             reusing_regions: vec![extra_region(0)],
-            minted_body: one_target.clone(),
-            reused_body: one_target.clone(),
+            minted_account: ACCOUNT_ID,
+            reused_account: ACCOUNT_ID,
+            tags: None,
         },
         ScopeRow {
             case: "another Region mints, three more reuse the token",
             minting_region: extra_region(1),
             reusing_regions: vec![extra_region(2), extra_region(3), extra_region(4)],
-            minted_body: one_target.clone(),
-            reused_body: one_target.clone(),
+            minted_account: ACCOUNT_ID,
+            reused_account: ACCOUNT_ID,
+            tags: None,
         },
         ScopeRow {
             case: "the reusing request asks for DIFFERENT targets",
             minting_region: REGION,
             reusing_regions: vec![extra_region(5)],
-            minted_body: one_target.clone(),
-            reused_body: other_target,
+            minted_account: ACCOUNT_ID,
+            reused_account: "111111111111",
+            tags: None,
         },
         ScopeRow {
             case: "the body carries tags",
             minting_region: extra_region(6),
             reusing_regions: vec![REGION, extra_region(7)],
-            minted_body: tagged.clone(),
-            reused_body: tagged,
+            minted_account: ACCOUNT_ID,
+            reused_account: ACCOUNT_ID,
+            tags: Some(json!({ "env": "prod" })),
         },
     ]
 }
@@ -117,8 +130,13 @@ async fn a_create_token_names_a_scope_only_in_the_region_that_minted_it() {
         let emulator = Emulator::new();
         let token = client_token(960 + index as u32);
 
+        let minted_body = scope_body(
+            row.minted_account,
+            row.minting_region,
+            row.tags.as_ref(),
+        );
         let minted = emulator
-            .create_scope_in(row.minting_region, with_token(&row.minted_body, &token))
+            .create_scope_in(row.minting_region, with_token(&minted_body, &token))
             .await;
         assert_eq!(
             minted.status, 200,
@@ -136,7 +154,7 @@ async fn a_create_token_names_a_scope_only_in_the_region_that_minted_it() {
 
         // The token REPLAYED where it minted still answers with that very scope.
         let replay = emulator
-            .create_scope_in(row.minting_region, with_token(&row.minted_body, &token))
+            .create_scope_in(row.minting_region, with_token(&minted_body, &token))
             .await;
         assert_eq!(
             replay.status, 200,
@@ -153,8 +171,11 @@ async fn a_create_token_names_a_scope_only_in_the_region_that_minted_it() {
 
         let mut seen = vec![minted_id.clone()];
         for region in &row.reusing_regions {
+            // The reusing Region's own body: the same ask as the minting one, named
+            // for the Region this request is made in.
+            let reused_body = scope_body(row.reused_account, region, row.tags.as_ref());
             let created = emulator
-                .create_scope_in(region, with_token(&row.reused_body, &token))
+                .create_scope_in(region, with_token(&reused_body, &token))
                 .await;
             assert_eq!(
                 created.status, 200,
@@ -195,9 +216,7 @@ async fn a_create_token_names_a_scope_only_in_the_region_that_minted_it() {
             );
             assert_slot_taken(
                 &format!("{} / {region}: a tokenless create after the mint", row.case),
-                &emulator
-                    .create_scope_in(region, row.reused_body.clone())
-                    .await,
+                &emulator.create_scope_in(region, reused_body.clone()).await,
             );
             seen.push(scope_id);
         }
@@ -216,14 +235,14 @@ async fn a_create_token_names_a_scope_only_in_the_region_that_minted_it() {
 
 /// The same rule, from the other side: in the Region that minted the scope the token
 /// reused for a DIFFERENT ask is the modelled conflict, while in another Region that
-/// very request is a create. One request, two Regions, two answers — which is what
-/// makes the Region the discriminator rather than the comparison.
+/// same ask is a create. One ask, two Regions, two answers — which is what makes the
+/// Region the discriminator rather than the comparison.
 #[tokio::test]
 async fn a_token_reused_for_another_ask_conflicts_only_where_it_minted() {
     let emulator = Emulator::new();
     let token = client_token(970);
-    let minted_body = json!({ "targets": targets(&[(ACCOUNT_ID, "us-east-1")]) });
-    let other_body = json!({ "targets": targets(&[("222222222222", "us-east-1")]) });
+    let minted_body = json!({ "targets": targets(&[(ACCOUNT_ID, REGION)]) });
+    let other_body = json!({ "targets": targets(&[("222222222222", REGION)]) });
 
     let minted = emulator
         .create_scope_in(REGION, with_token(&minted_body, &token))
@@ -253,8 +272,12 @@ async fn a_token_reused_for_another_ask_conflicts_only_where_it_minted() {
     );
 
     let elsewhere = extra_region(8);
+    // The same ask, named for the Region this request is made in: a scope's targets
+    // name the Region its create is made in, so the body differs in that and in
+    // nothing else.
+    let elsewhere_body = json!({ "targets": targets(&[("222222222222", elsewhere)]) });
     let created = emulator
-        .create_scope_in(elsewhere, with_token(&other_body, &token))
+        .create_scope_in(elsewhere, with_token(&elsewhere_body, &token))
         .await;
     assert_eq!(
         created.status, 200,

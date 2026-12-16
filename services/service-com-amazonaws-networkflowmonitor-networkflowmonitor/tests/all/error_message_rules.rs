@@ -283,7 +283,7 @@ async fn the_reported_arn_is_the_arn_the_resource_carried() {
 
     let created_scope = emulator
         .create_scope(json!({
-            "targets": targets(&[("123456789012", "us-east-1")]),
+            "targets": targets(&[("123456789012", REGION)]),
             "clientToken": client_token(1),
         }))
         .await;
@@ -733,7 +733,7 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
             "CreateScope claiming a second slot in the Region",
             emulator
                 .create_scope(json!({
-                    "targets": targets(&[("123456789012", "us-east-1")]),
+                    "targets": targets(&[("123456789012", REGION)]),
                     "clientToken": client_token(13),
                 }))
                 .await,
@@ -960,7 +960,7 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
     // The round trip the 404 row below closes: a scope created, tagged, untagged, torn down.
     let created = emulator
         .create_scope(json!({
-            "targets": targets(&[("123456789012", "us-east-1")]),
+            "targets": targets(&[("123456789012", REGION)]),
             "clientToken": client_token(21),
         }))
         .await;
@@ -1079,7 +1079,7 @@ async fn a_refusal_body_carries_the_sentence_and_the_class_alone() {
             method: "POST",
             uri: "/scopes".to_string(),
             body: Some(json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", REGION)]),
                 "clientToken": client_token(22),
             })),
             status: 402,
@@ -1227,7 +1227,7 @@ async fn a_torn_down_scope_states_the_missing_scope_sentence_alone() {
         let emulator = Emulator::new_in(region);
         let created = emulator
             .create_scope(json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", region)]),
                 "clientToken": client_token(31),
             }))
             .await;
@@ -1409,7 +1409,7 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
     let emulator = Emulator::new();
     let created = emulator
         .create_scope(json!({
-            "targets": targets(&[("123456789012", "us-east-1")]),
+            "targets": targets(&[("123456789012", REGION)]),
             "clientToken": client_token(41),
         }))
         .await;

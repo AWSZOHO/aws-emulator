@@ -268,7 +268,7 @@ async fn delete_scope_is_refused_while_any_record_holds_the_scopes_arn() {
         // about one scope's references.
         let emulator = Emulator::new();
         let created = emulator
-            .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+            .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
             .await;
         assert_eq!(
             created.status, 200,
@@ -462,12 +462,12 @@ async fn only_the_addressed_scopes_own_references_block_its_delete() {
     // Two scopes in one store, each in its own Region (the account's scope quota is
     // per Region).
     let watched = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let free = emulator
         .create_scope_in(
             extra_region(0),
-            json!({ "targets": targets(&[("210987654321", "eu-west-1")]) }),
+            json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
         )
         .await;
     for (case, answer) in [("the watched scope", &watched), ("the free scope", &free)] {
@@ -616,7 +616,7 @@ async fn deleting_a_scope_gives_back_the_query_slots_its_queries_held() {
     let emulator = Emulator::new();
 
     let first = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     assert_eq!(
         first.status, 200,
@@ -643,7 +643,7 @@ async fn deleting_a_scope_gives_back_the_query_slots_its_queries_held() {
     // So a fresh scope fills the whole ceiling again: every slot the deleted scope's
     // unreachable queries were holding is back.
     let second = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     assert_eq!(
         second.status, 200,
@@ -672,12 +672,12 @@ async fn a_scope_delete_leaves_every_other_owners_queries_reachable() {
     let emulator = Emulator::new();
 
     let kept = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let doomed = emulator
         .create_scope_in(
             extra_region(0),
-            json!({ "targets": targets(&[("210987654321", "eu-west-1")]) }),
+            json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
         )
         .await;
     for (case, answer) in [("the kept scope", &kept), ("the doomed scope", &doomed)] {

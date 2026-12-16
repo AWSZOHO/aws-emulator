@@ -43,35 +43,40 @@ struct ScopeRow {
     body: Value,
 }
 
+/// The rows of the scope create-and-read-back table.
+///
+/// Every caller of this table creates row `i`'s scope in `extra_region(i)` — the
+/// account holds one scope per Region — and a scope's targets name the Region its
+/// create is made in, so row `i`'s targets name that same Region.
 fn scope_rows() -> Vec<ScopeRow> {
-    // 25 targets: the count dimension, well inside `TargetResourceList`'s 1..100.
-    let many: Vec<(String, String)> = (0..25)
-        .map(|index| (format!("{:012}", 100_000_000_000u64 + index), format!("us-west-{}", index % 2 + 1)))
+    // 25 targets: the count dimension, well inside `TargetResourceList`'s 1..1000.
+    let many: Vec<String> = (0..25)
+        .map(|index| format!("{:012}", 100_000_000_000u64 + index))
         .collect();
     let many_refs: Vec<(&str, &str)> = many
         .iter()
-        .map(|(account, region)| (account.as_str(), region.as_str()))
+        .map(|account| (account.as_str(), extra_region(3)))
         .collect();
     vec![
         ScopeRow {
             case: "one target, no clientToken and no tags",
-            body: json!({ "targets": targets(&[("123456789012", "us-east-1")]) }),
+            body: json!({ "targets": targets(&[("123456789012", extra_region(0))]) }),
         },
         ScopeRow {
             case: "the issue's recorded shape, with a clientToken and tags",
             body: json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", extra_region(1))]),
                 "clientToken": client_token(1),
                 "tags": { "owner": "net-team", "env": "prod" }
             }),
         },
         ScopeRow {
-            case: "three targets spanning accounts and Regions",
+            case: "three targets spanning accounts",
             body: json!({
                 "targets": targets(&[
-                    ("111111111111", "eu-west-1"),
-                    ("222222222222", "ap-southeast-2"),
-                    ("333333333333", "us-east-2"),
+                    ("111111111111", extra_region(2)),
+                    ("222222222222", extra_region(2)),
+                    ("333333333333", extra_region(2)),
                 ]),
                 "tags": { "cost-center": "4711" }
             }),
@@ -205,7 +210,7 @@ async fn a_scope_arn_carries_the_region_the_request_is_signed_for() {
 async fn a_scope_is_succeeded_for_the_first_read_after_its_create() {
     let emulator = Emulator::new();
     let created = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let scope_id = created.text("scopeId");
     assert_eq!(
@@ -239,7 +244,7 @@ async fn get_scope_on_an_id_the_store_does_not_hold_is_404() {
     let emulator = Emulator::new();
     // One real scope exists, so a 404 is about the id and not about an empty store.
     let created = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     let known = created.text("scopeId");
 
@@ -275,7 +280,7 @@ async fn one_client_token_creates_one_scope() {
     let emulator = Emulator::new();
     let token = client_token(7);
     let body = json!({
-        "targets": targets(&[("444444444444", "us-east-1"), ("555555555555", "us-west-2")]),
+        "targets": targets(&[("444444444444", REGION), ("555555555555", REGION)]),
         "clientToken": token,
         "tags": { "team": "net" }
     });
@@ -310,7 +315,7 @@ async fn one_client_token_creates_one_scope() {
     // claims that Region's own slot and mints a second scope.
     let refused = emulator
         .create_scope(json!({
-            "targets": targets(&[("444444444444", "us-east-1")]),
+            "targets": targets(&[("444444444444", REGION)]),
             "clientToken": client_token(8)
         }))
         .await;
@@ -323,7 +328,7 @@ async fn one_client_token_creates_one_scope() {
         .create_scope_in(
             extra_region(0),
             json!({
-                "targets": targets(&[("444444444444", "us-east-1")]),
+                "targets": targets(&[("444444444444", extra_region(0))]),
                 "clientToken": client_token(8)
             }),
         )
@@ -345,12 +350,12 @@ async fn one_client_token_creates_one_scope() {
     for (case, changed) in [
         (
             "different targets",
-            json!({ "targets": targets(&[("666666666666", "us-east-1")]), "clientToken": token }),
+            json!({ "targets": targets(&[("666666666666", REGION)]), "clientToken": token }),
         ),
         (
             "different tags",
             json!({
-                "targets": targets(&[("444444444444", "us-east-1"), ("555555555555", "us-west-2")]),
+                "targets": targets(&[("444444444444", REGION), ("555555555555", REGION)]),
                 "clientToken": token,
                 "tags": { "team": "other" }
             }),
@@ -1295,7 +1300,7 @@ async fn delete_scope_on_an_id_the_store_does_not_hold_is_404() {
     let emulator = Emulator::new();
     // One real scope exists, so a 404 is about the id and not about an empty store.
     let created = emulator
-        .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
+        .create_scope(json!({ "targets": targets(&[("123456789012", REGION)]) }))
         .await;
     assert_eq!(
         created.status, 200,
@@ -1310,7 +1315,7 @@ async fn delete_scope_on_an_id_the_store_does_not_hold_is_404() {
     let deleted_once = emulator
         .create_scope_in(
             extra_region(0),
-            json!({ "targets": targets(&[("210987654321", "eu-west-1")]) }),
+            json!({ "targets": targets(&[("210987654321", extra_region(0))]) }),
         )
         .await;
     let deleted_id = deleted_once.text("scopeId");
@@ -1369,8 +1374,8 @@ async fn delete_scope_on_an_id_the_store_does_not_hold_is_404() {
 #[tokio::test]
 async fn deleting_a_scope_retires_its_arn_and_frees_its_client_token() {
     for (index, pairs) in [
-        vec![("123456789012", "us-east-1")],
-        vec![("111111111111", "eu-west-1"), ("222222222222", "us-east-2")],
+        vec![("123456789012", REGION)],
+        vec![("111111111111", REGION), ("222222222222", REGION)],
     ]
     .into_iter()
     .enumerate()

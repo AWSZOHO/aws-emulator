@@ -137,16 +137,18 @@ pub(crate) async fn create(
 ) -> Resource {
     match kind {
         Kind::Scope => {
+            // The scope is signed for the Region `seed` names, and a scope's
+            // targets name the Region its create is made in, so the target names
+            // that same Region.
+            let region = extra_region(seed as usize % EXTRA_REGIONS.len());
             let mut body = json!({
-                "targets": targets(&[("123456789012", "us-east-1")]),
+                "targets": targets(&[("123456789012", region)]),
                 "clientToken": client_token(seed),
             });
             if let Some(tags) = tags {
                 body["tags"] = tags.clone();
             }
-            let created = emulator
-                .create_scope_in(extra_region(seed as usize % EXTRA_REGIONS.len()), body)
-                .await;
+            let created = emulator.create_scope_in(region, body).await;
             assert_eq!(
                 created.status, 200,
                 "case scope/{seed}: the scope must be created, got {} with body {}",

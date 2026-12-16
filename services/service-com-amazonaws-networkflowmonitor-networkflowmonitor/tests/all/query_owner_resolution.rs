@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::harness::{client_token, recent_window, targets, Answer, Emulator};
+use crate::harness::{client_token, recent_window, targets, Answer, Emulator, REGION};
 
 /// The sentence AWS words a query-interface call whose owning MONITOR does not exist
 /// with: fixed text in full, with no monitor name and no ARN in it.
@@ -292,7 +292,7 @@ async fn every_query_operation_refuses_an_absent_owner_with_the_fixed_sentence()
     // not about an empty store.
     let live = emulator
         .create_scope(json!({
-            "targets": targets(&[("123456789012", "us-east-1")]),
+            "targets": targets(&[("123456789012", REGION)]),
             "clientToken": client_token(71),
         }))
         .await;
@@ -530,7 +530,7 @@ async fn a_malformed_scope_id_is_refused_after_the_member_it_arrived_in() {
     // A live scope exists, so a refusal is about the form and not about an empty store.
     let live = emulator
         .create_scope(json!({
-            "targets": targets(&[("123456789012", "us-east-1")]),
+            "targets": targets(&[("123456789012", REGION)]),
             "clientToken": client_token(74),
         }))
         .await;
