@@ -7,11 +7,14 @@
 //!
 //! * a `FileSystemPolicy` is a document a file system CARRIES — a file system none was
 //!   ever stored on answers the read with 404 `PolicyNotFound` and no sentence;
-//! * the WRITE echoes the document the request submitted, byte for byte, while what is
-//!   STORED — and so what the read reports — is that document re-serialized in the one
-//!   canonical layout an attached policy is reported in, with every value inside a
-//!   statement's `Condition` written as the string the policy language defines a condition
-//!   value as;
+//! * neither the write nor the read reports the request's bytes: what the file system
+//!   carries is the document the policy engine PARSED, every element settled into the one
+//!   form a parsed document holds it in (a statement naming no resource of its own scoped to
+//!   the file system the policy is attached to, a bare-string principal as the typed object
+//!   it stands for, one statement object as the statement list, a one-value list as that
+//!   value alone, a condition's values as the strings the policy language defines them as) —
+//!   and that one document is reported in TWO layouts, minified by the write and indented by
+//!   the read, so one submitted text cannot be byte-identical to both;
 //! * a document that is not an IAM resource-based policy is refused 400
 //!   `InvalidPolicyException` with AWS's fixed sentence for that class, and so is one whose
 //!   explicit `Deny` would leave the calling principal unable to make a future
@@ -65,6 +68,67 @@ const POLICY_MAX_LENGTH: usize = 20_000;
 /// The account segment of an ARN: `arn:<partition>:<service>:<region>:<account>:<rest>`.
 fn account_of(arn: &str) -> String {
     arn.split(':').nth(4).unwrap_or_default().to_string()
+}
+
+/// The document EFS's policy engine settles a submitted one into, stated over the PARSED
+/// document rather than over its text: `Statement` holds the LIST of statements the policy
+/// language reads it as, a statement that names NO resource of its own — neither `Resource`
+/// nor `NotResource` — is scoped to the file system the policy is attached to (`attached_to`,
+/// that file system's own ARN), and a principal written as the bare string the language
+/// admits — or as the one-value list that says the same thing — is the typed object that
+/// string stands for, the `AWS` principal type.
+///
+/// The rows this is applied to carry their other elements in the settled form already (no
+/// one-value `Action`/`Resource` list, no condition value written as another JSON type), so
+/// these are the spellings it has to settle.
+fn settled(document: &Value, attached_to: &str) -> Value {
+    let mut settled = document.clone();
+    let statements = match settled.get("Statement").cloned() {
+        Some(Value::Array(many)) => many,
+        Some(one) => vec![one],
+        None => return settled,
+    };
+    settled["Statement"] = Value::Array(
+        statements
+            .into_iter()
+            .map(|mut statement| {
+                for element in ["Principal", "NotPrincipal"] {
+                    let named = match statement.get(element) {
+                        Some(Value::String(one)) => Some(one.clone()),
+                        Some(Value::Array(many)) if many.len() == 1 => {
+                            many[0].as_str().map(str::to_string)
+                        }
+                        _ => None,
+                    };
+                    if let Some(named) = named {
+                        statement[element] = json!({ "AWS": named });
+                    }
+                }
+                if statement.get("Resource").is_none() && statement.get("NotResource").is_none() {
+                    statement["Resource"] = json!(attached_to);
+                }
+                statement
+            })
+            .collect(),
+    );
+    settled
+}
+
+/// The pairing the two file-system-policy operations report ONE stored document under: the
+/// write reports it MINIFIED and the read reports it indented, so the write's text is the
+/// read's with the whitespace between its JSON tokens dropped — and no submitted text can be
+/// byte-identical to both.
+fn assert_reported_in_both_layouts(case: &str, written: &str, read: &str) {
+    let minified = service_common::json_document::minified(read);
+    assert_eq!(
+        written, minified,
+        "case {case:?}: expected the write to report the stored document minified \
+         ({minified:?}), got {written:?}"
+    );
+    assert!(
+        read.contains('\n'),
+        "case {case:?}: expected the read to report that document indented, got {read:?}"
+    );
 }
 
 /// The whole `PolicyNotFound` refusal: the modelled status and error shape, its
@@ -321,9 +385,11 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
     );
 
     for (case, document) in accepted_documents(&file_system_arn) {
-        let submitted = document.to_string();
         let put = efs
-            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
+            .put_file_system_policy(
+                &file_system_id,
+                json!({ "Policy": document.to_string() }),
+            )
             .await;
         assert_eq!(
             put.status, 200,
@@ -336,16 +402,8 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
             "case {case:?}: the acceptance names the file system it applies to, got {:?}",
             put.get("FileSystemId")
         );
-        // The WRITE echoes the submitted document, byte for byte.
-        assert_eq!(
-            put.string("Policy"),
-            submitted,
-            "case {case:?}: the write echoes the submitted document, got {:?}",
-            put.get("Policy")
-        );
-
         // ROUND TRIP: an independent read observes the STORED document — the submitted one
-        // re-serialized in the canonical layout.
+        // parsed and re-serialized, indented.
         let described = efs.describe_file_system_policy(&file_system_id).await;
         assert_eq!(
             described.status, 200,
@@ -353,16 +411,20 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
             described.status, described.body
         );
         let reported = described.string("Policy");
-        // Whatever the layout, it is the same POLICY: the read's document parses equal to
-        // the submitted one. WHICH layout the read reports is pinned, text for text, by
+        // Whatever the layout, it is the SETTLED document: the read's text parses equal to
+        // the submitted document with its shorthand elements in the forms a parsed document
+        // holds them. WHICH layout the read reports is pinned, text for text, by
         // `the_read_reports_the_stored_document_in_aws_layout`.
         let parsed: Value = serde_json::from_str(&reported)
             .unwrap_or_else(|error| panic!("case {case:?}: reported Policy is JSON: {error}"));
         assert_eq!(
-            parsed, document,
-            "case {case:?}: the read's document parses equal to the submitted one, got \
+            parsed,
+            settled(&document, &file_system_arn),
+            "case {case:?}: the read's document parses equal to the settled submitted one, got \
              {reported:?}"
         );
+        // The WRITE reports that same stored document, minified.
+        assert_reported_in_both_layouts(case, &put.string("Policy"), &reported);
         assert_eq!(
             described.string("FileSystemId"),
             file_system_id,
@@ -376,18 +438,13 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
             .put_file_system_policy(&file_system_id, json!({ "Policy": reported.clone() }))
             .await;
         assert_eq!(
-            again.string("Policy"),
-            reported,
-            "case {case:?}: re-storing the reported document echoes it unchanged, got {:?}",
-            again.get("Policy")
-        );
-        assert_eq!(
             efs.describe_file_system_policy(&file_system_id)
                 .await
                 .string("Policy"),
             reported,
             "case {case:?}: re-storing the reported document stores it unchanged"
         );
+        assert_reported_in_both_layouts(case, &again.string("Policy"), &reported);
     }
 }
 
@@ -530,20 +587,17 @@ async fn the_lockout_safety_check_refuses_a_deny_of_future_policy_updates() {
             "case {case:?}: the bypassing request expected 200, got {} {:?}",
             bypassed.status, bypassed.body
         );
-        assert_eq!(
-            bypassed.string("Policy"),
-            submitted,
-            "case {case:?}: the bypassing write echoes the submitted document, got {:?}",
-            bypassed.get("Policy")
-        );
         let described = efs.describe_file_system_policy(&file_system_id).await;
         let reported = described.string("Policy");
         let parsed: Value = serde_json::from_str(&reported)
             .unwrap_or_else(|error| panic!("case {case:?}: reported Policy is JSON: {error}"));
         assert_eq!(
-            parsed, document,
+            parsed,
+            settled(&document, &file_system_arn),
             "case {case:?}: the read observes the bypassed document, got {reported:?}"
         );
+        // The bypassing write reports that same stored document, minified.
+        assert_reported_in_both_layouts(case, &bypassed.string("Policy"), &reported);
     }
 }
 
@@ -708,36 +762,68 @@ async fn the_file_system_policy_operations_refuse_what_they_cannot_serve() {
     );
 }
 
-/// RULE: `DescribeFileSystemPolicy` reports the STORED document — the submitted one
-/// re-serialized in the one layout an attached policy is reported in: each member of an
-/// object on its own line indented two spaces per enclosing object, a space on BOTH sides
-/// of the key/value colon, an array laid out inline so a statement list reads `[ {` … `} ]`,
-/// a one-value list of the elements the policy language documents as "a string or an array
-/// of strings" written as that string alone, and every value inside a statement's
-/// `Condition` written as a string, which is what the language defines a condition value as.
+/// RULE: neither operation reports the request's bytes. Both report the STORED document —
+/// the submitted one PARSED and re-serialized, with every element settled into the form a
+/// parsed document holds it in: the statement list as a list however one statement was
+/// written, a statement that names no resource of its own scoped to the file system the
+/// policy is attached to (its own ARN, written where the policy language orders the element),
+/// a principal written as the bare string the language admits as the typed object that string
+/// stands for, a one-value list of the elements the language documents as "a string or an
+/// array of strings" as that string alone, and every value inside a statement's `Condition` as
+/// a string, which is what the language defines a condition value as. That one document is
+/// reported in TWO layouts: the READ indents it — each member of an object on its own line,
+/// two spaces per enclosing object, a space on BOTH sides of the key/value colon, an array
+/// inline so the statement list reads `[ {` … `} ]` — and the WRITE minifies it, with no
+/// whitespace between its tokens at all.
 ///
 /// The rows differ along what that rule generalises over: the whitespace the document was
-/// submitted with, the JSON type of a condition's value, the arity of a value list, the
-/// nesting of an object, and the number of statements. The last row is the rendering itself,
-/// re-submitted: the layout is a FIXED POINT, so a client that stores what it read sees no
-/// drift.
+/// submitted with, which spelling an element was written in (a bare-string principal, a
+/// one-value principal list, the typed object, one statement as an object), whether the
+/// statement names a resource of its own, the JSON type of a condition's value, the arity of a
+/// value list, the nesting of an object, and the number of statements. Two rows are the
+/// reported renderings themselves, re-submitted: each layout is a FIXED POINT, so a client
+/// that stores what it read sees no drift.
 #[tokio::test]
 async fn the_read_reports_the_stored_document_in_aws_layout() {
-    // (case, the document as the request submits it, the text the read reports)
-    let rows: [(&str, String, String); 5] = [
+    let efs = Emulator::new();
+    let created = efs
+        .create_file_system(json!({ "CreationToken": "policy-rendering" }))
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "CreateFileSystem: expected 201, got {} {:?}",
+        created.status, created.body
+    );
+    let file_system_id = created.string("FileSystemId");
+    // The resource a statement naming none of its own is scoped to is THIS file system, so
+    // the ARN every row expects is the one the create reported rather than one written here.
+    let own_arn = created.string("FileSystemArn");
+    efs.wait_until_available(&file_system_id).await;
+
+    // (case, the document as the request submits it, the text the read reports, the text the
+    // write reports), each with ATTACHED_ARN standing for that ARN.
+    let rows: [(&str, String, String, String); 7] = [
         (
             "a compact document with a nested principal and a string condition value",
-            r#"{"Version":"2012-10-17","Statement":[{"Sid":"AllowMount","Effect":"Allow","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalTag/team":"red"}}}]}"#
-                .to_string(),
+            AWS_MINIFIED.to_string(),
             AWS_LAYOUT.to_string(),
+            AWS_MINIFIED.to_string(),
         ),
         (
-            "the reported rendering submitted back, which changes nothing",
+            "the rendering the read reported, submitted back, which changes nothing",
             AWS_LAYOUT.to_string(),
             AWS_LAYOUT.to_string(),
+            AWS_MINIFIED.to_string(),
         ),
         (
-            "a condition value written as the JSON boolean the language gives a string form",
+            "the rendering the write reported, submitted back, which changes nothing either",
+            AWS_MINIFIED.to_string(),
+            AWS_LAYOUT.to_string(),
+            AWS_MINIFIED.to_string(),
+        ),
+        (
+            "a bare-string principal, no resource of the statement's own, and a condition \
+             value written as the JSON boolean the language gives a string form",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount","Condition":{"Bool":{"aws:SecureTransport":true}}}]}"#
                 .to_string(),
             [
@@ -745,8 +831,11 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
                 "  \"Version\" : \"2012-10-17\",",
                 "  \"Statement\" : [ {",
                 "    \"Effect\" : \"Allow\",",
-                "    \"Principal\" : \"*\",",
+                "    \"Principal\" : {",
+                "      \"AWS\" : \"*\"",
+                "    },",
                 "    \"Action\" : \"elasticfilesystem:ClientMount\",",
+                "    \"Resource\" : \"<the file system's own ARN>\",",
                 "    \"Condition\" : {",
                 "      \"Bool\" : {",
                 "        \"aws:SecureTransport\" : \"true\"",
@@ -756,6 +845,8 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
                 "}",
             ]
             .join("\n"),
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","Resource":"<the file system's own ARN>","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}"#
+                .to_string(),
         ),
         (
             "a one-value list collapsed, a many-value list inline, and a numeric condition \
@@ -772,6 +863,7 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
                 "    },",
                 "    \"Action\" : [ \"elasticfilesystem:ClientMount\", \
                  \"elasticfilesystem:ClientWrite\" ],",
+                "    \"Resource\" : \"<the file system's own ARN>\",",
                 "    \"Condition\" : {",
                 "      \"NumericLessThan\" : {",
                 "        \"aws:MultiFactorAuthAge\" : \"3600\"",
@@ -781,9 +873,12 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
                 "}",
             ]
             .join("\n"),
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::210987654321:root"},"Action":["elasticfilesystem:ClientMount","elasticfilesystem:ClientWrite"],"Resource":"<the file system's own ARN>","Condition":{"NumericLessThan":{"aws:MultiFactorAuthAge":"3600"}}}]}"#
+                .to_string(),
         ),
         (
-            "two statements, so the list keeps its brackets around both",
+            "two statements, so the list keeps its brackets around both, and each is scoped \
+             to the file system",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount"},{"Effect":"Deny","Principal":"*","Action":"elasticfilesystem:ClientWrite"}]}"#
                 .to_string(),
             [
@@ -791,38 +886,66 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
                 "  \"Version\" : \"2012-10-17\",",
                 "  \"Statement\" : [ {",
                 "    \"Effect\" : \"Allow\",",
-                "    \"Principal\" : \"*\",",
-                "    \"Action\" : \"elasticfilesystem:ClientMount\"",
+                "    \"Principal\" : {",
+                "      \"AWS\" : \"*\"",
+                "    },",
+                "    \"Action\" : \"elasticfilesystem:ClientMount\",",
+                "    \"Resource\" : \"<the file system's own ARN>\"",
                 "  }, {",
                 "    \"Effect\" : \"Deny\",",
-                "    \"Principal\" : \"*\",",
-                "    \"Action\" : \"elasticfilesystem:ClientWrite\"",
+                "    \"Principal\" : {",
+                "      \"AWS\" : \"*\"",
+                "    },",
+                "    \"Action\" : \"elasticfilesystem:ClientWrite\",",
+                "    \"Resource\" : \"<the file system's own ARN>\"",
                 "  } ]",
                 "}",
             ]
             .join("\n"),
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","Resource":"<the file system's own ARN>"},{"Effect":"Deny","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientWrite","Resource":"<the file system's own ARN>"}]}"#
+                .to_string(),
+        ),
+        (
+            "one statement written as the object the policy language reads as a list of one, \
+             its principal as the one-value list that collapses to the shorthand",
+            r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":["*"],"Action":"elasticfilesystem:ClientMount"}}"#
+                .to_string(),
+            [
+                "{",
+                "  \"Version\" : \"2012-10-17\",",
+                "  \"Statement\" : [ {",
+                "    \"Effect\" : \"Allow\",",
+                "    \"Principal\" : {",
+                "      \"AWS\" : \"*\"",
+                "    },",
+                "    \"Action\" : \"elasticfilesystem:ClientMount\",",
+                "    \"Resource\" : \"<the file system's own ARN>\"",
+                "  } ]",
+                "}",
+            ]
+            .join("\n"),
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","Resource":"<the file system's own ARN>"}]}"#
+                .to_string(),
         ),
     ];
 
-    let efs = Emulator::new();
-    let file_system_id = efs.available_file_system("policy-rendering").await;
-
-    for (case, submitted, expected) in rows {
+    for (case, submitted, indented, minified) in rows {
+        let indented = indented.replace(ATTACHED_ARN, &own_arn);
+        let minified = minified.replace(ATTACHED_ARN, &own_arn);
         let put = efs
-            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
+            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted }))
             .await;
         assert_eq!(
             put.status, 200,
             "case {case:?}: PutFileSystemPolicy expected 200, got {} {:?}",
             put.status, put.body
         );
-        // The WRITE echoes the submitted document, byte for byte, whatever layout it was
+        // The WRITE reports the stored document MINIFIED, whatever layout the request was
         // written in.
+        let written = put.string("Policy");
         assert_eq!(
-            put.string("Policy"),
-            submitted,
-            "case {case:?}: expected the write to echo the submitted document, got {:?}",
-            put.get("Policy")
+            written, minified,
+            "case {case:?}: expected the write to report {minified:?}, got {written:?}"
         );
 
         let described = efs.describe_file_system_policy(&file_system_id).await;
@@ -833,22 +956,38 @@ async fn the_read_reports_the_stored_document_in_aws_layout() {
         );
         let reported = described.string("Policy");
         assert_eq!(
-            reported, expected,
-            "case {case:?}: expected the stored rendering {expected:?}, got {reported:?}"
+            reported, indented,
+            "case {case:?}: expected the stored rendering {indented:?}, got {reported:?}"
         );
+        // The two responses are ONE document in two layouts.
+        assert_reported_in_both_layouts(case, &written, &reported);
     }
 }
 
-/// The layout the read reports a policy in, for the first row of
+/// What the rows of [`the_read_reports_the_stored_document_in_aws_layout`] write where the
+/// file system's OWN ARN belongs: that value is minted per run, so no row spells one out.
+const ATTACHED_ARN: &str = "<the file system's own ARN>";
+
+/// The layout the READ reports a policy in, for the first row of
 /// [`the_read_reports_the_stored_document_in_aws_layout`] — written out as the recorded
-/// response of an attached EFS file-system policy shows it, and re-submitted by the row
-/// after it to pin the rendering as a fixed point.
+/// response of an attached EFS file-system policy shows it, and re-submitted by a later row
+/// to pin the rendering as a fixed point.
 const AWS_LAYOUT: &str = "{\n  \"Version\" : \"2012-10-17\",\n  \"Statement\" : [ {\n    \
                           \"Sid\" : \"AllowMount\",\n    \"Effect\" : \"Allow\",\n    \
                           \"Principal\" : {\n      \"AWS\" : \"*\"\n    },\n    \"Action\" : \
                           \"elasticfilesystem:ClientMount\",\n    \"Resource\" : \"*\",\n    \
                           \"Condition\" : {\n      \"StringEquals\" : {\n        \
                           \"aws:PrincipalTag/team\" : \"red\"\n      }\n    }\n  } ]\n}";
+
+/// The SAME document in the layout the WRITE reports it in, as the recorded response of the
+/// write that attached one shows it: no whitespace between the tokens at all, so no space
+/// after a `:` and none after a `,`. Submitted by a row of its own, the write's rendering
+/// being a fixed point too.
+const AWS_MINIFIED: &str = concat!(
+    r#"{"Version":"2012-10-17","Statement":[{"Sid":"AllowMount","Effect":"Allow","#,
+    r#""Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","#,
+    r#""Resource":"*","Condition":{"StringEquals":{"aws:PrincipalTag/team":"red"}}}]}"#
+);
 
 /// RULE: the lockout safety check asks whether the candidate document would prevent the
 /// principal MAKING THIS REQUEST from a future `PutFileSystemPolicy` call on this file
@@ -963,17 +1102,16 @@ async fn the_lockout_check_decides_a_condition_this_request_answers() {
                  {:?}",
                 put.status, put.body
             );
-            assert_eq!(
-                put.string("Policy"),
-                submitted,
-                "case {case:?}: the write echoes the submitted document, got {:?}",
-                put.get("Policy")
-            );
             let described = efs.describe_file_system_policy(&file_system_id).await;
             assert_eq!(
                 described.status, 200,
                 "case {case:?}: the read of the stored document expected 200, got {} {:?}",
                 described.status, described.body
+            );
+            assert_reported_in_both_layouts(
+                case,
+                &put.string("Policy"),
+                &described.string("Policy"),
             );
         } else {
             assert_invalid_policy(case, &put, LOCKOUT_MESSAGE);
@@ -1023,10 +1161,14 @@ async fn an_over_long_policy_is_refused_quoting_the_whole_submitted_document() {
                 "case {case:?}: expected 200, got {} {:?}",
                 reply.status, reply.body
             );
-            assert_eq!(
-                reply.string("Policy"),
-                submitted,
-                "case {case:?}: the write echoes the submitted document"
+            // A document AT the maximum is stored and reported, in the two layouts the
+            // operations report one stored document in — the indented one longer than the
+            // member's own maximum, which is no reason to report a different text.
+            let described = efs.describe_file_system_policy(&file_system_id).await;
+            assert_reported_in_both_layouts(
+                case,
+                &reply.string("Policy"),
+                &described.string("Policy"),
             );
             continue;
         }

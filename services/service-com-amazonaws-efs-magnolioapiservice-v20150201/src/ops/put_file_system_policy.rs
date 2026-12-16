@@ -9,11 +9,13 @@
 //! documented default being false. A refused request stores nothing, so the file system
 //! goes on carrying the policy (or the absence of one) the refusal found.
 //!
-//! The write and the read report the accepted document in DIFFERENT text: this operation
-//! echoes the document the request submitted, byte for byte, while what is stored — and so
-//! what `DescribeFileSystemPolicy` reports — is the document re-serialized in the one
-//! canonical layout an attached policy is reported in
-//! ([`service_common::iam_policy::canonical_document_with_condition_values_as_strings`]).
+//! The write and the read report the accepted document in two DIFFERENT layouts, because
+//! neither reports the request's bytes: what the file system carries is the document this
+//! service's policy engine PARSED, with every element settled into the form the parsed
+//! document holds it in — including the file system's own ARN, written into a statement that
+//! names no resource of its own — and that one document is settled once and laid out twice
+//! ([`service_common::iam_attached_policy::attached_document`]): this operation reports it
+//! MINIFIED where `DescribeFileSystemPolicy` reports it indented.
 //!
 //! ## Reaching this service's state
 //!
@@ -216,28 +218,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A file system always has exactly one file system policy", so an accepted
         // document REPLACES whatever the file system carried. What is STORED — and so what
-        // the read reports — is the document's CANONICAL rendering: the file system carries
-        // the document this service's policy engine parsed, re-serialized in one layout,
-        // with every value inside a statement's `Condition` written as the string the policy
-        // language defines a condition value as. So two callers who submit the same policy
-        // written differently read the same text back.
-        let stored =
-            ::service_common::iam_policy::canonical_document_with_condition_values_as_strings(
-                &input.policy,
-            );
+        // the read reports — is the document this service's policy engine PARSED,
+        // re-serialized: every element in the one form the parsed document holds it in — a
+        // statement that names no resource of its own scoped to THIS file system, the
+        // implicit resource of a policy attached to it; a bare-string principal in the typed
+        // object that string stands for; one statement object as the statement list; a
+        // one-value list as its value alone; a condition's values as the strings the policy
+        // language defines them as. So two callers who submit the same policy written
+        // differently read the same text back.
+        let reported = ::service_common::iam_attached_policy::attached_document(
+            &input.policy,
+            &file_system_arn,
+        );
         let Some(file_system) = state.file_systems.get_mut(&file_system_id) else {
             return Err(internal_server_error());
         };
-        file_system.file_system_policy = Some(stored);
+        file_system.file_system_policy = Some(reported.indented);
 
-        // The WRITE reports the document the REQUEST submitted, byte for byte: "The JSON
-        // formatted FileSystemPolicy for the EFS file system" is echoed back on the write as
-        // the caller wrote it, so a client that compares the response against the document
-        // it attached — or hashes both to confirm the write landed — finds its own text. The
-        // re-serialized rendering is what the READ reports.
+        // The WRITE reports the document the file system now CARRIES, not the one the request
+        // submitted: the same settled document as the read's, written MINIFIED — no whitespace
+        // between its tokens at all — where the read writes it indented. One submitted text
+        // cannot be byte-identical to both, so neither response is an echo, and a client that
+        // compares what it attached against what it submitted learns what the service settled
+        // the document into.
         Ok(PutFileSystemPolicyOutput {
             file_system_id: Some(file_system_id),
-            policy: Some(input.policy),
+            policy: Some(reported.minified),
         })
     }
 }

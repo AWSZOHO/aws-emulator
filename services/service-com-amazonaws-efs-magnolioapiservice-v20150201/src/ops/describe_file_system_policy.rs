@@ -6,6 +6,11 @@
 //! `PolicyNotFound` while it carries none, because a resource policy is a stored document
 //! rather than a member every file system has.
 //!
+//! The document reported is the STORED one, which is the document this service's policy
+//! engine parsed and re-serialized when it was attached
+//! ([`service_common::iam_attached_policy::attached_document`]): indented, where
+//! `PutFileSystemPolicy` reports that same document minified.
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request — so

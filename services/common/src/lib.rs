@@ -742,6 +742,12 @@ pub mod iam_policy_principals;
 /// written as the string it names — so no two services report one policy's bytes
 /// differently.
 pub mod iam_policy_rendering;
+/// The ONE document a service reports for an IAM resource-based policy ATTACHED to one of
+/// its resources: the submitted text parsed and settled into the forms its policy engine
+/// holds the document's elements in — including the attached resource a statement naming
+/// none of its own is scoped to — in the two layouts that service reports it in, minified by
+/// the write and indented by the read.
+pub mod iam_attached_policy;
 /// The ONE resolution of an identity a resource-based policy grants to against this
 /// account's IAM, for every service that resolves a policy document's principals before it
 /// stores it.

@@ -1103,7 +1103,7 @@ fn render_canonically(
 /// The element whose value is a statement's condition block: inside it, a condition's values
 /// are the strings the policy language defines them as (see
 /// [`canonical_document_with_condition_values_as_strings`]).
-const CONDITION_ELEMENT: &str = "Condition";
+pub const CONDITION_ELEMENT: &str = "Condition";
 
 /// The re-indenter behind [`canonical_document`]: walks the submitted document a token at a
 /// time, copying every token verbatim into `rendered` and writing the canonical whitespace
