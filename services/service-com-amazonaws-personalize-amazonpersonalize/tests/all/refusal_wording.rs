@@ -552,6 +552,298 @@ async fn a_lookup_that_resolves_to_nothing_names_the_kind_of_resource_it_looked_
     }
 }
 
+/// The same, for an ARN that addresses no dataset IMPORT job: Amazon Personalize words an
+/// import-job lookup with the kind named first and the ARN last, as it does for a dataset
+/// group and a dataset.
+///
+/// Written out here rather than read from `crate::state` for the reason above.
+fn dataset_import_job_not_found_message(arn: &str) -> String {
+    format!("The given dataset import job does not exist: {arn}")
+}
+
+/// The same, for an ARN that addresses no dataset EXPORT job: the neighbouring job kind
+/// reads the Arn-generic sentence, which names no kind at all.
+///
+/// Written out here rather than read from `crate::state` for the reason above.
+fn dataset_export_job_not_found_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
+}
+
+/// The operations that resolve a dataset-import-job ARN, and so can answer the not-found
+/// class for one. Source: this crate's `OPERATIONS.md` — `DescribeDatasetImportJob` reads
+/// one by its own member, and `ListTagsForResource` resolves any ARN this service mints,
+/// an import job's included.
+const DATASET_IMPORT_JOB_LOOKUPS: &[(&str, &str)] = &[
+    ("DescribeDatasetImportJob", "datasetImportJobArn"),
+    ("ListTagsForResource", "resourceArn"),
+];
+
+/// The same for a dataset-EXPORT-job ARN, the neighbouring kind in the same ARN space,
+/// which reads the Arn-generic sentence.
+const DATASET_EXPORT_JOB_LOOKUPS: &[(&str, &str)] = &[
+    ("DescribeDatasetExportJob", "datasetExportJobArn"),
+    ("ListTagsForResource", "resourceArn"),
+];
+
+#[tokio::test]
+async fn a_dataset_import_job_lookup_that_resolves_to_nothing_names_the_import_job() {
+    let emulator = Emulator::new();
+
+    // The rows vary the shape of an ARN that addresses no import job — a plain name, every
+    // permitted character class, a long name, a name with the id suffix a job ARN carries,
+    // and another region and account — and each is asked of both operations that resolve
+    // one. None of that reaches the sentence: the ARN is its only variable part.
+    let absent_import_jobs: &[(&str, String)] = &[
+        (
+            "an import job under a plain name",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-import-job/absent-job"),
+        ),
+        (
+            "an import job with dashes, digits and underscores",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-import-job/Absent-9_job"),
+        ),
+        (
+            "an import job under a long name",
+            format!(
+                "arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-import-job/{}",
+                "j".repeat(63)
+            ),
+        ),
+        (
+            "an import job whose name carries an id suffix",
+            format!(
+                "arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-import-job/probe-imp-job-1c0955f6"
+            ),
+        ),
+        (
+            "an import job in another region and account",
+            "arn:aws:personalize:eu-west-1:210987654321:dataset-import-job/elsewhere".to_string(),
+        ),
+    ];
+
+    for (case, arn) in absent_import_jobs {
+        let expected = dataset_import_job_not_found_message(arn);
+        for (operation, member) in DATASET_IMPORT_JOB_LOOKUPS {
+            assert_refused(
+                &emulator,
+                operation,
+                member,
+                arn,
+                (400, "ResourceNotFoundException", &expected),
+                case,
+            )
+            .await;
+        }
+    }
+
+    // The contrast: the neighbouring job kind in the same ARN space reads the Arn-generic
+    // sentence, so the wording above belongs to the KIND the ARN names rather than having
+    // become this service's one shared template again.
+    let absent_export_jobs: &[(&str, String)] = &[
+        (
+            "an export job under a plain name",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-export-job/absent-job"),
+        ),
+        (
+            "an export job in another region and account",
+            "arn:aws:personalize:eu-west-1:210987654321:dataset-export-job/elsewhere".to_string(),
+        ),
+    ];
+    for (case, arn) in absent_export_jobs {
+        let expected = dataset_export_job_not_found_message(arn);
+        for (operation, member) in DATASET_EXPORT_JOB_LOOKUPS {
+            assert_refused(
+                &emulator,
+                operation,
+                member,
+                arn,
+                (400, "ResourceNotFoundException", &expected),
+                case,
+            )
+            .await;
+        }
+    }
+
+    // And a resource that DOES exist is still read through the shared ARN resolver, so the
+    // sentence above belongs to a lookup that found nothing rather than to every call.
+    let case = "a schema that exists, read by ARN";
+    let schema_arn = create_schema(
+        &emulator,
+        "import-job-wording-control",
+        &avro_schema("Items"),
+        case,
+    )
+    .await;
+    let (status, body) = emulator
+        .call_with_arn("ListTagsForResource", "resourceArn", &schema_arn)
+        .await;
+    assert_eq!(
+        (status, body["tags"].as_array().map(Vec::len)),
+        (200, Some(0)),
+        "case {case:?}: expected the resource's tags, got {status} {body:?}"
+    );
+}
+
+/// One row of the range table: the call that carries a number outside its member's
+/// modelled `@range`, and the requirement the refusal states for it.
+struct RangeRow {
+    case: &'static str,
+    operation: &'static str,
+    /// The member the out-of-range number was carried in, as the clause spells it.
+    member: &'static str,
+    /// The number the request carried, as JSON.
+    value: i64,
+    /// The bound half of the clause, read off the model
+    /// (`smithy_query(query="shape", shape="MaxResults,CreateCampaignRequest")`:
+    /// `MaxResults` is `@range(min: 1, max: 100)` and `TransactionsPerSecond`
+    /// `@range(min: 1)`).
+    requirement: &'static str,
+    /// What the request carries besides the out-of-range member, so the number under test
+    /// is the only thing left to refuse.
+    rest: fn() -> serde_json::Value,
+}
+
+/// A request carrying nothing but the member under test.
+fn nothing_else() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+/// What `CreateCampaign` needs beside `minProvisionedTPS`: both members its shape marks
+/// `@required`, each inside its own constraints, so the only violation is the number.
+fn campaign_members() -> serde_json::Value {
+    serde_json::json!({
+        "name": "range-wording-campaign",
+        "solutionVersionArn":
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:solution/a-solution/00000001"),
+    })
+}
+
+#[tokio::test]
+async fn a_number_outside_its_modelled_range_is_refused_without_quoting_the_number() {
+    let emulator = Emulator::new();
+
+    // The rows vary what the rule generalises over: which END of the range was broken
+    // (below the minimum, above the maximum), how far outside it the number is (one step,
+    // far outside, negative), the member and the operation carrying it, and a member whose
+    // shape declares a minimum only. Every row reads the same sentence shape, with its own
+    // member and its own bound.
+    let rows: &[RangeRow] = &[
+        RangeRow {
+            case: "a page size one below the minimum",
+            operation: "ListDataDeletionJobs",
+            member: "maxResults",
+            value: 0,
+            requirement: "greater than or equal to 1",
+            rest: nothing_else,
+        },
+        RangeRow {
+            case: "a page size one below the minimum, on another listing",
+            operation: "ListSchemas",
+            member: "maxResults",
+            value: 0,
+            requirement: "greater than or equal to 1",
+            rest: nothing_else,
+        },
+        RangeRow {
+            case: "a negative page size",
+            operation: "ListDatasetGroups",
+            member: "maxResults",
+            value: -7,
+            requirement: "greater than or equal to 1",
+            rest: nothing_else,
+        },
+        RangeRow {
+            case: "a page size one above the maximum",
+            operation: "ListSolutions",
+            member: "maxResults",
+            value: 101,
+            requirement: "less than or equal to 100",
+            rest: nothing_else,
+        },
+        RangeRow {
+            case: "a page size far above the maximum",
+            operation: "ListEventTrackers",
+            member: "maxResults",
+            value: 100_000,
+            requirement: "less than or equal to 100",
+            rest: nothing_else,
+        },
+        RangeRow {
+            case: "a provisioned throughput below the minimum",
+            operation: "CreateCampaign",
+            member: "minProvisionedTPS",
+            value: 0,
+            requirement: "greater than or equal to 1",
+            rest: campaign_members,
+        },
+    ];
+
+    for row in rows {
+        let mut body = (row.rest)();
+        body[row.member] = serde_json::json!(row.value);
+        let case = row.case;
+        let (status, answered) = emulator.call(row.operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {} to answer HTTP 400, got {status} {answered:?}",
+            row.operation
+        );
+        assert!(
+            error_code(&answered).contains("ValidationException"),
+            "case {case:?}: expected a ValidationException, got {answered:?}"
+        );
+        let expected = format!(
+            "1 validation error detected: Value at '{}' failed to satisfy constraint: Member \
+             must have value {}",
+            row.member, row.requirement
+        );
+        let message = error_message(&answered);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        let quoted = format!("'{}'", row.value);
+        assert!(
+            !message.contains(&quoted),
+            "case {case:?}: the clause quotes no rejected number, got {message:?}"
+        );
+    }
+
+    // A string refused for the LENGTH its member declares still echoes what the caller
+    // sent, so the value is withheld for the numeric-bound class and not for every refusal.
+    let case = "a name one character past its member's maximum";
+    let too_long = "n".repeat(64);
+    let (status, answered) = emulator
+        .call(
+            "CreateDatasetGroup",
+            serde_json::json!({"name": too_long.clone()}),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} {answered:?}"
+    );
+    let message = error_message(&answered);
+    assert!(
+        message.starts_with(&format!(
+            "1 validation error detected: Value '{too_long}' at 'name' failed to satisfy \
+             constraint: "
+        )),
+        "case {case:?}: expected the clause to echo the submitted value, got {message:?}"
+    );
+
+    // And a page size INSIDE the range is served, so the refusals above are about the bound
+    // rather than about the member.
+    let case = "a page size inside the range";
+    let (status, answered) = emulator
+        .call("ListSchemas", serde_json::json!({"maxResults": 100}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200, got {status} {answered:?}"
+    );
+}
+
 /// The operations that resolve a `solutionArn`, and so can answer the not-found class for
 /// one. Source: this crate's `OPERATIONS.md` (`DescribeSolution` reads one,
 /// `CreateSolutionVersion` references one and `ListSolutionVersions` narrows its listing to

@@ -326,12 +326,14 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::DatasetGroup => format!("The given dataset group does not exist: {arn}"),
         MissingResource::Dataset => format!("The given dataset does not exist: {arn}"),
         MissingResource::Solution => format!("The given solution does not exist: {arn}"),
+        MissingResource::DatasetImportJob => {
+            format!("The given dataset import job does not exist: {arn}")
+        }
         // Every other kind this service addresses by ARN reads the same sentence: the
         // ARN the caller named is its one variable part. A solution VERSION is among
         // them — Amazon Personalize words a version lookup Arn-generically even though
         // the version's ARN is its solution's with the version id appended.
         MissingResource::SolutionVersion
-        | MissingResource::DatasetImportJob
         | MissingResource::DatasetExportJob
         | MissingResource::Campaign
         | MissingResource::Filter
@@ -342,7 +344,8 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
 /// The Arn-generic not-found sentence: the ARN the caller asked about is its one variable
 /// part, and it names neither the kind of resource nor the operation that looked it up.
 ///
-/// Every kind but the dataset group, the dataset and the solution reads it, and so does a
+/// Every kind but the dataset group, the dataset, the solution and the dataset import job
+/// reads it, and so does a
 /// lookup whose ARN names a kind this store holds no resources of at all
 /// ([`tagging::not_found_message`]) — a caller must not learn from the wording which
 /// resource kinds this emulator implements.

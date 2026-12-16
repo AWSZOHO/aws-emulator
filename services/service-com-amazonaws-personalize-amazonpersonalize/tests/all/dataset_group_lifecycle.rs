@@ -1924,7 +1924,7 @@ async fn a_tag_listing_refuses_an_arn_that_addresses_nothing() {
             "a dataset import job that was never created",
             arn("dataset-import-job/absent"),
             format!(
-                "Resource Arn {} does not exist.",
+                "The given dataset import job does not exist: {}",
                 arn("dataset-import-job/absent")
             ),
         ),

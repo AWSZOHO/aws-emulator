@@ -43,12 +43,14 @@
 //! ## How this service states a request refused before a handler ran
 //!
 //! In the envelope AWS states a constraint refusal in — `N validation error(s) detected: `
-//! over one clause per broken constraint — with the one arm of that sentence this service
+//! over one clause per broken constraint — with the two arms of that sentence this service
 //! words differently from the framework: a value outside a member's `@pattern` is stated
 //! against the input position and the expression ALONE, and the expression is quoted the
-//! way the service publishes it rather than as the model writes it. [`withholds_value`]
-//! holds the first half of that and the shared renderer holds the rest, so the words
-//! cannot drift per crate.
+//! way the service publishes it rather than as the model writes it; a value outside a
+//! member's `@range` is stated against the member path and the bound alone, reflecting the
+//! number back no more than the first arm reflects the string. [`withholds_value`] holds
+//! that half of both and the shared renderer holds the rest, so the words cannot drift per
+//! crate.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -60,14 +62,21 @@ use std::sync::Arc;
 ///
 /// True for an EXPRESSION violation (`@pattern`), whatever member carries it: this
 /// service's constraint sentence for that class names the input position and the
-/// expression alone and reflects nothing of the value back. The decision is the
-/// CONSTRAINT CLASS's and not the member's, because the same member states its value for
-/// one requirement and withholds it for another.
+/// expression alone and reflects nothing of the value back. True as well for a NUMERIC
+/// bound violation — a value outside the `@range` its member's shape declares, either end
+/// of it — whose sentence names the member path and the bound alone: `Value at '<member
+/// path>' failed to satisfy constraint: Member must have value greater than or equal to
+/// <min>`. The decision is the CONSTRAINT CLASS's and not the member's, because the same
+/// member states its value for one requirement and withholds it for another.
 ///
 /// Every other class keeps the clause the framework builds, which opens
-/// `Value '<submitted>' at …`.
+/// `Value '<submitted>' at …`, so a string refused for its `@length` still echoes what the
+/// caller sent.
 fn withholds_value(violation: &Violation) -> bool {
-    matches!(violation.kind, ViolationKind::Pattern(_))
+    matches!(
+        violation.kind,
+        ViolationKind::Pattern(_) | ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+    )
 }
 
 /// The service key `::emulator_server::service_from_target` reads out of the
@@ -147,14 +156,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Two renderings of this service's constraint sentence differ from the
-        // framework's default, and both are in the EXPRESSION arm: a `@pattern`
-        // violation is stated against the input position and the expression alone,
-        // with no `'<submitted>'` clause after `Value`, and the expression is quoted
-        // as the service publishes it — without the `^`/`$` pair a model writes
-        // around a whole-value match, which is how Smithy turns a find into a full
-        // match rather than part of the expression itself. The CHECK still runs the
-        // model's pattern as written; only the quoting changes.
+        // Two classes of this service's constraint sentence drop the value half the
+        // framework writes in front of the member path. A `@pattern` violation is
+        // stated against the input position and the expression alone, with no
+        // `'<submitted>'` clause after `Value`, and the expression is quoted as the
+        // service publishes it — without the `^`/`$` pair a model writes around a
+        // whole-value match, which is how Smithy turns a find into a full match rather
+        // than part of the expression itself. A NUMERIC bound violation — a member
+        // outside its modelled `@range` — is stated the same way, against the member
+        // path and the bound alone: `Value at '<member path>' failed to satisfy
+        // constraint: Member must have value greater than or equal to <min>`. The CHECK
+        // still runs the model's pattern and bounds as written; only the quoting
+        // changes.
         //
         // Both renderings, the envelope, the member paths and every other
         // requirement are the shared renderer's
