@@ -19,6 +19,14 @@
 //! is what the graph store holds about it now; the versions behind it are its history
 //! ([`super::LineageNode::version_summary`]).
 //!
+//! The relation is stated at JOB granularity: the edges the events record run between the
+//! datasets and the RUN that read and wrote them, and a run this walk reaches is reported —
+//! and walked on — as the JOB it is one execution of ([`super::job_of_run`]), so a dataset a
+//! job has run over a thousand times still has that one job beside it and the path between
+//! two datasets is one hop of job however often the job has run. The run itself is what a
+//! READ of a node reports as its neighbour, and a walk STARTING at a run reports the datasets
+//! of that one execution: the root is where the walk starts, not something it reached.
+//!
 //! Everything here READS the graph the clock has already built. A query records no node of
 //! its own: the nodes are materialised by the processing of the event that named them.
 
@@ -93,15 +101,19 @@ pub fn graph_traversal<'a>(
                 continue;
             };
             for neighbor in relation_neighbors(version, direction) {
-                if reached.contains_key(neighbor.as_str()) {
-                    continue;
-                }
                 // An edge names a node by its id, so the node it names is the one the
                 // domain holds under that id; an id the domain holds nothing under names no
                 // entity to report.
-                let Some(node) = domain.lineage_nodes.get(neighbor) else {
+                let Some(named) = domain.lineage_nodes.get(neighbor) else {
                     continue;
                 };
+                // At JOB granularity: a RUN the edges name is reported as the job it is one
+                // execution of, so however many runs of a job touched the data, the walk
+                // reports and follows that one job.
+                let node = super::job_of_run(domain, named).unwrap_or(named);
+                if reached.contains_key(node.id.as_str()) {
+                    continue;
+                }
                 reached.insert(node.id.as_str(), distance);
                 next.push(node);
             }

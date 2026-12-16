@@ -179,22 +179,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // The query is a pair of clauses (`match` is exactly 2 long, which the request walk
-        // has already enforced): the ENTITY to start traversal from and the RELATION to
-        // follow from it. A pair naming two of one kind states no traversal at all, so it is
-        // refused as bad input rather than answered with an empty graph.
-        let mut root: Option<&EntityPattern> = None;
-        let mut relation: Option<&RelationPattern> = None;
-        for clause in &input.r#match {
-            let taken = match clause {
-                MatchClause::entityPattern(pattern) => root.replace(pattern).is_some(),
-                MatchClause::relationPattern(pattern) => relation.replace(pattern).is_some(),
-            };
-            if taken {
-                return Err(validation(MATCH_CLAUSE_PAIR_MESSAGE.to_string()));
-            }
-        }
-        let (Some(root), Some(relation)) = (root, relation) else {
-            return Err(validation(MATCH_CLAUSE_PAIR_MESSAGE.to_string()));
+        // has already enforced): the ENTITY to start traversal from FIRST, then the RELATION
+        // to follow from it. The ORDER is part of the query's grammar, so a pair that opens
+        // with a relation, or names two of one kind, states no traversal and is refused as
+        // bad input rather than answered with some part of the graph.
+        let mut clauses = input.r#match.iter();
+        let Some(MatchClause::entityPattern(root)) = clauses.next() else {
+            return Err(validation(FIRST_MATCH_CLAUSE_MESSAGE.to_string()));
+        };
+        let Some(MatchClause::relationPattern(relation)) = clauses.next() else {
+            return Err(validation(SECOND_MATCH_CLAUSE_MESSAGE.to_string()));
         };
 
         // `entityType`, `relationType` and `relationDirection` target enum SHAPES, whose
@@ -364,17 +358,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `ValidationException` message a query whose `match` is not one entity pattern and one
-/// relation pattern is refused with.
+/// The `ValidationException` message a query whose FIRST match clause is not an
+/// `entityPattern` is refused with.
 ///
-/// A match states WHERE to start and WHAT to follow — one `entityPattern` whose `identifier`
-/// is "the root entity to start traversal from" and one `relationPattern` describing "the
-/// query's relational traversal" (smithy_query query="doc" shape="EntityPattern"
-/// member="identifier", shape="RelationPattern") — so a pair that names two of one kind
-/// states no traversal and names the members to fix.
-const MATCH_CLAUSE_PAIR_MESSAGE: &str =
-    "match must name one entityPattern, the root entity to start traversal from, and one \
-     relationPattern, the relation to traverse";
+/// A match states WHERE to start and WHAT to follow, in that order — the first clause is one
+/// `entityPattern` whose `identifier` is "the root entity to start traversal from", the
+/// second one `relationPattern` describing "the query's relational traversal" (smithy_query
+/// query="doc" shape="EntityPattern" member="identifier", shape="RelationPattern") — so a
+/// pair that opens with the relation states no traversal. Fixed text naming the clause and
+/// the kind it has to be: nothing of the request appears in it.
+const FIRST_MATCH_CLAUSE_MESSAGE: &str = "First Match Clause must be an EntityPattern";
+
+/// The same for the SECOND clause, which has to be the relation to follow from that root:
+/// what a pair naming two entity patterns is refused with.
+const SECOND_MATCH_CLAUSE_MESSAGE: &str = "Second Match Clause must be a RelationPattern";
 
 /// A bad request this operation's model has no more specific error for: the 400
 /// `ValidationException` it does model, worded with the member to fix.

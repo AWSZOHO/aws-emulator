@@ -121,8 +121,8 @@ impl TimeSeriesDataPoint {
     }
 
     /// This point as the modelled `TimeSeriesDataPointFormOutput` — the full form, with
-    /// its COMPLETE content: the one rendering of `content`, which the post that imports
-    /// the point and `GetTimeSeriesDataPoint` both report.
+    /// its COMPLETE content: the one rendering of `content` a READ of the point serves
+    /// (`GetTimeSeriesDataPoint`).
     #[must_use]
     pub fn form_output(&self) -> crate::ops::types::TimeSeriesDataPointFormOutput {
         crate::ops::types::TimeSeriesDataPointFormOutput {
@@ -132,6 +132,20 @@ impl TimeSeriesDataPoint {
             timestamp: date_time(self.timestamp_ms),
             content: self.content.clone(),
             id: Some(self.id.clone()),
+        }
+    }
+
+    /// This point as the form the POST that imports it answers with: the same form, with its
+    /// content projected onto the members its form type marks as summarised
+    /// ([`posted_content_of`]).
+    #[must_use]
+    pub fn posted_form_output(
+        &self,
+        domain: &Domain,
+    ) -> crate::ops::types::TimeSeriesDataPointFormOutput {
+        crate::ops::types::TimeSeriesDataPointFormOutput {
+            content: posted_content_of(domain, self),
+            ..self.form_output()
         }
     }
 
@@ -403,6 +417,29 @@ pub fn summary_content_of(domain: &Domain, point: &TimeSeriesDataPoint) -> Optio
     Some(
         super::summary_content(name, model, content).unwrap_or_else(|| content.to_string()),
     )
+}
+
+/// The content of `point` as the POST that imports it answers with it: the stored document
+/// projected onto the members the point's form type marks as summarised
+/// ([`super::summary_content`]) — the cheap projection a post of a data point reports — and
+/// the stored document itself for a form type that marks NONE of its members
+/// ([`super::declares_summary_members`]), which describes no summary of its forms to project
+/// onto.
+///
+/// The content also stands UNPROJECTED when there is nothing to project it onto, for the
+/// reasons [`summary_content_of`] gives. A point that carries no content at all answers
+/// none.
+#[must_use]
+pub fn posted_content_of(domain: &Domain, point: &TimeSeriesDataPoint) -> Option<String> {
+    let content = point.content.as_deref()?;
+    let Some((name, model)) = form_type_model(domain, &point.type_identifier, &point.type_revision)
+    else {
+        return Some(content.to_string());
+    };
+    if !super::declares_summary_members(name, model) {
+        return Some(content.to_string());
+    }
+    Some(super::summary_content(name, model, content).unwrap_or_else(|| content.to_string()))
 }
 
 /// The model of the form type a data point's content is an instance of: the revision the

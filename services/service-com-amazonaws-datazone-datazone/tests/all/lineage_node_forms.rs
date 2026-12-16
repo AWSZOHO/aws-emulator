@@ -11,7 +11,8 @@
 //!
 //! The rows differ along what the rule generalises over: every member of
 //! `OpenLineageRunState`, each stated for a run of its own, plus a run two events report in
-//! turn, whose form follows the LATEST of them.
+//! turn, whose form follows the LATEST of them — a run is ONE execution, so its node keeps
+//! one record of it, updated by each event about that run.
 
 use crate::domain_project_lifecycle::urlencode;
 use crate::harness::Emulator;
@@ -279,8 +280,9 @@ async fn the_form_follows_the_latest_event_about_the_run() {
         "the aborted run's form must report it, got {aborted:?}"
     );
 
-    // And the EARLIER version of the node is still what a read asking for that instant
-    // reports: a later event adds a version, it does not replace the node.
+    // And the run is ONE execution, so the node keeps ONE record of it: a read asking for
+    // the FIRST event's instant reports that same record, because the later event moved the
+    // run rather than adding a second thing beside it.
     let at_start = dz
         .call(
             "GET",
@@ -294,10 +296,26 @@ async fn the_form_follows_the_latest_event_about_the_run() {
         .await;
     assert_eq!(
         (at_start.status, forms_of(&at_start.body)),
-        (200, expected_form(&run, "START")),
-        "a read at the first event's instant must report the run as it stood then, got {} {:?}",
+        (200, expected_form(&run, "ABORT")),
+        "a read at the first event's instant must report the one record the run keeps, got {} \
+         {:?}",
         at_start.status,
         at_start.body
+    );
+
+    // Which is the one record its history holds, too.
+    let history = dz
+        .call("GET", &history_path(&domain, &identifier), None)
+        .await;
+    assert_eq!(
+        history
+            .body
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1),
+        "the run reported twice is one node with one record of it, got {:?}",
+        history.body
     );
 }
 

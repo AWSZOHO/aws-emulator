@@ -59,6 +59,13 @@ pub use domain_admission::*;
 mod requesters;
 pub use requesters::*;
 
+/// The IAM principal a USER PROFILE stands for: the ARN the request's `userIdentifier`
+/// names, and what this account's IAM answers about the role it names. A concern of its own,
+/// so it lives in its own module beside this one; everything it declares is re-exported
+/// here, so a handler reaches it as `crate::state::…` like the rest of the store.
+mod user_principals;
+pub use user_principals::*;
+
 /// Asset ownership transfers: the record an asset keeps of a move of its ownership to
 /// another project, and the move the clock owes. A concern of its own, so it lives in its
 /// own module beside this one; everything it declares is re-exported here, so a handler
@@ -2043,18 +2050,7 @@ pub fn user_profile_details(
             last_name: None,
         });
     }
-    let arn = if user_identifier.starts_with("arn:") {
-        user_identifier.to_string()
-    } else {
-        let resource = match user_type {
-            Some(USER_TYPE_IAM_ROLE) | Some(USER_TYPE_IAM_ROLE_SESSION) => {
-                format!("role/{user_identifier}")
-            }
-            _ => format!("user/{user_identifier}"),
-        };
-        // IAM is a global service, so its ARNs carry no region.
-        ::engine::emulator_arn("iam", "", &resource)
-    };
+    let arn = user_profile_principal_arn(user_type, user_identifier);
     UserProfileDetails::Iam(IamUserProfileDetails {
         arn: Some(arn),
         // The principal id is minted by IAM, which this emulator does not stand in

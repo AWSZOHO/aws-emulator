@@ -142,6 +142,20 @@ pub fn summary_form_members(
     Some(members)
 }
 
+/// Whether the model of the form type `form_type_name` marks ANY of its members as
+/// summarised ([`SUMMARY_MEMBER_TRAIT`]).
+///
+/// What says whether there is a summary projection to apply to a form of that type at all: a
+/// type that marks no member declares no summary of its forms, so a reader that serves the
+/// summarised members serves the whole document instead of replacing it with a projection
+/// the type never described. `false` for a model no member set could be read from, for the
+/// same reason.
+#[must_use]
+pub fn declares_summary_members(form_type_name: &str, model_smithy: &str) -> bool {
+    summary_form_members(unqualified_name(form_type_name), model_smithy)
+        .is_some_and(|members| !members.is_empty())
+}
+
 /// `content` as the SUMMARY document of the form type it is an instance of: the JSON
 /// object holding just those of its members the type marks as summarised
 /// ([`summary_form_members`]), each with the value the stored document carries for it.

@@ -58,7 +58,10 @@ fn unable_to_assume(role_arn: &str) -> String {
 /// Seed `role_name` into the shared engine's IAM store carrying `trust` as its
 /// `AssumeRolePolicyDocument` — the record `CreateRole` writes — and answer the ARN IAM
 /// holds it under.
-fn seed_role(
+///
+/// Shared with [`crate::user_profile_principal_validation`], which resolves a principal
+/// against the same store, so the two suites seed a role the same way.
+pub(crate) fn seed_role(
     engine: &Arc<engine::InMemoryEngine>,
     role_name: &str,
     trust: Option<String>,
@@ -101,7 +104,10 @@ fn trust(effect: &str, principal: &str, action: &str) -> String {
 }
 
 /// The trust document a role DataZone can assume carries.
-fn datazone_trust() -> String {
+///
+/// Shared with [`crate::user_profile_principal_validation`], which mounts IAM too and so has
+/// to seed a domain execution role DataZone can assume before it can create a domain.
+pub(crate) fn datazone_trust() -> String {
     trust("Allow", DATAZONE_PRINCIPAL, "sts:AssumeRole")
 }
 

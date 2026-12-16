@@ -19,6 +19,11 @@
 //! `crate::state` beside the stored shape, so this operation and the profile's reader
 //! cannot drift.
 //!
+//! A profile GRANTS its principal access to the domain, so the principal is VALIDATED
+//! against this account's own IAM before the profile is stored: a role of this account IAM
+//! answers it does not hold is refused `AccessDeniedException`, carrying IAM's own sentence
+//! about that role (`crate::state::user_principals`), and no profile is left behind.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -166,11 +171,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            created_user_profile_status, now_ms, user_profile_details, user_profile_key,
-            user_profile_type, UserProfile, MAX_USER_PROFILES_PER_DOMAIN,
+            absent_iam_role, caller_region, created_user_profile_status,
+            failed_to_validate_iam_role_message, now_ms, user_profile_details, user_profile_key,
+            user_profile_principal_arn, user_profile_type, UserProfile,
+            MAX_USER_PROFILES_PER_DOMAIN, USER_PROFILE_TYPE_IAM,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -178,23 +185,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+
+        // What the request has to satisfy BEFORE its principal is resolved: a domain-scoped
+        // permission, and a domain to create the profile in. Settled under the store guard,
+        // which is then given up so the IAM question below is asked with none held.
+        {
+            let mut store = state.lock();
+            store.settle_clock(now_ms());
+
+            // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+            // caller holds none on an identifier this store serves no domain for, and the
+            // request is denied before any resource lookup rather than reported as a miss.
+            if !store.authorizes_domain(&input.domain_identifier) {
+                return Err(CreateUserProfileErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into());
+            }
+            // The profile is created IN a domain, and a domain on its way out no longer
+            // takes a new one.
+            if store.live_domain(&input.domain_identifier).is_none() {
+                return Err(CreateUserProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ResourceKind::Domain.not_found_message(),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // A profile GRANTS its principal access to the domain, so the principal is resolved
+        // against this account's own IAM before anything is stored: a role of this account
+        // IAM answers it does not hold backs no identity, so the create is DENIED and the
+        // domain is left holding no profile for it. Asked here, with no store guard held,
+        // and before the idempotency rule below, so a request that is wrong about its
+        // principal reports that whatever else it repeats.
+        let profile_type = user_profile_type(input.user_type.as_deref(), &input.user_identifier);
+        if profile_type == USER_PROFILE_TYPE_IAM {
+            let principal =
+                user_profile_principal_arn(input.user_type.as_deref(), &input.user_identifier);
+            let region = caller_region(ctx);
+            if let Some(role) = absent_iam_role(ctx, &region, &principal).await {
+                return Err(CreateUserProfileErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: failed_to_validate_iam_role_message(role),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateUserProfileErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
-        // The profile is created IN a domain, and a domain on its way out no longer
-        // takes a new one.
         let domain = store
             .live_domain(&input.domain_identifier)
             .ok_or_else(|| {
@@ -227,7 +272,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let profile_type = user_profile_type(input.user_type.as_deref(), &input.user_identifier);
         let profile = UserProfile {
             id: store.mint_user_profile_id(now),
             domain_id: input.domain_identifier.clone(),

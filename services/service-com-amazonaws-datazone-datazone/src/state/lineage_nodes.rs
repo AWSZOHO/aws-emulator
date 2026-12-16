@@ -8,14 +8,15 @@
 //! the run itself, and the datasets that run read and wrote
 //! ([`super::RunEventSummary`]). PROCESSING that event is what turns the report into the
 //! graph the lineage operations serve — one node per thing the event names, carrying the
-//! neighbours the event states: the datasets a job READ are upstream of it, and the ones it
-//! WROTE are downstream of it.
+//! neighbours the event states.
 //!
-//! The graph a traversal walks is `datasets -> job -> datasets`: a DATASET's lineage
-//! neighbour is the JOB that read or wrote it, not the one run of that job that happened to
-//! do so, so a dataset a job has run over a thousand times still has that one job beside it.
-//! A RUN reports the datasets of that run itself, which is what makes one version of a run
-//! node differ from the next, and is why a run is not between the datasets it touched.
+//! The graph the event states is `dataset -> job RUN -> dataset`: the datasets one
+//! execution read are upstream of that RUN and the ones it wrote are downstream of it, so a
+//! dataset's own neighbour is the run that read or wrote it and a walk from a dataset
+//! reaches the execution that produced it. The JOB node stands ABOVE its runs rather than
+//! between the datasets: it reports the datasets the run it was told about read and wrote,
+//! which is the job-level summary of the same report, and is what a graph query's relation
+//! is stated at ([`super::job_of_run`]).
 //!
 //! A node is VERSIONED by the instant of the event that touched it: a later event naming
 //! the same thing at a later instant adds another version rather than replacing the node,
@@ -26,6 +27,12 @@
 //! (smithy_query shape="LineageNodeReference"), which is why a node stands at ONE version
 //! per instant and a further event about an instant it already stands at replaces that
 //! version.
+//!
+//! A node that stands for one RUN is the exception, because of what it stands for: a run is
+//! ONE execution, named by the `runId` its events repeat, and each further event about it
+//! reports a later state of that same execution rather than another thing to version. So a
+//! run node keeps ONE record, updated by every event about that run
+//! ([`LineageNode::record_version`]).
 //!
 //! The nodes are materialised by the CLOCK, at the instant the posting event's processing
 //! reaches its terminal status ([`super::settle_lineage_events`]), never by a read: a read
@@ -210,12 +217,31 @@ impl LineageNode {
     /// rendered in, which is the resolution a history's timestamp bounds select on too, so a
     /// caller asking for an instant an answer showed it addresses the version that answer
     /// described.
+    ///
+    /// A node that keeps ONE record reports that record at every instant: a run node holds
+    /// the one execution it stands for, updated in place by each event about it
+    /// ([`Self::record_version`]), so there is no earlier version of it left to report and a
+    /// read as of an earlier instant still names the run it named then.
     #[must_use]
     pub fn version_as_of(&self, at_secs: i64) -> Option<&LineageNodeVersion> {
-        self.versions
+        let reached = self
+            .versions
             .values()
             .rev()
-            .find(|version| version.event_timestamp_ms.div_euclid(1000) <= at_secs)
+            .find(|version| version.event_timestamp_ms.div_euclid(1000) <= at_secs);
+        match reached {
+            Some(version) => Some(version),
+            None if self.keeps_one_version() => self.versions.values().next(),
+            None => None,
+        }
+    }
+
+    /// Whether this node keeps ONE record rather than a version per event: a node that
+    /// stands for one RUN does, because each event about that run reports a later state of
+    /// the same execution.
+    #[must_use]
+    fn keeps_one_version(&self) -> bool {
+        self.type_name == LINEAGE_NODE_TYPE_JOB_RUN
     }
 
     /// This node at `version`, as the modelled `LineageNodeReference` that names ONE version
@@ -234,14 +260,18 @@ impl LineageNode {
 
     /// Record `version` on this node, and re-apply [`MAX_LINEAGE_NODE_VERSIONS`].
     ///
-    /// The graph a version reports is what was known about this node AT that instant, so it
-    /// carries the neighbours the reports up to that instant already stated: the datasets
-    /// OpenLineage reports for one run accumulate across the events of that run, so an
-    /// event reporting a later state of a run does not un-read what the run had read.
+    /// A version states the neighbours its own event stated, and KEEPS what the version
+    /// before it stated on a side that event said nothing about: an event reporting a later
+    /// state of a run does not un-read what the run had read, while an event that does name
+    /// a side is a fresh report of that side and replaces it — a dataset written again is
+    /// written by the run that wrote it then, not by every run that ever did.
     ///
     /// One version per INSTANT: an event stating an instant this node already stands at is a
     /// further report ABOUT that instant, so it replaces the version there instead of adding
-    /// a second version the same `LineageNodeReference` would name.
+    /// a second version the same `LineageNodeReference` would name. A node that keeps ONE
+    /// record ([`Self::keeps_one_version`]) replaces that record instead: each event about
+    /// one run reports a later state of the same execution, so the run stays one node with
+    /// one current record of it.
     fn record_version(&mut self, mut version: LineageNodeVersion) {
         let key = (version.event_timestamp_ms, version.source_event_id.clone());
         let earlier = self
@@ -256,8 +286,11 @@ impl LineageNode {
                 )
             });
         if let Some((upstream, downstream)) = earlier {
-            merge_neighbors(&mut version.upstream_node_ids, &upstream);
-            merge_neighbors(&mut version.downstream_node_ids, &downstream);
+            inherit_neighbors(&mut version.upstream_node_ids, &upstream);
+            inherit_neighbors(&mut version.downstream_node_ids, &downstream);
+        }
+        if self.keeps_one_version() {
+            self.versions.clear();
         }
         self.versions
             .retain(|(instant, _), _| *instant != version.event_timestamp_ms);
@@ -271,17 +304,17 @@ impl LineageNode {
     }
 }
 
-/// Add every neighbour of `earlier` that `into` does not already name, up to the bound a
-/// node reports its neighbours by ([`MAX_LINEAGE_NEIGHBORS`]).
-fn merge_neighbors(into: &mut Vec<String>, earlier: &[String]) {
-    for id in earlier {
-        if into.len() >= MAX_LINEAGE_NEIGHBORS {
-            return;
-        }
-        if !into.contains(id) {
-            into.push(id.clone());
-        }
+/// Keep the neighbours `earlier` stated on one side when the event this version came from
+/// stated NOTHING about that side, up to the bound a node reports its neighbours by
+/// ([`MAX_LINEAGE_NEIGHBORS`]).
+///
+/// An event is a report about the sides it names: one that names a side states that side in
+/// full, and one that is silent about it leaves what was already known there.
+fn inherit_neighbors(into: &mut Vec<String>, earlier: &[String]) {
+    if !into.is_empty() {
+        return;
     }
+    into.extend(earlier.iter().take(MAX_LINEAGE_NEIGHBORS).cloned());
 }
 
 /// The key one version is ordered and paged by: the instant of the event that made it and
@@ -617,37 +650,32 @@ pub fn record_lineage_nodes(
         resolved.push((planned, id));
     }
 
-    // The ends of the edges the event states: the datasets the run READ and the ones it
-    // WROTE. The lineage relation runs between the DATA — the data a run wrote came from the
-    // data it read, so the datasets it read are upstream of the ones it wrote — while the
-    // job and the run that did the reading and writing are the nodes that say HOW, each
-    // reporting the datasets of its own side.
     // The ends of the edges the event states: the datasets the run read, the ones it wrote,
-    // and the JOB that read and wrote them. A dataset's lineage neighbour is the JOB rather
-    // than the one run of it that happened to touch the dataset, so a dataset a job has run
-    // over many times still has that one job beside it, and the path between two datasets is
-    // one hop of job however often the job has run.
+    // and the RUN that read and wrote them. The event reports what ONE EXECUTION did, so the
+    // run is the node between the data: a dataset the run wrote is downstream of that run,
+    // and a client walking upstream from a dataset reaches the execution that produced it
+    // and, from there, what that execution read. The JOB reports the same two sides, which
+    // is the job-level summary of the run it was told about.
     let input_ids = resolved_ids(&resolved, &plan.inputs);
     let output_ids = resolved_ids(&resolved, &plan.outputs);
-    let job_ids = resolved_ids(&resolved, std::slice::from_ref(&plan.job));
+    let run_ids = resolved_ids(&resolved, std::slice::from_ref(&plan.job_run));
 
     for (planned, id) in &resolved {
         let is_input = plan.inputs.iter().any(|input| input.same_as(planned));
         let is_output = plan.outputs.iter().any(|output| output.same_as(planned));
         let is_run = plan.job.same_as(planned) || plan.job_run.same_as(planned);
 
-        // A dataset the job WROTE is downstream of that job; one it READ is upstream of it;
-        // and the job, with each run of it, reports the datasets that were read and written —
-        // a run's own record of what that one execution did, which is what makes one version
-        // of a run node differ from the next. A dataset an event lists on both sides has
-        // neighbours on both.
+        // A dataset the RUN wrote is downstream of that run; one it read is upstream of it;
+        // and the run, with the job it is one execution of, reports the datasets that were
+        // read and written — the record of what that one execution did. A dataset an event
+        // lists on both sides has neighbours on both.
         let mut upstream: Vec<String> = Vec::new();
         let mut downstream: Vec<String> = Vec::new();
         if is_output {
-            upstream.extend(job_ids.iter().cloned());
+            upstream.extend(run_ids.iter().cloned());
         }
         if is_input {
-            downstream.extend(job_ids.iter().cloned());
+            downstream.extend(run_ids.iter().cloned());
         }
         if is_run {
             upstream.extend(input_ids.iter().cloned());
@@ -705,6 +733,37 @@ pub fn lineage_node<'a>(domain: &'a Domain, identifier: &str) -> Option<&'a Line
         .lineage_nodes
         .values()
         .find(|node| node.addressed_by(identifier))
+}
+
+/// The `sourceIdentifier` of the JOB `node` is one execution of, when `node` is a RUN node.
+///
+/// A run's identifier EXTENDS its job's ([`job_run_source_identifier`]), so the job it
+/// belongs to is that identifier with the run's own part taken off again: the identifier the
+/// job node itself reports. `None` for every node that is not a run, and for a run whose
+/// identifier does not end in the `runId` it is named by.
+#[must_use]
+pub fn job_source_identifier_of_run(node: &LineageNode) -> Option<&str> {
+    if node.type_name != LINEAGE_NODE_TYPE_JOB_RUN {
+        return None;
+    }
+    let run_id = node.name.as_deref()?;
+    node.source_identifier
+        .strip_suffix(&format!("{JOB_RUN_SOURCE_IDENTIFIER_SEPARATOR}{run_id}"))
+}
+
+/// The JOB node of `domain` that `node` is one execution of, when `node` is a run node and
+/// the domain holds the job it belongs to.
+///
+/// The job stands ABOVE its runs, so this is how a reader that relates data at JOB
+/// granularity — a graph query's lineage relation ([`super::graph_traversal`]) — resolves
+/// the job of a run the graph names, without a second edge being stored for it.
+#[must_use]
+pub fn job_of_run<'a>(domain: &'a Domain, node: &LineageNode) -> Option<&'a LineageNode> {
+    let job_identifier = job_source_identifier_of_run(node)?;
+    domain.lineage_nodes.values().find(|candidate| {
+        candidate.type_name == LINEAGE_NODE_TYPE_JOB
+            && candidate.source_identifier == job_identifier
+    })
 }
 
 /// The `LineageNodeReference`s one side of a node's edges names, as a read of that node
@@ -784,18 +843,11 @@ pub fn lineage_node_forms(
     let mut content = serde_json::Map::new();
     if let Some(run_id) = node.name.as_deref() {
         content.insert("jobRunId".to_string(), run_id.into());
-        // A run's identifier EXTENDS its job's ([`job_run_source_identifier`]), so the job
-        // it belongs to is the identifier with that run's own part taken off again: the one
-        // the job node itself reports.
-        if let Some(job) = node
-            .source_identifier
-            .strip_suffix(&format!("{JOB_RUN_SOURCE_IDENTIFIER_SEPARATOR}{run_id}"))
-        {
-            content.insert(
-                "job".to_string(),
-                serde_json::json!({ "id": job }),
-            );
-        }
+    }
+    // A run is one execution OF a job, so the node reports the job it belongs to, named by
+    // that job's own alternate id ([`job_source_identifier_of_run`]).
+    if let Some(job) = job_source_identifier_of_run(node) {
+        content.insert("job".to_string(), serde_json::json!({ "id": job }));
     }
     if let Some(run_state) = version.run_state.as_deref() {
         content.insert("status".to_string(), run_state.into());

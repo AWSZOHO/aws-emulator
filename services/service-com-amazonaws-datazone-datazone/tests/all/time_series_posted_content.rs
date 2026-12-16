@@ -3,20 +3,20 @@
 //! What `PostTimeSeriesDataPoints` answers as each form's `content`, on a fresh import and
 //! on the idempotent replay of one.
 //!
-//! The rule under test: `TimeSeriesDataPointFormOutput.content` is "the content of the time
-//! series data points form" (smithy_query query="doc"
-//! shape="TimeSeriesDataPointFormOutput" member="content") — the stored document itself,
-//! unprojected, wherever the model declares `content`. A post reports what it stored, a
-//! replay of the same `clientToken` (`@idempotencyToken`) reports the forms the first post
-//! stored, and a read of the point reports the same document again. Only the model's own
-//! `contentSummary` member carries the projection onto the members the form type marks as
-//! summarised.
+//! The rule under test: a post answers each form's content as the form type it names declares
+//! the SUMMARY of such a form — the members that type's `model.smithy` annotates
+//! `@amazon.datazone#timeSeriesSummary` — and the whole stored document for a type that marks
+//! none of its members, which declares no summary to project onto. A replay of the same
+//! `clientToken` (`@idempotencyToken`) answers the forms the first post stored, rendered the
+//! same way, while a READ of the point serves the complete document ("the content of the time
+//! series data points form", smithy_query query="doc"
+//! shape="TimeSeriesDataPointFormOutput" member="content").
 //!
 //! The rows differ along what the rule generalises over: which form type the point names
 //! (one the service defines, a caller's that marks one member, a caller's that marks none),
-//! how much of the document the type marks as summarised (so the summary is the whole
-//! document, part of it, or empty), and whether the content is a document of members at all
-//! — crossed with how many forms the one post carries.
+//! how much of the document the type marks as summarised (so the projection is the whole
+//! document, part of it, or not applied at all), and whether the content is a document of
+//! members at all — crossed with how many forms the one post carries.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
@@ -130,9 +130,12 @@ fn forms_of(body: &Value) -> Vec<Value> {
 struct PostedForm {
     form_name: &'static str,
     type_identifier: &'static str,
-    /// The content as posted — the document every `content` member must serve.
+    /// The content as posted — the document a READ of the point must serve.
     content: Option<String>,
-    /// The document every `contentSummary` member must serve instead.
+    /// The document the POST must answer: the projection onto the members the form type
+    /// marks as summarised, and the posted document itself for a type that marks none.
+    expected_posted: String,
+    /// The document every `contentSummary` member must serve.
     expected_summary: String,
 }
 
@@ -145,20 +148,22 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a type marking none of its members, so the summary drops every member",
+            case: "a type marking none of its members, so there is no projection to apply",
             forms: vec![PostedForm {
                 form_name: "notes",
                 type_identifier: UNSUMMARISED_TYPE,
                 content: Some(json!({ "note": "calibrated" }).to_string()),
+                expected_posted: json!({ "note": "calibrated" }).to_string(),
                 expected_summary: json!({}).to_string(),
             }],
         },
         Row {
-            case: "a type marking one of its members, so the summary is part of the document",
+            case: "a type marking one of its members, so the post answers part of the document",
             forms: vec![PostedForm {
                 form_name: "readings",
                 type_identifier: PARTLY_SUMMARISED_TYPE,
                 content: Some(json!({ "reading": 21.5, "note": "within tolerance" }).to_string()),
+                expected_posted: json!({ "reading": 21.5 }).to_string(),
                 expected_summary: json!({ "reading": 21.5 }).to_string(),
             }],
         },
@@ -170,6 +175,8 @@ fn rows() -> Vec<Row> {
                 content: Some(
                     json!({ "passingPercentage": 98.5, "evaluationsCount": 3 }).to_string(),
                 ),
+                expected_posted: json!({ "passingPercentage": 98.5, "evaluationsCount": 3 })
+                    .to_string(),
                 expected_summary: json!({ "passingPercentage": 98.5, "evaluationsCount": 3 })
                     .to_string(),
             }],
@@ -180,6 +187,7 @@ fn rows() -> Vec<Row> {
                 form_name: "free_text",
                 type_identifier: UNSUMMARISED_TYPE,
                 content: Some("an operator's free-text note".to_string()),
+                expected_posted: "an operator's free-text note".to_string(),
                 expected_summary: "an operator's free-text note".to_string(),
             }],
         },
@@ -189,6 +197,7 @@ fn rows() -> Vec<Row> {
                 form_name: "empty",
                 type_identifier: UNSUMMARISED_TYPE,
                 content: None,
+                expected_posted: "<absent>".to_string(),
                 expected_summary: "<absent>".to_string(),
             }],
         },
@@ -199,18 +208,21 @@ fn rows() -> Vec<Row> {
                     form_name: "batch_notes",
                     type_identifier: UNSUMMARISED_TYPE,
                     content: Some(json!({ "note": "restarted", "shift": "night" }).to_string()),
+                    expected_posted: json!({ "note": "restarted", "shift": "night" }).to_string(),
                     expected_summary: json!({}).to_string(),
                 },
                 PostedForm {
                     form_name: "batch_readings",
                     type_identifier: PARTLY_SUMMARISED_TYPE,
                     content: Some(json!({ "reading": 3.25, "note": "drifting" }).to_string()),
+                    expected_posted: json!({ "reading": 3.25 }).to_string(),
                     expected_summary: json!({ "reading": 3.25 }).to_string(),
                 },
                 PostedForm {
                     form_name: "batch_quality",
                     type_identifier: SERVICE_TYPE,
                     content: Some(json!({ "evaluationsCount": 7 }).to_string()),
+                    expected_posted: json!({ "evaluationsCount": 7 }).to_string(),
                     expected_summary: json!({ "evaluationsCount": 7 }).to_string(),
                 },
             ],
@@ -245,7 +257,7 @@ fn expected_content(form: &PostedForm) -> String {
 }
 
 #[tokio::test]
-async fn a_post_and_its_idempotent_replay_both_serve_the_document_that_was_posted() {
+async fn a_post_and_its_idempotent_replay_both_serve_what_the_form_type_declares() {
     let dz = Emulator::new();
     let fx = fixture(&dz, "time-series-posted-content").await;
     let points = fx.points();
@@ -269,20 +281,21 @@ async fn a_post_and_its_idempotent_replay_both_serve_the_document_that_was_poste
             posted.body
         );
 
-        // RULE: the post answers the document it stored, form by form, in the order the
-        // request listed them.
+        // RULE: the post answers the content the form's type declares as the summary of such
+        // a form, form by form, in the order the request listed them.
         for (asked, got) in row.forms.iter().zip(answered.iter()) {
             assert_eq!(
                 member(got, "content"),
-                expected_content(asked),
-                "case {:?}: form {}: the post must answer the document it stored, got {got:?}",
+                asked.expected_posted,
+                "case {:?}: form {}: the post must answer what the form type declares, got \
+                 {got:?}",
                 row.case,
                 asked.form_name
             );
         }
 
         // The SAME request again: a replay of the token answers the forms the first post
-        // stored, with the same ids and the same documents — never a projection of them.
+        // stored, with the same ids and the same rendering.
         let replayed = dz.call("POST", &points, Some(body)).await;
         assert_eq!(
             replayed.status, 201,
@@ -322,8 +335,9 @@ async fn a_post_and_its_idempotent_replay_both_serve_the_document_that_was_poste
                 asked.form_name
             );
 
-            // And the PROJECTION is still what the model's own `contentSummary` carries: the
-            // fix to `content` does not make a summary unprojected.
+            // And the PROJECTION is still what the model's own `contentSummary` carries: a
+            // type that marks no member summarises to the empty document, where the post
+            // answers the whole one.
             let listed = dz
                 .call(
                     "GET",

@@ -12,11 +12,12 @@
 //! starts, so it is not one of the entities the walk reached, and an `entityPattern.filters`
 //! clause keeps only the reached entities whose own attributes satisfy it.
 //!
-//! The graph walked is the one a processed lineage event builds: `datasets -> job ->
-//! datasets`. A dataset's lineage neighbour is the JOB that read or wrote it rather than the
-//! run of that job that did so, so a traversal from a dataset reaches jobs and datasets, and
-//! a run node — which reports the datasets of that one execution — is not a step on the path
-//! between two datasets.
+//! The graph walked is the one a processed lineage event builds, at JOB granularity: the
+//! edges the events record run between the datasets and the RUN that read and wrote them, and
+//! a run the walk reaches is reported — and walked on — as the JOB it is one execution of, so
+//! a traversal from a dataset reaches jobs and datasets and a run is not a step on the path
+//! between two datasets. A walk STARTING at a run reports the datasets of that one execution,
+//! because the root is where the walk starts rather than something it reached.
 //!
 //! The rows of the tables below differ along what the rule generalises over: the hop count
 //! asked for (each value the published range admits and one past it), the direction followed,
@@ -495,28 +496,59 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
     let alpha = job_identifier("alpha");
     let beta = job_identifier("beta");
 
-    // One hop upstream of the written dataset is the two JOBS — one entity per job, however
-    // many runs of it wrote the dataset — and the runs are nowhere on that path.
+    // One hop upstream of the written dataset is the JOB of the run that wrote it as the
+    // dataset now stands — one entity per job, however many runs of it that job is reported
+    // over — and no run is on that path.
     let one_hop = traverse(&dz, &domain, MART_DATASET, "IN", Some(1)).await;
     assert_eq!(
         reported_set(&one_hop),
-        sorted(&[alpha.as_str(), beta.as_str()]),
-        "a written dataset must name the jobs that wrote it, once each, got {:?}",
+        sorted(&[beta.as_str()]),
+        "a written dataset must name the job of the run that wrote it, got {:?}",
         one_hop.body
     );
 
-    // Two hops reaches what each of those jobs read.
+    // Two hops reaches what that job read.
     let two_hops = traverse(&dz, &domain, MART_DATASET, "IN", Some(2)).await;
     assert_eq!(
         reported_set(&two_hops),
-        sorted(&[
-            alpha.as_str(),
-            beta.as_str(),
-            RAW_DATASET,
-            OTHER_RAW_DATASET,
-        ]),
-        "a second hop must reach what each of those jobs read, got {:?}",
+        sorted(&[beta.as_str(), OTHER_RAW_DATASET]),
+        "a second hop must reach what that job read, got {:?}",
         two_hops.body
+    );
+
+    // The runs that wrote the dataset EARLIER are what its earlier versions name: a read of
+    // the dataset as of the second run's instant names that run, which is the per-run edge
+    // the events recorded — the job-level relation above is the graph query's view of it.
+    let earlier_run = run_identifier("alpha", runs[1].1);
+    let earlier_run_id = node_id(&dz, &domain, &earlier_run).await;
+    let as_of_second_run = dz
+        .call(
+            "GET",
+            &format!(
+                "/v2/domains/{domain}/lineage/nodes/{}?timestamp={}",
+                urlencode(MART_DATASET),
+                urlencode(runs[1].3)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (
+            as_of_second_run.status,
+            as_of_second_run
+                .body
+                .get("upstreamNodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|reference| member(reference, "id"))
+                .collect::<Vec<String>>(),
+        ),
+        (200, vec![earlier_run_id]),
+        "the dataset as of that instant must name the run that wrote it then, got {} {:?}",
+        as_of_second_run.status,
+        as_of_second_run.body
     );
 
     // Each run still reports the datasets of that one execution, which is what makes a run's
@@ -543,7 +575,7 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
         );
     }
 
-    // And the two jobs upstream of the dataset are paged one at a time.
+    // And the two entities two hops upstream of the dataset are paged one at a time.
     let mut paged: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
     for _ in 0..=2 {
@@ -554,13 +586,13 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
         let page = query(
             &dz,
             &domain,
-            json!({ "match": match_clauses(MART_DATASET, "IN", Some(1), None) }),
+            json!({ "match": match_clauses(MART_DATASET, "IN", Some(2), None) }),
             &params,
         )
         .await;
         assert!(
             page.status == 200 && items_of(&page).len() <= 1,
-            "paging the jobs one at a time must be served one at a time, got {} {:?}",
+            "paging the entities one at a time must be served one at a time, got {} {:?}",
             page.status,
             page.body
         );
@@ -573,9 +605,40 @@ async fn a_dataset_names_the_jobs_that_wrote_it_and_not_their_runs() {
     paged.sort();
     assert_eq!(
         paged,
-        sorted(&[alpha.as_str(), beta.as_str()]),
-        "the pages together must be the jobs upstream of the dataset, once each, got {paged:?}"
+        sorted(&[beta.as_str(), OTHER_RAW_DATASET]),
+        "the pages together must be the entities upstream of the dataset, once each, got \
+         {paged:?}"
     );
+    assert!(
+        !paged.contains(&alpha),
+        "the job of a run the dataset no longer names must not be on that path, got {paged:?}"
+    );
+}
+
+/// The id the graph store minted for the node `identifier` addresses, read off its history.
+async fn node_id(dz: &Emulator, domain: &str, identifier: &str) -> String {
+    let history = dz
+        .call(
+            "GET",
+            &format!(
+                "/v2/domains/{domain}/lineage/nodes/{}/history",
+                urlencode(identifier)
+            ),
+            None,
+        )
+        .await;
+    history
+        .body
+        .get("nodes")
+        .and_then(Value::as_array)
+        .and_then(|nodes| nodes.first())
+        .map(|node| member(node, "id"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{identifier:?} must name a node of the graph, got {} {:?}",
+                history.status, history.body
+            )
+        })
 }
 
 #[tokio::test]
@@ -685,9 +748,9 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
         answered.body
     );
 
-    // The edges an entity reports are the ones the traversal itself followed: the ids the
-    // curated dataset names upstream of itself are exactly the entities reached one hop past
-    // it.
+    // The edges an entity reports are the graph store's own, which are per RUN: the ids the
+    // curated dataset names upstream of itself are the run that wrote it, while the entity
+    // the walk reports one hop further upstream is that run's JOB.
     let upstream_of_curated: Vec<String> = by_identifier
         .get(CURATED_DATASET)
         .and_then(|node| node.get("upstreamLineageNodeIds"))
@@ -702,17 +765,16 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
             ids
         })
         .unwrap_or_default();
-    let first_job_id = member(
-        by_identifier
-            .get(&job_identifier(FIRST_JOB))
-            .unwrap_or_else(|| panic!("the first job must be reached, got {:?}", answered.body)),
-        "id",
-    );
+    let first_run_id = node_id(&dz, &domain, &run_identifier(FIRST_JOB, FIRST_RUN)).await;
     assert_eq!(
         upstream_of_curated,
-        vec![first_job_id],
-        "the entity must name as upstream exactly the entities one hop further upstream, got \
-         {:?}",
+        vec![first_run_id],
+        "the entity must name as upstream the run that wrote it, got {:?}",
+        answered.body
+    );
+    assert!(
+        by_identifier.contains_key(&job_identifier(FIRST_JOB)),
+        "the walk must reach that run's job one hop further upstream, got {:?}",
         answered.body
     );
 

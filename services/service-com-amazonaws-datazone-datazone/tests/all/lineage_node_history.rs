@@ -11,6 +11,11 @@
 //! events name it by. A domain holding no node that identifier addresses has no history to
 //! list and answers HTTP 404 `ResourceNotFoundException`.
 //!
+//! The node of a RUN is the exception, because of what it stands for: a run is ONE execution,
+//! named by the `runId` its events repeat, so each further event about it reports a later
+//! state of that same execution and the node keeps ONE record of it, standing at the instant
+//! of the latest event about the run.
+//!
 //! The rows of each table below differ along what the rule generalises over: which thing of
 //! the event the node stands for (an input dataset, an output dataset, the job, the run),
 //! whether the thing carries a namespace, which side of the graph the node has neighbours
@@ -349,8 +354,10 @@ async fn every_event_naming_a_node_adds_a_version_to_its_history() {
     let domain = dz.available_domain("lineage node versions").await;
 
     // One run reported three times, each report a further `OpenLineageRunState` of it
-    // (smithy_query shape="OpenLineageRunState") at its own instant: the run states are
-    // what a history of a run records.
+    // (smithy_query shape="OpenLineageRunState") at its own instant. Every event names the
+    // dataset the run read, so that DATASET node is the one gaining a version per event; the
+    // RUN node is the one execution those events report, so it keeps one record of itself
+    // (asserted below).
     let run_id = "3a9c2d5e-6f70-4b8c-9d0e-1f2a3b4c5d6e";
     let reports = [
         ("START", "2026-03-04T05:06:07Z", 1772600767_i64),
@@ -371,13 +378,14 @@ async fn every_event_naming_a_node_adds_a_version_to_its_history() {
         .await;
     }
 
-    let identifier = run_identifier(run_id);
+    let identifier = node_identifier(Some("glue"), "sales.orders");
     let answered = await_history(&dz, &domain, &identifier, reports.len()).await;
     let nodes = nodes_of(&answered);
     assert_eq!(
         nodes.len(),
         reports.len(),
-        "each event naming the run adds a version, so its history has {} of them, got {nodes:?}",
+        "each event naming the dataset adds a version, so its history has {} of them, got \
+         {nodes:?}",
         reports.len()
     );
     // Every version is a version of ONE node: the id is the node's, and the instant is what
@@ -400,14 +408,12 @@ async fn every_event_naming_a_node_adds_a_version_to_its_history() {
         "a history names every version's instant, oldest first, got {instants:?}"
     );
 
-    // One row per identifier that addresses this node: the id the service minted for it,
-    // the identifier the events name it by, and — because a run is reported under a `runId`
-    // unique across runs — that run id on its own. Each answers the same history.
+    // One row per identifier that addresses this node: the id the service minted for it and
+    // the identifier the events name it by. Each answers the same history.
     let minted = ids.first().cloned().unwrap_or_default();
     for (case, addressed_by) in [
         ("the id the service minted", minted.as_str()),
         ("the identifier the events name it by", identifier.as_str()),
-        ("the run id on its own", run_id),
     ] {
         let answered = history(&dz, &domain, addressed_by, "").await;
         assert_eq!(
@@ -421,6 +427,30 @@ async fn every_event_naming_a_node_adds_a_version_to_its_history() {
                 .collect::<Vec<(String, String)>>(),
             "case {case:?}: every identifier that addresses the node must answer its one \
              history, got {} {:?}",
+            answered.status,
+            answered.body
+        );
+    }
+
+    // The RUN those events report is ONE execution, so its node holds one record of it,
+    // standing at the instant of the latest event about it — and every identifier that
+    // addresses the run answers that one record. A run is reported under a `runId` unique
+    // across runs, so the run id alone addresses it too.
+    let run_node = run_identifier(run_id);
+    let (_, _, latest_instant) = reports[reports.len() - 1];
+    for (case, addressed_by) in [
+        ("the identifier the events name it by", run_node.as_str()),
+        ("the run id on its own", run_id),
+    ] {
+        let answered = await_history(&dz, &domain, addressed_by, 1).await;
+        assert_eq!(
+            nodes_of(&answered)
+                .iter()
+                .map(|node| member(node, "eventTimestamp"))
+                .collect::<Vec<String>>(),
+            vec![latest_instant.to_string()],
+            "case {case:?}: the run keeps one record, at the instant of the latest event \
+             about it, got {} {:?}",
             answered.status,
             answered.body
         );
@@ -515,7 +545,8 @@ async fn a_later_event_of_one_run_keeps_what_the_earlier_ones_stated() {
 
     // One run reported twice: the first event says what it READ, the second what it WROTE.
     // The datasets OpenLineage reports for a run accumulate across the events of that run,
-    // so the run's later version still has the dataset it read upstream of it.
+    // so the run's record still has the dataset it read upstream of it once the second event
+    // has put what it wrote downstream of it.
     let run_id = "6d2f5081-92a3-4e1f-803b-4c5d6e7f8091";
     post_event(
         &dz,
@@ -541,14 +572,21 @@ async fn a_later_event_of_one_run_keeps_what_the_earlier_ones_stated() {
     .await;
 
     let identifier = run_identifier(run_id);
-    await_history(&dz, &domain, &identifier, 2).await;
+    // The run is ONE execution, so its node holds one record of it however many events
+    // reported that run.
+    let whole = await_history(&dz, &domain, &identifier, 1).await;
+    assert_eq!(
+        nodes_of(&whole).len(),
+        1,
+        "the run reported twice is one node with one record of it, got {:?}",
+        whole.body
+    );
 
-    // One row per side of the graph, with the versions it must keep: the run has had
-    // something upstream of it since its first event, and something downstream only since
-    // its second.
-    for (case, direction, versions) in [
-        ("the datasets the run read", "UPSTREAM", 2),
-        ("the datasets the run wrote", "DOWNSTREAM", 1),
+    // One row per side of the graph: the run has had something upstream of it since its
+    // first event and something downstream since its second, and its record keeps both.
+    for (case, direction) in [
+        ("the datasets the run read", "UPSTREAM"),
+        ("the datasets the run wrote", "DOWNSTREAM"),
     ] {
         let filtered = history(
             &dz,
@@ -559,8 +597,8 @@ async fn a_later_event_of_one_run_keeps_what_the_earlier_ones_stated() {
         .await;
         assert_eq!(
             nodes_of(&filtered).len(),
-            versions,
-            "case {case:?}: direction={direction} must keep the versions that have such a \
+            1,
+            "case {case:?}: direction={direction} must keep the record, which has such a \
              neighbour, got {:?}",
             filtered.body
         );

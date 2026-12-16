@@ -6,9 +6,11 @@
 //! The rule under test: the summary of a data point is its stored content projected onto
 //! the members the form type the point names marks as summarised — the members that type's
 //! `model.smithy` annotates `@amazon.datazone#timeSeriesSummary` — and that projection is
-//! what `ListTimeSeriesDataPoints` reports as each item's `contentSummary` and what an asset
-//! read reports for the latest point of every form; the COMPLETE document is what `content`
-//! itself carries, from `PostTimeSeriesDataPoints` and `GetTimeSeriesDataPoint` alike.
+//! what `ListTimeSeriesDataPoints` reports as each item's `contentSummary`, what an asset
+//! read reports for the latest point of every form, and what the POST that imports the point
+//! answers as the form's content; the COMPLETE document is what a read of the point
+//! (`GetTimeSeriesDataPoint`) serves. A form type that marks NONE of its members declares no
+//! summary to project onto, so a post of such a form answers the whole document.
 //!
 //! The rows differ along what the rule generalises over: which form type the point names
 //! (one the service defines and three a caller registers), how its model writes the
@@ -147,10 +149,25 @@ struct ProjectionCase {
     label: &'static str,
     form_name: &'static str,
     type_identifier: &'static str,
-    /// The content as posted — the COMPLETE document, which every `content` member serves.
+    /// The content as posted — the COMPLETE document, which a read of the point serves.
     content: String,
     /// The content every `contentSummary` of the point must carry.
     expected_summary: String,
+    /// Whether the point's form type marks ANY member as summarised, which is what says
+    /// whether there is a projection for the POST to answer with at all.
+    summarised_type: bool,
+}
+
+impl ProjectionCase {
+    /// The content the POST that imports this point must answer: the projection where the
+    /// type declares one, and the whole posted document where it declares none.
+    fn expected_posted(&self) -> String {
+        if self.summarised_type {
+            self.expected_summary.clone()
+        } else {
+            self.content.clone()
+        }
+    }
 }
 
 fn projection_cases() -> Vec<ProjectionCase> {
@@ -171,6 +188,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             .to_string(),
             expected_summary: json!({ "passingPercentage": 98.5, "evaluationsCount": 3 })
                 .to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a service-defined type, document carrying one summarised member",
@@ -178,6 +196,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: DATA_QUALITY_TYPE,
             content: json!({ "evaluationsCount": 1 }).to_string(),
             expected_summary: json!({ "evaluationsCount": 1 }).to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a service-defined type, document carrying no summarised member",
@@ -185,6 +204,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: DATA_QUALITY_TYPE,
             content: json!({ "evaluations": [] }).to_string(),
             expected_summary: json!({}).to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a service-defined type, an empty document",
@@ -192,6 +212,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: DATA_QUALITY_TYPE,
             content: json!({}).to_string(),
             expected_summary: json!({}).to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a caller's type marking two of its three members",
@@ -204,6 +225,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             })
             .to_string(),
             expected_summary: json!({ "rowCount": 1024, "freshnessHours": 1.5 }).to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a caller's type marking one member inline",
@@ -211,6 +233,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: OWN_INLINE_TYPE,
             content: json!({ "score": 0.25, "note": "within tolerance" }).to_string(),
             expected_summary: json!({ "score": 0.25 }).to_string(),
+            summarised_type: true,
         },
         ProjectionCase {
             label: "a caller's type marking none of its members",
@@ -218,6 +241,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: OWN_PLAIN_TYPE,
             content: json!({ "score": 0.75, "note": "no summary declared" }).to_string(),
             expected_summary: json!({}).to_string(),
+            summarised_type: false,
         },
         ProjectionCase {
             label: "content that is not a document of members, so nothing to project onto",
@@ -225,12 +249,13 @@ fn projection_cases() -> Vec<ProjectionCase> {
             type_identifier: DATA_QUALITY_TYPE,
             content: "a free-text note".to_string(),
             expected_summary: "a free-text note".to_string(),
+            summarised_type: true,
         },
     ]
 }
 
 #[tokio::test]
-async fn a_listing_serves_the_summary_while_a_post_and_a_read_serve_the_whole_document() {
+async fn a_post_and_a_listing_serve_the_summary_while_a_read_serves_the_whole_document() {
     let dz = Emulator::new();
     let fx = fixture(&dz, "time-series-summary-domain", own_form_types()).await;
     let points = fx.points();
@@ -258,8 +283,9 @@ async fn a_listing_serves_the_summary_while_a_post_and_a_read_serve_the_whole_do
         let answered = only_form(&posted.body);
         assert_eq!(
             member(&answered, "content"),
-            case.content,
-            "case {:?}: the post must answer the document it stored, got {answered:?}",
+            case.expected_posted(),
+            "case {:?}: the post must answer what the form type declares as the summary of \
+             such a form, got {answered:?}",
             case.label
         );
         let id = member(&answered, "id");
@@ -397,8 +423,9 @@ async fn the_projection_follows_the_form_type_revision_the_point_was_imported_at
             member(&first_form, "typeRevision"),
             member(&first_form, "content")
         ),
-        ("1".to_string(), content.clone()),
-        "the first post takes the first revision and answers the posted document, got {first_form:?}"
+        ("1".to_string(), json!({ "rowCount": 10 }).to_string()),
+        "the first post takes the first revision and answers what that revision marks, got \
+         {first_form:?}"
     );
 
     // A SECOND revision of the same form type marks the other member instead.
@@ -448,8 +475,12 @@ async fn the_projection_follows_the_form_type_revision_the_point_was_imported_at
             member(&second_form, "typeRevision"),
             member(&second_form, "content")
         ),
-        ("2".to_string(), content.clone()),
-        "a point imported now takes the second revision, got {second_form:?}"
+        (
+            "2".to_string(),
+            json!({ "freshnessHours": 2.5 }).to_string()
+        ),
+        "a point imported now takes the second revision, and answers what THAT revision \
+         marks, got {second_form:?}"
     );
 
     // A point PINNED to the first revision is summarised the way that revision marks, and

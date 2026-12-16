@@ -11,10 +11,12 @@
 //! member of `TimeSeriesEntityType` alone: a listing is the catalog's record of an
 //! entity, not where its series lives, so a call addressing one is refused.
 //!
-//! Each form this call answers with carries the point's `content` as it was POSTED — the
-//! stored document itself, which is also what `GetTimeSeriesDataPoint` serves. The
-//! summarised projection belongs to the `contentSummary` the model declares on a summary
-//! form, not to `content`.
+//! Each form this call answers with carries the point's content as the form type it names
+//! declares the summary of such a form: the members that type marks as summarised
+//! (`@amazon.datazone#timeSeriesSummary`), and the whole stored document for a type that
+//! marks none of its members, which describes no summary to project onto
+//! (`crate::state::posted_content_of`). The COMPLETE document is served by a read of the
+//! point (`GetTimeSeriesDataPoint`).
 //!
 //! ## Shape of an operation
 //!
@@ -294,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     forms: Some(
                         already
                             .iter()
-                            .map(|point| point.form_output())
+                            .map(|point| point.posted_form_output(domain))
                             .collect::<Vec<_>>(),
                     ),
                 });
@@ -417,9 +419,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            // The post answers each form with the `content` it stored: the document the
-            // request carried, which is what a read of the data point serves too.
-            forms.push(stored.form_output());
+            // The post answers each form with the content its form type declares as the
+            // summary of such a form: the projection onto the members the type marks as
+            // summarised, and the whole stored document for a type that marks none
+            // (`crate::state::posted_content_of`). The complete document is what a read of
+            // the data point serves.
+            forms.push(stored.posted_form_output(domain));
         }
         Ok(PostTimeSeriesDataPointsOutput {
             domain_id: Some(asset.domain_id.clone()),
