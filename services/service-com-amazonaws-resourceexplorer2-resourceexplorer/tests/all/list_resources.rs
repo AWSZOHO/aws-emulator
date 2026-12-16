@@ -2763,7 +2763,7 @@ async fn a_failures_detail_text_is_reported_in_the_message_member() {
 /// one of a family that is mostly children (`guardduty:detector/ipset`), and — on services
 /// whose rows sit past where an early omission used to cut the catalogue short — a child of a
 /// type that is itself multiply mapped (`backup:backup-vault/recovery-point`), a child whose
-/// parent is a container resource (`connect:instance/routing-profile`,
+/// parent is a container resource (`connect:instance/task-template`,
 /// `kinesis:stream/consumer`), a one-segment child of another service (`bedrock:flow/alias`),
 /// and two children whose paths are camel-cased or three deep
 /// (`mediapackagev2:channelGroup/channel/originEndpoint`,
@@ -2813,7 +2813,7 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
             "backup:backup-vault",
             "backup:backup-vault/recovery-point",
         ),
-        ("connect:instance", "connect:instance/routing-profile"),
+        ("connect:instance", "connect:instance/task-template"),
         ("kinesis:stream", "kinesis:stream/consumer"),
         ("bedrock:flow", "bedrock:flow/alias"),
         (
@@ -2912,7 +2912,183 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
             "bedrock:flow/alias",
             "bedrock:guardrail",
             "bedrock:knowledge-base",
+            "bedrock:prompt",
+            "bedrock:prompt-router",
         ],
         "case {case:?}: expected this service's published types, got {members:?}"
     );
+}
+
+/// RULE: the catalogue is the SET of resource-type identifiers Resource Explorer indexes —
+/// each published identifier carrying one row with its own `Service` (the identifier's first
+/// segment) and every CloudFormation identifier registered for that type, and no row for an
+/// identifier the service does not index, whatever CloudFormation models of it. A row's
+/// position is a consequence of that set and the ascending `ResourceType` order, never a
+/// contract of its own.
+///
+/// The rows span what the rule generalises over rather than one service: a flat type whose
+/// CloudFormation identifier repeats its own wording (`bedrock:prompt`) beside one whose
+/// identifier it does not (`bedrock:prompt-router` -> `AWS::Bedrock::IntelligentPromptRouter`),
+/// child-path types one and two segments under their parent (`budgets:budget/action`,
+/// `chime:app-instance/bot`, `chime:app-instance/user`), types CloudFormation models no
+/// resource for at all, so the optional member is absent rather than empty
+/// (`chime:media-insights-pipeline-configuration`, `comprehend:entity-recognizer`), types of a
+/// service that publishes only part of what CloudFormation models for it (`config:config-rule`,
+/// `connect:instance/queue`, `connect:instance/rule`, `connect:instance/task-template`), and —
+/// the other direction of membership — identifiers CloudFormation DOES model whose resource
+/// type the service does not index, in five different namespaces, beside an identifier of no
+/// resource type at all. Each published row is then held to appearing exactly once, and the
+/// whole `chime` and `connect` blocks are read back as a client filtering by `Service` sees
+/// them.
+#[tokio::test]
+async fn the_published_catalogue_carries_one_row_per_indexed_type_and_no_other() {
+    let emulator = Emulator::new();
+    let case = "the whole catalogue";
+    let answer = emulator
+        .explorer(REGION, "ListSupportedResourceTypes", json!({}))
+        .await;
+    let catalogue = answer.ok(case)["ResourceTypes"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a ResourceTypes list, got {}",
+                answer.body
+            )
+        })
+        .clone();
+    let identifiers: Vec<&str> = catalogue
+        .iter()
+        .map(|entry| {
+            entry["ResourceType"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a catalogue entry carries a ResourceType, got {entry}"))
+        })
+        .collect();
+
+    // (the published identifier, every CloudFormation identifier registered for that type)
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        ("bedrock:prompt", vec!["AWS::Bedrock::Prompt"]),
+        (
+            "bedrock:prompt-router",
+            vec!["AWS::Bedrock::IntelligentPromptRouter"],
+        ),
+        ("budgets:budget/action", vec!["AWS::Budgets::BudgetsAction"]),
+        ("chime:app-instance", vec!["AWS::Chime::AppInstance"]),
+        ("chime:app-instance/bot", vec!["AWS::Chime::AppInstanceBot"]),
+        (
+            "chime:app-instance/user",
+            vec!["AWS::Chime::AppInstanceUser"],
+        ),
+        ("chime:media-insights-pipeline-configuration", vec![]),
+        ("comprehend:entity-recognizer", vec![]),
+        ("config:config-rule", vec!["AWS::Config::ConfigRule"]),
+        ("connect:instance/queue", vec!["AWS::Connect::Queue"]),
+        ("connect:instance/rule", vec!["AWS::Connect::Rule"]),
+        (
+            "connect:instance/task-template",
+            vec!["AWS::Connect::TaskTemplate"],
+        ),
+    ];
+    for (resource_type, cfn_resource_types) in rows {
+        let case = resource_type;
+        let entry = catalogue
+            .iter()
+            .find(|candidate| candidate["ResourceType"] == json!(resource_type))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the catalogue to publish this supported type, got \
+                     {} entries without it",
+                    catalogue.len()
+                )
+            });
+        let service = resource_type
+            .split_once(':')
+            .expect("a ResourceType is <service>:<type>")
+            .0;
+        assert_eq!(
+            entry["Service"],
+            json!(service),
+            "case {case:?}: expected Service to be the identifier's first segment, got {entry}"
+        );
+        // `CFNResourceTypes` is OPTIONAL and carries no `@default`: a type CloudFormation
+        // models no resource for carries no member at all, never an empty list.
+        let expected_cfn = (!cfn_resource_types.is_empty()).then(|| json!(cfn_resource_types));
+        assert_eq!(
+            entry.get("CFNResourceTypes").cloned(),
+            expected_cfn,
+            "case {case:?}: expected every CloudFormation identifier registered for this type \
+             ({expected_cfn:?}), got {entry}"
+        );
+        let published = identifiers
+            .iter()
+            .filter(|identifier| **identifier == resource_type)
+            .count();
+        assert_eq!(
+            published, 1,
+            "case {case:?}: a supported type is published exactly once, got {published} rows"
+        );
+    }
+
+    // The other direction: an identifier the service does not index carries no row, even where
+    // CloudFormation models the resource and a sibling of the same namespace IS published.
+    for absent in [
+        "cloudfront:key-group",
+        "cloudfront:key-value-store",
+        "cloudfront:public-key",
+        "codedeploy:deploymentgroup",
+        "config:conformance-pack",
+        "config:stored-query",
+        "connect:instance/routing-profile",
+        "connect:instance/user",
+        "datasync:agent",
+        "devicefarm:devicepool",
+        "dms:replication-config",
+        "chime:not-a-resource-type",
+    ] {
+        let case = absent;
+        assert!(
+            !identifiers.contains(&absent),
+            "case {case:?}: expected no row for an identifier the service does not index, got \
+             one at index {:?}",
+            identifiers
+                .iter()
+                .position(|identifier| *identifier == absent)
+        );
+    }
+
+    // What a client filtering by `Service` sees: the whole published block of two namespaces,
+    // in the published order — the second of which publishes a parent and only some of the
+    // child paths CloudFormation models under it.
+    for (service, expected) in [
+        (
+            "chime",
+            vec![
+                "chime:app-instance",
+                "chime:app-instance/bot",
+                "chime:app-instance/user",
+                "chime:media-insights-pipeline-configuration",
+            ],
+        ),
+        (
+            "connect",
+            vec![
+                "connect:instance",
+                "connect:instance/queue",
+                "connect:instance/rule",
+                "connect:instance/task-template",
+                "connect:phone-number",
+            ],
+        ),
+    ] {
+        let case = service;
+        let members: Vec<&str> = catalogue
+            .iter()
+            .filter(|entry| entry["Service"] == json!(service))
+            .map(|entry| entry["ResourceType"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            members, expected,
+            "case {case:?}: expected this service's published types, got {members:?}"
+        );
+    }
 }

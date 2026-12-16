@@ -49,7 +49,15 @@
 //! `ListSupportedResourceTypes` response is what settles a disagreement: it carries no
 //! `cloudfront:streaming-distribution` and no `codebuild:report-group` row, though
 //! CloudFormation models `AWS::CloudFront::StreamingDistribution` and
-//! `AWS::CodeBuild::ReportGroup`, so neither identifier is a row here. A row whose type
+//! `AWS::CodeBuild::ReportGroup`, so neither identifier is a row here. The same holds where a
+//! namespace is published only in PART: CloudFormation models a resource for every CloudFront
+//! key group, public key and key-value store, for each of AWS Config's aggregators,
+//! conformance packs and stored queries, and for most of what an Amazon Connect instance
+//! contains, and the service's answer publishes none of those identifiers while publishing
+//! `cloudfront:cache-policy`, `config:config-rule`, `connect:instance`,
+//! `connect:instance/queue`, `connect:instance/rule` and `connect:instance/task-template`.
+//! Membership is the published set in BOTH directions, so a row whose identifier the answer
+//! does not carry is dropped from here exactly as a missing one is added. A row whose type
 //! CloudFormation models no resource for carries an EMPTY `cfn_resource_types`, which the
 //! operation publishes as an absent `CFNResourceTypes` member rather than as an empty list.
 //!
@@ -290,12 +298,29 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("bedrock:flow/alias", &["AWS::Bedrock::FlowAlias"]),
     entry("bedrock:guardrail", &["AWS::Bedrock::Guardrail"]),
     entry("bedrock:knowledge-base", &["AWS::Bedrock::KnowledgeBase"]),
+    entry("bedrock:prompt", &["AWS::Bedrock::Prompt"]),
+    // A prompt router carries the CloudFormation identifier it is registered under, which
+    // does not repeat the identifier's own wording.
+    entry(
+        "bedrock:prompt-router",
+        &["AWS::Bedrock::IntelligentPromptRouter"],
+    ),
     entry("budgets:budget", &["AWS::Budgets::Budget"]),
+    // An action lives under the budget it acts on, so it is published under that whole path
+    // beside the budget's own row.
+    entry("budgets:budget/action", &["AWS::Budgets::BudgetsAction"]),
     entry("cassandra:keyspace", &["AWS::Cassandra::Keyspace"]),
     entry("cassandra:table", &["AWS::Cassandra::Table"]),
     entry("ce:anomalymonitor", &["AWS::CE::AnomalyMonitor"]),
     entry("ce:anomalysubscription", &["AWS::CE::AnomalySubscription"]),
     entry("ce:costcategory", &["AWS::CE::CostCategory"]),
+    entry("chime:app-instance", &["AWS::Chime::AppInstance"]),
+    // A bot and a user are both addressed under the app instance that holds them.
+    entry("chime:app-instance/bot", &["AWS::Chime::AppInstanceBot"]),
+    entry("chime:app-instance/user", &["AWS::Chime::AppInstanceUser"]),
+    // CloudFormation models no resource for a media-insights pipeline configuration, so this
+    // row carries no CloudFormation identifier at all.
+    entry("chime:media-insights-pipeline-configuration", &[]),
     entry("cleanrooms:collaboration", &["AWS::CleanRooms::Collaboration"]),
     entry(
         "cleanrooms:configuredtable",
@@ -312,11 +337,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     ),
     entry("cloudfront:distribution", &["AWS::CloudFront::Distribution"]),
     entry("cloudfront:function", &["AWS::CloudFront::Function"]),
-    entry("cloudfront:key-group", &["AWS::CloudFront::KeyGroup"]),
-    entry(
-        "cloudfront:key-value-store",
-        &["AWS::CloudFront::KeyValueStore"],
-    ),
     entry(
         "cloudfront:origin-access-control",
         &["AWS::CloudFront::OriginAccessControl"],
@@ -329,7 +349,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "cloudfront:origin-request-policy",
         &["AWS::CloudFront::OriginRequestPolicy"],
     ),
-    entry("cloudfront:public-key", &["AWS::CloudFront::PublicKey"]),
     entry(
         "cloudfront:realtime-log-config",
         &["AWS::CloudFront::RealtimeLogConfig"],
@@ -362,10 +381,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::CodeDeploy::DeploymentConfig"],
     ),
     entry(
-        "codedeploy:deploymentgroup",
-        &["AWS::CodeDeploy::DeploymentGroup"],
-    ),
-    entry(
         "codeguru-profiler:profilingGroup",
         &["AWS::CodeGuruProfiler::ProfilingGroup"],
     ),
@@ -385,51 +400,20 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "comprehend:document-classifier",
         &["AWS::Comprehend::DocumentClassifier"],
     ),
+    // CloudFormation models no resource for an entity recognizer, so its row carries no
+    // CloudFormation identifier.
+    entry("comprehend:entity-recognizer", &[]),
     entry("comprehend:flywheel", &["AWS::Comprehend::Flywheel"]),
-    entry(
-        "config:aggregation-authorization",
-        &["AWS::Config::AggregationAuthorization"],
-    ),
-    entry(
-        "config:config-aggregator",
-        &["AWS::Config::ConfigurationAggregator"],
-    ),
     entry("config:config-rule", &["AWS::Config::ConfigRule"]),
-    entry("config:conformance-pack", &["AWS::Config::ConformancePack"]),
-    entry(
-        "config:organization-config-rule",
-        &["AWS::Config::OrganizationConfigRule"],
-    ),
-    entry(
-        "config:organization-conformance-pack",
-        &["AWS::Config::OrganizationConformancePack"],
-    ),
-    entry("config:stored-query", &["AWS::Config::StoredQuery"]),
     entry("connect:instance", &["AWS::Connect::Instance"]),
     // Everything an Amazon Connect instance contains is addressed under that instance, so
     // each of those types is published under the instance path it lives on.
-    entry(
-        "connect:instance/contact-flow",
-        &["AWS::Connect::ContactFlow"],
-    ),
-    entry(
-        "connect:instance/hours-of-operation",
-        &["AWS::Connect::HoursOfOperation"],
-    ),
     entry("connect:instance/queue", &["AWS::Connect::Queue"]),
+    entry("connect:instance/rule", &["AWS::Connect::Rule"]),
     entry(
-        "connect:instance/quick-connect",
-        &["AWS::Connect::QuickConnect"],
+        "connect:instance/task-template",
+        &["AWS::Connect::TaskTemplate"],
     ),
-    entry(
-        "connect:instance/routing-profile",
-        &["AWS::Connect::RoutingProfile"],
-    ),
-    entry(
-        "connect:instance/security-profile",
-        &["AWS::Connect::SecurityProfile"],
-    ),
-    entry("connect:instance/user", &["AWS::Connect::User"]),
     entry("connect:phone-number", &["AWS::Connect::PhoneNumber"]),
     entry("databrew:dataset", &["AWS::DataBrew::Dataset"]),
     entry("databrew:job", &["AWS::DataBrew::Job"]),
@@ -439,7 +423,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("databrew:schedule", &["AWS::DataBrew::Schedule"]),
     entry("dataexchange:data-sets", &["AWS::DataExchange::DataSet"]),
     entry("datapipeline:pipeline", &["AWS::DataPipeline::Pipeline"]),
-    entry("datasync:agent", &["AWS::DataSync::Agent"]),
     // One Resource Explorer type, one CloudFormation type per location flavour.
     entry(
         "datasync:location",
@@ -457,33 +440,22 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         ],
     ),
     entry("datasync:task", &["AWS::DataSync::Task"]),
-    entry("datazone:domain", &["AWS::DataZone::Domain"]),
     entry("dax:cache", &["AWS::DAX::Cluster"]),
     entry("detective:graph", &["AWS::Detective::Graph"]),
-    entry("devicefarm:devicepool", &["AWS::DeviceFarm::DevicePool"]),
     entry(
         "devicefarm:instanceprofile",
         &["AWS::DeviceFarm::InstanceProfile"],
-    ),
-    entry(
-        "devicefarm:networkprofile",
-        &["AWS::DeviceFarm::NetworkProfile"],
     ),
     entry("devicefarm:project", &["AWS::DeviceFarm::Project"]),
     entry(
         "devicefarm:testgrid-project",
         &["AWS::DeviceFarm::TestGridProject"],
     ),
-    entry(
-        "devicefarm:vpceconfiguration",
-        &["AWS::DeviceFarm::VPCEConfiguration"],
-    ),
     entry("dlm:policy", &["AWS::DLM::LifecyclePolicy"]),
     entry("dms:cert", &["AWS::DMS::Certificate"]),
     entry("dms:endpoint", &["AWS::DMS::Endpoint"]),
     entry("dms:es", &["AWS::DMS::EventSubscription"]),
     entry("dms:rep", &["AWS::DMS::ReplicationInstance"]),
-    entry("dms:replication-config", &["AWS::DMS::ReplicationConfig"]),
     entry("dms:subgrp", &["AWS::DMS::ReplicationSubnetGroup"]),
     entry("dms:task", &["AWS::DMS::ReplicationTask"]),
     entry("docdb-elastic:cluster", &["AWS::DocDBElastic::Cluster"]),
