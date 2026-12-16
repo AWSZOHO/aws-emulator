@@ -276,7 +276,7 @@ async fn a_malformed_arn_reports_the_component_that_failed() {
         (
             "an ARN with no resource field",
             format!("arn:aws:states:{REGION}:{ACCOUNT}"),
-            format!("Invalid ARN: expected 6 colon-delimited fields in arn:aws:states:{REGION}:{ACCOUNT}"),
+            format!("Invalid ARN format: arn:aws:states:{REGION}:{ACCOUNT}"),
         ),
         (
             "an empty partition",

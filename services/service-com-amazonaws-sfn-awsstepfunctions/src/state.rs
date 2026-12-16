@@ -3807,13 +3807,17 @@ pub fn state_machine_alias_arn(state_machine_arn: &str, alias_name: &str) -> Str
 /// qualifier of nothing but digits is a VERSION ([`qualifier_version`]) and the alias
 /// name rule refuses it for exactly that reason, so a version ARN never resolves to
 /// an alias.
+///
+/// Such an ARN parses — what is wrong with it is the resource it names rather than its
+/// shape — so the refusal is the plain sentence about the alias the member addresses
+/// ([`invalid_alias_arn_message`]) rather than the envelope a diagnosis of an ARN's own
+/// shape is wrapped in.
 pub fn read_state_machine_alias_arn(
     arn: &str,
     endpoint_region: &str,
 ) -> Result<(String, String), String> {
     let parsed = read_state_machine_arn(arn, endpoint_region)?;
-    let not_an_alias =
-        || invalid_arn_message(format!("Invalid ARN {STATE_MACHINE_RESOURCE} alias: {arn}"));
+    let not_an_alias = || invalid_alias_arn_message(arn);
     let Some(qualifier) = parsed.qualifier.as_deref() else {
         return Err(not_an_alias());
     };

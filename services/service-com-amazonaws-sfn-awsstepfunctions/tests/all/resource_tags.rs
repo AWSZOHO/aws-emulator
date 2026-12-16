@@ -572,10 +572,7 @@ async fn an_unusable_arn_reports_the_condition_it_failed() {
         (
             "fewer than the six fields an ARN carries",
             format!("arn:aws:states:{REGION}"),
-            format!(
-                "Invalid Arn: 'Invalid ARN: expected 6 colon-delimited fields in \
-                 arn:aws:states:{REGION}'"
-            ),
+            format!("Invalid Arn: 'Invalid ARN format: arn:aws:states:{REGION}'"),
         ),
         (
             "an empty partition",
@@ -609,6 +606,20 @@ async fn an_unusable_arn_reports_the_condition_it_failed() {
             "an activity ARN with no name",
             format!("{prefix}:activity:"),
             format!("Invalid Arn: 'Resource path not valid: {prefix}:activity:'"),
+        ),
+        (
+            "an empty region field",
+            format!("arn:aws:states::{ACCOUNT}:stateMachine:tag-arn-message"),
+            format!(
+                "Invalid Arn: 'Region can not be empty: arn:aws:states::{ACCOUNT}\
+                 :stateMachine:tag-arn-message'"
+            ),
+        ),
+        (
+            "an empty region and an empty account",
+            "arn:aws:states:::activity:an-activity".to_string(),
+            "Invalid Arn: 'Region can not be empty: arn:aws:states:::activity:an-activity'"
+                .to_string(),
         ),
         (
             "a state machine ARN of another region",

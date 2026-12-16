@@ -496,7 +496,7 @@ async fn an_arn_that_names_no_version_is_invalid_arn() {
         (
             "an ARN with no resource field",
             prefix.clone(),
-            format!("Invalid ARN: expected 6 colon-delimited fields in {prefix}"),
+            format!("Invalid ARN format: {prefix}"),
         ),
         (
             "another service's ARN",

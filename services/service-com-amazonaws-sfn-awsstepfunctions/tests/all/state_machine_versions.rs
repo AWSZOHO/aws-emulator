@@ -425,7 +425,7 @@ async fn a_malformed_or_foreign_arn_is_invalid_arn() {
         (
             "an ARN with no resource field",
             prefix.clone(),
-            format!("Invalid ARN: expected 6 colon-delimited fields in {prefix}"),
+            format!("Invalid ARN format: {prefix}"),
         ),
         (
             "an empty partition",

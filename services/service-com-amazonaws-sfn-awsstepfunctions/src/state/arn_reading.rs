@@ -15,8 +15,8 @@
 //!   writes after it, and is what both the typed readers below and the whole-ARN screen
 //!   ([`states_arn_syntax`], which the request boundary runs ahead of the modelled
 //!   constraints for the member an operation addresses an EXECUTION by) judge a path by;
-//! * [`arn_within_region`] asks the LAST question, whether the ARN belongs to the region
-//!   the endpoint serves.
+//! * [`arn_within_region`] asks the LAST question, whether the ARN carries a region at all
+//!   and whether that region is the one the endpoint serves.
 //!
 //! Each `read_*` reader accepts the resource type its own operations address and answers
 //! the parts of it they resolve; the messages a refusal carries are built here too, so
@@ -41,6 +41,47 @@ const ARN_PREFIX: &str = "arn:";
 /// refusal in this module goes through here, so one envelope serves every operation.
 pub fn invalid_arn_message(diagnosis: String) -> String {
     format!("Invalid Arn: '{diagnosis}'")
+}
+
+/// What the modelled `InvalidArn` says about text that cannot be read as an ARN at all
+/// because it does not carry the fields an ARN is written in.
+///
+/// RECORDED text (`states-describe-state-machine-alias-arn-length-bounds#task#6` records
+/// `Invalid Arn: 'Invalid ARN format: <the submitted value>'` for a value that stops
+/// short of the fields an ARN carries): the service states ONE generic clause for an ARN
+/// it could not parse, followed by the value the request sent — it says nothing about
+/// WHICH field was missing or how many a parser expected, because the count a parser
+/// works with is not part of the API's contract.
+pub fn invalid_arn_format_message(arn: &str) -> String {
+    invalid_arn_message(format!("Invalid ARN format: {arn}"))
+}
+
+/// What the modelled `InvalidArn` says about an ARN whose REGION field carries no text.
+///
+/// RECORDED text (`publish-state-machine-version-arn-length-edge#task#1`,
+/// `stop-execution-execution-arn-length-edge#task#1` and
+/// `tag-resource-arn-length-bounds#task#4` each record `Invalid Arn: 'Region can not be
+/// empty: <the submitted ARN>'` for an ARN written with an empty region field): an ARN
+/// that names no region is refused for the field it left empty, and the only value in
+/// the sentence is the ARN the request carried — the endpoint's own region is NOT part
+/// of it, which is what keeps the refusal about the caller's value alone.
+pub fn empty_region_message(arn: &str) -> String {
+    invalid_arn_message(format!("Region can not be empty: {arn}"))
+}
+
+/// What the modelled `InvalidArn` says about a well-formed ARN of this service that does
+/// not name a state machine ALIAS, where an operation addresses an alias by it.
+///
+/// RECORDED text (`states-update-state-machine-alias-arn-refusals#task#3` records
+/// `Invalid state machine alias ARN was specified for the resource: <the submitted ARN>`
+/// for a state machine's own ARN handed to `UpdateStateMachineAlias`): where the ARN
+/// parses and names a resource of this service but is not the KIND of reference the
+/// member addresses, the service states one plain sentence about the resource the member
+/// wanted, followed by the ARN the request sent — there is no `Invalid Arn: '...'`
+/// envelope around it, because what the refusal reports is not a defect in the ARN's
+/// shape.
+pub fn invalid_alias_arn_message(arn: &str) -> String {
+    format!("Invalid state machine alias ARN was specified for the resource: {arn}")
 }
 
 /// What the modelled `InvalidArn` says about an ARN an operation needs a VERSION
@@ -137,11 +178,7 @@ pub(super) fn states_arn_fields(arn: &str) -> Result<(&str, &str), String> {
             "Invalid ARN service: {service}, expected {ARN_SERVICE}"
         )));
     }
-    let resource = resource.ok_or_else(|| {
-        invalid_arn_message(format!(
-            "Invalid ARN: expected 6 colon-delimited fields in {arn}"
-        ))
-    })?;
+    let resource = resource.ok_or_else(|| invalid_arn_format_message(arn))?;
     Ok((region, resource))
 }
 
@@ -152,7 +189,16 @@ pub(super) fn states_arn_fields(arn: &str) -> Result<(&str, &str), String> {
 /// region is a defect in the REQUEST, not a resource that is absent here. It is the
 /// LAST thing asked about an ARN, after everything about its shape
 /// ([`states_arn_fields`], [`resource_path`]).
+///
+/// An ARN whose region field is EMPTY names no region to compare, so it is refused for
+/// the empty field ([`empty_region_message`]) rather than as a region that does not
+/// match: there is nothing in such an ARN for the endpoint's region to disagree with,
+/// and the clause about a mismatch would state the endpoint's region in a refusal that
+/// is about the caller's value.
 pub(super) fn arn_within_region(arn: &str, region: &str, endpoint_region: &str) -> Result<(), String> {
+    if region.is_empty() {
+        return Err(empty_region_message(arn));
+    }
     match region == endpoint_region {
         true => Ok(()),
         false => Err(invalid_arn_message(format!(
