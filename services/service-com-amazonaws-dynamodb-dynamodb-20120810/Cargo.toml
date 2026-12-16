@@ -127,6 +127,10 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The signature a suite computes for a request it signs ITSELF comes from the maintained
+# signer's own key schedule rather than from a second derivation of it
+# (`tests/all/signed_header_bytes_as_sent`).
+aws-sigv4 = { workspace = true }
 # The objects an export writes are asserted where Amazon S3 holds them, through that
 # service's OWN client over the emulator's in-process callback (`tests/all/table_exports`).
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }

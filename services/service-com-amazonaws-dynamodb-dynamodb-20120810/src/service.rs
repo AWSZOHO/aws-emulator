@@ -194,6 +194,11 @@ mod bulk_operation_management;
 /// fault in the request rather than in the identity it named.
 mod request_signature;
 
+/// Whether this endpoint authenticated the request itself, by verifying its signature over the
+/// BYTES its signed headers arrived with — the one class of request whose canonical form the
+/// emulator's own verifier and the sender build differently.
+mod sigv4_verification;
+
 /// The `AWS/DynamoDB` `SuccessfulRequestLatency` series this service publishes for each
 /// table request it serves, under the `{TableName, Operation}` dimension pair that family is
 /// reported on.
@@ -1967,6 +1972,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
+            // The admission decision has been taken by the time an operation runs: the framework
+            // read it before it dispatched. So the verdict this service recorded about the
+            // request's own signature is FORGOTTEN here, at the far end of the one dispatch that
+            // recorded it — nothing from now on may be decided on it, and the modelled operation
+            // below is read from the generated routing table rather than from the table that
+            // names none ([`sigv4_verification::SelfVerifiedDefinition::routing_table`]).
+            sigv4_verification::forget();
             // The SIGNATURE gate, ahead of everything: a request that presented its
             // signature in BOTH of SigV4's forms names two auth mechanisms where exactly one
             // may be used, and AWS's front door refuses it before the request is served.
@@ -2218,10 +2230,15 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation the routing key names" — the
+        // NO scheme for a request whose signature THIS ENDPOINT verified itself, over the bytes
+        // its signed headers arrived with ([`sigv4_verification`]) — what admitted the caller is
+        // that signature rather than nothing, and the note this reads is only ever set for a
+        // request whose signature matched.
+        //
+        // Otherwise `None` is "defer to the modelled operation the routing key names" — the
         // operation this dispatch delegates to — so its model-declared schemes decide and
         // this wrapper cannot weaken them.
-        None
+        sigv4_verification::verified_here().then_some(&[])
     }
 }
 
@@ -3793,20 +3810,24 @@ const AUTHENTICATION_REFUSAL: StatedAuthenticationRefusal = StatedAuthentication
 };
 
 /// The generated entry as this service holds it: the model-derived half, with its three
-/// framework-level error renderers wrapped OUTERMOST in what a browser is told about reading
-/// such a response ([`cross_origin`]), inside that so a response no operation produced still
+/// framework-level error renderers wrapped OUTERMOST in the table that names no operation while
+/// this endpoint is serving a request whose signature it verified ITSELF
+/// ([`sigv4_verification`]), inside that what a browser is told about reading such a response
+/// ([`cross_origin`]), inside that so a response no operation produced still
 /// names the request it answers, inside that the layer that states an authentication refusal
-/// in this service's own codes ([`AUTHENTICATION_REFUSAL`]), and INSIDE both the AUDITED
+/// in this service's own codes ([`AUTHENTICATION_REFUSAL`]), and INSIDE all of them the AUDITED
 /// routing table every request this service serves is resolved through
 /// ([`management_events`]).
 ///
 /// Named once here rather than spelled at the field and at the constructor, because the
 /// nesting IS the layering: a layer added or re-ordered is one edit.
-type StatedEntry<Eng> = cross_origin::CrossOriginStatedDefinition<
-    RequestIdEnvelopeDefinition<
-        request_signature::FaultStatedDefinition<
-            AuthenticationRefusalDefinition<
-                management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+type StatedEntry<Eng> = sigv4_verification::SelfVerifiedDefinition<
+    cross_origin::CrossOriginStatedDefinition<
+        RequestIdEnvelopeDefinition<
+            request_signature::FaultStatedDefinition<
+                AuthenticationRefusalDefinition<
+                    management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
+                >,
             >,
         >,
     >,
@@ -3841,7 +3862,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // management-event recorder (see [`management_events`]).
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: cross_origin::CrossOriginStatedDefinition::new(
+            entry: sigv4_verification::SelfVerifiedDefinition::new(
+            cross_origin::CrossOriginStatedDefinition::new(
                 RequestIdEnvelopeDefinition::reporting(
                     // The SIGNATURE-fault layer is outside the credential one, because it
                     // answers the refusals that are about the REQUEST's signature material and
@@ -3864,6 +3886,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     reported,
                 ),
             ),
+            ),
             clause_form_scope: OperationScopedClauseForm { engine },
             endpoint_surface: front_door::EndpointSurface,
         }
@@ -3879,6 +3902,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
+        // The ONE seam this service is handed the request AS IT ARRIVED. What its headers
+        // CARRIED is recorded here, because a signature covers the bytes they carried and the
+        // runtime-API copy of the request holds its headers as text; and the verdict about
+        // whether this endpoint authenticated the request itself is cleared, so no decision is
+        // taken on a value another request recorded (see [`sigv4_verification`] and the shared
+        // reading it delegates to).
+        ::service_common::sigv4_sent_bytes::remember(parts);
+        sigv4_verification::forget();
         // DynamoDB and DynamoDB Streams are two services behind ONE SigV4 signing
         // name (`dynamodb`), which the model cannot express, so the default
         // signing-name match makes BOTH claim every DynamoDB-signed request and the
@@ -3914,6 +3945,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // cannot serve is declined here so the front door's refusal below answers it.
         let operation = self.definition().protocol().routing_key(req).ok()?;
         self.definition().routing_table().get(operation)?;
+        // And what this endpoint checks about a SigV4-SIGNED request that the layer underneath
+        // cannot: the canonical form of a signed header's value, over the BYTES the header
+        // arrived with. That layer folds only a run of SPACES inside such a value, so a value
+        // carrying any other white space canonicalises there differently from the way its sender
+        // canonicalised it and a correctly signed request can never verify. Only a request whose
+        // signature could be RECOMPUTED, and whose signed values two readers canonicalise
+        // differently, is judged; everything else keeps the answer the signature boundary gives
+        // it. The verdict is read by the seams that state how the request is authenticated
+        // ([`OperationScopedClauseForm::auth_schemes`] and
+        // [`sigv4_verification::SelfVerifiedDefinition::routing_table`]), so it is recorded
+        // AFTER the lookup above, which reads that same table.
+        sigv4_verification::judge(req, self.entry.identity().signing_name());
         Some(&self.clause_form_scope)
     }
 
