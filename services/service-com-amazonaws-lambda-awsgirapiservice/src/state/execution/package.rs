@@ -10,8 +10,12 @@
 //! Three bounds are applied while reading, all of them on what this process holds rather
 //! than on what the archive DECLARES, because the declared sizes are the caller's:
 //!
-//! * [`MAX_PACKAGE_ENTRIES`] entries are read at most, so an archive with a very large
-//!   directory cannot make a very large read;
+//! * [`MAX_PACKAGE_ENTRIES`] entries of an archive are EXAMINED by one read, so an archive
+//!   with a very large directory cannot make a very large read, and the same figure bounds how
+//!   many entries the mounts of one invocation HOLD ([`ReadBudget`]) — each entry charged to
+//!   that budget ONCE, by the read that keeps it, so the several reads one mount is made of
+//!   (its modules, its text data, its bytes) do not charge the same file several times and a
+//!   package of many files has every file it ships held;
 //! * [`MAX_UNZIPPED_BYTES`] of INFLATED bytes are read across the mounts of one invocation,
 //!   counted as they are produced and capped per entry by what is left of the budget, so a
 //!   small archive that inflates to a large one stops at the cap rather than filling memory.
@@ -60,7 +64,8 @@ pub enum PackageFault {
     Unreadable(String),
 }
 
-/// How many entries of one archive are read.
+/// How many entries of one archive one read EXAMINES, and how many entries the mounts of one
+/// invocation HOLD ([`ReadBudget`]).
 pub const MAX_PACKAGE_ENTRIES: usize = 4_096;
 
 /// How many INFLATED bytes are read across the mounts of ONE invocation.
@@ -86,6 +91,13 @@ pub const MAX_UNZIPPED_BYTES: u64 = crate::state::CODE_SIZE_UNZIPPED_LIMIT.unsig
 /// across the reads of a single invocation and spent as entries are produced, so what a run
 /// holds is bounded whatever the configuration lists.
 ///
+/// It is spent on what a read KEEPS. One mount is read in several passes — the modules an
+/// engine imports, the text data a package reads back, the entries whose bytes are no text —
+/// and an entry one pass keeps is an entry the others pass over, so charging the passes for
+/// what they examined would charge one file of one archive several times and leave the files
+/// behind it out of the mount, even for a package far inside the quota above. What bounds the
+/// examining itself is the per-read figure instead ([`MAX_PACKAGE_ENTRIES`]).
+///
 /// What this PROCESS holds inflated is that budget once per ENVIRONMENT, because the bytes are
 /// read once for the environment and held by the host for as long as it stands
 /// ([`super::python::MountedFiles`]) rather than copied into the interpreter or read again for
@@ -97,7 +109,7 @@ pub const MAX_UNZIPPED_BYTES: u64 = crate::state::CODE_SIZE_UNZIPPED_LIMIT.unsig
 /// bounds them there.
 #[derive(Debug)]
 pub struct ReadBudget {
-    /// How many entries are left to read.
+    /// How many entries are left to HOLD.
     pub entries: usize,
     /// How many inflated bytes are left to read.
     pub bytes: u64,
@@ -277,12 +289,18 @@ fn entries_within(
     let mut archive = ::zip::ZipArchive::new(::std::io::Cursor::new(zip_bytes))
         .map_err(|error| PackageFault::Unreadable(error.to_string()))?;
     let mut modules = Vec::new();
-    let entries = archive.len().min(budget.entries);
-    for index in 0..entries {
+    // How many of the archive's entries this read EXAMINES, which is bounded per read: an
+    // archive with a very large directory cannot make a very large read.
+    let examined = archive.len().min(MAX_PACKAGE_ENTRIES);
+    for index in 0..examined {
+        // And how many entries the invocation's mounts may still HOLD, which is the budget
+        // shared across them: a read with none left keeps nothing more.
+        if budget.entries == 0 {
+            break;
+        }
         let mut entry = archive
             .by_index(index)
             .map_err(|error| PackageFault::Unreadable(error.to_string()))?;
-        budget.entries = budget.entries.saturating_sub(1);
         if entry.is_dir() {
             continue;
         }
@@ -306,13 +324,20 @@ fn entries_within(
         // A module that is not UTF-8 is not source an engine here can compile; it is
         // left out of a TEXT read rather than lossily decoded into something the caller never
         // wrote, and read as the bytes it is by the read that keeps those ([`Form::Bytes`]).
+        // An entry is charged to the shared budget by the read that KEEPS it, and by no
+        // other: the reads this mount is made of pass over each other's entries.
         match (form, String::from_utf8(bytes)) {
-            (Form::Text, Ok(source)) => modules.push(PackageModule { path, source }),
-            (Form::Bytes, Err(held)) => modules.push(PackageModule {
-                path,
-                source: ::base64::engine::general_purpose::STANDARD
-                    .encode(held.as_bytes()),
-            }),
+            (Form::Text, Ok(source)) => {
+                budget.entries = budget.entries.saturating_sub(1);
+                modules.push(PackageModule { path, source });
+            }
+            (Form::Bytes, Err(held)) => {
+                budget.entries = budget.entries.saturating_sub(1);
+                modules.push(PackageModule {
+                    path,
+                    source: ::base64::engine::general_purpose::STANDARD.encode(held.as_bytes()),
+                });
+            }
             _ => continue,
         }
     }
@@ -494,6 +519,49 @@ mod tests {
             "expected at most {MAX_PACKAGE_ENTRIES} entries, got {}",
             modules.len()
         );
+    }
+
+    /// Every file a package of MANY entries ships is held across the reads ONE Python mount is
+    /// made of, because the budget those reads share is spent on what each of them KEEPS.
+    ///
+    /// The rows differ along the number of files the package holds — one well inside the cap,
+    /// one whose own count is over a third of it, and one just under the cap itself — because
+    /// that is what a read charged for the entries it merely passed over would starve: a
+    /// package of a vendored distribution is thousands of files, and the data files behind its
+    /// modules are the ones that would go missing.
+    #[test]
+    fn every_entry_of_a_many_entry_package_is_held() {
+        for pairs in [8_usize, 900, MAX_PACKAGE_ENTRIES / 2] {
+            let names: Vec<(String, String)> = (0..pairs)
+                .map(|index| (format!("pkg/m{index}.py"), format!("pkg/data/t{index}.txt")))
+                .collect();
+            let mut entries: Vec<(&str, &[u8])> = Vec::new();
+            for (module, data) in &names {
+                entries.push((module.as_str(), b"x = 1\n" as &[u8]));
+                entries.push((data.as_str(), b"text\n" as &[u8]));
+            }
+            let held = archive(&entries);
+            let mut budget = ReadBudget::default();
+            let modules = python_modules_within(Some(&held), &mut budget).expect("the modules");
+            let data = python_resources_within(Some(&held), &mut budget).expect("the data");
+            let bytes = python_binaries_within(Some(&held), &mut budget).expect("the bytes");
+            assert_eq!(
+                (modules.len(), data.len(), bytes.len()),
+                (pairs, pairs, 0),
+                "case {pairs} files of each kind: expected every module and every data file to \
+                 be held, got {} modules, {} data entries and {} binary entries",
+                modules.len(),
+                data.len(),
+                bytes.len()
+            );
+            assert_eq!(
+                budget.entries,
+                MAX_PACKAGE_ENTRIES - 2 * pairs,
+                "case {pairs} files of each kind: expected each held entry to be charged once, \
+                 got {} left of {MAX_PACKAGE_ENTRIES}",
+                budget.entries
+            );
+        }
     }
 
     /// Bytes that are not an archive, and a package this emulator holds no bytes for, are
