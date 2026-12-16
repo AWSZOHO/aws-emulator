@@ -20,9 +20,10 @@
 //! Control Catalog's own published ontology, as `src/state/published_ontology.rs` serves it
 //! and `published_catalog_identity::PUBLISHED_ENTRIES` records it (that module documents
 //! the provenance of every identifier and paragraph). The rows span what the rule
-//! generalises over: paragraphs of one sentence and of several, four published domains,
+//! generalises over: paragraphs of one sentence and of several, five published domains,
 //! objectives whose published paragraph is quoted by the step this suite was written for
-//! and four that no step named, and one paragraph whose opening clause is itself a complete
+//! and four that no step named, two objectives published under ONE domain, a name carrying
+//! a parenthesised initialism, and one paragraph whose opening clause is itself a complete
 //! sentence — the shape a clipped description hides behind.
 
 use std::collections::BTreeSet;
@@ -62,6 +63,8 @@ const BUSINESS_CONTINUITY: (&str, &str) = (
     "33mjpzadrlwo1by3c1012ai5i",
     "Business continuity and recovery",
 );
+/// The incident management domain's published identifier and name.
+const INCIDENT_MANAGEMENT: (&str, &str) = ("acslzu9jr992jv4hjejegjnf0", "Incident management");
 
 /// The published objectives this suite drives the rule over.
 const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
@@ -133,6 +136,42 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                       including backup and recovery and business impact analysis.",
         domain_identifier: BUSINESS_CONTINUITY.0,
         domain_name: BUSINESS_CONTINUITY.1,
+    },
+    // The governance and administration of identities and of the entitlements they hold:
+    // one sentence, and a name carrying the library's own parenthesised initialism.
+    PublishedObjective {
+        identifier: "9ucn0zcov6v75qgybs43bqlb8",
+        name: "Identity governance and administration (IGA)",
+        description: "This control objective focuses on the policies, procedures, and \
+                      technologies used to manage user identities and access entitlements \
+                      throughout their lifecycle.",
+        domain_identifier: IDENTITY_AND_ACCESS_MANAGEMENT.0,
+        domain_name: IDENTITY_AND_ACCESS_MANAGEMENT.1,
+    },
+    // The planning an organization does before an incident: TWO sentences, the second of
+    // which states what the first enables.
+    PublishedObjective {
+        identifier: "asbzma1bnognuxjbc67dbbbxb",
+        name: "Incident response planning",
+        description: "This control objective focuses on developing and maintaining incident \
+                      response plans, assimilating an incident response team, defining roles \
+                      and responsibilities, and conducting incident response training and \
+                      exercises. This enables the organization to act quickly and respond \
+                      efficiently in the event of a threat.",
+        domain_identifier: INCIDENT_MANAGEMENT.0,
+        domain_name: INCIDENT_MANAGEMENT.1,
+    },
+    // The handling of an incident in flight, published as a second objective of the same
+    // domain: two objectives of one domain whose subjects are neighbours, so a record
+    // served under the other's identifier shows here.
+    PublishedObjective {
+        identifier: "q5m8ag0ewo2q1gj2egt0oiw6",
+        name: "Incident containment and mitigation",
+        description: "This control objective focuses on containing and limiting the impact \
+                      of security incidents, and mitigating the root cause of an incident to \
+                      prevent further damage to the organization and assets.",
+        domain_identifier: INCIDENT_MANAGEMENT.0,
+        domain_name: INCIDENT_MANAGEMENT.1,
     },
 ];
 

@@ -98,7 +98,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     ),
     (
         "Incident management",
-        "Incident handling",
+        "Incident containment and mitigation",
         "Breach notification",
     ),
     (
