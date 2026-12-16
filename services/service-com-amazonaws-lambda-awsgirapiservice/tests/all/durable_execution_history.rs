@@ -475,6 +475,30 @@ async fn the_history_reports_every_event_the_execution_recorded() {
                  {status:?}",
                 case.case
             );
+            // The execution ended on the SERVICE's own timeout, so what it ended with is the
+            // sentence that timeout is reported with, naming the span the function's
+            // `DurableConfig` bounded it to — on the execution itself and inside the event
+            // that closed its history alike.
+            let expected = json!({
+                "ErrorMessage": format!(
+                    "Execution timed out after {} seconds.",
+                    case.timeout.unwrap_or_default()
+                ),
+            });
+            let closing = reported.get(1).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                (
+                    read_back.json()["Error"].clone(),
+                    closing["ExecutionTimedOutDetails"]["Error"]["Payload"].clone(),
+                    closing["ExecutionTimedOutDetails"]["Error"]["Truncated"].clone(),
+                    closing["Name"].clone(),
+                ),
+                (expected.clone(), expected, json!(false), json!(name)),
+                "case {:?}: expected the timeout's own error on the execution and in its \
+                 closing event, got {} and {closing}",
+                case.case,
+                String::from_utf8_lossy(&read_back.body)
+            );
         }
 
         // Reading the history changes nothing a later caller sees.
@@ -860,9 +884,9 @@ async fn the_history_refuses_a_page_it_cannot_cut() {
                 answer.error_code()
             );
             // A marker is a position this listing handed out, so a value it never issued
-            // is refused with the one fixed sentence this service words for that — it
-            // carries nothing of the request.
-            let expected = "Invalid marker value from user.";
+            // is refused with the one fixed sentence the durable-execution API date words
+            // for that — it carries nothing of the request.
+            let expected = "Invalid Marker";
             assert_eq!(
                 message(&answer),
                 expected,

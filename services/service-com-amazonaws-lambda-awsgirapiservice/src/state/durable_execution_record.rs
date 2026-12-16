@@ -198,7 +198,7 @@ impl DurableExecutionRecord {
             DurableOutcome::Succeeded(result) => {
                 self.status = EXECUTION_STATUS_SUCCEEDED.to_string();
                 self.result = result.clone();
-                let mut event = self.next_event(EVENT_TYPE_EXECUTION_SUCCEEDED, now);
+                let mut event = self.execution_event(EVENT_TYPE_EXECUTION_SUCCEEDED, now);
                 event.execution_succeeded_details = Some(ExecutionSucceededDetails {
                     result: EventResult {
                         payload: result.clone(),
@@ -210,7 +210,7 @@ impl DurableExecutionRecord {
             DurableOutcome::Failed(error) | DurableOutcome::OutOfTime(error) => {
                 self.status = EXECUTION_STATUS_FAILED.to_string();
                 self.error = Some(error.clone());
-                let mut event = self.next_event(EVENT_TYPE_EXECUTION_FAILED, now);
+                let mut event = self.execution_event(EVENT_TYPE_EXECUTION_FAILED, now);
                 event.execution_failed_details = Some(ExecutionFailedDetails {
                     error: EventError {
                         payload: Some(error.clone()),
@@ -251,7 +251,7 @@ impl DurableExecutionRecord {
         // REQUIRED: the event carries the error object the stop named, and carries none
         // inside that envelope for a stop that named no reason. The whole object the call
         // sent is kept, so nothing about it is truncated.
-        let mut event = self.next_event(EVENT_TYPE_EXECUTION_STOPPED, now);
+        let mut event = self.execution_event(EVENT_TYPE_EXECUTION_STOPPED, now);
         event.execution_stopped_details = Some(ExecutionStoppedDetails {
             error: EventError {
                 payload: error,
@@ -277,6 +277,23 @@ impl DurableExecutionRecord {
             event_timestamp: Some(::aws_smithy_types::DateTime::from(at)),
             ..Event::default()
         }
+    }
+
+    /// The next history event of the EXECUTION's OWN operation — the one every status it
+    /// moves into is recorded as — which carries the execution's name beside what
+    /// [`Self::next_event`] fills in.
+    ///
+    /// `Event$Name` is "the customer-provided name for this operation", and the operation an
+    /// execution-level event is of IS the execution: the name its caller gave it
+    /// (`Invoke$DurableExecutionName`, which is also what every read of the execution reports
+    /// as its `DurableExecutionName`). So a client replaying the history reads the execution
+    /// it is the history of off the event itself, rather than only off the operations
+    /// recorded under it.
+    #[must_use]
+    pub fn execution_event(&self, event_type: &str, at: SystemTime) -> Event {
+        let mut event = self.next_event(event_type, at);
+        event.name = Some(self.name.clone());
+        event
     }
 
     /// Whether this execution started strictly after `at`, which is what

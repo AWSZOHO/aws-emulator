@@ -397,7 +397,7 @@ impl DurableExecutionRecord {
                 // The history records what happened, so the pause is appended as the event it
                 // is, carrying the request it came from. The whole reason the call sent is
                 // kept, so nothing about it is truncated.
-                let mut event = self.next_event(EVENT_TYPE_EXECUTION_PAUSED, due);
+                let mut event = self.execution_event(EVENT_TYPE_EXECUTION_PAUSED, due);
                 event.execution_paused_details = Some(ExecutionPausedDetails {
                     pause_request_timestamp: ::aws_smithy_types::DateTime::from(pause.requested),
                     reason: pause.reason.clone().map(|reason| EventPauseReason {
@@ -431,7 +431,7 @@ impl DurableExecutionRecord {
             self.lifecycle = DurableLifecycle::default();
             self.status = EXECUTION_STATUS_RUNNING.to_string();
             if let Some(resume) = resume.filter(|_| self.records_events()) {
-                let mut event = self.next_event(EVENT_TYPE_EXECUTION_RESUMED, due);
+                let mut event = self.execution_event(EVENT_TYPE_EXECUTION_RESUMED, due);
                 event.execution_resumed_details = Some(ExecutionResumedDetails {
                     resume_request_timestamp: ::aws_smithy_types::DateTime::from(resume.requested),
                     reason: resume.reason.map(|reason| EventResumeReason {
@@ -467,13 +467,41 @@ impl DurableExecutionRecord {
         self.ended = Some(due);
         self.timeout_due = None;
         self.lifecycle = DurableLifecycle::default();
+        // What the execution ENDED with: the timeout is the service's own, so the error it
+        // ends with is the service's own too — the sentence the durable execution's timeout
+        // is reported with, naming the span the function's `DurableConfig` bounded the
+        // execution to ([`execution_timed_out_error`]). It is the error every report of the
+        // execution carries, so it is stored on the record and recorded in the event alike.
+        let error = execution_timed_out_error(self.execution_timeout_seconds());
+        self.error = Some(error.clone());
         // The history records what happened, so the transition the clock owed is appended as
         // the event it is, timed at the instant it fell due rather than at the call that
-        // noticed it. `ExecutionTimedOutDetails$Error` is optional and no in-process runtime
-        // here produced an error payload for the execution, so none is reported.
-        let mut event = self.next_event(EVENT_TYPE_EXECUTION_TIMED_OUT, due);
-        event.execution_timed_out_details = Some(ExecutionTimedOutDetails { error: None });
+        // noticed it.
+        let mut event = self.execution_event(EVENT_TYPE_EXECUTION_TIMED_OUT, due);
+        event.execution_timed_out_details = Some(ExecutionTimedOutDetails {
+            error: Some(EventError {
+                payload: Some(error),
+                truncated: Some(false),
+            }),
+        });
         self.history.push(event);
+    }
+
+    /// The `ExecutionTimeout` this execution runs under, in whole seconds, and `0` for one
+    /// whose function's `DurableConfig` bounded it by none.
+    ///
+    /// It is read off the execution's OWN record of its start:
+    /// `ExecutionStartedDetails$ExecutionTimeout` is "the execution timeout configured for
+    /// this durable execution", written when the execution started
+    /// (`FunctionRecord::start_durable_execution_for_tenant`), so the span a timeout reports
+    /// is the one the execution really ran under rather than whatever the function's
+    /// configuration says now.
+    #[must_use]
+    fn execution_timeout_seconds(&self) -> i32 {
+        self.history
+            .iter()
+            .find_map(|event| event.execution_started_details.as_ref())
+            .map_or(0, |details| details.execution_timeout)
     }
 
     /// The `PauseDetails` a read of this execution reports, `reason` carried only when
@@ -516,6 +544,28 @@ impl DurableExecutionRecord {
                 .and(self.started.checked_add(MAX_DURABLE_EXECUTION_LIFETIME));
         }
         self.timeout_due
+    }
+}
+
+/// The error a durable execution that ran past its `ExecutionTimeout` ENDS with: the sentence
+/// the service reports that timeout in, naming the span the execution was bounded to.
+///
+/// The timeout is the SERVICE's own ending of the execution rather than anything the function
+/// reported, so the error carries that sentence and no error type: "the maximum time (in
+/// seconds) that a durable execution can run before timing out"
+/// (`DurableConfig$ExecutionTimeout`) is the span it names, in whole seconds, as that member
+/// is written.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.durable-execution-past-its-timeout-ends-timed-out-with-its-timeout-message` and
+/// `lambda.durable-sync-invoke-past-execution-timeout-reports-function-error`, where an
+/// execution ended by its own timeout reports `{"errorMessage": "Execution timed out after
+/// <N> seconds."}` for the `ExecutionTimeout` of `N` seconds it ran under.
+#[must_use]
+pub fn execution_timed_out_error(seconds: i32) -> ErrorObject {
+    ErrorObject {
+        error_message: Some(format!("Execution timed out after {seconds} seconds.")),
+        ..ErrorObject::default()
     }
 }
 

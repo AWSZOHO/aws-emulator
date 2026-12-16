@@ -26,8 +26,14 @@
 use sha2::Digest as _;
 
 /// The partition every ARN this emulator mints carries, which is the partition a runtime
-/// version it publishes belongs to.
-const SERVED_PARTITION: &str = "aws";
+/// version it publishes belongs to — and so the only partition any resource of this account
+/// belongs to.
+///
+/// `pub(crate)` because it is the ONE statement of that fact: the durable-execution handle is
+/// read against it too (`super::durable_execution_arn`), and a second spelling of the
+/// partition this endpoint serves is how one reading comes to admit a partition the other
+/// refuses.
+pub(crate) const SERVED_PARTITION: &str = "aws";
 
 /// The ARN of the managed runtime version a function is pinned to:
 /// `arn:aws:lambda:<region>::runtime:<digest>`, the first form the model's

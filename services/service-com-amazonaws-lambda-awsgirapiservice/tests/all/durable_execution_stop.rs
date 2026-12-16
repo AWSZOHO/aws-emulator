@@ -70,11 +70,10 @@ const EVENT_EXECUTION_TIMED_OUT: &str = "ExecutionTimedOut";
 /// The unpublished version label, as the model's `Version` pattern spells it.
 const VERSION_LATEST: &str = "$LATEST";
 
-/// The refusal sentence a `DurableExecutionArn` naming no execution OF A FUNCTION THIS
-/// EMULATOR HOLDS gets, as this service words every resource-shaped refusal.
-fn not_found_sentence(arn: &str) -> String {
-    format!("Durable execution not found: {arn}")
-}
+/// The refusal sentence `StopDurableExecution` answers for a well-formed handle this account
+/// holds no execution under: it names the resource that is missing and nothing of the request
+/// (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
 /// The WHOLE sentence the durable-execution API date answers when the FUNCTION the
 /// identifier names is not one this account holds at the version it names: the identifier is
@@ -443,12 +442,17 @@ async fn a_stop_ends_the_execution_its_handle_addresses() {
             (
                 stop_event["EventId"].clone(),
                 stop_event["EventTimestamp"].clone(),
+                stop_event["Name"].clone(),
                 stop_event["ExecutionStoppedDetails"]["Error"]["Payload"].clone(),
                 stop_event["ExecutionStoppedDetails"]["Error"]["Truncated"].clone(),
             ),
             (
                 json!(2),
                 stop_timestamp.clone(),
+                // `Event$Name` is "the customer-provided name for this operation", and the
+                // operation an execution-level event is of IS the execution: the name the
+                // invocation that started it gave it.
+                json!(case.execution),
                 error.clone(),
                 json!(false),
             ),
@@ -561,7 +565,14 @@ async fn a_stop_leaves_an_execution_the_clock_already_ended_where_it_is() {
             after.json()["EndTimestamp"].clone(),
             after.json()["Error"].clone(),
         ),
-        (Some(STATUS_TIMED_OUT.to_string()), ended, Value::Null),
+        (
+            Some(STATUS_TIMED_OUT.to_string()),
+            ended,
+            // The execution ended on its OWN timeout, so the error it carries is the
+            // service's sentence for that timeout naming the span it was bounded to — and the
+            // stop that arrived afterwards did not replace it with the caller's.
+            json!({ "ErrorMessage": "Execution timed out after 3600 seconds." }),
+        ),
         "case \"timed out\": the stop must leave the timed-out execution where it is, got {}",
         String::from_utf8_lossy(&after.body)
     );
@@ -665,7 +676,7 @@ async fn a_stop_of_an_execution_nothing_started_is_refused() {
         let expected = if case.names_no_function {
             FUNCTION_NOT_FOUND.to_string()
         } else {
-            not_found_sentence(&arn)
+            EXECUTION_DOES_NOT_EXIST.to_string()
         };
         assert_eq!(
             answer

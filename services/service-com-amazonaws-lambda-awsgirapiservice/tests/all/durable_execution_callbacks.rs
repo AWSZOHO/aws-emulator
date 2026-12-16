@@ -11,8 +11,11 @@
 //! client sends to that id — the result of a success, the error of a failure — while the
 //! callback is OPEN. Past its window the callback is CLOSED: it takes its own `CallbackTimedOut`
 //! event at the instant the window closed, the waiting handler is told the window closed, and
-//! every signal to that id is refused `CallbackTimeoutException`. An id no callback was minted
-//! for is `ResourceNotFoundException`.
+//! every signal to that id is refused `CallbackTimeoutException`. A `CallbackId` is an opaque
+//! token this service hands out, so an id that addresses no callback of this emulator is no id
+//! it ever issued and is refused as the parameter it is (`InvalidParameterValueException` /
+//! `Invalid callback id`), while one whose FUNCTION this account no longer holds names a
+//! resource that really is missing (`ResourceNotFoundException` / `Function not found`).
 //!
 //! The rows differ along what the rule generalises over: WHICH signal ends the wait (a success
 //! carrying a result, a failure carrying an error, nothing at all until the window closes),
@@ -501,29 +504,144 @@ async fn a_callback_carries_what_a_client_sends_to_the_waiting_handler() {
     }
 }
 
-/// RULE: an id no callback of this emulator was minted for addresses no resource, so every one
-/// of the three operations answers the modelled 404 for it.
+/// RULE: a `CallbackId` is an OPAQUE token this service hands out, so a value that addresses no
+/// callback of this emulator is no id it ever issued and every one of the three operations
+/// refuses it as the parameter it is — 400 `InvalidParameterValueException` / `Invalid callback
+/// id` — while an id whose FUNCTION this account no longer holds names a resource that really
+/// is missing and is the 404 over that function.
 ///
-/// The rows differ along WHICH text the id is: one that is not an id this emulator mints at
-/// all, and one shaped like one but naming an execution that was never started.
+/// The rows differ along what the rule generalises over: a value that is no token of this
+/// service at all, one at the member's own `@length` maximum, one naming a HELD function and
+/// an execution nothing started, and one naming a held execution with no such callback — plus
+/// the rows that are a missing resource rather than a bad parameter: a callback of a function
+/// deleted while it was open, and one of a function nothing was ever created under.
 #[tokio::test]
-async fn an_id_no_callback_was_minted_for_is_not_found() {
+async fn an_id_no_callback_was_minted_for_is_refused_as_the_token_it_is_not() {
+    use service_com_amazonaws_lambda_awsgirapiservice::state::{
+        durable_callbacks, ComAmazonawsLambdaAwsgirapiserviceState,
+    };
+
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
+    let function = "durable-callback-unissued";
+    create_durable_function(&router, &engine, function).await;
+    let execution = "held-execution";
+    let _arn = crate::durable_execution_checkpoints::start_execution(
+        &engine,
+        function,
+        execution,
+        b"{}",
+    );
+    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
+    // An id of the form this service MINTS, for the held execution and an operation it never
+    // opened a callback for: the parts are right and the stored callback is what is missing.
+    let unopened = durable_callbacks::mint_callback_id(
+        function,
+        execution,
+        &held_execution_id(&engine, function, execution),
+        "callback-nothing-opened",
+    );
+    // The same mint for a function this emulator holds nothing under.
+    let under_absent_function =
+        durable_callbacks::mint_callback_id("absent-function", execution, "0", "callback-1");
+    // …and for a HELD function whose execution was never started.
+    let under_absent_execution =
+        durable_callbacks::mint_callback_id(function, "never-started", "0", "callback-1");
+
+    // The `@length` maximum the model gives `CallbackId`
+    // (`smithy_query(query="shape",shape="CallbackId")` — 1..1024): a value AT the bound is
+    // still a value the handler reads, and one past it is the framework's own clause instead.
+    let at_the_maximum = "Q".repeat(1_024);
+
     // Each id satisfies the model's own `CallbackId` pattern (`^[A-Za-z0-9+/]+={0,2}$`), so
-    // what refuses them is the lookup rather than the constraint.
-    let rows: &[(&str, &str)] = &[
-        ("an id this emulator never mints", "Zm9ydGhpc2lzbm90YW5pZA"),
+    // what refuses them is this service's reading of the token rather than the constraint walk.
+    let rows: &[(&str, String)] = &[
         (
-            // The hexadecimal of `absent\u{1f}exec\u{1f}id\u{1f}callback-1`, which is the SHAPE
-            // a minted id has, naming a function this emulator holds nothing for.
-            "an id shaped like one, for an execution never started",
-            "6162736\
-             56e741f657865631f69641f63616c6c6261636b2d31",
+            "an id this emulator never mints",
+            "Zm9ydGhpc2lzbm90YW5pZA".to_string(),
+        ),
+        (
+            "an id at the member's own maximum width",
+            at_the_maximum.clone(),
+        ),
+        (
+            "an id of the minted form naming an execution nothing started",
+            under_absent_execution,
+        ),
+        (
+            "an id of the minted form for a callback the execution never opened",
+            unopened,
         ),
     ];
     for (case, callback_id) in rows {
-        let callback_id = callback_id.replace(char::is_whitespace, "");
+        for (signal, answer) in [
+            (
+                "a success",
+                send_success(&router, callback_id, &sent_result()).await,
+            ),
+            (
+                "a failure",
+                send_failure(&router, callback_id, &sent_error()).await,
+            ),
+            ("a heartbeat", send_heartbeat(&router, callback_id).await),
+        ] {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case} {signal}: expected 400, got {} {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert!(
+                answer.error_code().contains("InvalidParameterValueException"),
+                "case {case} {signal}: expected InvalidParameterValueException, got {}",
+                answer.error_code()
+            );
+            assert_eq!(
+                answer.string("message").or_else(|| answer.string("Message")),
+                Some("Invalid callback id".to_string()),
+                "case {case} {signal}: expected the sentence AWS refuses an id it never \
+                 issued with, got {}",
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
+    }
+
+    // The one condition that is a MISSING RESOURCE rather than a bad parameter: the FUNCTION
+    // the id names is not one this account holds. The rows span the two ways that happens —
+    // a callback really minted whose function was deleted while it was open, and an id of the
+    // minted form naming a function nothing was ever created under.
+    let minted: Value = serde_json::from_str(&durable_callbacks::answered_for_run(
+        &state,
+        function,
+        execution,
+        &json!({
+            "action": "START",
+            "id": "callback-orphaned",
+            "timeoutSeconds": OPEN_TIMEOUT,
+        })
+        .to_string(),
+    ))
+    .expect("the seam answers a document");
+    let orphaned = minted["callbackId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !orphaned.is_empty(),
+        "minting a callback must answer its id, got {minted}"
+    );
+    {
+        let mut store = state.lock();
+        store.functions.remove(function);
+    }
+    for (case, callback_id) in [
+        ("a callback of a deleted function", orphaned),
+        (
+            "an id of the minted form naming a function nothing was created under",
+            under_absent_function,
+        ),
+    ] {
         for (signal, answer) in [
             (
                 "a success",
@@ -536,9 +654,12 @@ async fn an_id_no_callback_was_minted_for_is_not_found() {
             ("a heartbeat", send_heartbeat(&router, &callback_id).await),
         ] {
             assert_eq!(
-                answer.status,
-                404,
-                "case {case} {signal}: expected 404, got {} {}",
+                (
+                    answer.status,
+                    answer.string("message").or_else(|| answer.string("Message"))
+                ),
+                (404, Some("Function not found".to_string())),
+                "case {case} {signal}: expected the 404 over the function, got {} {}",
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
             );
@@ -547,15 +668,151 @@ async fn an_id_no_callback_was_minted_for_is_not_found() {
                 "case {case} {signal}: expected ResourceNotFoundException, got {}",
                 answer.error_code()
             );
+        }
+    }
+}
+
+/// RULE: one callback carries at most a MiB of payload whichever way it is closed, so a
+/// failure whose `Error` object passes that bound is refused `400
+/// InvalidParameterValueException` and the callback it names stays OPEN — while one at the
+/// bound is accepted and closes it.
+///
+/// The rows differ along what the rule generalises over: which member of the error object
+/// carries the bytes (the message, the machine-readable data, the stack trace), and whether
+/// the object is at the bound or past it.
+#[tokio::test]
+async fn a_callback_failure_carries_at_most_a_mebibyte_of_error() {
+    use service_com_amazonaws_lambda_awsgirapiservice::state::{
+        durable_callbacks, ComAmazonawsLambdaAwsgirapiserviceState,
+    };
+
+    /// The bound itself, which the success path's own `Result` declares on the model
+    /// (`@length(0, 1048576)`).
+    const MAX_ERROR_BYTES: usize = 1_048_576;
+    /// What the fixed members of each row's error object cost, so a row's filler can be sized
+    /// to land the whole object exactly at the bound.
+    const FIXED: usize = "CallbackFailed".len();
+
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "durable-callback-oversize";
+    create_durable_function(&router, &engine, function).await;
+    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
+
+    /// How one row builds its error object: the filler is the text the bound is measured on.
+    type ErrorFromFiller = fn(String) -> Value;
+
+    // (case, the error object built from a filler of that many bytes)
+    let rows: &[(&str, ErrorFromFiller)] = &[
+        ("the message carries the bytes", |filler| {
+            json!({ "ErrorType": "CallbackFailed", "ErrorMessage": filler })
+        }),
+        ("the machine-readable data carries the bytes", |filler| {
+            json!({ "ErrorType": "CallbackFailed", "ErrorData": filler })
+        }),
+        ("a stack trace carries the bytes", |filler| {
+            json!({ "ErrorType": "CallbackFailed", "StackTrace": [filler] })
+        }),
+    ];
+
+    for (index, (case, build)) in rows.iter().enumerate() {
+        for (bound, bytes, refused) in [
+            ("at the bound", MAX_ERROR_BYTES - FIXED, false),
+            ("one byte past it", MAX_ERROR_BYTES - FIXED + 1, true),
+        ] {
+            let execution = format!("oversize-{index}-{}", usize::from(refused));
+            let _arn = crate::durable_execution_checkpoints::start_execution(
+                &engine,
+                function,
+                &execution,
+                b"{}",
+            );
+            let minted: Value = serde_json::from_str(&durable_callbacks::answered_for_run(
+                &state,
+                function,
+                &execution,
+                &json!({
+                    "action": "START",
+                    "id": "callback-1",
+                    "timeoutSeconds": OPEN_TIMEOUT,
+                })
+                .to_string(),
+            ))
+            .expect("the seam answers a document");
+            let callback_id = minted["callbackId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                !callback_id.is_empty(),
+                "case {case} {bound}: minting a callback must answer its id, got {minted}"
+            );
+
+            let answer = send_failure(&router, &callback_id, &build("e".repeat(bytes))).await;
+            if refused {
+                assert_eq!(
+                    (
+                        answer.status,
+                        answer.error_code().contains("InvalidParameterValueException"),
+                        answer.string("message").or_else(|| answer.string("Message")),
+                    ),
+                    (
+                        400,
+                        true,
+                        Some(format!(
+                            "Request must be smaller than {MAX_ERROR_BYTES} bytes for the \
+                             SendDurableExecutionCallbackFailure operation"
+                        )),
+                    ),
+                    "case {case} {bound}: expected the modelled refusal of an oversize error \
+                     object, got {} {}",
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body)
+                );
+            } else {
+                assert_eq!(
+                    answer.status,
+                    200,
+                    "case {case} {bound}: an error object at the bound is accepted, got {} {}",
+                    answer.status,
+                    String::from_utf8_lossy(&answer.body)
+                );
+            }
+
+            // A refused failure closed nothing: the callback is still open, so a signal of
+            // the size the bound admits is still accepted afterwards.
+            let after = send_heartbeat(&router, &callback_id).await;
+            let expected = if refused { 200 } else { 400 };
             assert_eq!(
-                answer.string("Message"),
-                Some(format!("Callback not found: {callback_id}")),
-                "case {case} {signal}: expected the refusal to name the resource the request \
-                 asked about, got {}",
-                String::from_utf8_lossy(&answer.body)
+                after.status,
+                expected,
+                "case {case} {bound}: expected the callback to be {} after the failure, got \
+                 {} {}",
+                if refused { "open" } else { "closed" },
+                after.status,
+                String::from_utf8_lossy(&after.body)
             );
         }
     }
+}
+
+/// The id this emulator minted the execution `execution` of `function` under, read off the
+/// store so a callback id built here addresses the execution that is really held.
+fn held_execution_id(
+    engine: &Arc<engine::InMemoryEngine>,
+    function: &str,
+    execution: &str,
+) -> String {
+    use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState;
+
+    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
+    let store = state.lock();
+    store
+        .functions
+        .get(function)
+        .and_then(|held| held.durable_executions.get(execution))
+        .map(|held| held.execution_id.clone())
+        .unwrap_or_default()
 }
 
 /// RULE: `NewExecutionState` reports "operations that have been updated since the last

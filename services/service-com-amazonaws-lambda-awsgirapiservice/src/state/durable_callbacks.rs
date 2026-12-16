@@ -501,14 +501,22 @@ pub fn answer_waited(answered: &str, waited: bool) -> String {
 /// The member [`answer_waited`] carries that in, which the runtime's own durable SDK reads.
 const ANSWER_WAITED_MEMBER: &str = "waited";
 
-/// The refusal a `CallbackId` that addresses no callback this emulator holds gets: the
-/// canonical sentence every Lambda resource-shaped refusal follows, naming the resource the
-/// request asked about (compare the `Durable execution not found: <arn>`
-/// [`durable_execution_not_found_message`] builds).
-#[must_use]
-pub fn callback_not_found_message(callback_id: &str) -> String {
-    format!("Callback not found: {callback_id}")
-}
+/// The refusal a `CallbackId` that addresses no callback of this emulator gets.
+///
+/// A callback id is an OPAQUE token: a client only ever sends back one this service handed
+/// it, so a value that addresses no callback here is no id this service ever issued —
+/// whatever it is spelled like and however wide it is. What is wrong is the parameter, so the
+/// sentence states that and nothing of the request: it quotes neither the value nor the form
+/// a usable one has, exactly as the refusal of a `CheckpointToken` outside the minted form
+/// does ([`INVALID_CHECKPOINT_TOKEN_MESSAGE`]).
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.callback-success-with-unissued-callback-id-rejected` and
+/// `lambda.durable-callback-failure-callback-id-over-1024-chars-rejected`, where a callback
+/// signalled under an id Lambda never issued — and one under an id at the member's own
+/// `@length` maximum — are both answered `400 InvalidParameterValueException` with `message`
+/// exactly this.
+pub const INVALID_CALLBACK_ID_MESSAGE: &str = "Invalid callback id";
 
 /// The customer managed key the data a callback carries is stored under: the one the
 /// `DurableConfig` of the execution that minted it names, and `None` for an execution under no
@@ -604,9 +612,16 @@ pub enum CallbackSignal {
 /// Why a client's signal was not accepted.
 #[derive(Debug, Clone)]
 pub enum CallbackRefusal {
-    /// No callback of this emulator is addressed by that id: the resource the request names
-    /// does not exist, which is the modelled `ResourceNotFoundException`.
-    NotFound,
+    /// The id addresses no callback of this emulator, so it is no id this service issued:
+    /// the request's own parameter is what is wrong with it, which is the modelled
+    /// `InvalidParameterValueException` ([`INVALID_CALLBACK_ID_MESSAGE`]).
+    InvalidId,
+    /// The id addresses a callback of a FUNCTION this account no longer holds — the function
+    /// was deleted while the callback was open — so the missing resource is the function,
+    /// named with the whole sentence this API date gives it
+    /// ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`]), which is the modelled
+    /// `ResourceNotFoundException`.
+    FunctionAbsent,
     /// The callback is no longer open — its window closed, or it has already been signalled —
     /// which is the modelled `CallbackTimeoutException`.
     Closed,
@@ -616,9 +631,11 @@ pub enum CallbackRefusal {
 ///
 /// The callback is addressed by the id alone, which is all a client holds: the id says where it
 /// is ([`callback_address`]) and the STORED callback is what makes it real, so an id that
-/// decodes but names no callback this emulator holds is not found. Resolving it is also what
-/// brings the execution up to whatever the clock already made due, so a signal arriving after
-/// the callback's window closed meets a callback that is already closed.
+/// addresses no callback this emulator holds is no id this service issued
+/// ([`CallbackRefusal::InvalidId`]) — while an id whose FUNCTION this account no longer holds
+/// names a resource that is really missing ([`CallbackRefusal::FunctionAbsent`]). Resolving it
+/// is also what brings the execution up to whatever the clock already made due, so a signal
+/// arriving after the callback's window closed meets a callback that is already closed.
 ///
 /// A signal that is ACCEPTED appends the history event it is — the callback that succeeded or
 /// failed — and a heartbeat extends the callback's deadline. Nothing here invents a
@@ -629,20 +646,26 @@ pub fn signal_callback(
     signal: &CallbackSignal,
     now: SystemTime,
 ) -> Result<(), CallbackRefusal> {
-    let address = callback_address(callback_id).ok_or(CallbackRefusal::NotFound)?;
+    let address = callback_address(callback_id).ok_or(CallbackRefusal::InvalidId)?;
     let now = execution_instant(now);
     let mut store = state.lock();
-    let execution = store
+    // The FUNCTION the id names is read first and on its own: a callback of a function this
+    // account no longer holds is a missing function rather than an id this service never
+    // issued, which is the one thing about such an id that is not the parameter's fault.
+    let function = store
         .functions
         .get_mut(&address.function)
-        .and_then(|function| function.durable_executions.get_mut(&address.execution))
+        .ok_or(CallbackRefusal::FunctionAbsent)?;
+    let execution = function
+        .durable_executions
+        .get_mut(&address.execution)
         .filter(|execution| execution.execution_id == address.execution_id)
-        .ok_or(CallbackRefusal::NotFound)?;
+        .ok_or(CallbackRefusal::InvalidId)?;
     // Whatever the clock already owed is applied first: a signal reaching a callback whose
     // window has closed meets the closed callback rather than re-opening it.
     execution.materialize(now);
     if !execution.callbacks.contains_key(callback_id) {
-        return Err(CallbackRefusal::NotFound);
+        return Err(CallbackRefusal::InvalidId);
     }
     if execution.status != EXECUTION_STATUS_RUNNING {
         return Err(CallbackRefusal::Closed);
@@ -650,7 +673,7 @@ pub fn signal_callback(
     let callback = execution
         .callbacks
         .get_mut(callback_id)
-        .ok_or(CallbackRefusal::NotFound)?;
+        .ok_or(CallbackRefusal::InvalidId)?;
     if !callback.is_waiting() {
         return Err(CallbackRefusal::Closed);
     }

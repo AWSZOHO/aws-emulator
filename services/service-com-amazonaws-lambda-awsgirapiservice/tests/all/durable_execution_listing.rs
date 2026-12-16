@@ -13,6 +13,13 @@
 //! chronological order), and cut into pages of at most `MaxItems` entries whose
 //! `NextMarker` is present only while entries remain.
 //!
+//! Two of those filters have rules of their own, each driven over a table here: the `Statuses`
+//! filter selects ONE status of the model's own `ExecutionStatus` set — a request naming
+//! several is refused with the boundary's own clause at that member, and a value outside the
+//! set with the enum's value set in the order this service reports it in — and a `Marker` this
+//! listing never issued is refused with the sentence the durable-execution API date words for
+//! that, `Invalid Marker`.
+//!
 //! Every suite drives real HTTP requests through the router, so the assertions are about
 //! the wire behaviour (status, body) rather than any handler's internals. The rows differ
 //! along what the rule generalises over: which filter is named and with what value, how
@@ -157,6 +164,17 @@ impl Answer {
         self.json()
             .get("NextMarker")
             .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// The refusal sentence the answer carries, under either spelling this model's error
+    /// shapes give the member (`InvalidParameterValueException$message`, and the framework's
+    /// own `ValidationException$message`).
+    fn message(&self) -> Option<String> {
+        let body = self.json();
+        ["message", "Message"]
+            .into_iter()
+            .find_map(|member| body.get(member).and_then(Value::as_str))
             .map(str::to_string)
     }
 }
@@ -569,12 +587,10 @@ fn filtered_cases(base: SystemTime) -> Vec<Filtered> {
             expected: vec!["alpha"],
         },
         Filtered {
-            case: "two statuses",
+            case: "one status, naming an execution of a published version",
             reference: "durable".to_string(),
-            query: format!(
-                "?Statuses={EXECUTION_STATUS_SUCCEEDED}&Statuses={EXECUTION_STATUS_FAILED}"
-            ),
-            expected: vec!["charlie_1", "bravo"],
+            query: format!("?Statuses={EXECUTION_STATUS_STOPPED}"),
+            expected: vec!["delta-2"],
         },
         Filtered {
             case: "a status and a name that name different executions",
@@ -899,6 +915,166 @@ async fn the_listing_refuses_what_it_cannot_answer() {
             answer.status,
             400,
             "case MaxItems {max_items}: expected 400, got {} {}",
+            answer.status,
+            answer.text()
+        );
+    }
+}
+
+/// RULE: the `Statuses` filter selects ONE status of the model's `ExecutionStatus` set, so a
+/// request naming SEVERAL asks for a selection the filter does not express and is refused
+/// `400 ValidationException` — the boundary's own counted envelope, stating the member the
+/// filter is submitted under, quoting the list the request carried and naming the bound — and
+/// a value OUTSIDE that set is refused with the enum's own value set in the order this service
+/// reports it in.
+///
+/// The rows differ along what the rule generalises over: how many statuses are named, which
+/// ones, whether the same one is repeated, and whether the value is a status at all. The
+/// control is the single status the suite's own filter table already drives.
+#[tokio::test]
+async fn the_status_filter_selects_one_status_of_the_models_own_set() {
+    let (_engine, router, _base, _arns) = fixture("durable").await;
+
+    // (case, the statuses named, the list the clause quotes)
+    let too_many: &[(&str, Vec<&str>)] = &[
+        (
+            "two statuses",
+            vec![EXECUTION_STATUS_SUCCEEDED, EXECUTION_STATUS_FAILED],
+        ),
+        (
+            "the same status twice",
+            vec![EXECUTION_STATUS_RUNNING, EXECUTION_STATUS_RUNNING],
+        ),
+        (
+            "three statuses",
+            vec![
+                EXECUTION_STATUS_RUNNING,
+                EXECUTION_STATUS_SUCCEEDED,
+                EXECUTION_STATUS_STOPPED,
+            ],
+        ),
+    ];
+    for (case, statuses) in too_many {
+        let query: String = statuses
+            .iter()
+            .map(|status| format!("Statuses={status}"))
+            .collect::<Vec<String>>()
+            .join("&");
+        let answer = list(&router, "durable", &format!("?{query}")).await;
+        let quoted = format!("[{}]", statuses.join(", "));
+        let expected = format!(
+            "1 validation error detected: Value '{quoted}' at 'statuses' failed to satisfy \
+             constraint: Member must have length less than or equal to 1"
+        );
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().contains("ValidationException"),
+                answer.message(),
+            ),
+            (400, true, Some(expected.clone())),
+            "case {case}: expected 400 ValidationException {expected:?}, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        assert!(
+            answer.executions().is_empty(),
+            "case {case}: a refused listing reports no execution, got {}",
+            answer.text()
+        );
+    }
+
+    // A value the enum does not hold is refused against the whole set, in the order this
+    // service reports that enum in. The rows span a value that is no status at all and one
+    // that differs from a real status only in case.
+    for (case, named) in [
+        ("a value that names no status", "COMPLETED"),
+        ("a status spelled in another case", "running"),
+    ] {
+        let answer = list(&router, "durable", &format!("?Statuses={named}")).await;
+        let expected = format!(
+            "1 validation error detected: Value '[{named}]' at 'statuses' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must satisfy enum value set: \
+             [SUCCEEDED, TIMED_OUT, DELETING, STOPPED, PAUSED, PAUSING, FAILED, RUNNING], \
+             Member must not be null]"
+        );
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().contains("ValidationException"),
+                answer.message(),
+            ),
+            (400, true, Some(expected.clone())),
+            "case {case}: expected 400 ValidationException {expected:?}, got {} {}",
+            answer.status,
+            answer.text()
+        );
+    }
+
+    // …and every status the model DOES hold is a filter this listing serves, including the
+    // three a client filtering for a paused or deleting execution names.
+    for status in [
+        EXECUTION_STATUS_RUNNING,
+        EXECUTION_STATUS_SUCCEEDED,
+        EXECUTION_STATUS_FAILED,
+        EXECUTION_STATUS_TIMED_OUT,
+        EXECUTION_STATUS_STOPPED,
+        "DELETING",
+        "PAUSING",
+        "PAUSED",
+    ] {
+        let answer = list(&router, "durable", &format!("?Statuses={status}")).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case the status {status}: a value of the model's own set is served, got {} {}",
+            answer.status,
+            answer.text()
+        );
+    }
+}
+
+/// RULE: a `Marker` is a position one listing handed out, so a value this listing never issued
+/// names no place to continue from and the durable-execution API date refuses it with the one
+/// sentence AWS words for that — `Invalid Marker`, which carries nothing of the request.
+///
+/// The rows differ along WHICH value the marker is: a value of no form this listing mints, a
+/// well-formed execution ARN of another function, and the ARN of an execution this listing's
+/// own filter leaves out.
+#[tokio::test]
+async fn a_marker_this_listing_never_issued_is_refused_with_aws_own_sentence() {
+    let (_engine, router, _base, _arns) = fixture("durable").await;
+
+    let rows: &[(&str, String)] = &[
+        ("a value of no form this listing mints", "not-a-marker".to_string()),
+        (
+            "an execution ARN of another function",
+            format!("{}:1/durable-execution/alpha/0", function_arn("another")),
+        ),
+        (
+            "the ARN of an execution this filter leaves out",
+            format!(
+                "{}:1/durable-execution/delta-2/1",
+                function_arn("durable")
+            ),
+        ),
+    ];
+    for (case, marker) in rows {
+        let answer = list(
+            &router,
+            "durable",
+            &format!("?Statuses={EXECUTION_STATUS_RUNNING}&Marker={marker}"),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().contains("InvalidParameterValueException"),
+                answer.message(),
+            ),
+            (400, true, Some("Invalid Marker".to_string())),
+            "case {case}: expected 400 InvalidParameterValueException \"Invalid Marker\", got \
+             {} {}",
             answer.status,
             answer.text()
         );

@@ -187,6 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looked up (`crate::state::admitted_qualifier`).
         crate::state::admitted_qualifier(input.qualifier.as_deref())?;
 
+        // "Filter executions by status": the filter selects ONE status, so a request naming
+        // several asks for a selection this filter does not express, and it is refused
+        // before anything is looked up rather than answered with a listing no filter of it
+        // produced. The member's own `@length` admits ten elements, so no walk ahead of this
+        // handler judges the cap the service holds the filter to: the clause is worded here,
+        // through the tree's own renderings, so it reads exactly like the clause that walk
+        // would have stated ([`MAX_STATUS_FILTERS`]).
+        if let Some(statuses) = input.statuses.as_deref() {
+            if statuses.len() > MAX_STATUS_FILTERS {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    too_many_statuses(statuses),
+                ));
+            }
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListDurableExecutionsByFunctionErrorModeled::ServiceException(
                 ServiceException {
@@ -318,7 +333,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .position(|(arn, _)| arn == marker)
                     .ok_or_else(|| {
-                        invalid_parameter(crate::state::INVALID_MARKER_MESSAGE.to_string())
+                        invalid_parameter(
+                            crate::state::INVALID_DURABLE_MARKER_MESSAGE.to_string(),
+                        )
                     })?
                     + 1
             }
@@ -356,6 +373,49 @@ const DEFAULT_PAGE_SIZE: usize = 100;
 /// The most executions one page reports, from the same sentence and from the member's
 /// own `@range(min: 0, max: 1000)`.
 const MAX_PAGE_SIZE: usize = 1_000;
+
+/// How many statuses the `Statuses` filter selects on.
+///
+/// The member is a LIST whose own `@length` admits ten elements
+/// (`smithy_query(query="shape", shape="ExecutionStatusList")`), but the filter selects a
+/// single status: a request naming several is refused rather than served. Recorded behaviour:
+/// corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.list-durable-executions-multiple-statuses-rejected`, where a listing filtered on
+/// two statuses at once is refused rather than answered with a page.
+///
+/// So this is the bound the SERVICE holds the filter to, which is the one a caller is refused
+/// against — not a second reading of the member's own `@length`, which the walk ahead of this
+/// handler already applies at ten. The clause below therefore states THIS bound, because it is
+/// the one that refused the request; the recorded answer discloses the status and the class but
+/// not its sentence, so the wording is the framework's own for the bound that was broken.
+const MAX_STATUS_FILTERS: usize = 1;
+
+/// The whole refusal a `Statuses` filter naming more statuses than it selects on earns: the
+/// boundary's own counted envelope over the clause for that bound, stated at the member the
+/// filter is submitted under and quoting the list the request carried.
+///
+/// Every piece of the sentence is the tree's own — the requirement the framework words for a
+/// `@length` maximum, the clause a collection member's violation is stated in and the
+/// envelope that counts it — so the refusal reads exactly like the one the walk ahead of this
+/// handler states for a bound the model declares.
+fn too_many_statuses(statuses: &[String]) -> String {
+    let quoted = ::service_common::validation::rendered_list(
+        &statuses.iter().map(String::as_str).collect::<Vec<&str>>(),
+    );
+    let clause = ::service_common::validation_message::collection_clause(
+        STATUSES_MEMBER_PATH,
+        Some(&quoted),
+        &::service_common::validation_message::requirement(
+            ::smithy_server_runtime::ViolationKind::MaxLength(MAX_STATUS_FILTERS as i64),
+        ),
+    );
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// The member path a clause about the `Statuses` filter is stated at, as a violation path
+/// spells a member of the request: its own name in lowerCamel.
+const STATUSES_MEMBER_PATH: &str = "statuses";
 
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> ListDurableExecutionsByFunctionError {

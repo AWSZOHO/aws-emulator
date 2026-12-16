@@ -218,6 +218,56 @@ def lambda_handler(event, context):
     }
 "#;
 
+/// A durable handler written against the names the managed runtime's SDK PUBLISHES in its own
+/// modules: the configurations a handler builds for the model's operations come from
+/// `aws_durable_execution_sdk_python.config`, and the errors its operations raise from
+/// `aws_durable_execution_sdk_python.exceptions`. The handler imports every one of them,
+/// builds the two that configure a wait and a chained invocation, and reports what it read
+/// back off them — so the names are the SDK's own classes rather than stand-ins.
+const PUBLISHED_NAMES_HANDLER: &str = r#"
+from aws_durable_execution_sdk_python import Duration, durable_execution
+from aws_durable_execution_sdk_python.config import (
+    CallbackConfig,
+    InvokeConfig,
+    RetryStrategyConfig,
+    StepConfig,
+    WaitForCallbackConfig,
+)
+from aws_durable_execution_sdk_python.exceptions import (
+    CallableRuntimeError,
+    CallbackFailureError,
+    CallbackTimeoutError,
+)
+
+
+@durable_execution
+def lambda_handler(event, context):
+    callback = CallbackConfig(
+        timeout=Duration.from_seconds(event["timeout_seconds"]),
+        heartbeat_timeout=Duration.from_seconds(event["heartbeat_seconds"]),
+    )
+    chained = InvokeConfig(function_name=event["target"], tenant_id=event["tenant"])
+    step = StepConfig(retry_strategy=RetryStrategyConfig(max_attempts=2))
+    return {
+        "callback_timeout": callback.timeout.total_seconds(),
+        "callback_heartbeat": callback.heartbeat_timeout.total_seconds(),
+        "callback_is_the_wait_configuration": isinstance(
+            callback, WaitForCallbackConfig
+        ),
+        "chained_function": chained.function_name,
+        "chained_tenant": chained.tenant_id,
+        "step_attempts": step.retry_strategy.max_attempts,
+        "errors_are_exceptions": [
+            issubclass(error, Exception)
+            for error in (
+                CallableRuntimeError,
+                CallbackFailureError,
+                CallbackTimeoutError,
+            )
+        ],
+    }
+"#;
+
 /// One row: the handler, the event it is invoked with, and the result both the invocation and
 /// the execution must report.
 struct Case {
@@ -306,6 +356,25 @@ async fn a_durable_handler_written_against_the_sdk_runs_and_succeeds() {
                 "echoed": { "from": "the event" },
                 "execution_arn": EXECUTION_ARN_OF_THIS_RUN,
                 "checkpoint_token_is_text": true,
+            }),
+        },
+        Case {
+            case: "the configuration and error names the SDK publishes in its own modules",
+            source: PUBLISHED_NAMES_HANDLER,
+            event: || json!({
+                "timeout_seconds": 60,
+                "heartbeat_seconds": 15,
+                "target": "another-function",
+                "tenant": "tenant-7",
+            }),
+            expected: |_, _| json!({
+                "callback_timeout": 60.0,
+                "callback_heartbeat": 15.0,
+                "callback_is_the_wait_configuration": true,
+                "chained_function": "another-function",
+                "chained_tenant": "tenant-7",
+                "step_attempts": 2,
+                "errors_are_exceptions": [true, true, true],
             }),
         },
     ];

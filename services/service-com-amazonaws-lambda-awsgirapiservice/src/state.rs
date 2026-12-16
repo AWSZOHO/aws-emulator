@@ -598,9 +598,9 @@ pub use durable_checkpoint::{
 /// instant the clock owes the move at, and what a paused execution's `ExecutionTimeout` owes.
 pub mod durable_pause;
 pub use durable_pause::{
-    DeleteOutcome, DurableLifecycle, LifecycleOutcome, EVENT_TYPE_EXECUTION_PAUSED,
-    EVENT_TYPE_EXECUTION_RESUMED, EXECUTION_STATUS_DELETING, EXECUTION_STATUS_PAUSED,
-    EXECUTION_STATUS_PAUSING,
+    execution_timed_out_error, DeleteOutcome, DurableLifecycle, LifecycleOutcome,
+    EVENT_TYPE_EXECUTION_PAUSED, EVENT_TYPE_EXECUTION_RESUMED, EXECUTION_STATUS_DELETING,
+    EXECUTION_STATUS_PAUSED, EXECUTION_STATUS_PAUSING,
 };
 
 /// The CALLBACKS of a durable execution live in [`durable_callbacks`], beside the execution
@@ -608,11 +608,11 @@ pub use durable_pause::{
 /// what a client signalling it does to the execution's history.
 pub mod durable_callbacks;
 pub use durable_callbacks::{
-    callback_address, callback_data_key, callback_not_found_message,
-    callbacks_updated_since_last_checkpoint, mint_callback_id, signal_callback, CallbackAddress,
-    CallbackRecord, CallbackRefusal, CallbackSignal, CALLBACK_CLOSED_MESSAGE, CALLBACK_TYPE,
-    EVENT_TYPE_CALLBACK_FAILED, EVENT_TYPE_CALLBACK_STARTED, EVENT_TYPE_CALLBACK_SUCCEEDED,
-    EVENT_TYPE_CALLBACK_TIMED_OUT,
+    callback_address, callback_data_key, callbacks_updated_since_last_checkpoint,
+    mint_callback_id, signal_callback, CallbackAddress, CallbackRecord, CallbackRefusal,
+    CallbackSignal, CALLBACK_CLOSED_MESSAGE, CALLBACK_TYPE, EVENT_TYPE_CALLBACK_FAILED,
+    EVENT_TYPE_CALLBACK_STARTED, EVENT_TYPE_CALLBACK_SUCCEEDED, EVENT_TYPE_CALLBACK_TIMED_OUT,
+    INVALID_CALLBACK_ID_MESSAGE,
 };
 
 /// The EventBridge events a durable execution's status changes OWE the account's default

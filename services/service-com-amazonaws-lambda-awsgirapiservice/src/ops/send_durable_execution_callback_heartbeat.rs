@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::CallbackSignal::Heartbeat,
             now,
         )
-        .map_err(|refused| refusal(refused, &input.callback_id))?;
+        .map_err(refusal)?;
         let _ = ctx;
         Ok(SendDurableExecutionCallbackHeartbeatOutput {})
     }
@@ -166,20 +166,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// How a callback this call could not be applied to is refused.
 ///
-/// An id that addresses no callback this emulator holds is the modelled 404: the resource the
-/// request names does not exist. One that addresses a callback whose window has CLOSED — or one
-/// a client has already signalled — is the modelled `CallbackTimeoutException`, whose own
-/// sentence says exactly that.
+/// A callback id is an opaque token this service hands out, so an id that addresses no
+/// callback here is no id it ever issued: the modelled 400 over the parameter that is wrong
+/// (`crate::state::INVALID_CALLBACK_ID_MESSAGE`). An id whose FUNCTION this account no longer
+/// holds names a resource that is really missing, which is the modelled 404 over the function
+/// (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`). One that addresses a callback whose
+/// window has CLOSED — or one a client has already signalled — is the modelled
+/// `CallbackTimeoutException`, whose own sentence says exactly that.
 fn refusal(
     refused: crate::state::CallbackRefusal,
-    callback_id: &str,
 ) -> SendDurableExecutionCallbackHeartbeatError {
     match refused {
-        crate::state::CallbackRefusal::NotFound => {
+        crate::state::CallbackRefusal::InvalidId => {
+            SendDurableExecutionCallbackHeartbeatErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    r#type: None,
+                    message: Some(crate::state::INVALID_CALLBACK_ID_MESSAGE.to_string()),
+                },
+            )
+        }
+        crate::state::CallbackRefusal::FunctionAbsent => {
             SendDurableExecutionCallbackHeartbeatErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::callback_not_found_message(callback_id)),
+                    message: Some(
+                        crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string(),
+                    ),
                 },
             )
         }

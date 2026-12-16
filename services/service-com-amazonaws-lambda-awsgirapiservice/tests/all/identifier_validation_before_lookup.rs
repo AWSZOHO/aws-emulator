@@ -12,15 +12,14 @@
 //! over:
 //!
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
-//!   Region this endpoint does not serve is refused
+//!   partition or a Region this endpoint does not serve is refused
 //!   `400 InvalidParameterValueException` / `Invalid durable execution arn: '<value>'` before
-//!   any lookup, and so is one whose execution NAME or execution ID is wider than the model
-//!   declares the thing that part names to be; a well-formed one whose
+//!   any lookup, and so is one whose function NAME, execution NAME or execution ID is wider
+//!   than the model declares the thing that part names to be; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
-//!   handle whose function resolves reports the missing EXECUTION — whatever WIDTH the
-//!   function name and version it carries happen to have, and whatever width within their own
-//!   declared bounds the execution name and id carry, since the member's `@pattern` bounds
+//!   handle whose function resolves reports the missing EXECUTION — whatever WIDTH within
+//!   their own declared bounds the parts carry, since the member's `@pattern` bounds
 //!   none of them by width itself. One character past the MEMBER's own `@length` maximum is
 //!   the framework's constraint envelope instead, naming that bound;
 //! * a `CheckpointToken` is opaque, so a value outside the form this service mints identifies
@@ -95,6 +94,10 @@ const FUNCTION_NOT_FOUND: &str = "Function not found";
 /// The whole sentence a `CheckpointToken` that identifies no checkpoint state is refused
 /// with, which discloses neither the token nor the form a usable one has.
 const INVALID_CHECKPOINT_TOKEN: &str = "Invalid checkpoint token";
+
+/// The whole sentence `StopDurableExecution` answers for an execution this account does not
+/// hold: it names the resource that is missing and nothing of the request.
+const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
 /// AWS's restriction on deleting an alias through `DeleteFunction`.
 const ALIAS_DELETION_UNSUPPORTED: &str = "Deletion of aliases is not currently supported.";
@@ -375,10 +378,28 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             arn: handle.replace(function, &"f".repeat(64)),
             unresolvable: Unresolvable::Function,
         },
+        // …and the function's own name is read on the one width the model states for it
+        // elsewhere, exactly as the two parts the infix leads are: the handle carries the BARE
+        // name ("if you specify only the function name, it is limited to 64 characters in
+        // length"), so a wider run of the pattern's alphabet names no function this account
+        // could hold and the handle addresses nothing.
         IdentifierRow {
             case: "a function name wider than that limit",
             arn: handle.replace(function, &"f".repeat(65)),
-            unresolvable: Unresolvable::Function,
+            unresolvable: Unresolvable::Identifier,
+        },
+        // A durable execution is a resource of the PARTITION its handle names as much as of
+        // the Region: every ARN this endpoint mints carries the one partition it serves, so a
+        // handle naming another addresses a resource of another partition.
+        IdentifierRow {
+            case: "an ARN of another partition",
+            arn: handle.replace("arn:aws:", "arn:aws-us-gov:"),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "an ARN whose partition token names no partition",
+            arn: handle.replace("arn:aws:", "arn:not-a-partition:"),
+            unresolvable: Unresolvable::Identifier,
         },
         IdentifierRow {
             case: "the highest version number this service counts versions in",
@@ -455,7 +476,14 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
                     } else {
                         INVALID_PARAMETER
                     },
-                    format!("Durable execution not found: {}", row.arn),
+                    // WHICH sentence an operation words a missing resource with is recorded
+                    // per operation: the stop states AWS's own sentence for an execution that
+                    // does not exist, which carries nothing of the request, while the others
+                    // name the handle the caller sent.
+                    match *operation {
+                        "StopDurableExecution" => EXECUTION_DOES_NOT_EXIST.to_string(),
+                        _ => format!("Durable execution not found: {}", row.arn),
+                    },
                 ),
             };
             assert_eq!(

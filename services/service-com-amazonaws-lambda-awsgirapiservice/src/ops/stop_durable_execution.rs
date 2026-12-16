@@ -232,12 +232,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::DurableExecutionFailure::FunctionAbsent(message)
-            | crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
+            crate::state::DurableExecutionFailure::FunctionAbsent(message) => {
                 StopDurableExecutionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
                         message: Some(message),
+                    },
+                )
+            }
+            // The EXECUTION is the resource this operation could not find, and the stop words
+            // that with the sentence AWS words it with — which carries nothing of the request
+            // (`crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`).
+            crate::state::DurableExecutionFailure::ExecutionAbsent(_) => {
+                StopDurableExecutionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        r#type: None,
+                        message: Some(
+                            crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
+                        ),
                     },
                 )
             }
@@ -246,9 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(StopDurableExecutionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::durable_execution_not_found_message(
-                        &input.durable_execution_arn,
-                    )),
+                    message: Some(
+                        crate::state::DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());

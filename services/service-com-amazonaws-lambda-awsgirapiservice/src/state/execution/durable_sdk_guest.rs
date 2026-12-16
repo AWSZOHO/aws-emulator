@@ -93,6 +93,10 @@ pub fn runtime_modules() -> Vec<PackageModule> {
             "aws_durable_execution_sdk_python/retries.py",
             DURABLE_SDK_RETRIES_SOURCE,
         ),
+        (
+            "aws_durable_execution_sdk_python/exceptions.py",
+            DURABLE_SDK_EXCEPTIONS_SOURCE,
+        ),
     ]
     .into_iter()
     .map(|(path, source)| PackageModule {
@@ -111,17 +115,40 @@ const DURABLE_SDK_CONFIG_SOURCE: &str =
     r#""""The configuration of the durable-execution programming model's operations."""
 
 from aws_durable_execution_sdk_python import (
+    CallbackConfig,
     Duration,
+    InvokeConfig,
     RetryStrategyConfig,
     StepConfig,
     WaitForCallbackConfig,
 )
 
 __all__ = [
+    "CallbackConfig",
     "Duration",
+    "InvokeConfig",
     "RetryStrategyConfig",
     "StepConfig",
     "WaitForCallbackConfig",
+]
+"#;
+
+/// `aws_durable_execution_sdk_python.exceptions`: the ERRORS the model's own operations raise,
+/// which are the ones the package itself defines ([`DURABLE_SDK_SOURCE`]) — so a handler that
+/// catches one caught from either place catches the same class.
+const DURABLE_SDK_EXCEPTIONS_SOURCE: &str =
+    r#""""The errors the operations of the durable-execution programming model raise."""
+
+from aws_durable_execution_sdk_python import (
+    CallableRuntimeError,
+    CallbackFailureError,
+    CallbackTimeoutError,
+)
+
+__all__ = [
+    "CallableRuntimeError",
+    "CallbackFailureError",
+    "CallbackTimeoutError",
 ]
 "#;
 
@@ -155,10 +182,12 @@ _host = __import__("_lambda_host")
 
 __all__ = [
     "CallableRuntimeError",
+    "CallbackConfig",
     "CallbackFailureError",
     "CallbackTimeoutError",
     "Duration",
     "DurableContext",
+    "InvokeConfig",
     "RetryStrategyConfig",
     "StepConfig",
     "WaitForCallbackConfig",
@@ -297,6 +326,49 @@ class WaitForCallbackConfig:
         return "WaitForCallbackConfig(timeout=%r, heartbeat_timeout=%r)" % (
             self.timeout,
             self.heartbeat_timeout,
+        )
+
+
+class CallbackConfig(WaitForCallbackConfig):
+    """The configuration one WAIT FOR CALLBACK runs under, under the name the SDK's
+    configuration module publishes it as.
+
+    The same configuration `WaitForCallbackConfig` is -- the window the callback stays open
+    for, the span it goes without a heartbeat before it closes the same way, and the name the
+    operation carries -- so a handler that builds either one configures the same wait.
+    """
+
+
+class InvokeConfig:
+    """The configuration one CHAINED INVOCATION runs under.
+
+    `function_name` is the function to invoke and `payload` the event it is handed, either of
+    which a handler may name here instead of in the call itself; `tenant_id` and `trace_id`
+    are the tenant the invocation is made under and the trace header it carries
+    (`ChainedInvokeOptions$TenantId`, `$XAmznTraceId`), and `name` is the name the operation
+    is recorded under.
+    """
+
+    def __init__(
+        self,
+        function_name=None,
+        payload=None,
+        tenant_id=None,
+        trace_id=None,
+        name=None,
+        **options
+    ):
+        self.function_name = function_name
+        self.payload = payload
+        self.tenant_id = tenant_id
+        self.trace_id = trace_id
+        self.name = name
+        self.options = options
+
+    def __repr__(self):
+        return "InvokeConfig(function_name=%r, tenant_id=%r)" % (
+            self.function_name,
+            self.tenant_id,
         )
 
 

@@ -12,9 +12,9 @@
 //! different answers:
 //!
 //! * the value is not that form — it does not split into the parts the identifier composes, the
-//!   function ARN inside it names a Region this endpoint does not serve, or one of the two
-//!   parts the infix leads is wider than the model declares the thing it names to be — so no
-//!   execution of this endpoint is addressed at all: a parameter violation
+//!   function ARN inside it names a partition or a Region this endpoint does not serve, or one
+//!   of the two parts the infix leads is wider than the model declares the thing it names to
+//!   be — so no execution of this endpoint is addressed at all: a parameter violation
 //!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
 //! * the FUNCTION the identifier names is not one this account holds at the version it names:
 //!   the missing resource is the function, named with the whole sentence this API date gives
@@ -39,11 +39,12 @@
 //! digits), the execution's name and the execution's own id.
 //!
 //! What is read HERE is only what the model cannot state: the value splits into those parts at
-//! the infix, the function part is a FULL function ARN carrying a version, the Region that
-//! ARN names is the one this endpoint serves — an ARN of any other Region addresses no
-//! execution this endpoint could resolve — and each of the two parts the infix leads is no
-//! WIDER than the model declares the thing it names to be
-//! ([`MAX_EXECUTION_NAME_LEN`], [`MAX_EXECUTION_ID_LEN`]).
+//! the infix, the function part is a FULL function ARN carrying a version, the PARTITION and
+//! the Region that ARN names are the ones this endpoint serves — an ARN of any other partition
+//! or Region addresses no execution this endpoint could resolve — and each of the three parts
+//! the model writes as an unbounded run of its alphabet is no WIDER than the thing it names may
+//! be: the function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]), the execution's name
+//! ([`MAX_EXECUTION_NAME_LEN`]) and the execution's own id ([`MAX_EXECUTION_ID_LEN`]).
 //!
 //! Nothing beyond that is a parameter violation. The widths the parts happen to have in the
 //! values this service MINTS are not part of the identifier's grammar, so an ARN whose parts
@@ -119,6 +120,21 @@ pub fn durable_execution_not_found_message(arn: &str) -> String {
     format!("Durable execution not found: {arn}")
 }
 
+/// What `StopDurableExecution` answers for a well-formed handle this account holds no
+/// execution under: the whole sentence, naming the resource that is missing and nothing of the
+/// request — not the handle the caller sent and not the ARN this service read it as.
+///
+/// Which sentence an operation words an absent resource with is RECORDED per operation rather
+/// than derived, exactly as the sentence a listing words an unissued `Marker` with is
+/// ([`super::INVALID_DURABLE_MARKER_MESSAGE`]): the stop states this one.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.stop-durable-execution-unknown-execution-rejected` and
+/// `lambda.stop-durable-execution-name-past-64-chars-rejected`, where a stop naming an
+/// execution the function never ran is answered `404 ResourceNotFoundException` with `Message`
+/// exactly this.
+pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution does not exist";
+
 /// The widest the EXECUTION NAME part of a `DurableExecutionArn` may be written: the
 /// `@length` maximum the model gives the member that name is submitted and reported under
 /// (`smithy_query(query="shape",shape="DurableExecutionName")` — 1..64).
@@ -142,6 +158,25 @@ pub const MAX_EXECUTION_NAME_LEN: usize = 64;
 /// that one bounds a run of BYTES being split out of an opaque token, a different member read a
 /// different way. Neither is a restatement of the other.
 pub const MAX_EXECUTION_ID_LEN: usize = 64;
+
+/// Whether the function ARN `function_reference` carries names the PARTITION this endpoint
+/// serves.
+///
+/// Every ARN this emulator mints carries that one partition
+/// ([`super::runtime_version::SERVED_PARTITION`], the one statement of that fact in this
+/// crate), so a durable execution of this account lives in it and nowhere else: a handle whose
+/// partition field names another one addresses a resource of another partition, which this
+/// endpoint could never resolve. The field is read off the ARN by the tree's one reading of
+/// one (`service_common::arn`), so nothing here indexes untrusted text.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.get-durable-execution-arn-in-a-foreign-partition-rejected`, where a read of a
+/// durable execution whose handle names another partition is refused rather than answered
+/// with the execution of this one.
+fn names_the_served_partition(function_reference: &str) -> bool {
+    ::service_common::arn::parse(function_reference)
+        .is_some_and(|arn| arn.partition == super::runtime_version::SERVED_PARTITION)
+}
 
 /// Resolve a `DurableExecutionArn` to the function record that holds the execution and the
 /// name the execution is keyed by.
@@ -186,16 +221,25 @@ pub fn resolve_durable_execution<'a>(
         return Err(invalid());
     }
     // The function part of the identifier is a FULL function ARN qualified by the version the
-    // execution runs under, and a durable execution is a resource of the Region that ARN
-    // names: an ARN of any other Region addresses no execution this endpoint could resolve,
-    // so it is read as the identifier it fails to be rather than looked up. That Region is the
-    // one fact about the parts the model cannot state.
-    let addresses_this_endpoint =
-        parse_function_reference(function_reference).is_some_and(|reference| {
+    // execution runs under, and a durable execution is a resource of the PARTITION and the
+    // Region that ARN names: an ARN of any other partition or Region addresses no execution
+    // this endpoint could resolve, so it is read as the identifier it fails to be rather than
+    // looked up. Those two are the facts about the parts the model cannot state — its
+    // `@pattern` writes the partition and the Region as unbounded runs of the ARN alphabet.
+    let addresses_this_endpoint = parse_function_reference(function_reference)
+        .is_some_and(|reference| {
             reference.was_arn
                 && reference.region.as_deref() == Some(region)
                 && reference.qualifier.is_some()
-        });
+                // …and the FUNCTION the ARN names is one a function could be named: the
+                // handle carries the BARE name ("if you specify only the function name, it is
+                // limited to 64 characters in length", `super::MAX_BARE_FUNCTION_NAME_LEN`),
+                // so a wider run of the pattern's alphabet names no function this account
+                // could hold and the handle addresses nothing — the same reading the two
+                // parts the infix leads are given above.
+                && reference.name.chars().count() <= super::MAX_BARE_FUNCTION_NAME_LEN
+        })
+        && names_the_served_partition(function_reference);
     if !addresses_this_endpoint {
         return Err(invalid());
     }

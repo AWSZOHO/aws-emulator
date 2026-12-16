@@ -26,10 +26,12 @@
 //! 2. a `Marker` is "the pagination token that's returned by a previous request", so a value
 //!    no page of a listing ever handed back names no place to continue from, and every
 //!    paginated listing of this service refuses it with the one sentence Lambda words for it
-//!    ([`INVALID_MARKER_MESSAGE`]).
+//!    ([`INVALID_MARKER_MESSAGE`], and the sentence the durable-execution API date words for
+//!    the same condition, [`INVALID_DURABLE_MARKER_MESSAGE`]).
 //!
-//! Every sentence here is RECORDED behaviour, from corpus `simparity-wire-aws-v1`; each
-//! constant names the fixture and the step it was recorded at.
+//! Every sentence here is RECORDED behaviour, from corpus `simparity-wire-aws-v1` and corpus
+//! `simparity-behavioral-aws-v1`; each constant names the fixture or trace it was recorded
+//! from.
 
 /// Whether `function_name` carries a QUALIFIER — a published version or an alias — as well
 /// as the name of a function.
@@ -185,6 +187,23 @@ pub const INVALID_MARKER_MESSAGE: &str = "Invalid marker value from user.";
 /// `lambda-list-layer-versions-marker-and-region-refusals`, step `task#5`, where
 /// `ListLayerVersions` with such a `Marker` is answered the same status and sentence.
 pub const INVALID_PAGINATION_KEY_MESSAGE: &str = "Invalid pagination key.";
+
+/// What the paginated reads of the DURABLE-EXECUTION API date refuse a `Marker` they did not
+/// issue with.
+///
+/// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] and
+/// [`INVALID_PAGINATION_KEY_MESSAGE`] — a value this page's own listing never handed back
+/// names no place to continue from — worded as THAT API date words it, and carrying nothing of
+/// the request for the same reason: the value is the caller's own, and what is wrong with it
+/// is only that this service did not issue it. Which sentence a listing words it with is
+/// RECORDED per operation rather than derived, exactly as the fault class a refusal names is.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.durable-history-marker-not-issued-rejected` and
+/// `lambda.durable-history-unissued-marker-rejected`, where a durable-execution history read
+/// carrying a `Marker` this service never issued is answered `400
+/// InvalidParameterValueException` with `message` exactly this.
+pub const INVALID_DURABLE_MARKER_MESSAGE: &str = "Invalid Marker";
 
 /// What `ListFunctions` and `ListCodeSigningConfigs` refuse a `Marker` they did not issue
 /// with.

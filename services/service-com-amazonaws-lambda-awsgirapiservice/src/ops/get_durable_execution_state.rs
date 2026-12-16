@@ -313,7 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .position(|operation| operation.id == marker)
                     .ok_or_else(|| {
-                        invalid_parameter(crate::state::INVALID_MARKER_MESSAGE.to_string())
+                        invalid_parameter(
+                            crate::state::INVALID_DURABLE_MARKER_MESSAGE.to_string(),
+                        )
                     })?
                     + 1
             }

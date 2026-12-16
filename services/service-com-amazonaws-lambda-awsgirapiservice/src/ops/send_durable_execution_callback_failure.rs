@@ -161,6 +161,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // "Error details about why the callback operation failed": one callback carries at
+        // most a MiB of payload, whichever way it is closed — the success path's own `Result`
+        // declares that bound on the model (`@length(0, 1048576)`,
+        // `smithy_query(query="operation",operation="SendDurableExecutionCallbackSuccess")`)
+        // while this operation's payload is a STRUCTURE the model puts no length on, so the
+        // bound is held here. A call past it is refused as the parameter violation it is,
+        // before the callback is addressed and so before anything is stored.
+        if error_object_bytes(input.error.as_ref()) > MAX_ERROR_OBJECT_BYTES {
+            return Err(
+                SendDurableExecutionCallbackFailureErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        r#type: None,
+                        message: Some(crate::service::request_quota::too_large_message(
+                            <Self as smithy_server_runtime::Operation>::NAME,
+                            MAX_ERROR_OBJECT_BYTES,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The call CARRIES the execution's data — "error details about why the callback
         // operation failed" — so storing it encrypts that data under the key the function's
         // `DurableConfig` names, which is why this operation binds the four KMS failures at
@@ -180,27 +202,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::CallbackSignal::Failed(input.error.clone()),
             now,
         )
-        .map_err(|refused| refusal(refused, &input.callback_id))?;
+        .map_err(refusal)?;
         Ok(SendDurableExecutionCallbackFailureOutput {})
     }
 }
 
+/// The most bytes the `Error` object of ONE callback failure may carry.
+///
+/// A callback's payload is bounded at a MiB whichever way the callback is closed: the success
+/// path carries it in `Result`, whose own `@length` maximum is exactly this
+/// (`smithy_query(query="operation",operation="SendDurableExecutionCallbackSuccess")`), while
+/// the failure path carries it in a STRUCTURE the model puts no length on at all. So the bound
+/// is the SIBLING member's, applied to this payload.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-callback-failure-error-object-over-one-mib-rejected`, where a callback
+/// failure whose error object passes that ceiling is refused `400
+/// InvalidParameterValueException` rather than accepted.
+const MAX_ERROR_OBJECT_BYTES: usize = 1_048_576;
+
+/// How many bytes the error object `error` carries: the text of every member it holds, the
+/// stack-trace entries included.
+///
+/// The members are what the payload IS (`ErrorObject`: `ErrorMessage`, `ErrorType`,
+/// `ErrorData`, `StackTrace`), so their text is what the bound above is measured on; a call
+/// carrying no error object at all carries no bytes. It is the text and not the JSON around
+/// it: the envelope a client's encoder writes (quotes, member names, escapes) is not part of
+/// the payload the bound is about, so an object whose own text is inside the bound is accepted
+/// whichever way it was encoded.
+fn error_object_bytes(error: Option<&ErrorObject>) -> usize {
+    let Some(error) = error else {
+        return 0;
+    };
+    let text = [
+        error.error_message.as_deref(),
+        error.error_type.as_deref(),
+        error.error_data.as_deref(),
+    ];
+    let carried: usize = text.into_iter().flatten().map(str::len).sum();
+    let traced: usize = error
+        .stack_trace
+        .iter()
+        .flatten()
+        .map(|entry| entry.len())
+        .sum();
+    carried.saturating_add(traced)
+}
+
 /// How a callback this call could not be applied to is refused.
 ///
-/// An id that addresses no callback this emulator holds is the modelled 404: the resource the
-/// request names does not exist. One that addresses a callback whose window has CLOSED — or one
-/// a client has already signalled — is the modelled `CallbackTimeoutException`, whose own
-/// sentence says exactly that.
+/// A callback id is an opaque token this service hands out, so an id that addresses no
+/// callback here is no id it ever issued: the modelled 400 over the parameter that is wrong
+/// (`crate::state::INVALID_CALLBACK_ID_MESSAGE`). An id whose FUNCTION this account no longer
+/// holds names a resource that is really missing, which is the modelled 404 over the function
+/// (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`). One that addresses a callback whose
+/// window has CLOSED — or one a client has already signalled — is the modelled
+/// `CallbackTimeoutException`, whose own sentence says exactly that.
 fn refusal(
     refused: crate::state::CallbackRefusal,
-    callback_id: &str,
 ) -> SendDurableExecutionCallbackFailureError {
     match refused {
-        crate::state::CallbackRefusal::NotFound => {
+        crate::state::CallbackRefusal::InvalidId => {
+            SendDurableExecutionCallbackFailureErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    r#type: None,
+                    message: Some(crate::state::INVALID_CALLBACK_ID_MESSAGE.to_string()),
+                },
+            )
+        }
+        crate::state::CallbackRefusal::FunctionAbsent => {
             SendDurableExecutionCallbackFailureErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
-                    message: Some(crate::state::callback_not_found_message(callback_id)),
+                    message: Some(
+                        crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string(),
+                    ),
                 },
             )
         }

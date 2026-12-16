@@ -644,6 +644,218 @@ fn invented_token(bytes: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes.as_bytes())
 }
 
+/// RULE: the OPTIONS a checkpoint update carries are judged against the ranges the model
+/// declares for them before the checkpoint is applied to anything — so a value outside one is
+/// refused `400 ValidationException` naming the member path and the bound it broke, whatever
+/// token the request carried, while a value AT each published bound is a request this service
+/// reads as the checkpoint it is.
+///
+/// The rows differ along what the rule generalises over: which option member carries the value
+/// (a step's retry delay, a wait's span, a callback's timeout and its heartbeat timeout),
+/// which end of the range it is outside, and where in the list of updates the offending one
+/// sits.
+#[tokio::test]
+async fn an_option_outside_its_declared_range_is_refused_before_the_checkpoint() {
+    /// The published bounds of each option member
+    /// (`smithy_query(query="shape", shape="StepOptions,WaitOptions,CallbackOptions")`).
+    const DELAY_MIN: i64 = 1;
+    const DELAY_MAX: i64 = 31_622_400;
+    const WAIT_MIN: i64 = 1;
+    const WAIT_MAX: i64 = 31_622_400;
+    const CALLBACK_MIN: i64 = 0;
+    const CALLBACK_MAX: i64 = 99_999_999;
+
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "durable-checkpoint-options";
+    create_durable_function(&router, &engine, function, None).await;
+
+    // (case, the updates the checkpoint carries, the member path and the bound of the clause)
+    struct OptionRow {
+        case: &'static str,
+        updates: Value,
+        path: &'static str,
+        requirement: String,
+    }
+    let at_most = |bound: i64| format!("Member must have value less than or equal to {bound}");
+    let at_least = |bound: i64| format!("Member must have value greater than or equal to {bound}");
+    let rows: [OptionRow; 8] = [
+        OptionRow {
+            case: "a step's next-attempt delay past its maximum",
+            updates: json!([{
+                "Id": "step-1", "Type": "STEP", "Action": "RETRY",
+                "StepOptions": { "NextAttemptDelaySeconds": DELAY_MAX + 1 },
+            }]),
+            path: "updates.1.member.stepOptions.nextAttemptDelaySeconds",
+            requirement: at_most(DELAY_MAX),
+        },
+        OptionRow {
+            case: "a step's next-attempt delay below its minimum",
+            updates: json!([{
+                "Id": "step-1", "Type": "STEP", "Action": "RETRY",
+                "StepOptions": { "NextAttemptDelaySeconds": DELAY_MIN - 1 },
+            }]),
+            path: "updates.1.member.stepOptions.nextAttemptDelaySeconds",
+            requirement: at_least(DELAY_MIN),
+        },
+        OptionRow {
+            case: "a wait's span below its minimum",
+            updates: json!([{
+                "Id": "wait-1", "Type": "WAIT", "Action": "START",
+                "WaitOptions": { "WaitSeconds": WAIT_MIN - 1 },
+            }]),
+            path: "updates.1.member.waitOptions.waitSeconds",
+            requirement: at_least(WAIT_MIN),
+        },
+        OptionRow {
+            case: "a wait's span past its maximum",
+            updates: json!([{
+                "Id": "wait-1", "Type": "WAIT", "Action": "START",
+                "WaitOptions": { "WaitSeconds": WAIT_MAX + 1 },
+            }]),
+            path: "updates.1.member.waitOptions.waitSeconds",
+            requirement: at_most(WAIT_MAX),
+        },
+        OptionRow {
+            case: "a callback's timeout past its maximum",
+            updates: json!([{
+                "Id": "cb-1", "Type": "CALLBACK", "Action": "START",
+                "CallbackOptions": { "TimeoutSeconds": CALLBACK_MAX + 1 },
+            }]),
+            path: "updates.1.member.callbackOptions.timeoutSeconds",
+            requirement: at_most(CALLBACK_MAX),
+        },
+        OptionRow {
+            case: "a callback's heartbeat timeout past its maximum",
+            updates: json!([{
+                "Id": "cb-1", "Type": "CALLBACK", "Action": "START",
+                "CallbackOptions": { "HeartbeatTimeoutSeconds": CALLBACK_MAX + 1 },
+            }]),
+            path: "updates.1.member.callbackOptions.heartbeatTimeoutSeconds",
+            requirement: at_most(CALLBACK_MAX),
+        },
+        OptionRow {
+            case: "a callback's timeout below its minimum",
+            updates: json!([{
+                "Id": "cb-1", "Type": "CALLBACK", "Action": "START",
+                "CallbackOptions": { "TimeoutSeconds": CALLBACK_MIN - 1 },
+            }]),
+            path: "updates.1.member.callbackOptions.timeoutSeconds",
+            requirement: at_least(CALLBACK_MIN),
+        },
+        OptionRow {
+            case: "the SECOND update of the checkpoint carries the offending option",
+            updates: json!([
+                { "Id": "step-1", "Type": "STEP", "Action": "START" },
+                {
+                    "Id": "wait-1", "Type": "WAIT", "Action": "START",
+                    "WaitOptions": { "WaitSeconds": WAIT_MAX + 1 },
+                },
+            ]),
+            path: "updates.2.member.waitOptions.waitSeconds",
+            requirement: at_most(WAIT_MAX),
+        },
+    ];
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("options-{index}");
+        let arn = start_execution(&engine, function, &name, b"{}");
+        let carried = current_token(&engine, function, &name)
+            .unwrap_or_else(|| panic!("case {:?}: a running execution holds a token", row.case));
+        let answer = checkpoint(
+            &router,
+            &arn,
+            &json!({ "CheckpointToken": carried, "Updates": row.updates }),
+        )
+        .await;
+        let expected = format!(
+            "1 validation error detected: Value '{}' at '{}' failed to satisfy constraint: {}",
+            offending_value(&row.updates, row.path),
+            row.path,
+            row.requirement
+        );
+        assert_eq!(
+            (answer.status, message(&answer)),
+            (400, expected.clone()),
+            "case {:?}: expected the boundary's own clause {expected:?}, got {} {}",
+            row.case,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            answer.error_code().contains("ValidationException"),
+            "case {:?}: expected ValidationException, got {:?}",
+            row.case,
+            answer.error_code()
+        );
+        // Nothing of a refused checkpoint is applied: the history is still the one event the
+        // start wrote, and the token the request carried is still the current one.
+        let after = event_types(&history(&router, &arn).await);
+        assert_eq!(
+            after,
+            vec![EVENT_EXECUTION_STARTED],
+            "case {:?}: no update of a refused checkpoint may be applied, got {after:?}",
+            row.case
+        );
+    }
+
+    // …and each published BOUND is a value the service reads as the checkpoint it is: a wait
+    // of one second and one of the longest span the member admits are both applied.
+    for (case, seconds) in [("the minimum", WAIT_MIN), ("the maximum", WAIT_MAX)] {
+        let name = format!("wait-at-{seconds}");
+        let arn = start_execution(&engine, function, &name, b"{}");
+        let carried = current_token(&engine, function, &name)
+            .unwrap_or_else(|| panic!("case {case}: a running execution holds a token"));
+        let answer = checkpoint(
+            &router,
+            &arn,
+            &json!({
+                "CheckpointToken": carried,
+                "Updates": [{
+                    "Id": "wait-1", "Type": "WAIT", "Action": "START",
+                    "WaitOptions": { "WaitSeconds": seconds },
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case}: a wait AT the bound is applied, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            event_types(&history(&router, &arn).await),
+            vec![EVENT_EXECUTION_STARTED, EVENT_WAIT_STARTED],
+            "case {case}: the wait at the bound must be recorded"
+        );
+    }
+}
+
+/// The value the update at `path` carries, as the clause quotes it: the member path's last
+/// two steps name the options structure and the option inside it.
+fn offending_value(updates: &Value, path: &str) -> String {
+    let steps: Vec<&str> = path.split('.').collect();
+    let (index, options, option) = match steps.as_slice() {
+        [_, index, _, options, option] => (*index, *options, *option),
+        _ => panic!("the member path {path:?} names an option of one update"),
+    };
+    let position: usize = index.parse::<usize>().expect("the path names a position") - 1;
+    let pascal = |member: &str| {
+        let mut characters = member.chars();
+        match characters.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+            None => String::new(),
+        }
+    };
+    updates
+        .get(position)
+        .and_then(|update| update.get(pascal(options)))
+        .and_then(|options| options.get(pascal(option)))
+        .map(|value| value.to_string())
+        .unwrap_or_default()
+}
+
 /// RULE: a checkpoint is applied only against the execution's CURRENT token — any other
 /// token is refused with `InvalidParameterValueException` / "Invalid checkpoint token" and
 /// changes nothing.

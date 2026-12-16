@@ -58,6 +58,8 @@ Issue-Commit: 35f7de95e926ecd075d4f0c5efe73729faf5e0c1
 
 > _Note: this issue was identified against the code base at commit `35f7de95e926ecd075d4f0c5efe73729faf5e0c1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Provenance: the REFUSAL half of this bundle is fixed — the durable `Marker` sentence (cause 8), the `Statuses` filter's enum set and the order it is reported in (cause 9), the callback-id refusal classes and sentences and the one-MiB callback payload bound (cause 6), the handle's partition and function-name width (cause 5), `StopDurableExecution`'s not-found sentence, the `TIMED_OUT` execution's own error and the execution-level event name (cause 10), the checkpoint's option ranges (cause 4) and the names the bundled Python SDK publishes (cause 1) — which is why this report sits here. The causes it does NOT cover are re-filed as `issues/things-that-do-not-work/20261129T090000Z-lambda-durable-execution-runtime-surface-chained-invokes-callback-lifecycle-and-invoke-preconditions.md`, which carries the `Issue-Key` and the `Issue-Trace-Id` of every check that still fails, so none of them is recorded as working here._
+
 ## Operation
 SendDurableExecutionCheckpoint
 

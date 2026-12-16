@@ -189,19 +189,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
-        // "A unique token that identifies the current checkpoint state": the token is OPAQUE
-        // — a caller only ever sends back one this service handed it — so a value that is not
-        // the encoding of a token this service mints identifies no checkpoint state of any
-        // execution, whatever the request's `DurableExecutionArn` names. That is settled on
-        // the REQUEST, so it is answered before the execution is resolved, and with the
-        // token's own refusal rather than with a not-found of the execution
-        // (`crate::state::checkpoint_token_has_minted_form`).
-        if !crate::state::checkpoint_token_has_minted_form(&input.checkpoint_token) {
-            return Err(invalid_parameter(
-                crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE.to_string(),
-            ));
-        }
-
         // The updates this checkpoint carries, BOUNDED before anything else is done: the
         // model puts no length on `OperationUpdates`, so the count is the caller's, and the
         // work of applying a checkpoint is one append per update. A request carrying more
@@ -214,6 +201,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::durable_steps::MAX_CHECKPOINT_UPDATES,
                 updates.len()
             )));
+        }
+
+        // The OPTIONS those updates carry are judged against the ranges the MODEL declares
+        // for them, which is a fact about the request rather than about any execution: it is
+        // answered before the token is read and before anything is resolved, and in the
+        // boundary's own words ([`option_range_violation`]).
+        if let Some(refusal) = option_range_violation(updates) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        // "A unique token that identifies the current checkpoint state": the token is OPAQUE
+        // — a caller only ever sends back one this service handed it — so a value that is not
+        // the encoding of a token this service mints identifies no checkpoint state of any
+        // execution, whatever the request's `DurableExecutionArn` names. That is settled on
+        // the REQUEST, so it is answered before the execution is resolved, and with the
+        // token's own refusal rather than with a not-found of the execution
+        // (`crate::state::checkpoint_token_has_minted_form`). It follows the MODELLED
+        // constraints above, which the boundary walk would have answered ahead of this
+        // handler had it reached them.
+        if !crate::state::checkpoint_token_has_minted_form(&input.checkpoint_token) {
+            return Err(invalid_parameter(
+                crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE.to_string(),
+            ));
         }
 
         // An update CARRIES the execution's data — the payload a successful operation
@@ -396,6 +406,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         Ok(answered_state(checkpoint_token, updated))
     }
+}
+
+/// The INCLUSIVE range the model declares for one option an `OperationUpdate` carries, as
+/// `(member, min, max)`: the member is named as a violation path spells it, under the options
+/// structure that declares it.
+///
+/// Source: `smithy_query(query="shape", shape="StepOptions,WaitOptions,CallbackOptions")` —
+/// `StepOptions$NextAttemptDelaySeconds` and `WaitOptions$WaitSeconds` are
+/// `@range(min: 1, max: 31622400)`, and both members of `CallbackOptions` are
+/// `@range(min: 0, max: 99999999)`.
+type DeclaredRange = (&'static str, i64, i64);
+
+/// The ranges this operation's own options are declared under, one row per option member.
+const STEP_DELAY_RANGE: DeclaredRange = ("stepOptions.nextAttemptDelaySeconds", 1, 31_622_400);
+/// See [`STEP_DELAY_RANGE`].
+const WAIT_SECONDS_RANGE: DeclaredRange = ("waitOptions.waitSeconds", 1, 31_622_400);
+/// See [`STEP_DELAY_RANGE`].
+const CALLBACK_TIMEOUT_RANGE: DeclaredRange = ("callbackOptions.timeoutSeconds", 0, 99_999_999);
+/// See [`STEP_DELAY_RANGE`].
+const CALLBACK_HEARTBEAT_RANGE: DeclaredRange =
+    ("callbackOptions.heartbeatTimeoutSeconds", 0, 99_999_999);
+
+/// The whole refusal the FIRST option outside its declared range earns, and `None` for a
+/// checkpoint whose options are all inside theirs.
+///
+/// WHY it is stated here: the boundary walk ahead of this handler reports the constraints it
+/// reaches, and the `@range` of a member nested inside an element of `Updates` is not one of
+/// them — so a value outside it would otherwise reach the handler and be applied. The clause
+/// is the boundary's own in every part: the requirement the framework words for the bound that
+/// was broken, the clause a member's violation is stated in, quoting the value the request
+/// carried, and the envelope that counts it — stated at the member path that walk would have
+/// reported, `updates.<1-based position>.member.<options>.<option>`.
+///
+/// The updates are read in the order the request carried them and the FIRST violation is the
+/// one stated, as the walk reports the first clause of a refusal; the work is one pass over
+/// the updates the request carried, which the count bound above has already capped. Each
+/// option travels WITH the range it is declared under, so the member a clause names cannot
+/// drift from the value it quotes.
+fn option_range_violation(updates: &[OperationUpdate]) -> Option<String> {
+    for (position, update) in updates.iter().enumerate() {
+        let carried: [(DeclaredRange, Option<i32>); 4] = [
+            (
+                STEP_DELAY_RANGE,
+                update
+                    .step_options
+                    .as_ref()
+                    .and_then(|options| options.next_attempt_delay_seconds),
+            ),
+            (
+                WAIT_SECONDS_RANGE,
+                update
+                    .wait_options
+                    .as_ref()
+                    .and_then(|options| options.wait_seconds),
+            ),
+            (
+                CALLBACK_TIMEOUT_RANGE,
+                update
+                    .callback_options
+                    .as_ref()
+                    .map(|options| options.timeout_seconds),
+            ),
+            (
+                CALLBACK_HEARTBEAT_RANGE,
+                update
+                    .callback_options
+                    .as_ref()
+                    .map(|options| options.heartbeat_timeout_seconds),
+            ),
+        ];
+        for ((member, min, max), value) in carried {
+            let Some(value) = value else {
+                continue;
+            };
+            let broken = if i64::from(value) < min {
+                ::smithy_server_runtime::ViolationKind::MinValue(min.to_string())
+            } else if i64::from(value) > max {
+                ::smithy_server_runtime::ViolationKind::MaxValue(max.to_string())
+            } else {
+                continue;
+            };
+            let clause = ::service_common::validation_message::collection_clause(
+                &format!("updates.{}.member.{member}", position + 1),
+                Some(&value.to_string()),
+                &::service_common::validation_message::requirement(broken),
+            );
+            return Some(
+                ::service_common::validation_message::envelope_over(::std::slice::from_ref(
+                    &clause,
+                ))
+                .unwrap_or(clause),
+            );
+        }
+    }
+    None
 }
 
 /// What ONE update of a checkpoint does to the execution.

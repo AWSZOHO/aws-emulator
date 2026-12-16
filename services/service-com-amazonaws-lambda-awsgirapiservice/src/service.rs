@@ -383,6 +383,20 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // `InvokeMode` outside its value set. Both writes of a function URL and its read target
     // that enum, so the one row states them all.
     &["RESPONSE_STREAM", "BUFFERED"],
+    // com.amazonaws.lambda#ExecutionStatus (`RUNNING | SUCCEEDED | FAILED | TIMED_OUT |
+    // STOPPED | DELETING | PAUSING | PAUSED` in the model), reported by AWS as below. Source:
+    // the answer the corpus unit `lambda.durable-list-unknown-status-filter-rejected` carries
+    // for a `ListDurableExecutionsByFunction` `Statuses` element outside its value set.
+    &[
+        "SUCCEEDED",
+        "TIMED_OUT",
+        "DELETING",
+        "STOPPED",
+        "PAUSED",
+        "PAUSING",
+        "FAILED",
+        "RUNNING",
+    ],
 ];
 
 /// `allowed` in the order this service reports that enum in, or in the order the model
