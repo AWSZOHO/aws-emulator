@@ -80,18 +80,30 @@ const DRAWN_REGIONS: &[&str] = &[
 
 /// The requests the invariant draws: a prefix spanning the modelled length bound
 /// over the label alphabet, and the Region the call is signed for.
+fn drawn_requests() -> Vec<(String, &'static str)> {
+    drawn_prefixes_in_regions(SEED, CASES)
+}
+
+/// `cases` drawn `(CNAME prefix, Region)` pairs off `seed`: a prefix spanning the
+/// modelled length bound over the label alphabet, and the Region a call about it
+/// is signed for.
 ///
 /// Nothing is written to disk — failure persistence is off and a drawn case is
 /// plain data.
-fn drawn_requests() -> Vec<(String, &'static str)> {
+///
+/// `pub(crate)` for the sibling suite in this same binary that holds the pair an
+/// environment PUBLISHES over drawn launches (`published_pair_invariant.rs`), so
+/// the two hold one statement of which prefixes and Regions the rule is
+/// generalised over rather than a second copy of the generator.
+pub(crate) fn drawn_prefixes_in_regions(seed: &str, cases: usize) -> Vec<(String, &'static str)> {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
     assert_eq!(
-        SEED.len(),
+        seed.len(),
         32,
-        "seed {SEED:?}: the generator's seed is 32 bytes, got {}",
-        SEED.len()
+        "seed {seed:?}: the generator's seed is 32 bytes, got {}",
+        seed.len()
     );
     let mut runner = TestRunner::new_with_rng(
         Config {
@@ -101,7 +113,7 @@ fn drawn_requests() -> Vec<(String, &'static str)> {
             failure_persistence: None,
             ..Config::default()
         },
-        TestRng::from_seed(RngAlgorithm::ChaCha, SEED.as_bytes()),
+        TestRng::from_seed(RngAlgorithm::ChaCha, seed.as_bytes()),
     );
     // The first and the last character are drawn apart from the interior, so
     // every drawn prefix is one the input shape admits AND one a host name label
@@ -120,12 +132,12 @@ fn drawn_requests() -> Vec<(String, &'static str)> {
             drawn
         });
     let strategy = (prefix, proptest::sample::select(DRAWN_REGIONS));
-    (0..CASES)
+    (0..cases)
         .map(|case| {
             strategy
                 .new_tree(&mut runner)
                 .unwrap_or_else(|error| {
-                    panic!("seed {SEED:?}: case {case} could not be generated: {error}")
+                    panic!("seed {seed:?}: case {case} could not be generated: {error}")
                 })
                 .current()
         })
