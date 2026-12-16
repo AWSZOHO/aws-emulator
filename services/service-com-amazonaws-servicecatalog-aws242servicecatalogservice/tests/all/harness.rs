@@ -416,6 +416,57 @@ pub(crate) fn searched_summary<'a>(case: &str, body: &'a Value, product_id: &str
     summaries[0]
 }
 
+/// The product-source facet token a search's `ProductType` aggregation groups a product
+/// AUTHORED IN SERVICE CATALOG under — every modelled `ProductType` but `MARKETPLACE`.
+///
+/// The facet's vocabulary is not in the model (`ProductViewAggregationType` is an open string
+/// and `ProductViewAggregationValue$Value` carries no constraint): these are the values AWS
+/// answers a product search with, so they live here, once, beside the reader that reports a
+/// facet.
+pub(crate) const SOURCE_SERVICE_CATALOG: &str = "ServiceCatalog";
+
+/// The same facet's token for a product published in AWS Marketplace — the one modelled
+/// `ProductType` that names a product published elsewhere and subscribed to
+/// (`ProductViewSummary$Type`: "if this value is MARKETPLACE, the product was created by
+/// Amazon Web Services Marketplace"); see [`SOURCE_SERVICE_CATALOG`].
+pub(crate) const SOURCE_MARKETPLACE: &str = "Marketplace";
+
+/// The twelve-digit account segment of `arn`
+/// (`arn:partition:service:region:account:resource`), asserted to be one.
+pub(crate) fn arn_account(case: &str, arn: &str) -> String {
+    let account = arn
+        .split(':')
+        .nth(4)
+        .unwrap_or_else(|| panic!("case {case:?}: {arn} is not an ARN with an account segment"));
+    assert!(
+        account.len() == 12 && account.chars().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: expected a 12-digit account in {arn}, got {account:?}"
+    );
+    account.to_string()
+}
+
+/// The account the service ADDRESSES `product_id` under: the account segment of the
+/// `ProductARN` its own administrator view reports.
+///
+/// A suite that asserts what the `Owner` facet of a search groups products by reads the
+/// account out of the service's own answer rather than writing it into the suite, so the
+/// facet is pinned to the account this catalog's products are addressed under.
+pub(crate) async fn product_owning_account(
+    router: &MultiServiceRouter,
+    case: &str,
+    product_id: &str,
+) -> String {
+    let (status, admin) = call(router, "DescribeProductAsAdmin", &json!({"Id": product_id})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the admin view of {product_id}, got {status} with {admin}"
+    );
+    let arn = admin["ProductViewDetail"]["ProductARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no ProductARN in {admin}"));
+    arn_account(case, arn)
+}
+
 /// How many launch paths `ListLaunchPaths` resolves for `product_id` — the paths the calling
 /// principal reaches it through.
 pub(crate) async fn launch_path_count(

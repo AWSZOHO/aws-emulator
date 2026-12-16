@@ -23,21 +23,12 @@ use serde_json::json;
 
 use crate::harness::{
     aggregation_facet, call, create_portfolio, create_product_of_type, emulator, launch_path_count,
-    searched_summary, seed_launch_path, ACCOUNT_ID,
+    searched_summary, seed_launch_path, ACCOUNT_ID, SOURCE_MARKETPLACE, SOURCE_SERVICE_CATALOG,
 };
 
 /// The owner string `harness::create_product_of_type` supplies at the create — the free-text
 /// `ProductViewSummary$Owner` attribute, which the `Owner` FACET must not echo.
 const STORED_OWNER: &str = "acme";
-
-/// The product-source facet token a search groups a product authored in Service Catalog
-/// under; the facet's vocabulary is not in the model — these are the values AWS answers a
-/// product search with.
-const SOURCE_SERVICE_CATALOG: &str = "ServiceCatalog";
-
-/// The same facet's token for a product published in AWS Marketplace (`ProductType`
-/// `MARKETPLACE`); see [`SOURCE_SERVICE_CATALOG`].
-const SOURCE_MARKETPLACE: &str = "Marketplace";
 
 /// RULES 1-3: a catalog of two products, each carried by the same `paths` portfolios, is
 /// reported as two product views under one `Owner` facet value and one `ProductType` facet

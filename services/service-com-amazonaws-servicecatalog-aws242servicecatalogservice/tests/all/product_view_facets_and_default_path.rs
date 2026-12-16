@@ -31,7 +31,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     aggregation_facet, call, create_portfolio, emulator, error_code, launch_path_count,
-    searched_summary, seed_launch_path, ACCOUNT_ID,
+    product_owning_account, searched_summary, seed_launch_path, ACCOUNT_ID, SOURCE_MARKETPLACE,
+    SOURCE_SERVICE_CATALOG,
 };
 
 /// Every value the modelled `ProductType` declares
@@ -43,11 +44,11 @@ use crate::harness::{
 /// search with — the catalog the product came from, which is AWS Marketplace for the one
 /// product type that names a product published there and Service Catalog for every other.
 const PRODUCT_TYPE_FACETS: [(&str, &str); 5] = [
-    ("CLOUD_FORMATION_TEMPLATE", "ServiceCatalog"),
-    ("MARKETPLACE", "Marketplace"),
-    ("TERRAFORM_OPEN_SOURCE", "ServiceCatalog"),
-    ("TERRAFORM_CLOUD", "ServiceCatalog"),
-    ("EXTERNAL", "ServiceCatalog"),
+    ("CLOUD_FORMATION_TEMPLATE", SOURCE_SERVICE_CATALOG),
+    ("MARKETPLACE", SOURCE_MARKETPLACE),
+    ("TERRAFORM_OPEN_SOURCE", SOURCE_SERVICE_CATALOG),
+    ("TERRAFORM_CLOUD", SOURCE_SERVICE_CATALOG),
+    ("EXTERNAL", SOURCE_SERVICE_CATALOG),
 ];
 
 /// The modelled refusal of a product the end-user view cannot reach
@@ -225,32 +226,6 @@ fn owner_attributes() -> Vec<String> {
     ]
 }
 
-/// The account segment of `arn` (`arn:partition:service:region:account:resource`).
-fn arn_account(case: &str, arn: &str) -> String {
-    let account = arn
-        .split(':')
-        .nth(4)
-        .unwrap_or_else(|| panic!("case {case:?}: {arn} is not an ARN with an account segment"));
-    assert!(
-        account.len() == 12 && account.chars().all(|digit| digit.is_ascii_digit()),
-        "case {case:?}: expected a 12-digit account in {arn}, got {account:?}"
-    );
-    account.to_string()
-}
-
-/// The ARN the service minted for `product_id`, read back through the ADMIN view.
-async fn product_arn(router: &MultiServiceRouter, case: &str, product_id: &str) -> String {
-    let (status, admin) = call(router, "DescribeProductAsAdmin", &json!({"Id": product_id})).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected the admin view of {product_id}, got {status} with {admin}"
-    );
-    admin["ProductViewDetail"]["ProductARN"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: no ProductARN in {admin}"))
-        .to_string()
-}
-
 /// RULE 1, from the other side: the `Owner` facet value is the account this catalog's
 /// products are ADDRESSED under — the account segment of the product's own `ProductARN`,
 /// read out of the service's own answer rather than written into this suite — so no product
@@ -280,14 +255,12 @@ async fn the_owner_facet_is_the_account_the_products_are_addressed_under() {
 
         // The account the service itself addresses this product under: every product of
         // one catalog is addressed under the same one, which is what the facet reports.
-        let arn = product_arn(&router, &case, &product_id).await;
-        let owning_account = arn_account(&case, &arn);
+        let owning_account = product_owning_account(&router, &case, &product_id).await;
         match &account {
             None => account = Some(owning_account.clone()),
             Some(first) => assert_eq!(
                 &owning_account, first,
-                "case {case:?}: every product of one catalog is addressed under one account, \
-                 got {arn}"
+                "case {case:?}: every product of one catalog is addressed under one account"
             ),
         }
         products.push((name, owner.clone(), product_id));
@@ -335,7 +308,7 @@ async fn the_owner_facet_is_the_account_the_products_are_addressed_under() {
     );
     assert_eq!(
         aggregation_facet(case, &found, "ProductType"),
-        BTreeMap::from([("ServiceCatalog".to_string(), products.len() as i64)]),
+        BTreeMap::from([(SOURCE_SERVICE_CATALOG.to_string(), products.len() as i64)]),
         "case {case:?}: every product authored here came from Service Catalog, got {found}"
     );
 }

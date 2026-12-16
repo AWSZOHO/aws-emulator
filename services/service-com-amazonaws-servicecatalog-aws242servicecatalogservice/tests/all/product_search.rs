@@ -23,18 +23,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     aggregation_facet, call, create_portfolio, emulator, error_code, grant_principal_on_portfolio,
-    harness_principal_arn, message, seed_launch_path, ACCOUNT_ID,
+    harness_principal_arn, message, seed_launch_path, ACCOUNT_ID, SOURCE_MARKETPLACE,
+    SOURCE_SERVICE_CATALOG,
 };
-
-/// The product-source facet token a search's `ProductType` aggregation groups a product
-/// AUTHORED IN SERVICE CATALOG under — every modelled `ProductType` but `MARKETPLACE`.
-/// The facet's vocabulary is not in the model: these are the values AWS answers a product
-/// search with.
-const SOURCE_SERVICE_CATALOG: &str = "ServiceCatalog";
-
-/// The same facet's token for a product published in AWS Marketplace (`ProductType`
-/// `MARKETPLACE`); see [`SOURCE_SERVICE_CATALOG`].
-const SOURCE_MARKETPLACE: &str = "Marketplace";
 
 /// How long a poll keeps looking for a condition the emulator's clock owes before it
 /// gives up. Generous: it bounds nothing this suite asserts, only how long a wait may
