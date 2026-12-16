@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDatasetImportJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDatasetImportJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDatasetImportJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -146,20 +137,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDatasetImportJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDatasetImportJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDatasetImportJobs"))
+        use crate::state::{
+            decode_next_token, encode_next_token, page_size,
+            pipeline::dataset_import_job_summary_of, take_page,
+        };
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListDatasetImportJobs",
+            ));
+        };
+
+        let page_size = page_size(input.max_results);
+
+        // A `nextToken` carries the ARN of the last job the previous page emitted, so this
+        // page resumes at the next key in order. A token this operation did not issue is
+        // refused rather than silently read as "from the start".
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match decode_next_token(TOKEN_KIND, token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(
+                        ListDatasetImportJobsErrorModeled::InvalidNextTokenException(
+                            InvalidNextTokenException {
+                                message: Some(
+                                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+        };
+
+        // A pure read, in the store's own key order: every summary is rebuilt from the
+        // stored record, with its `status` derived from the job's due instant.
+        let state = state.lock();
+        let matching: Vec<DatasetImportJobSummary> = state
+            .dataset_import_jobs
+            .iter()
+            // "Returns a list of dataset import jobs that use the given dataset. When a
+            // dataset is not specified, all the dataset import jobs associated with the
+            // account are listed."
+            .filter(|(_, record)| {
+                input
+                    .dataset_arn
+                    .as_ref()
+                    .is_none_or(|dataset_arn| &record.dataset_arn == dataset_arn)
+            })
+            .filter(|(arn, _)| resume_after.as_ref().is_none_or(|after| *arn > after))
+            .map(|(_, record)| dataset_import_job_summary_of(record))
+            .collect();
+
+        let (dataset_import_jobs, next_token) = take_page(matching, page_size, |summary| {
+            encode_next_token(
+                TOKEN_KIND,
+                summary.dataset_import_job_arn.as_deref().unwrap_or_default(),
+            )
+        });
+
+        Ok(ListDatasetImportJobsOutput {
+            dataset_import_jobs: Some(dataset_import_jobs),
+            next_token,
+        })
     }
 }
+
+/// The kind tag this operation's `nextToken` carries, so a token issued by another
+/// paginated operation is refused rather than resumed against the wrong collection.
+const TOKEN_KIND: &str = "dataset-import-jobs";
+
+#[cfg(test)]
+#[path = "list_dataset_import_jobs/jobs_listed_from_the_store.rs"]
+mod jobs_listed_from_the_store;

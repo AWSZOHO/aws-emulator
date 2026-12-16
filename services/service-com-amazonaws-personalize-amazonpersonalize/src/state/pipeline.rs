@@ -33,9 +33,9 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 use crate::ops::types::{
-    Campaign, CampaignConfig, DataSource, DatasetImportJob, Filter, Recipe, RecipeSummary, Solution,
-    SolutionConfig, SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion,
-    SolutionVersionSummary, Tag,
+    Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter, Recipe,
+    RecipeSummary, Solution, SolutionConfig, SolutionUpdateConfig, SolutionUpdateSummary,
+    SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
     active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
@@ -744,6 +744,26 @@ pub fn dataset_import_job_of(record: &DatasetImportJobRecord) -> DatasetImportJo
             .filter(|_| status == crate::state::STATUS_CREATE_FAILED),
         import_mode: Some(record.import_mode.clone()),
         publish_attribution_metrics_to_s3: Some(record.publish_attribution_metrics_to_s3),
+    }
+}
+
+/// The `DatasetImportJobSummary` `ListDatasetImportJobs` returns for a stored record.
+///
+/// "Provides a summary of the properties of a dataset import job. For a complete listing,
+/// call the DescribeDatasetImportJob API" (`smithy_query(query="shape",
+/// shape="DatasetImportJobSummary")`), so each member it carries reports exactly what the
+/// full [`dataset_import_job_of`] reports for the same record — the summary is a
+/// projection of the job, never a second account of it.
+pub fn dataset_import_job_summary_of(record: &DatasetImportJobRecord) -> DatasetImportJobSummary {
+    let job = dataset_import_job_of(record);
+    DatasetImportJobSummary {
+        dataset_import_job_arn: job.dataset_import_job_arn,
+        job_name: job.job_name,
+        status: job.status,
+        creation_date_time: job.creation_date_time,
+        last_updated_date_time: job.last_updated_date_time,
+        failure_reason: job.failure_reason,
+        import_mode: job.import_mode,
     }
 }
 
