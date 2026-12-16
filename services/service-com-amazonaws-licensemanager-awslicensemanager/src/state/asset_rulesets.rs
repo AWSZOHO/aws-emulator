@@ -66,33 +66,37 @@ pub const MAX_ASSET_RULESETS: usize = 500;
 /// rules and refuses a sixth.
 pub const MAX_RULES_PER_RULESET: usize = 5;
 
-/// The wire name of the member the rules of a ruleset arrive at, which its refusal
-/// names.
-pub const RULES_MEMBER: &str = "Rules";
+/// The resource type a ruleset refusal of this service names, the spelling License
+/// Manager uses in its own sentences about one
+/// ([`super::ASSET_RULESET_GROUPED_MESSAGE`] states the other).
+pub const ASSET_RULESET_RESOURCE_TYPE: &str = "LicenseAssetRuleset";
 
-/// How this service refuses a ruleset carrying more rules than [`MAX_RULES_PER_RULESET`].
+/// How License Manager refuses a ruleset carrying more rules than
+/// [`MAX_RULES_PER_RULESET`].
 ///
-/// A broken bound on a request member is stated as the constraint report the
-/// validating front door writes for one: the framework's own envelope
-/// (`1 validation error detected: `) around its own clause, naming the member as that
-/// walk spells it and the bound the list had to stay within. The value half is
-/// dropped, because a list has no scalar rendering — the rule
-/// [`::service_common::validation_message`] applies to every collection a clause is
-/// about. Every part of the sentence comes from there, so this refusal cannot drift
-/// from the one a member whose bound the MODEL publishes is given.
-pub fn too_many_rules_message(rules: usize) -> String {
-    let violation = ::smithy_server_runtime::Violation {
-        path: ::aws_smithy_schema_server::constraints::path::member(RULES_MEMBER),
-        kind: ::smithy_server_runtime::ViolationKind::MaxLength(MAX_RULES_PER_RULESET as i64),
-        // The summary that walk writes in place of a value it has no text for, which
-        // is the half the valueless clause below is built by removing.
-        value: Some(format!("{rules} items")),
-        sensitive: false,
-    };
-    let clause = ::service_common::validation_message::valueless_clause(&violation)
-        .unwrap_or_else(|| violation.message());
-    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
-        .unwrap_or(clause)
+/// The cap is the SERVICE's, not a bound the model publishes for `LicenseAssetRuleList`,
+/// so the refusal is not a constraint report about the wire member: it is the service's
+/// own sentence about the resource, naming the resource type and the cap and nothing
+/// else — no member name, no value the request carried and no trailing period.
+pub fn too_many_rules_message() -> String {
+    format!("{ASSET_RULESET_RESOURCE_TYPE} cannot have more than {MAX_RULES_PER_RULESET} rules")
+}
+
+/// Why a ruleset body is not storable, as the modelled error the refusal is answered
+/// on — the shape [`super::CheckoutRefusal`] states for a checkout.
+///
+/// A bound this emulator holds the STORE within is a parameter value the service will
+/// not take, so it is stated on the parameter channel; the documented per-ruleset rule
+/// cap is a rule about the RESOURCE, which License Manager refuses on the validation
+/// channel.
+#[derive(Debug, Clone)]
+pub enum AssetRulesetRefusal {
+    /// A member of the body carries a value this service will not store — the modelled
+    /// `InvalidParameterValueException`.
+    InvalidParameterValue(String),
+    /// The body breaks a documented rule about the ruleset itself — the modelled
+    /// `ValidationException`.
+    Validation(String),
 }
 
 /// One license asset ruleset, as this service stores it.
@@ -284,15 +288,29 @@ pub struct AssetRulesetInput<'a> {
 /// ruleset may carry, and the length of the strings and the size of the lists the
 /// rules themselves hold, guarded here so nothing outside a bound can reach the store
 /// whatever the centralized walk does.
-pub fn asset_ruleset_input_rejection(input: &AssetRulesetInput<'_>) -> Option<String> {
-    text_rejection("Name", input.name)
+///
+/// The answer carries the error class the refusal belongs on
+/// ([`AssetRulesetRefusal`]), so a create and an update refuse one body the same way.
+pub fn asset_ruleset_input_rejection(
+    input: &AssetRulesetInput<'_>,
+) -> Option<AssetRulesetRefusal> {
+    if let Some(why) = text_rejection("Name", input.name)
         .or_else(|| text_rejection("Description", input.description))
-        .or_else(|| {
-            (input.rules.len() > MAX_RULES_PER_RULESET)
-                .then(|| too_many_rules_message(input.rules.len()))
-        })
-        .or_else(|| input.rules.iter().find_map(asset_rule_rejection))
+    {
+        return Some(AssetRulesetRefusal::InvalidParameterValue(why));
+    }
+    // The per-ruleset rule cap is a documented rule about the resource rather than a
+    // bound on the wire member, so it is refused on the validation channel in the
+    // service's own sentence, whichever operation persists the body.
+    if input.rules.len() > MAX_RULES_PER_RULESET {
+        return Some(AssetRulesetRefusal::Validation(too_many_rules_message()));
+    }
+    input
+        .rules
+        .iter()
+        .find_map(asset_rule_rejection)
         .or_else(|| input.tags.and_then(tag_list_rejection))
+        .map(AssetRulesetRefusal::InvalidParameterValue)
 }
 
 /// Why one rule of a ruleset is unacceptable, or `None` when all of it fits.

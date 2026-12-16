@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: None,
             })
         {
-            return Err(invalid_parameter(why));
+            return Err(ruleset_refusal(why));
         }
 
         let mut store = state.lock();
@@ -233,12 +233,29 @@ fn invalid_parameter(message: impl Into<String>) -> UpdateLicenseAssetRulesetErr
     .into()
 }
 
+/// The refusal of a ruleset body, on the modelled error class it belongs to: the same
+/// mapping the create applies, because both persist the same body.
+fn ruleset_refusal(why: crate::state::AssetRulesetRefusal) -> UpdateLicenseAssetRulesetError {
+    match why {
+        crate::state::AssetRulesetRefusal::InvalidParameterValue(message) => {
+            invalid_parameter(message)
+        }
+        crate::state::AssetRulesetRefusal::Validation(message) => validation_failure(message),
+    }
+}
+
+/// The modelled 400 this service answers for input that breaks a documented rule about
+/// the ruleset, which is not a bound any modelled constraint publishes.
+fn validation_failure(message: impl Into<String>) -> UpdateLicenseAssetRulesetError {
+    UpdateLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
 /// The modelled 400 this service answers for a `LicenseAssetRulesetArn` that resolves
 /// to no stored ruleset: the fixed sentence `GetLicenseAssetRuleset` states for one,
 /// because both resolve a ruleset by the same ARN.
 fn unresolved_ruleset() -> UpdateLicenseAssetRulesetError {
-    UpdateLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
-        message: Some(crate::state::INVALID_ASSET_RULESET_ARN_MESSAGE.to_string()),
-    })
-    .into()
+    validation_failure(crate::state::INVALID_ASSET_RULESET_ARN_MESSAGE)
 }

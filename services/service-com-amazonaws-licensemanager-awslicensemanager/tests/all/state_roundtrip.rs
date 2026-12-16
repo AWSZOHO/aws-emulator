@@ -522,16 +522,13 @@ async fn a_ruleset_carrying_more_rules_than_the_cap_is_refused() {
         );
         assert_eq!(
             error_code(&response),
-            "InvalidParameterValueException",
-            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+            "ValidationException",
+            "case {case:?}: expected the modelled validation failure, got {response}"
         );
         assert_eq!(
             error_message(&response),
-            format!(
-                "1 validation error detected: Value at 'rules' failed to satisfy constraint: \
-                 Member must have length less than or equal to {MAX_RULES}"
-            ),
-            "case {case:?}: expected the refusal to state the member and the cap, got {response}"
+            format!("LicenseAssetRuleset cannot have more than {MAX_RULES} rules"),
+            "case {case:?}: expected the service's own rule-cap sentence, got {response}"
         );
     }
 }

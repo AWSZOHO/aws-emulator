@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: input.tags.as_deref(),
             })
         {
-            return Err(invalid_parameter(why));
+            return Err(ruleset_refusal(why));
         }
 
         let mut store = state.lock();
@@ -235,6 +235,27 @@ fn store_full() -> CreateLicenseAssetRulesetError {
             "this emulator already holds the maximum of {} license asset rulesets",
             crate::state::MAX_ASSET_RULESETS
         )),
+    })
+    .into()
+}
+
+/// The refusal of a ruleset body, on the modelled error class it belongs to: a value
+/// this service will not store is a parameter rejection, and a documented rule about
+/// the ruleset itself is a validation failure.
+fn ruleset_refusal(why: crate::state::AssetRulesetRefusal) -> CreateLicenseAssetRulesetError {
+    match why {
+        crate::state::AssetRulesetRefusal::InvalidParameterValue(message) => {
+            invalid_parameter(message)
+        }
+        crate::state::AssetRulesetRefusal::Validation(message) => validation_failure(message),
+    }
+}
+
+/// The modelled 400 this service answers for input that breaks a documented rule about
+/// the ruleset, which is not a bound any modelled constraint publishes.
+fn validation_failure(message: impl Into<String>) -> CreateLicenseAssetRulesetError {
+    CreateLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
     })
     .into()
 }
