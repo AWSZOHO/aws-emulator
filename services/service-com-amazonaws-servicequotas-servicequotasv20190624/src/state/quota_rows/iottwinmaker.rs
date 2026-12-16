@@ -4,6 +4,55 @@
 
 use super::*;
 
+/// One HIERARCHY-DEPTH quota of this service: how deep one of its hierarchy trees may run.
+///
+/// Every member of such a row but the tree it measures is the same across the class — the
+/// `QuotaName` names the tree whose depth is counted and the `Description` is the class's
+/// own sentence with that same tree named in it — so one constructor fills them and two rows
+/// of the class cannot word the same fact two ways.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose depth rows are
+/// published under exactly that name and carry exactly this sentence around their own tree
+/// (the component-type hierarchy and the entity hierarchy alike).
+fn hierarchy_depth(code: &str, tree: &str, levels: f64) -> QuotaRow {
+    quota(format!("Depth of {tree} hierarchy"), levels)
+        .code(code)
+        .describe(&format!("The maximum depth of the {tree} hierarchy tree."))
+}
+
+/// One COUNTED plane of this service: what one of its containers may hold.
+///
+/// Every member of such a row but the counted resource and the container is the same across
+/// the class — the `QuotaName` names the resource and the container it is counted in, and
+/// the `Description` is the class's own sentence around those two — so one constructor fills
+/// them and two rows of the class cannot word the same fact two ways.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// entity plane of one workspace under exactly that name and sentence. The sentence AWS
+/// publishes under the OTHER codes of this class is not among the data available here, so
+/// those rows carry the wording of the class around their own resource and container: a
+/// choice of this catalog rather than a published fact, replaced the moment a row's own
+/// sentence can be sourced.
+fn allowed_per_container(code: &str, counted: &str, container: &str, limit: f64) -> QuotaRow {
+    quota(
+        format!("{} per {container}", capitalised(counted)),
+        limit,
+    )
+    .code(code)
+    .describe(&allowed_per_container_description(counted, container))
+}
+
+/// The sentence of that class: what one container may hold, with the resource counted and
+/// the container named in it.
+///
+/// It sits beside [`allowed_per_container`] rather than inside it because this service
+/// publishes one row of the class under a `QuotaName` of its own form (the SiteWise import
+/// resources of a job), and that row still carries the class's own wording — so the sentence
+/// has ONE construction for the class however a row's name is worded.
+fn allowed_per_container_description(counted: &str, container: &str) -> String {
+    format!("The maximum number of {counted} allowed per {container}.")
+}
+
 /// AWS IoT TwinMaker's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `iottwinmaker` service code (what
@@ -20,16 +69,6 @@ use super::*;
 /// This service states a SIZE's unit in the sentence rather than in `Unit`, which is what
 /// the recorded sentence of its import-file row does, so such a row is published counted.
 pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
-    // The two structural DEPTH limits of a component type whose own sentence no source
-    // available here states are described in the wording of their CLASS — how deep one of
-    // this service's component-type trees may run — built once here with the tree of the
-    // row: a choice of this catalog rather than a published fact, replaced the moment the
-    // row's own sentence can be sourced.
-    let tree_depth = |code: &str, name: &str, tree: &str, levels: f64| {
-        quota(name, levels)
-            .code(code)
-            .describe(&format!("The maximum depth of a component type {tree}."))
-    };
     vec![
         // The multi-inheritance plane of ONE component type, which this service publishes
         // as a quota that cannot be raised, with the sentence the recorded listing states
@@ -42,32 +81,41 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
                 "The maximum number of multi-inheritance parent component types or \
                  \"extendsFrom\" relationships one component type can have.",
             ),
+        // How deep the ENTITY tree of a workspace may run.
+        hierarchy_depth("L-019A0AE4", "entity", 30.0),
         // The SIZE a metadata transfer job's import file may reach, whose sentence states
         // the megabytes the limit is counted in.
         quota("Size of the metadata transfer job import file", 100.0)
             .code("L-09F67DF4")
             .describe("The maximum size of the imported file (in MB)."),
-        // The WORKSPACE plane of the account in a Region, and the entities ONE workspace
-        // may hold.
+        // The WORKSPACE plane of the account in a Region.
         quota("Workspaces in this account in the current Region", 15.0)
             .code("L-3BCB51AD")
             .describe(
                 "The maximum number of workspaces in this account in the current Region.",
             ),
-        tree_depth(
-            "L-6B0BA854",
-            "Component type composition tree depth",
-            "composition tree",
-            5.0,
-        ),
-        quota("Entities per workspace", 50_000.0)
-            .code("L-ADB4D9B9")
-            .describe("The maximum number of entities allowed per workspace."),
-        tree_depth(
-            "L-C511254B",
-            "Depth of component type hierarchy",
-            "hierarchy",
-            10.0,
-        ),
+        // The resources ONE SiteWise import job may carry. Its own sentence is not among
+        // the data available here, so it carries the wording of this service's counted
+        // class around its own resource and container: a choice of this catalog rather than
+        // a published fact, replaced the moment the row's own sentence can be sourced.
+        quota("Number of SiteWise import resources per job", 5_000.0)
+            .code("L-56552C16")
+            .describe(&allowed_per_container_description(
+                "SiteWise import resources",
+                "job",
+            )),
+        // How deep the COMPOSITION tree of a component type may run — a tree this service
+        // names after the composition rather than after the hierarchy, and words with the
+        // article its own recorded sentence carries rather than the one the hierarchy class
+        // takes.
+        quota("Component type composition tree depth", 5.0)
+            .code("L-6B0BA854")
+            .describe("The maximum depth of a component type composition tree."),
+        // The entity, component-type and component planes of one container.
+        allowed_per_container("L-ADB4D9B9", "entities", "workspace", 50_000.0),
+        // How deep the COMPONENT TYPE tree of a workspace may run.
+        hierarchy_depth("L-C511254B", "component type", 10.0),
+        allowed_per_container("L-E97A4C92", "component types", "workspace", 1_000.0),
+        allowed_per_container("L-FE672086", "components", "entity", 30.0),
     ]
 }

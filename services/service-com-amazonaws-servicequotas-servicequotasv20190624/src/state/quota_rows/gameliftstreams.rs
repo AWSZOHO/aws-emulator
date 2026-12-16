@@ -102,25 +102,31 @@ fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
 pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
     vec![
         // The capacity planes whose stream class and location a source available here
-        // states, in code order: the `Gen5n` GPUs of `eu-central-1`, the `Gen6n` GPUs of
-        // `ap-northeast-2` and the `Gen6e` GPUs of `us-east-1` beside the two this catalog
-        // already published. Every one of them is published at the GPU count this service
-        // publishes a location's capacity at before any increase is granted, which is the
-        // figure the recorded listing states for the cited rows alike.
+        // states, in code order: the `Gen4n` GPUs of `eu-north-1`, the `Gen5n` GPUs of
+        // `eu-central-1`, `eu-west-1` and `us-west-2`, the `Gen6n` GPUs of `ap-northeast-2`
+        // and `ap-south-1`, and the `Gen6e` GPUs of `eu-central-1` and `us-east-1`. Every
+        // one of them is published at the GPU count this service publishes a location's
+        // capacity at before any increase is granted, which is the figure the recorded
+        // listing states for the cited rows alike.
         gpu_capacity("L-261849DF", "Gen5n", "eu-central-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-29F0D4B0", "Gen4n", "eu-north-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-57293BF5", "Gen6n", "ap-northeast-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-8D495FC3", "Gen5n", "us-west-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-D525546C", "Gen6e", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D8F36457", "Gen6e", "us-east-1", NEW_LOCATION_GPUS),
     ]
 }
 
 /// The GPUs of one stream class an account may hold in one location before an increase is
-/// granted.
+/// granted: NONE, which is what this service publishes a location's capacity at until the
+/// account asks for some.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which publishes this
-/// same count for every per-location capacity plane the evidence behind this catalog cites,
-/// so it is the figure the CLASS is published at rather than one row's own limit. A row
-/// whose own location no source names is still not published: without the stream class and
-/// the location its code is published for, the row has no identity to publish.
+/// SOURCE: the recorded default-quota listing of this service code, which states this same
+/// count — zero — for every per-location capacity plane the evidence behind this catalog
+/// cites, so it is the figure the CLASS is published at rather than one row's own limit, and
+/// it is why these rows are published as adjustable. A row whose own location no source
+/// names is still not published: without the stream class and the location its code is
+/// published for, the row has no identity to publish.
 const NEW_LOCATION_GPUS: f64 = 0.0;

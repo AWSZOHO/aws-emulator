@@ -16,10 +16,11 @@
 //! * through `GetAWSDefaultServiceQuota`, which returns the SAME sentence for the same key.
 //!
 //! And where the text is a TEMPLATE the service publishes a whole class in — Amazon GameLift
-//! Streams' per-location GPU capacity — the rule is asserted over the class as an invariant:
-//! every such row's sentence is the template filled with THAT row's own stream class and
-//! location, read off the row's `QuotaName`, so no row of the class can carry another row's
-//! wording.
+//! Streams' per-location GPU capacity, AWS IoT Core Device Advisor's per-API request rate,
+//! AWS IoT TwinMaker's hierarchy depth — the rule is asserted over the class as an
+//! invariant: every such row's sentence is the template filled with THAT row's own subject
+//! (its stream class and location, the operation it throttles, the tree it measures), read
+//! off the row's `QuotaName`, so no row of a class can carry another row's wording.
 //!
 //! SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of these service codes, as
 //! `src/state/quota_rows/{gameliftstreams,grafana,greengrass,healthlake,inspector,internetmonitor,iotdeviceadvisor,iotevents,iotthingsgraph,iottwinmaker}.rs`
@@ -95,6 +96,41 @@ fn gpu_capacity_sentence(stream_class: &str, location: &str) -> String {
 fn class_and_location(quota_name: &str) -> Option<(&str, &str)> {
     let (class, location) = quota_name.split_once(" GPUs, ")?;
     Some((class, location))
+}
+
+/// The sentence AWS IoT Core Device Advisor publishes for the RATE of one of its API
+/// operations: the requests of that operation a caller may make each second.
+///
+/// SOURCE: the recorded default-quota listing of `iotdeviceadvisor`, whose rate rows carry
+/// this text around their own operation. It is built here from the operation so what is
+/// asserted is the TEMPLATE over the whole class rather than one row's string.
+fn api_rate_sentence(api_name: &str) -> String {
+    format!("The maximum number of {api_name} API requests you can make per second.")
+}
+
+/// The operation a per-API rate row throttles, read off its `QuotaName` — which this service
+/// publishes as `Rate of <Api> API requests`.
+fn throttled_operation(quota_name: &str) -> Option<&str> {
+    quota_name
+        .strip_prefix("Rate of ")?
+        .strip_suffix(" API requests")
+}
+
+/// The sentence AWS IoT TwinMaker publishes for the DEPTH of one of its hierarchy trees.
+///
+/// SOURCE: the recorded default-quota listing of `iottwinmaker`, whose depth rows carry this
+/// text around their own tree. It is built here from the tree so what is asserted is the
+/// TEMPLATE over the whole class rather than one row's string.
+fn hierarchy_depth_sentence(tree: &str) -> String {
+    format!("The maximum depth of the {tree} hierarchy tree.")
+}
+
+/// The tree a hierarchy-depth row measures, read off its `QuotaName` — which this service
+/// publishes as `Depth of <tree> hierarchy`.
+fn measured_tree(quota_name: &str) -> Option<&str> {
+    quota_name
+        .strip_prefix("Depth of ")?
+        .strip_suffix(" hierarchy")
 }
 
 /// The sentences this suite pins, by service code.
@@ -205,8 +241,9 @@ fn sentences() -> Vec<Sentence> {
             "The maximum number of resources that a monitor can have.",
         ),
         // iotdeviceadvisor — the connection row, whose text names where the requests are sent
-        // from and the per-second rate, and the test-case timeout, worded as the time until
-        // the case fails.
+        // from and the per-second rate, the test-case timeout, worded as the time until
+        // the case fails, and the per-API rate class, whose fixed text words the allowance as
+        // one the caller MAKES.
         published(
             "iotdeviceadvisor",
             "L-3F694CF6",
@@ -214,9 +251,24 @@ fn sentences() -> Vec<Sentence> {
         ),
         published(
             "iotdeviceadvisor",
+            "L-47C420DE",
+            "The maximum number of GetSuiteDefinition API requests you can make per second.",
+        ),
+        published(
+            "iotdeviceadvisor",
             "L-A93693EE",
             "The maximum number of MQTT Connect requests sent from a test device per second \
              per client ID.",
+        ),
+        published(
+            "iotdeviceadvisor",
+            "L-ACC4886B",
+            "The maximum number of ListTagsForResource API requests you can make per second.",
+        ),
+        published(
+            "iotdeviceadvisor",
+            "L-D95868BC",
+            "The maximum number of StartSuiteRun API requests you can make per second.",
         ),
         // iotevents — the planes of the account and of one model, one of which is published
         // with NO closing stop.
@@ -262,12 +314,18 @@ fn sentences() -> Vec<Sentence> {
         ),
         // iottwinmaker — the multi-inheritance row, whose text names the `extendsFrom`
         // relationship, the import-file row, whose prose states the megabytes the limit is
-        // counted in, and the entity plane of one workspace.
+        // counted in, the entity plane of one workspace, and the depth class, whose fixed
+        // text names the TREE each row measures.
         published(
             "iottwinmaker",
             "L-0169BFDB",
             "The maximum number of multi-inheritance parent component types or \
              \"extendsFrom\" relationships one component type can have.",
+        ),
+        published(
+            "iottwinmaker",
+            "L-019A0AE4",
+            "The maximum depth of the entity hierarchy tree.",
         ),
         published(
             "iottwinmaker",
@@ -278,6 +336,21 @@ fn sentences() -> Vec<Sentence> {
             "iottwinmaker",
             "L-ADB4D9B9",
             "The maximum number of entities allowed per workspace.",
+        ),
+        published(
+            "iottwinmaker",
+            "L-C511254B",
+            "The maximum depth of the component type hierarchy tree.",
+        ),
+        published(
+            "iottwinmaker",
+            "L-E97A4C92",
+            "The maximum number of component types allowed per workspace.",
+        ),
+        published(
+            "iottwinmaker",
+            "L-FE672086",
+            "The maximum number of components allowed per entity.",
         ),
     ]
 }
@@ -382,6 +455,73 @@ async fn the_per_location_capacity_class_fills_its_template_per_row() {
                 >= 3,
         "expected the class to be asserted over several stream classes and locations, got \
          {pairs:?}"
+    );
+}
+
+/// The per-API request-rate class of AWS IoT Core Device Advisor carries the published
+/// TEMPLATE filled with each row's OWN operation: an invariant over every rate row this
+/// service publishes, so a row added to the class later is held to the same wording.
+#[tokio::test]
+async fn the_device_advisor_rate_class_fills_its_template_per_row() {
+    let engine = emulator();
+    let caller = client(&engine, "us-east-1");
+    let catalog = default_quotas_by_code(&caller, "iotdeviceadvisor").await;
+
+    let mut operations: BTreeSet<String> = BTreeSet::new();
+    for (quota_code, quota) in &catalog {
+        let name = quota["QuotaName"].as_str().unwrap_or_default();
+        let case = format!("iotdeviceadvisor/{quota_code}");
+        // A row of this class names the operation it throttles in its `QuotaName`; the
+        // rows of this service's other classes are not what this invariant is about, and
+        // the breadth assertion below is what keeps the class covered.
+        let Some(api_name) = throttled_operation(name) else {
+            continue;
+        };
+
+        assert_eq!(
+            quota["Description"],
+            json!(api_rate_sentence(api_name)),
+            "case {case}: expected the published sentence of this row's own operation, got {}",
+            quota["Description"]
+        );
+        operations.insert(api_name.to_string());
+    }
+
+    assert!(
+        operations.len() >= 4,
+        "expected the class to be asserted over several throttled operations, got \
+         {operations:?}"
+    );
+}
+
+/// The hierarchy-depth class of AWS IoT TwinMaker carries the published TEMPLATE filled with
+/// each row's OWN tree, over every depth row this service publishes.
+#[tokio::test]
+async fn the_twinmaker_depth_class_fills_its_template_per_row() {
+    let engine = emulator();
+    let caller = client(&engine, "ap-northeast-1");
+    let catalog = default_quotas_by_code(&caller, "iottwinmaker").await;
+
+    let mut trees: BTreeSet<String> = BTreeSet::new();
+    for (quota_code, quota) in &catalog {
+        let name = quota["QuotaName"].as_str().unwrap_or_default();
+        let case = format!("iottwinmaker/{quota_code}");
+        let Some(tree) = measured_tree(name) else {
+            continue;
+        };
+
+        assert_eq!(
+            quota["Description"],
+            json!(hierarchy_depth_sentence(tree)),
+            "case {case}: expected the published sentence of this row's own tree, got {}",
+            quota["Description"]
+        );
+        trees.insert(tree.to_string());
+    }
+
+    assert!(
+        trees.len() >= 2,
+        "expected the class to be asserted over several trees, got {trees:?}"
     );
 }
 

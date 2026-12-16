@@ -31,8 +31,8 @@
 //! resource planes beside a plane measured in MEGABYTES and one measured in SECONDS; rows
 //! published over a one-second rate window, rows published over the five-minute window a
 //! resource count is reported on, and rows that publish no window at all; a metered row
-//! beside unmetered ones; a per-LOCATION capacity row whose name and metric name the
-//! location; and limits from 0 to 50 000.
+//! beside unmetered ones; per-LOCATION capacity rows whose name and metric name the
+//! location, over four GPU generations and seven locations; and limits from 0 to 50 000.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `codes_publishing`) is the
 //! one `quota_workflow.rs` owns.
@@ -97,11 +97,31 @@ fn rows() -> Vec<Row> {
         // four different locations rather than one.
         Row {
             period: Some(RESOURCE_COUNT_WINDOW),
+            metric: Some((GAMELIFTSTREAMS_USAGE, "Gen4nGPU-EU-North-1")),
+            ..counted(
+                "gameliftstreams",
+                "L-29F0D4B0",
+                "Gen4n GPUs, eu-north-1",
+                0.0,
+            )
+        },
+        Row {
+            period: Some(RESOURCE_COUNT_WINDOW),
             metric: Some((GAMELIFTSTREAMS_USAGE, "Gen6nGPU-AP-Northeast-2")),
             ..counted(
                 "gameliftstreams",
                 "L-57293BF5",
                 "Gen6n GPUs, ap-northeast-2",
+                0.0,
+            )
+        },
+        Row {
+            period: Some(RESOURCE_COUNT_WINDOW),
+            metric: Some((GAMELIFTSTREAMS_USAGE, "Gen5nGPU-US-West-2")),
+            ..counted(
+                "gameliftstreams",
+                "L-8D495FC3",
+                "Gen5n GPUs, us-west-2",
                 0.0,
             )
         },
@@ -122,6 +142,16 @@ fn rows() -> Vec<Row> {
                 "gameliftstreams",
                 "L-9DE2CD9C",
                 "Gen5n GPUs, eu-west-1",
+                0.0,
+            )
+        },
+        Row {
+            period: Some(RESOURCE_COUNT_WINDOW),
+            metric: Some((GAMELIFTSTREAMS_USAGE, "Gen6eGPU-EU-Central-1")),
+            ..counted(
+                "gameliftstreams",
+                "L-D525546C",
+                "Gen6e GPUs, eu-central-1",
                 0.0,
             )
         },
@@ -225,7 +255,36 @@ fn rows() -> Vec<Row> {
             ..counted("internetmonitor", "L-D43DFC35", "Resources per monitor", 50.0)
         },
         // iotdeviceadvisor — an execution TIME this service publishes measured in seconds,
-        // beside the connection plane of one client id: both hard limits.
+        // beside the connection planes of one client id and of the account, the devices one
+        // account may have connected at once, and the per-second allowance of one of its
+        // READ paths: every one of them a hard limit.
+        Row {
+            adjustable: false,
+            ..counted(
+                "iotdeviceadvisor",
+                "L-3BBA7D5E",
+                "Rate of ListSuiteRuns API requests",
+                10.0,
+            )
+        },
+        Row {
+            adjustable: false,
+            ..counted(
+                "iotdeviceadvisor",
+                "L-814F086E",
+                "Concurrently connected devices",
+                1.0,
+            )
+        },
+        Row {
+            adjustable: false,
+            ..counted(
+                "iotdeviceadvisor",
+                "L-B2C37235",
+                "MQTT CONNECT requests per account",
+                5.0,
+            )
+        },
         Row {
             unit: "Seconds",
             adjustable: false,
@@ -271,8 +330,10 @@ fn rows() -> Vec<Row> {
                 10.0,
             )
         },
-        // iottwinmaker — the workspace plane of the account in a Region, and the entities
-        // one workspace may hold.
+        // iottwinmaker — the workspace plane of the account in a Region, the depth one
+        // entity tree may run to, the resources one SiteWise import job may carry, and what
+        // a workspace and an entity may hold.
+        counted("iottwinmaker", "L-019A0AE4", "Depth of entity hierarchy", 30.0),
         counted(
             "iottwinmaker",
             "L-3BCB51AD",
@@ -281,10 +342,23 @@ fn rows() -> Vec<Row> {
         ),
         counted(
             "iottwinmaker",
+            "L-56552C16",
+            "Number of SiteWise import resources per job",
+            5_000.0,
+        ),
+        counted(
+            "iottwinmaker",
             "L-ADB4D9B9",
             "Entities per workspace",
             50_000.0,
         ),
+        counted(
+            "iottwinmaker",
+            "L-E97A4C92",
+            "Component types per workspace",
+            1_000.0,
+        ),
+        counted("iottwinmaker", "L-FE672086", "Components per entity", 30.0),
     ]
 }
 

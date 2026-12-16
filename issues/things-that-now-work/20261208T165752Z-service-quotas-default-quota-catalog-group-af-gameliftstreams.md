@@ -364,3 +364,45 @@ No cluster in this bundle carries a stub_path or an owned_by: all ten are net-ne
 3. The emulator answers 200. Index the returned Quotas list by QuotaCode and compare against the recorded AWS response for the same fixture.
 4. Observe three classes of divergence: (a) QuotaCodes present in the recording and absent from the emulator's list (e.g. ListAWSDefaultServiceQuotas(ServiceCode="iotthingsgraph") returns only 2 of 48 recorded codes; ServiceCode="healthlake" omits ~72 codes; ServiceCode="gameliftstreams" omits 42); (b) rows whose Description is a sentence generated from QuotaName instead of AWS's published text (ServiceCode="inspector" shows this with no missing rows at all — all four Descriptions differ); (c) rows whose Adjustable is true where AWS reports false (ServiceCode="internetmonitor" shows this on all three of its rows).
 5. Exact replay of the ten failing units: fixture service-quotas-catalog-list-aws-default-service-quotas-gameliftstreams step task#1, and the same step task#1 of fixtures ...-grafana, ...-greengrass, ...-healthlake, ...-inspector, ...-internetmonitor, ...-iotdeviceadvisor, ...-iotevents, ...-iotthingsgraph, ...-iottwinmaker. All ten must pass before this issue is closed.
+
+## Resolution
+
+RESOLVED IN PART, and the rest DECLINED for want of registry data — the same disposition the
+sibling report
+`issues/things-that-now-work/20261208T000000Z-service-quotas-default-quota-catalog-group-w-residue-unsourced-codes.md`
+records for these ten catalogs.
+
+Served now, every member as the rule requires:
+
+* `internetmonitor` replays clean — all three rows carry AWS's own sentence and report
+  `Adjustable: false`;
+* `gameliftstreams` publishes the per-location GPU capacity planes whose stream class and
+  location a source available here names, three of them added by this change
+  (`L-29F0D4B0` Gen4n/eu-north-1, `L-8D495FC3` Gen5n/us-west-2, `L-D525546C`
+  Gen6e/eu-central-1), each with the class's two-sentence text, its `AWS/Usage` series and
+  the five-minute window those counts are reported on;
+* `iotdeviceadvisor` words its per-API rate class as AWS does — "The maximum number of
+  &lt;Api&gt; API requests you can make per second." — so `L-47C420DE`, `L-ACC4886B` and
+  `L-D95868BC` no longer diverge, and `L-3BBA7D5E`, `L-814F086E` and `L-B2C37235` are
+  published;
+* `iottwinmaker` words its hierarchy-depth class as AWS does ("The maximum depth of the
+  &lt;tree&gt; hierarchy tree.", so `L-C511254B` no longer diverges) and publishes
+  `L-019A0AE4`, `L-56552C16`, `L-E97A4C92` and `L-FE672086`;
+* the rows the report states the published sentence of, for all ten codes, carry AWS's own
+  text rather than one worded from the `QuotaName`.
+
+DECLINED: the codes this report lists with no quota beside them — `grafana` (7),
+`greengrass` (12), `healthlake` (~72), `iotevents` (~21), `iotthingsgraph` (42),
+`iotdeviceadvisor` (12), `iottwinmaker` (8) and `gameliftstreams` (39) — and the sentence
+published under `inspector` `L-7A3AEC10` / `L-E1AFB5F4` and under the two rows added here
+whose own text no source states (`iotdeviceadvisor` `L-814F086E`, `iottwinmaker`
+`L-56552C16`). Which quota a service publishes under a given `L-` code, and the exact
+sentence published under it, is registry data: no Smithy model states it, the replay
+withholds the recorded values, and nothing in this checkout names it. Writing a row for such
+a code would mint a `QuotaName`, a `Value` and an `Adjustable` and resolve the code to a
+quota AWS never published there — the misbinding fault `src/state/quota_rows.rs` exists to
+avoid.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_published_sentences.rs`
+and `.../tests/all/catalog_group_w_bindings.rs`.
