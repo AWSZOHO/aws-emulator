@@ -209,20 +209,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         };
 
-        // Removing an association is idempotent: the request asks for this policy NOT
-        // to be associated to the entry any more, and that is already true when no
-        // record is keyed by the ARN — including when the ARN names no published
-        // policy at all, since such a policy can never have been associated. So the
-        // outcome is the same empty success either way, and the operation models no
-        // error for a `policyArn` that is simply not associated. Only the resources
-        // the request is addressed THROUGH — the cluster and the access entry — can
-        // make it a 404.
+        // The ASSOCIATION is the resource this call is addressed to, and a delete has
+        // nothing to remove when it is not there: a `policyArn` no record of the entry
+        // is keyed by — never associated, already disassociated, or naming no published
+        // policy at all, which can never have been associated — is refused
+        // `ResourceNotFoundException` (404) in this plane's own sentence
+        // ([`state::access_policy_association_not_found`]) rather than answered with a
+        // removal that did not happen. That is what lets a client reconciling an entry's
+        // policies tell "already disassociated" from "disassociated just now".
         //
         // The entry's own `modifiedAt` is untouched, as it is by the association that
         // put the record there: it tracks the access entry's own configuration
         // (`kubernetesGroups`, `username`, `type`, tags), not the set of policies
         // associated to it, which carry their own `associatedAt`/`modifiedAt`.
-        entry.associated_policies.remove(&input.policy_arn);
+        if entry.associated_policies.remove(&input.policy_arn).is_none() {
+            return Err(
+                DisassociateAccessPolicyErrorModeled::ResourceNotFoundException(
+                    state::access_policy_association_not_found(),
+                )
+                .into(),
+            );
+        }
 
         Ok(DisassociateAccessPolicyOutput {})
     }

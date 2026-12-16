@@ -8,10 +8,10 @@
 //! 1. a revocation removes EXACTLY the association the request names from the
 //!    access entry it names, leaving every other association — on that entry and
 //!    on every other entry — where it was;
-//! 2. it is idempotent: asking for a policy not to be associated answers the same
-//!    empty 200 when no record is keyed by that ARN, so a replayed revocation, a
-//!    never-granted policy and an ARN that names no published policy all read the
-//!    same;
+//! 2. the association is the resource the call is addressed to, so a `policyArn` no
+//!    record of the entry is keyed by is `ResourceNotFoundException` (404) — a
+//!    replayed revocation, a never-granted policy and an ARN that names no published
+//!    policy all read the same, and none of them reports a removal;
 //! 3. the association is addressed THROUGH the `(cluster, access entry)` pair, so
 //!    a miss of either half is `ResourceNotFoundException` (404) — and a cluster
 //!    name resolves only within the Region the request is signed for;
@@ -28,7 +28,8 @@
 //! body is `cluster_lifecycle`'s `access_entry_cluster_request`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_policy_arn, CONNECTED_CLUSTER_REFUSAL_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE,
+    access_policy_arn, ACCESS_POLICY_ASSOCIATION_NOT_FOUND_MESSAGE,
+    CONNECTED_CLUSTER_REFUSAL_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -410,9 +411,9 @@ async fn a_revocation_touches_only_the_entry_it_names() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE 2: a revocation is idempotent — it asks for the policy NOT to be
-// associated, which is already true when no record is keyed by that ARN, so the
-// answer is the same empty 200 and the listing is unchanged.
+// RULE 2: the ASSOCIATION is the resource the call is addressed to, so a
+// `policyArn` the entry holds no record for is `ResourceNotFoundException` (404)
+// and nothing is reported as removed.
 // ---------------------------------------------------------------------------
 
 /// The table spans the ways the named policy can fail to be associated: never
@@ -420,10 +421,10 @@ async fn a_revocation_touches_only_the_entry_it_names() {
 /// none, an ARN with the right shape naming no published policy, and a value that
 /// is not an ARN at all.
 #[tokio::test]
-async fn revoking_a_policy_that_is_not_associated_is_a_no_op() {
+async fn revoking_a_policy_that_is_not_associated_is_not_found() {
     let router = emulator();
-    let cluster = "idempotent";
-    let principal = cluster_with_entry(&router, cluster, "idempotent-role").await;
+    let cluster = "not-associated";
+    let principal = cluster_with_entry(&router, cluster, "not-associated-role").await;
     grant_all(
         &router,
         cluster,
@@ -462,16 +463,34 @@ async fn revoking_a_policy_that_is_not_associated_is_a_no_op() {
     let mut expected = associated_arns(&list_associated(&router, cluster, &principal).await);
     for (case, policy_arn, removes_a_record) in &cases {
         let answer = disassociate(&router, cluster, &principal, policy_arn).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected an empty 200, got {answer:?}"
-        );
-        assert_eq!(
-            answer.error_type, None,
-            "case {case:?}: a no-op revocation is not an error, got {answer:?}"
-        );
         if *removes_a_record {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected an empty 200, got {answer:?}"
+            );
+            assert_eq!(
+                answer.error_type, None,
+                "case {case:?}: removing an association that is there is not an error, \
+                 got {answer:?}"
+            );
             expected.retain(|arn| arn != policy_arn);
+        } else {
+            assert_eq!(
+                answer.status, 404,
+                "case {case:?}: expected 404 for an association that is not there, \
+                 got {answer:?}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                ACCESS_POLICY_ASSOCIATION_NOT_FOUND_MESSAGE,
+                "case {case:?}: expected the association's own not-found sentence, \
+                 got {answer:?}"
+            );
         }
         let listed = list_associated(&router, cluster, &principal).await;
         assert_eq!(

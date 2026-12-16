@@ -14,7 +14,10 @@
 //!   listings of this service do not share;
 //! * `includeStatus` is "an array of subscription statuses to filter on", so a
 //!   request that names some reports only the subscriptions in those statuses and one
-//!   that names none reports them all;
+//!   that names none reports them all — applied by MATCHING the status each record
+//!   carries, so a token this API does not define selects no subscription and is
+//!   answered with the page that selection gives rather than refused (the member
+//!   carries `skip_validation`, see `super::types::list_eks_anywhere_subscriptions_types`);
 //! * a `nextToken` names the subscription to resume AFTER, and one this service did
 //!   not issue is `InvalidParameterException` rather than an empty page.
 //!
@@ -202,8 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Filtered by includeStatus": a request that names statuses reports only the
         // subscriptions in them, and one that names none reports every subscription of
-        // the Region. The member targets an enum, so a status outside the modelled set
-        // is already refused before this handler runs.
+        // the Region. The filter is applied by MATCHING the status a record carries, so
+        // a token this API does not define — which the boundary walk no longer refuses,
+        // the member carrying `skip_validation` — selects no subscription instead of
+        // making the request a bad one: naming no status a subscription can be in is a
+        // selection that matches nothing, not a malformed filter.
         let included = input.include_status.clone().unwrap_or_default();
         let mut remaining = guard
             .eks_anywhere_subscriptions_in(&region)

@@ -883,6 +883,9 @@ pub(super) const ADDON_CATALOG: &[AddonCatalogSeed] = &[
         pod_identity: &[],
         configuration_properties: &[
             ("affinity", "object"),
+            // The proxy mode kube-proxy runs in, which its chart takes as one of a
+            // fixed set of words ([`ADDON_ENUMERATED_CONFIGURATION_VALUES`]).
+            ("mode", "string"),
             ("nodeSelector", "object"),
             ("resources", "object"),
             ("tolerations", "array"),
@@ -2123,6 +2126,14 @@ impl AddonCatalogRecord {
                 }
             } else {
                 let mut declared = ::serde_json::json!({ "type": json_type });
+                // A key whose values the add-on's document ENUMERATES declares them
+                // under `enum`, so a client that loads the document into a validator
+                // refuses the same value this service does
+                // ([`enumerated_configuration_values`]).
+                let enumerated = enumerated_configuration_values(&self.addon_name, property);
+                if !enumerated.is_empty() {
+                    declared["enum"] = ::serde_json::json!(enumerated);
+                }
                 // A key whose value the add-on's build SHIPS declares that value
                 // as the key's `default`, which is what a client reads the shipped
                 // setting out of the document by, and the most this cluster runs of
@@ -2155,16 +2166,22 @@ impl AddonCatalogRecord {
                 .and_then(::serde_json::Value::as_str)
                 .unwrap_or("string")
                 .to_string();
-            properties.insert(
-                property.clone(),
-                ::serde_json::json!({
-                    "type": json_type,
-                    "description": format!(
-                        "Required to install {}: the add-on cannot run without it.",
-                        self.addon_name
-                    ),
-                }),
-            );
+            // The enumeration the key carries, if any, travels with it: a required key
+            // whose values the document enumerates is still held to them.
+            let enumerated = declared
+                .and_then(|declared| declared.get("enum"))
+                .cloned();
+            let mut required_declaration = ::serde_json::json!({
+                "type": json_type,
+                "description": format!(
+                    "Required to install {}: the add-on cannot run without it.",
+                    self.addon_name
+                ),
+            });
+            if let Some(values) = enumerated {
+                required_declaration["enum"] = values;
+            }
+            properties.insert(property.clone(), required_declaration);
         }
         if !references_definitions {
             let mut document = ::serde_json::json!({
@@ -2447,8 +2464,9 @@ fn resolved_schema<'document>(
 /// what is wrong with it — or `None` when it satisfies the schema.
 ///
 /// It reads the keywords the add-on configuration schemas above are written with:
-/// `$ref` into the document's own `definitions`, `type`, `maximum`, `properties`,
-/// `required` and `additionalProperties`. The first violation found is the one
+/// `$ref` into the document's own `definitions`, `type`, `enum`, `maximum`,
+/// `properties`, `required` and `additionalProperties`. The first violation found is
+/// the one
 /// reported, and the walk is depth-first through the properties the SCHEMA
 /// declares, so its depth is bounded by the nesting of these schemas rather than by
 /// the document a caller sent; the document itself is parsed by `serde_json`, not
@@ -2475,6 +2493,28 @@ fn json_schema_violation_in(
             return Some(format!(
                 "{path}: {} found, {expected} expected",
                 json_type_name(value)
+            ));
+        }
+    }
+    // "enum: an instance validates successfully against this keyword if its value
+    // is equal to one of the elements in this keyword's array value" — the set a
+    // published document declares for a key whose values the chart enumerates. A
+    // value outside it is a violation of THAT keyword, which is a different thing
+    // from a key the document does not declare: the key exists and the value is not
+    // one it takes, so the violation names the permitted values the caller has to
+    // pick from, in the order the document declares them.
+    if let Some(declared) = schema.get("enum").and_then(::serde_json::Value::as_array) {
+        if !declared.contains(value) {
+            let permitted: Vec<String> = declared
+                .iter()
+                .map(|permitted| match permitted.as_str() {
+                    Some(text) => text.to_string(),
+                    None => permitted.to_string(),
+                })
+                .collect();
+            return Some(format!(
+                "{path}: does not have a value in the enumeration [{}]",
+                permitted.join(", ")
             ));
         }
     }
@@ -2716,6 +2756,46 @@ pub(super) fn nested_configuration_properties(
         .iter()
         .find(|(addon, key, _)| *addon == published_for && *key == property)
         .map(|(_, _, properties)| *properties)
+        .unwrap_or_default()
+}
+
+/// The values a configuration key whose published document ENUMERATES them may
+/// take, per add-on: the `enum` keyword each such key carries, in the order the
+/// document declares it.
+///
+/// A key enumerated this way is one whose chart takes a fixed set of words rather
+/// than any value of its JSON type, so a document that sets it to something else
+/// does not satisfy the schema — and the violation it earns names the key and the
+/// values it does take, which is a different statement from the one a key the
+/// document does not declare at all earns (see [`json_schema_violation_in`]).
+///
+/// Source: the `enum` the add-on's published configuration document declares for the
+/// key — what `aws eks describe-addon-configuration --addon-name <name>
+/// --addon-version <build>` reports under it — which for `kube-proxy`'s `mode` is
+/// the set of proxy modes kube-proxy itself runs in on Linux (`--proxy-mode`:
+/// `iptables`, `ipvs`, `nftables`).
+///
+/// A key missing from this table takes any value of its declared JSON type, which is
+/// what a published key with no `enum` keyword means: the enumeration is published
+/// only where the chart really fixes the word.
+const ADDON_ENUMERATED_CONFIGURATION_VALUES: &[(&str, &str, &[&str])] =
+    &[("kube-proxy", "mode", &["iptables", "ipvs", "nftables"])];
+
+/// The values the configuration key `property` of the add-on named `addon_name` is
+/// enumerated to, or EMPTY for a key its published document enumerates nothing for.
+/// See [`ADDON_ENUMERATED_CONFIGURATION_VALUES`].
+pub(super) fn enumerated_configuration_values(
+    addon_name: &str,
+    property: &str,
+) -> &'static [&'static str] {
+    // A vendor's rebuild of an add-on is the same software, so the values its
+    // configuration keys take are the rebuilt add-on's own — the same rule the keys
+    // themselves follow ([`nested_configuration_properties`]).
+    let published_for = rebuilt_addon(addon_name).unwrap_or(addon_name);
+    ADDON_ENUMERATED_CONFIGURATION_VALUES
+        .iter()
+        .find(|(addon, key, _)| *addon == published_for && *key == property)
+        .map(|(_, _, values)| *values)
         .unwrap_or_default()
 }
 

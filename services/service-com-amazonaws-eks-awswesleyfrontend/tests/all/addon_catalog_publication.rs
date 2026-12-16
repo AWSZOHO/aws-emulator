@@ -651,7 +651,15 @@ async fn the_schema_a_client_reads_is_the_schema_the_install_is_held_to() {
             .clone();
         let mut document = serde_json::Map::new();
         for (property, declared) in &properties {
-            let value = match resolved(&schema, declared)["type"].as_str() {
+            let declared = resolved(&schema, declared);
+            // A key whose values the document ENUMERATES takes one of them and nothing
+            // else, so the document a client builds from the schema picks from that
+            // list rather than from the key's JSON type alone.
+            if let Some(enumerated) = declared["enum"].as_array().and_then(|values| values.first()) {
+                document.insert(property.clone(), enumerated.clone());
+                continue;
+            }
+            let value = match declared["type"].as_str() {
                 Some("boolean") => serde_json::json!(true),
                 Some("integer") => serde_json::json!(3),
                 Some("string") => serde_json::json!("declared"),

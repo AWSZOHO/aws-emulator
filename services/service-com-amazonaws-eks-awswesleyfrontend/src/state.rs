@@ -4808,6 +4808,9 @@ mod access_entry_modes;
 // The FORM `principalArn` must arrive in, which is decided by the request alone.
 mod access_entry_principal_form;
 mod access_entry_usernames;
+// How the removal of an access-entry/access-policy association answers a pair it
+// cannot resolve.
+mod access_policy_associations;
 mod addon_catalog;
 mod addon_marketplace_listing;
 // The managed-capability facts that are not written per request: the cluster
@@ -4922,6 +4925,7 @@ pub use addon_catalog::*;
 pub use access_entry_modes::*;
 pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;
+pub use access_policy_associations::*;
 pub use addon_marketplace_listing::*;
 pub use capability_software::*;
 pub use certificate_authority::*;

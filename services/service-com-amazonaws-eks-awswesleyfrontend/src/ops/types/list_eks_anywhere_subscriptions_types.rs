@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-eks-awswesleyfrontend.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.eks#ListEksAnywhereSubscriptionsRequest")]
+// `includeStatus` is "an array of subscription statuses to filter on", and a FILTER is
+// applied by matching the status each stored subscription carries: a token outside the
+// modelled set matches no subscription of any Region, which is an empty page rather than
+// a malformed request. The boundary walk cannot express that — it refuses the whole call
+// for the element's enum constraint before the handler runs — so `skip_validation` drops
+// this member's constraint traits and the HANDLER applies it as the filter it is. Every
+// other member of this shape is still validated at the boundary, `maxResults` included.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.eks#ListEksAnywhereSubscriptionsRequest",
+    skip_validation = ["includeStatus"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListEksAnywhereSubscriptionsInput {
     pub max_results: Option<i32>,
