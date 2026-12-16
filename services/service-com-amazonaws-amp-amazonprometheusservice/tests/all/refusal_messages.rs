@@ -496,7 +496,7 @@ async fn a_failed_revision_precondition_names_the_action_it_refused() {
     // `NO_POLICY` (which asserts the workspace holds none, and it holds one), and a value
     // that is no revision id at all.
     let stale = [
-        ("a revision this store never minted", "00000000-0000-4000-8000-000000000000"),
+        ("a revision this store never minted", "4096"),
         ("NO_POLICY while the workspace holds a policy", NO_POLICY_REVISION_ID),
         ("a value that is no revision id", "not-a-revision"),
     ];

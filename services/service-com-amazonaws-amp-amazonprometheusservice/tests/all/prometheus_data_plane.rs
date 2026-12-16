@@ -29,7 +29,7 @@ use crate::workspace_lifecycle::{
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
     promql::{MAX_MATCHERS, MAX_NESTING_DEPTH, MAX_QUERY_BYTES},
     remote_write::{WireLabel, WireSample, WireTimeSeries, WriteRequest},
-    unix_millis, DEFAULT_RETENTION_PERIOD_IN_DAYS, METRIC_NAME_LABEL,
+    unix_millis, DEFAULT_RETENTION_PERIOD_IN_DAYS, METRIC_NAME_LABEL, PROMETHEUS_API_VERSION,
 };
 
 /// The Region every request of this suite is signed for, unless a case names another.
@@ -132,23 +132,17 @@ pub(crate) fn remote_write_headers() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-/// `POST <endpoint>api/v1/remote_write` — the target a Prometheus client composes by
-/// joining the ANNOUNCED endpoint (which already ends in the version prefix) with the
-/// API's own version-prefixed path.
-fn joined_write_path(workspace_id: &str) -> String {
-    format!("/workspaces/{workspace_id}/api/v1/api/v1/remote_write")
-}
-
-/// `POST <endpoint>remote_write` — the same endpoint, composed by appending the API's name
-/// to the announced endpoint.
+/// `POST <endpoint>api/v1/remote_write` — the target a Prometheus client composes by joining
+/// the ANNOUNCED endpoint (the workspace's base URL) with the API's own version-prefixed
+/// path.
 fn direct_write_path(workspace_id: &str) -> String {
-    format!("/workspaces/{workspace_id}/api/v1/remote_write")
+    format!("/workspaces/{workspace_id}/{PROMETHEUS_API_VERSION}/remote_write")
 }
 
 /// The instant-query path of a workspace's announced endpoint.
 fn query_path(workspace_id: &str, query: &str) -> String {
     format!(
-        "/workspaces/{workspace_id}/api/v1/query?query={}",
+        "/workspaces/{workspace_id}/{PROMETHEUS_API_VERSION}/query?query={}",
         crate::workspace_lifecycle::encode_label(query)
     )
 }
@@ -289,8 +283,8 @@ fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// `DescribeWorkspace` announces the endpoint the REQUEST reached the service on, keeping
-/// the documented `/workspaces/<workspaceId>/api/v1/` path — so a client that follows the
+/// `DescribeWorkspace` announces the endpoint the REQUEST reached the service on, carrying
+/// the workspace's own base path `/workspaces/<workspaceId>/` — so a client that follows the
 /// announced URL reaches this emulator rather than another address.
 #[tokio::test]
 async fn the_announced_endpoint_names_the_host_the_request_reached() {
@@ -326,7 +320,7 @@ async fn the_announced_endpoint_names_the_host_the_request_reached() {
             serde_json::from_slice(&answered).expect("the describe answer is JSON");
         assert_eq!(
             text(&described["workspace"]["prometheusEndpoint"]),
-            format!("https://{host}/workspaces/{workspace_id}/api/v1/"),
+            format!("https://{host}/workspaces/{workspace_id}/"),
             "case {host:?}: the announced endpoint must name the host this request \
              reached the service on, got {described:?}"
         );
@@ -374,10 +368,11 @@ async fn a_written_sample_is_read_back_from_the_announced_endpoint() {
             "case {case:?}: the announced endpoint must be the one this request reached"
         );
 
-        for (composition, path) in [
-            ("joined with the API's version-prefixed path", joined_write_path(&workspace_id)),
-            ("the API's name appended", direct_write_path(&workspace_id)),
-        ] {
+        // The ONE composition a Prometheus client makes: the announced base URL with the
+        // API's own version-prefixed path appended.
+        let composition = "the API's version-prefixed path appended";
+        let path = direct_write_path(&workspace_id);
+        {
             let written_at = now_ms();
             let (status, body) = write(
                 &amp,

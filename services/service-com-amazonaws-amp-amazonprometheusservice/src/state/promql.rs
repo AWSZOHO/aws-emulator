@@ -138,7 +138,12 @@ impl Budget {
     }
 
     /// Charge `steps` of work, or report the budget spent.
-    fn charge(&mut self, steps: u64) -> Result<(), QueryError> {
+    ///
+    /// `pub(crate)` because the two legs of this workspace's Prometheus data plane are served
+    /// under ONE figure: an instant query's evaluation and the composition of the rules report
+    /// ([`crate::state::rules_api`]) both charge their work here, so neither can come to be
+    /// bounded differently from the other.
+    pub(crate) fn charge(&mut self, steps: u64) -> Result<(), QueryError> {
         self.remaining = self.remaining.saturating_sub(steps);
         if self.remaining == 0 {
             return Err(QueryError::Exhausted);

@@ -41,15 +41,20 @@ pub const METRIC_NAME_LABEL: &str = "__name__";
 /// operation of this service is bound.
 pub const WORKSPACES_PATH_PREFIX: &str = "/workspaces/";
 
-/// The version segments the Prometheus HTTP API is served under, which the documented
-/// `prometheusEndpoint` ends with.
+/// The version segments the Prometheus HTTP API's own paths carry, BENEATH the endpoint a
+/// workspace announces: a client reads the announced base URL and appends this prefix and the
+/// endpoint it wants (`api/v1/query`, `api/v1/remote_write`), which is how the Prometheus HTTP
+/// API and the remote-write senders of it spell their targets.
 pub const PROMETHEUS_API_VERSION: &str = "api/v1";
 
-/// The path a workspace's Prometheus API is served at — the path half of
-/// [`crate::state::prometheus_endpoint`], and the prefix the data plane matches a request
-/// against, so the announced URL and the served route come from ONE rule.
-pub fn workspace_prometheus_path(workspace_id: &str) -> String {
-    format!("{WORKSPACES_PATH_PREFIX}{workspace_id}/{PROMETHEUS_API_VERSION}/")
+/// The path a workspace is ANNOUNCED at — the path half of
+/// [`crate::state::prometheus_endpoint`]: the workspace's own path space, ending at the
+/// workspace id with a trailing slash. It is the BASE url of the workspace, which a client
+/// joins the Prometheus API's own version-prefixed path onto
+/// ([`PROMETHEUS_API_VERSION`]), and the prefix the data plane matches such a request
+/// against — so the announced URL and the served route come from ONE rule.
+pub fn workspace_endpoint_path(workspace_id: &str) -> String {
+    format!("{WORKSPACES_PATH_PREFIX}{workspace_id}/")
 }
 
 /// How far back from the evaluation instant an instant query looks for the latest sample

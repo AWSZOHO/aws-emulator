@@ -244,6 +244,17 @@ pub mod rules_file;
 /// visible at the call site.
 pub mod ruler;
 
+/// The Prometheus HTTP API's RULES report: the rule groups a workspace's namespaces declare,
+/// and what the ruler's last evaluation of each rule came to. Named rather than re-exported,
+/// for the same reason [`ruler`] is: the Prometheus API's own vocabulary stays beside it.
+pub mod rules_api;
+
+/// WHO named the tag keys a request carries, which is what decides whether a key in the
+/// reserved `aws:` namespace may be stored. Re-exported, so a handler names
+/// `crate::state::…` for it exactly as it does for the reservation itself.
+pub mod tag_key_origin;
+pub use tag_key_origin::*;
+
 /// The `resourceType` those same exceptions report for a rule groups namespace. The
 /// name is the one the model itself gives the resource: `RuleGroupsNamespaceArn`
 /// carries `@arnReference(type: "AWS::APS::RuleGroupsNamespace")`.
@@ -740,9 +751,10 @@ pub struct ResourcePolicy {
     /// One of [`POLICY_STATUS_CREATING`], [`POLICY_STATUS_ACTIVE`],
     /// [`POLICY_STATUS_UPDATING`], [`POLICY_STATUS_DELETING`].
     pub status_code: String,
-    /// The revision this document is at: minted by [`mint_revision_id`] on every put,
-    /// and what a later put or delete names to take the optimistic lock.
-    pub revision_id: String,
+    /// The ORDINAL of the revision this document is at, advanced by one on every put
+    /// ([`next_policy_revision`]). What a reader reports and a later put or delete names to
+    /// take the optimistic lock is its decimal rendering, [`ResourcePolicy::revision_id`].
+    pub revision: u64,
     /// When the clock owes this policy's next lifecycle transition, if one is pending:
     /// `CREATING`/`UPDATING` become `ACTIVE`, `DELETING` is removed.
     pub transition_due: Option<SystemTime>,
@@ -754,6 +766,21 @@ pub struct ResourcePolicy {
     /// deletion, so replaying that exact call stays idempotent rather than conflicting
     /// with the deletion it already started.
     pub delete_token: Option<String>,
+}
+
+impl ResourcePolicy {
+    /// `revisionId`, as `DescribeResourcePolicyResponse$revisionId` and
+    /// `PutResourcePolicyResponse$revisionId` carry it and as a later put or delete names it:
+    /// this revision's ordinal, rendered as a decimal integer string.
+    ///
+    /// RECORDED BEHAVIOUR: the member is a required `String` with no `@pattern`, and the value
+    /// the service mints is a decimal integer that advances per put — an ordinal — with
+    /// [`NO_POLICY_REVISION_ID`] the one non-numeric value a caller may name. So a client that
+    /// persists, logs, orders or numerically compares the revision of a workspace's policy
+    /// reads a number, which is what an ordinal revision is for.
+    pub fn revision_id(&self) -> String {
+        self.revision.to_string()
+    }
 }
 
 /// One stored workspace: every member `WorkspaceDescription` / `WorkspaceSummary`
@@ -883,6 +910,15 @@ pub struct RuleGroupsNamespace {
     /// deletion, so replaying that exact call stays idempotent rather than conflicting
     /// with the deletion it already started.
     pub delete_token: Option<String>,
+    /// What the last EVALUATION of each rule group this namespace declares came to, keyed
+    /// by the group's name — written by the ruler that performed it
+    /// ([`ruler`]) and read back by the Prometheus HTTP API's rules report
+    /// ([`rules_api`]). Empty until a rule of this namespace has been evaluated, which is
+    /// what the report says about a rule nothing has evaluated.
+    ///
+    /// It lives ON the namespace so it is released with it, and so no second map can
+    /// disagree about which namespace a group belongs to.
+    pub evaluations: BTreeMap<String, rules_api::GroupEvaluation>,
 }
 
 /// One entry of a configuration's `limitsPerLabelSet`: a label set and the active time
@@ -1597,7 +1633,7 @@ pub fn revision_matches(policy: Option<&ResourcePolicy>, revision_id: Option<&st
     match (policy, revision_id) {
         (_, None) => true,
         (None, Some(revision_id)) => revision_id == NO_POLICY_REVISION_ID,
-        (Some(policy), Some(revision_id)) => revision_id == policy.revision_id,
+        (Some(policy), Some(revision_id)) => revision_id == policy.revision_id(),
     }
 }
 
@@ -1763,23 +1799,29 @@ pub fn names_this_account(arn: &str) -> bool {
     arn.split(':').nth(4) == Some(::engine::emulator_account_id())
 }
 
-/// The URL a workspace's Prometheus API is served at, in the form
-/// `WorkspaceDescription$prometheusEndpoint` documents: "For example,
-/// `https://aps-workspaces.<region>.amazonaws.com/workspaces/ws-.../api/v1/`".
+/// The URL a workspace's Prometheus API is announced at:
+/// `WorkspaceDescription$prometheusEndpoint`, the workspace's BASE url, which ends at the
+/// workspace id with a trailing slash.
+///
+/// The member is a plain `String` with no `@pattern`; what fixes the value is the behaviour a
+/// client of it depends on. A Prometheus client never writes its target out — it reads this
+/// member and APPENDS the API's own version-prefixed path to it (`api/v1/query`,
+/// `api/v1/remote_write`), which is how a remote_write target, a Grafana datasource and the
+/// rules API are all composed — so the announced string is the base the API's paths hang off,
+/// and the documentation's example URL is one such composed path rather than the announcement
+/// itself.
 ///
 /// The HOST is the endpoint the REQUEST reached this service on, never a host composed
 /// from a literal: the member is "The Prometheus endpoint available for this workspace",
-/// so it has to be an address the caller that read it can reach — a Prometheus agent's
-/// remote_write target, a Grafana datasource and an SDK caller all follow it. The path is
-/// the documented one ([`workspace_prometheus_path`]), which is also the path space this
-/// service serves that API under, so following the announced URL lands on the served
-/// route.
+/// so it has to be an address the caller that read it can reach. The path is
+/// [`workspace_endpoint_path`], which is also the path space this service serves that API
+/// beneath, so following the announced URL plus the API's own path lands on the served route.
 pub fn prometheus_endpoint(parts: &::http::request::Parts, workspace_id: &str) -> String {
     format!(
         "{}://{}{}",
         request_scheme(parts),
         request_authority(parts),
-        workspace_prometheus_path(workspace_id)
+        workspace_endpoint_path(workspace_id)
     )
 }
 
@@ -1839,13 +1881,23 @@ pub fn mint_scraper_id(counter: &mut u64) -> String {
     mint_id(b"scraper", "s", counter)
 }
 
-/// A fresh resource-policy revision id: the opaque, server-minted value
-/// `PutResourcePolicyResponse$revisionId` carries and a later put or delete names to
-/// take the optimistic lock. Every put mints a new one, so no two revisions of a
-/// policy — or of two policies — share an id. A revision names no resource kind, so it
-/// is the bare UUID [`mint_uuid`] mints rather than a prefixed id.
-pub fn mint_revision_id(counter: &mut u64) -> String {
-    mint_uuid(b"resource-policy-revision", counter)
+/// The ordinal the FIRST revision of a workspace's resource-based policy carries, which is
+/// what [`next_policy_revision`] counts up from.
+///
+/// One, because the revision is an ORDINAL that advances per put: the first put of a policy
+/// produces the policy's first revision. Zero names no revision at all — a workspace holding
+/// none is named by [`NO_POLICY_REVISION_ID`] instead — so the rendered ids of a policy are
+/// the decimal integers from one up.
+pub const FIRST_POLICY_REVISION: u64 = 1;
+
+/// The revision a put LEAVES the workspace's resource-based policy at, given the policy it
+/// held before (`None` when it held none): the next ordinal, so a client that compares or
+/// orders the revisions of one policy sees each put advance it by one.
+pub fn next_policy_revision(existing: Option<&ResourcePolicy>) -> u64 {
+    match existing {
+        None => FIRST_POLICY_REVISION,
+        Some(policy) => policy.revision.saturating_add(1),
+    }
 }
 
 /// `<prefix>-<uuid>` for one resource `domain`: the shared body of
@@ -2008,9 +2060,20 @@ pub fn stale_revision_message(action: &str) -> String {
     format!("Can't conditionally {action} a workspace resource policy with a wrong revisionId.")
 }
 
-/// The reserved tag key a request carries, if any — the lowest one, so the refusal
-/// names the same key however the request's map was iterated.
-pub fn reserved_tag_key<'a, I: IntoIterator<Item = &'a String>>(keys: I) -> Option<&'a str> {
+/// The reserved tag key a request carries that it may not name, if any — the lowest one, so
+/// the refusal names the same key however the request's map was iterated.
+///
+/// `origin` is WHO named the keys ([`tag_key_origin`]): the reservation of the `aws:`
+/// namespace is AWS's rule for a CALLER's request, while the tags in it are AWS's own to set
+/// from inside itself, so a request another emulated service made in-process names no key this
+/// service refuses.
+pub fn reserved_tag_key<'a, I: IntoIterator<Item = &'a String>>(
+    keys: I,
+    origin: TagKeyOrigin,
+) -> Option<&'a str> {
+    if origin == TagKeyOrigin::Service {
+        return None;
+    }
     keys.into_iter()
         .map(String::as_str)
         .filter(|key| key.starts_with(RESERVED_TAG_KEY_PREFIX))

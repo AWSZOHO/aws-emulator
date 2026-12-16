@@ -4,20 +4,21 @@
 //!
 //! The rule under test: a URL a client composes from the endpoint a resource announces —
 //! the authority it names, joined with a path of the API served there — reaches that API
-//! on this emulator, however the client joins the two. A Prometheus client never writes
-//! the target out: it reads `WorkspaceDescription$prometheusEndpoint`, which already ends
-//! in the API's version prefix, and appends the API's own path to it — so the announcement
-//! and the routing have to agree about one path space, or every data-plane client of a
-//! workspace is left addressing a route nothing serves.
+//! on this emulator. A Prometheus client never writes the target out: it reads
+//! `WorkspaceDescription$prometheusEndpoint`, which is the workspace's BASE url, and appends
+//! the API's own version-prefixed path (`api/v1/query`, `api/v1/remote_write`) to it — so the
+//! announcement and the routing have to agree about one path space, or every data-plane
+//! client of a workspace is left addressing a route nothing serves.
 //!
 //! So every URL here is DERIVED from the announcement rather than written out, and the
 //! suite spans the table the rule generalises over: the address the announcement was taken
 //! over (the announced authority is the one the request reached, so each row announces a
-//! different URL), the API path the client appends (with and without the version prefix the
-//! announced URL already carries), and whether the client trims the announced trailing
-//! slash before joining. Each cell writes a sample through the URL ONE join composes and
-//! reads it back through the URL ANOTHER composes, so a pair of joins that addressed two
-//! different endpoints — or an endpoint holding its own samples — fails the row.
+//! different URL), the API path the client appends, and whether the client trims the
+//! announced trailing slash before joining. Each cell writes a sample through the URL ONE
+//! join composes and reads it back through the URL ANOTHER composes, so a pair of joins that
+//! addressed two different endpoints — or an endpoint holding its own samples — fails the
+//! row. The counter-half is asserted too: the announced path ENDS at the workspace, and a URL
+//! that leaves the API's version prefix off addresses no endpoint of this API at all.
 //!
 //! The samples themselves, the PromQL the query leg evaluates and what the plane refuses
 //! are the subject of `crate::prometheus_data_plane`, whose request builder and
@@ -51,9 +52,8 @@ const JOB_LABEL: (&str, &str) = ("job", "composition");
 /// the announced PATH and the API path in, the request path out.
 type Join = fn(&str, &str) -> String;
 
-/// The announced URL carries the API's version prefix already, and a client that composes
-/// its target from the API's own version-prefixed path appends that prefix again: both
-/// name the same endpoint of the same API.
+/// The composition a Prometheus client makes: the announced base URL with the API's own
+/// version-prefixed path appended, the announced trailing slash trimmed first.
 fn versioned_on_trimmed(announced_path: &str, api_path: &str) -> String {
     format!(
         "{}/{PROMETHEUS_API_VERSION}/{api_path}",
@@ -67,29 +67,25 @@ fn versioned_on_slash(announced_path: &str, api_path: &str) -> String {
     format!("{announced_path}{PROMETHEUS_API_VERSION}/{api_path}")
 }
 
-/// A client that reads the announced URL as already version-prefixed and appends the
-/// endpoint's name alone.
+/// A client that reads the announced URL as if it were already version-prefixed and appends
+/// the endpoint's name alone: a path beneath the workspace that is no endpoint of this API.
 fn named_on_trimmed(announced_path: &str, api_path: &str) -> String {
     format!("{}/{api_path}", announced_path.trim_end_matches('/'))
 }
 
-/// The same, joined onto the announced trailing slash.
-fn named_on_slash(announced_path: &str, api_path: &str) -> String {
-    format!("{announced_path}{api_path}")
-}
-
-/// The two joins that compose DIFFERENT paths, each with the name a failing case is
-/// reported under. Whether the client trims the announced trailing slash cannot change the
-/// target — the announced path ends in exactly one slash — and that is asserted once, by
-/// [`a_trimmed_and_a_kept_slash_compose_the_same_target`], rather than by driving every
-/// cell twice.
+/// The two joins a client builds the SAME target with, each with the name a failing case is
+/// reported under: the API's version-prefixed path appended to the announced base, with the
+/// announced trailing slash trimmed and kept.
 fn joins() -> Vec<(&'static str, Join)> {
     vec![
         (
             "the version-prefixed API path appended",
             versioned_on_trimmed as Join,
         ),
-        ("the endpoint name alone appended", named_on_trimmed as Join),
+        (
+            "the version-prefixed API path joined onto the announced slash",
+            versioned_on_slash as Join,
+        ),
     ]
 }
 
@@ -294,9 +290,8 @@ async fn a_url_composed_from_the_announced_endpoint_reaches_the_served_api() {
 }
 
 /// Trimming the announced trailing slash before joining, or joining onto it, composes the
-/// SAME target — which is why the round-trip table above drives each composition once.
-/// The announcement ends in exactly one slash, so the two client habits cannot address
-/// different endpoints; this holds for every API path a client appends.
+/// SAME target. The announcement ends in exactly one slash, so the two client habits cannot
+/// address different endpoints; this holds for every API path a client appends.
 #[tokio::test]
 async fn a_trimmed_and_a_kept_slash_compose_the_same_target() {
     let amp = Amp::new();
@@ -309,24 +304,78 @@ async fn a_trimmed_and_a_kept_slash_compose_the_same_target() {
     );
 
     for api_path in [REMOTE_WRITE, QUERY] {
-        for (case, trimmed, kept) in [
+        let left = versioned_on_trimmed(&announced_path, api_path);
+        let right = versioned_on_slash(&announced_path, api_path);
+        assert_eq!(
+            left, right,
+            "case {api_path:?}: trimming the announced slash and joining onto it must compose \
+             the same target, got {left:?} and {right:?}"
+        );
+    }
+}
+
+/// The announced endpoint ENDS at the workspace: its path is the workspace's own path space
+/// and carries no segment of the Prometheus API itself, so the API's version-prefixed path is
+/// what a client appends to it.
+///
+/// The counter-half of the round trip above, asserted over the table the rule generalises
+/// over — each address the announcement can be taken over, and each API path a client appends:
+/// the announced path is `/workspaces/<workspaceId>/`, and a URL composed by appending an
+/// endpoint's name WITHOUT the API's version prefix addresses no endpoint of this API, so
+/// nothing serves it.
+#[tokio::test]
+async fn the_announced_path_ends_at_the_workspace_and_the_api_hangs_off_it() {
+    let amp = Amp::new();
+
+    for host in [
+        "127.0.0.1:9297",
+        "localhost",
+        "aps-workspaces.us-west-2.amazonaws.com",
+    ] {
+        let workspace_id = amp.active_workspace(REGION, "announced-base").await;
+        let announced = announced_endpoint(&amp, host, &workspace_id).await;
+        let (authority, announced_path) = authority_and_path(host, &announced);
+        assert_eq!(
+            announced_path,
+            format!("/workspaces/{workspace_id}/"),
+            "host {host:?}: the announced path must end at the workspace, got {announced:?}"
+        );
+        assert!(
+            !announced_path.contains(PROMETHEUS_API_VERSION),
+            "host {host:?}: the announced path must carry no segment of the API itself, got \
+             {announced:?}"
+        );
+
+        // (the API path, the method a client of that endpoint uses, the body it carries)
+        let legs: [(&str, &str, Vec<u8>); 2] = [
             (
-                "the version-prefixed API path",
-                versioned_on_trimmed as Join,
-                versioned_on_slash as Join,
+                REMOTE_WRITE,
+                "POST",
+                remote_write_body(&[(
+                    "unpublished_probe",
+                    &[JOB_LABEL],
+                    &[(unix_millis(SystemTime::now()), 1.0)],
+                )]),
             ),
-            (
-                "the endpoint name alone",
-                named_on_trimmed as Join,
-                named_on_slash as Join,
-            ),
-        ] {
-            let left = trimmed(&announced_path, api_path);
-            let right = kept(&announced_path, api_path);
-            assert_eq!(
-                left, right,
-                "case {case:?} / {api_path:?}: trimming the announced slash and joining onto \
-                 it must compose the same target, got {left:?} and {right:?}"
+            (QUERY, "GET", Vec::new()),
+        ];
+        for (api_path, method, body) in legs {
+            let unpublished = named_on_trimmed(&announced_path, api_path);
+            let (status, _headers, answered) = amp
+                .send(request(
+                    method,
+                    &authority,
+                    REGION,
+                    &unpublished,
+                    &remote_write_headers(),
+                    body,
+                ))
+                .await;
+            assert!(
+                !(200..300).contains(&status),
+                "case {api_path:?} / host {host:?}: {unpublished:?} names no endpoint of this \
+                 API, got HTTP {status} {:?}",
+                String::from_utf8_lossy(&answered)
             );
         }
     }

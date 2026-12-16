@@ -76,11 +76,12 @@ pub(crate) fn endpoint_host(region: &str) -> String {
 }
 
 /// The URL a workspace's Prometheus API is announced at for a request this harness sent
-/// to `region`: the endpoint the request was addressed to, carrying the documented
-/// `/workspaces/<workspaceId>/api/v1/` path.
+/// to `region`: the endpoint the request was addressed to, carrying the workspace's own
+/// base path `/workspaces/<workspaceId>/` — the URL the API's own version-prefixed paths
+/// hang off.
 pub(crate) fn announced_prometheus_endpoint(region: &str, workspace_id: &str) -> String {
     format!(
-        "https://{}/workspaces/{workspace_id}/api/v1/",
+        "https://{}/workspaces/{workspace_id}/",
         endpoint_host(region)
     )
 }

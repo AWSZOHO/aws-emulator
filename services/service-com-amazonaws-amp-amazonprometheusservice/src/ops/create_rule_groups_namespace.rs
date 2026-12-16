@@ -202,8 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Keys must not begin with aws:" (`TagResource$tags`) — the service's rule for
         // its own tag keys, so it holds for the tags a namespace is created with too.
-        // Stated in the one form every aps refusal takes.
-        if crate::state::reserved_tag_key(input.tags.iter().flat_map(|tags| tags.keys())).is_some()
+        // Stated in the one form every aps refusal takes. The rule is AWS's for a CALLER's
+        // request: the keys in that namespace are AWS's own to set from inside itself
+        // (`crate::state::tag_key_origin`).
+        if crate::state::reserved_tag_key(
+            input.tags.iter().flat_map(|tags| tags.keys()),
+            crate::state::tag_key_origin(ctx),
+        )
+        .is_some()
         {
             return Err(CreateRuleGroupsNamespaceErrorModeled::ValidationException(
                 crate::state::member_validation_failed(
@@ -354,6 +360,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             update_token: None,
             // Nothing has asked for the namespace to go away either.
             delete_token: None,
+            // Nothing has evaluated a rule of this namespace yet, which is what the
+            // Prometheus rules API reports about its rules until one is.
+            evaluations: ::std::collections::BTreeMap::new(),
         };
 
         let response = response_for(&namespace);

@@ -235,8 +235,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Keys must not begin with aws:" (`TagResource$tags`) — the service's rule for
         // its own tag keys, so it holds for the tags a workspace is created with too.
         // Stated in the one form every aps refusal takes, which names the member and the
-        // requirement it failed and never echoes the value the caller sent.
-        if crate::state::reserved_tag_key(input.tags.iter().flat_map(|tags| tags.keys())).is_some()
+        // requirement it failed and never echoes the value the caller sent. The rule is
+        // AWS's for a CALLER's request: the keys in that namespace are AWS's own to set from
+        // inside itself (`crate::state::tag_key_origin`).
+        if crate::state::reserved_tag_key(
+            input.tags.iter().flat_map(|tags| tags.keys()),
+            crate::state::tag_key_origin(ctx),
+        )
+        .is_some()
         {
             return Err(CreateWorkspaceErrorModeled::ValidationException(
                 crate::state::member_validation_failed(

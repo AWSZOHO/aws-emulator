@@ -5,12 +5,11 @@
 //!
 //! # Not a modelled operation
 //!
-//! `prometheusEndpoint` is documented as "The Prometheus endpoint available for this
-//! workspace. For example, `https://aps-workspaces.<region>.amazonaws.com/workspaces/ws-.../api/v1/`"
-//! — the URL at which THIS workspace's Prometheus HTTP API is served. That API is
-//! Prometheus's own, not this service's Smithy surface: a remote_write agent `POST`s a
-//! snappy-compressed protobuf `WriteRequest` to `remote_write` beneath that URL, and a
-//! Grafana datasource or any PromQL caller reads the series back from `query`. Neither
+//! `prometheusEndpoint` is the base URL of THIS workspace, beneath which its Prometheus HTTP
+//! API is served. That API is Prometheus's own, not this service's Smithy surface: a
+//! remote_write agent `POST`s a snappy-compressed protobuf `WriteRequest` to
+//! `api/v1/remote_write` beneath that URL, and a Grafana datasource or any PromQL caller
+//! reads the series back from `api/v1/query`. Neither
 //! request carries an `X-Amz-Target` or matches a modelled `@http` route, so nothing in
 //! the generated routing table can name them, and they are reached through the seam an
 //! emulated data plane uses:
@@ -24,19 +23,22 @@
 //!
 //! # What is served
 //!
-//! Beneath [`crate::state::workspace_prometheus_path`] — the path half of the announced
-//! endpoint, so following the announced URL lands here:
+//! Beneath [`crate::state::workspace_endpoint_path`] — the path the endpoint is announced at —
+//! followed by the API's own version prefix, so following the announced URL with the API's
+//! own path lands here:
 //!
-//! * `POST remote_write` takes a remote-write request and writes its samples to the
+//! * `POST api/v1/remote_write` takes a remote-write request and writes its samples to the
 //!   workspace ([`crate::state::remote_write`], [`crate::state::IngestedMetrics::accept`]);
-//! * `GET` or `POST query` evaluates a PromQL instant query against the samples the
+//! * `GET` or `POST api/v1/query` evaluates a PromQL instant query against the samples the
 //!   workspace holds ([`crate::state::promql`]) and answers in the Prometheus HTTP API's
-//!   own JSON envelope.
+//!   own JSON envelope;
+//! * `GET` or `POST api/v1/rules` reports the rule groups the workspace's rule groups
+//!   namespaces declare and what the ruler's last evaluation of each rule came to
+//!   ([`crate::state::rules_api`]), in that same envelope.
 //!
-//! The version prefix (`api/v1`) is matched however many times the request repeated it:
-//! the announced endpoint ENDS in that prefix, and a Prometheus client composes its target
-//! by joining that endpoint with the API's own version-prefixed path — so both
-//! compositions name the same endpoint of the same API and both are served.
+//! The version prefix is matched exactly once: the announced endpoint ends at the workspace,
+//! and the API's paths are what a client appends to it, so one composition names the endpoint
+//! and nothing else is a path this API publishes.
 //!
 //! # The envelopes
 //!
@@ -89,6 +91,8 @@ pub(crate) enum ApiEndpoint {
     RemoteWrite,
     /// `query`: the instant-query path of the Prometheus HTTP API.
     Query,
+    /// `rules`: the rules report of the Prometheus HTTP API.
+    Rules,
 }
 
 impl ApiEndpoint {
@@ -97,6 +101,7 @@ impl ApiEndpoint {
         match segment {
             "remote_write" => Some(Self::RemoteWrite),
             "query" => Some(Self::Query),
+            "rules" => Some(Self::Rules),
             _ => None,
         }
     }
@@ -114,10 +119,10 @@ pub(crate) struct ApiRequest {
 /// workspace's announced Prometheus endpoint — in which case the request is left to the
 /// modelled routing table exactly as it was.
 ///
-/// The shape is the announced one: the workspace's path space
-/// ([`WORKSPACES_PATH_PREFIX`]), the API's version prefix
-/// ([`PROMETHEUS_API_VERSION`], repeated as the client's URL composition repeated it) and
-/// then the endpoint's own name.
+/// The shape is the announced one followed by the API's own path: the workspace's path space
+/// ([`WORKSPACES_PATH_PREFIX`]) — which is where the announcement ends — then the API's
+/// version prefix ([`PROMETHEUS_API_VERSION`]) and the endpoint's own name, exactly as a
+/// Prometheus client composes its target from the endpoint it was handed.
 pub(crate) fn api_request_of(uri: &str) -> Option<ApiRequest> {
     let path = uri.split('?').next().unwrap_or(uri);
     let (workspace_id, rest) = path
@@ -126,18 +131,9 @@ pub(crate) fn api_request_of(uri: &str) -> Option<ApiRequest> {
     if workspace_id.is_empty() || workspace_id.contains('/') {
         return None;
     }
-    let mut rest = rest;
-    let mut versioned = false;
-    while let Some(tail) = rest
+    let rest = rest
         .strip_prefix(PROMETHEUS_API_VERSION)
-        .and_then(|tail| tail.strip_prefix('/'))
-    {
-        rest = tail;
-        versioned = true;
-    }
-    if !versioned {
-        return None;
-    }
+        .and_then(|tail| tail.strip_prefix('/'))?;
     let endpoint = ApiEndpoint::named(rest.trim_end_matches('/'))?;
     Some(ApiRequest {
         workspace_id: workspace_id.to_string(),
@@ -177,6 +173,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for PrometheusDataPlane<Eng> {
             match api.endpoint {
                 ApiEndpoint::RemoteWrite => self.remote_write(req, ctx, &api.workspace_id).await,
                 ApiEndpoint::Query => self.instant_query(req, ctx, &api.workspace_id).await,
+                ApiEndpoint::Rules => self.rules(req, ctx, &api.workspace_id).await,
             }
         })
     }
@@ -217,6 +214,27 @@ const QUERY_PARAMETER: &str = "query";
 
 /// The query parameter an instant query carries its evaluation instant in.
 const TIME_PARAMETER: &str = "time";
+
+/// The parameters a rules report is filtered by, as the Prometheus HTTP API names them: the
+/// rule groups namespace a rule is declared in (the API's `file`), the rule group it belongs
+/// to, its own name, and which kind of rule it is.
+const FILE_PARAMETER: &str = "file[]";
+/// See [`FILE_PARAMETER`].
+const RULE_GROUP_PARAMETER: &str = "rule_group[]";
+/// See [`FILE_PARAMETER`].
+const RULE_NAME_PARAMETER: &str = "rule_name[]";
+/// See [`FILE_PARAMETER`].
+const TYPE_PARAMETER: &str = "type";
+
+/// What this plane says when the rules report did not run to an answer at all — the task
+/// carrying it failed. Nothing is reported about the rules in that case.
+const RULES_NOT_REPORTED_MESSAGE: &str = "the rules were not reported";
+
+/// What this plane says to a rules report whose composition spent the budget one report is
+/// served under ([`crate::state::promql::Budget`]). The rules are untouched: only the
+/// composition stopped.
+const REPORT_BUDGET_SPENT_MESSAGE: &str =
+    "the rules this workspace holds are more than this emulator reports in one answer";
 
 /// The operation name the audit record of a write carries. A data-plane write changes
 /// this service's state, so it leaves the record every mutating handler leaves
@@ -447,6 +465,144 @@ impl<Eng: Send + Sync + 'static> PrometheusDataPlane<Eng> {
             Err(QueryError::Evaluation(reason)) => query_error(422, "execution", &reason),
         }
     }
+
+    /// Serve `rules`: report the rule groups this workspace's rule groups namespaces declare,
+    /// and what the ruler's last evaluation of each rule came to
+    /// ([`crate::state::rules_api`]).
+    ///
+    /// A REPORT: it writes nothing but the expiry
+    /// [`crate::state::ComAmazonawsAmpAmazonprometheusserviceState::materialize_due`] already
+    /// owed, so two reads in a row report the same rules.
+    ///
+    /// Nothing whose size the caller chose runs while the store is held: under the lock this
+    /// copies out each ACTIVE namespace's rules file and the evaluations recorded for it, and
+    /// then releases it; reading those files and composing the document — the work
+    /// proportional to what callers stored — runs on the blocking pool, which is where a
+    /// timeout or a cancellation of this request lands.
+    async fn rules(
+        &self,
+        req: &RtRequest,
+        ctx: &OperationContext<'_>,
+        workspace_id: &str,
+    ) -> RtResponse {
+        // The Prometheus HTTP API serves the rules report on `GET` and on `POST` with a form
+        // body, the two methods it serves every read-only endpoint of the API on.
+        let parameters = match req.method() {
+            "GET" => parameters(query_of(req.uri()).as_bytes()),
+            "POST" => {
+                let Some(body) = req.body().bytes() else {
+                    return query_error(500, "internal", UNREADABLE_BODY_MESSAGE);
+                };
+                let mut parameters = parameters(body);
+                parameters.extend(self::parameters(query_of(req.uri()).as_bytes()));
+                parameters
+            }
+            _ => return query_error(405, "bad_data", METHOD_NOT_ALLOWED_MESSAGE),
+        };
+        let filter = match rules_filter(&parameters) {
+            Ok(filter) => filter,
+            // More selectors of one parameter than a report is filtered by: what the caller
+            // SENT is what is wrong, so it is refused rather than served from a truncated
+            // filter, which would report rules the request did not ask for.
+            Err(parameter) => {
+                return query_error(
+                    400,
+                    "bad_data",
+                    &format!(
+                        "invalid parameter {parameter:?}: a report is filtered by at most {} \
+                         values",
+                        crate::state::rules_api::MAX_FILTER_SELECTORS
+                    ),
+                )
+            }
+        };
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return query_error(500, "internal", STORE_UNAVAILABLE_MESSAGE);
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let namespaces = {
+            let mut store = state.lock();
+            store.materialize_due(::std::time::SystemTime::now());
+            // Read through a SHARED borrow of the whole store, so this report cannot
+            // materialise a Region's store the way a create does.
+            let held = &*store;
+            let Some(workspace) = held.region(&region).workspaces.get(workspace_id) else {
+                return query_error(404, "not_found", NOT_FOUND_MESSAGE);
+            };
+            if !serves_its_data_plane(workspace) {
+                return query_error(404, "not_found", NOT_FOUND_MESSAGE);
+            }
+            // A namespace that is still being created, or is on its way out, holds no rules
+            // this workspace evaluates — which is the same set the ruler itself evaluates.
+            workspace
+                .rule_groups_namespaces
+                .values()
+                .filter(|namespace| {
+                    namespace.status_code == crate::state::NAMESPACE_STATUS_ACTIVE
+                })
+                .map(|namespace| crate::state::rules_api::NamespaceRules {
+                    file: namespace.name.clone(),
+                    data: namespace.data.clone(),
+                    evaluations: namespace.evaluations.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let composed = ::tokio::task::spawn_blocking(move || {
+            // The composition is charged to the budget one answer of this data plane is
+            // served under — the same step count and wall clock an instant query's evaluation
+            // is — so what one report costs is bounded by this process's own figure rather
+            // than by what the store holds.
+            crate::state::rules_api::rules_document(
+                &namespaces,
+                &filter,
+                &mut crate::state::promql::Budget::for_one_query(),
+            )
+        })
+        .await;
+        match composed {
+            Ok(Ok(document)) => json(200, &document),
+            // The store holds more rules than one report may compose. `422` with `execution`
+            // is what the Prometheus HTTP API answers for work it would not finish, as it is
+            // for a query that spends the same budget.
+            Ok(Err(_)) => query_error(422, "execution", REPORT_BUDGET_SPENT_MESSAGE),
+            // The blocking task itself failed (it was cancelled, or the pool is gone):
+            // nothing was composed, so nothing is reported about the rules.
+            Err(_) => query_error(500, "internal", RULES_NOT_REPORTED_MESSAGE),
+        }
+    }
+}
+
+/// The filter a rules report was asked for, as the Prometheus HTTP API's own parameters state
+/// it: the repeated `file[]`, `rule_group[]` and `rule_name[]` selectors, and the single
+/// `type`.
+///
+/// `Err` names the parameter whose selectors are more than a report is filtered by
+/// ([`crate::state::rules_api::MAX_FILTER_SELECTORS`]).
+fn rules_filter(
+    parameters: &[(String, String)],
+) -> Result<crate::state::rules_api::RulesFilter, &'static str> {
+    Ok(crate::state::rules_api::RulesFilter {
+        files: repeated(parameters, FILE_PARAMETER)?,
+        groups: repeated(parameters, RULE_GROUP_PARAMETER)?,
+        names: repeated(parameters, RULE_NAME_PARAMETER)?,
+        kind: parameter(parameters, TYPE_PARAMETER).map(ToString::to_string),
+    })
+}
+
+/// The selectors a REPEATED parameter states, as the set the report is filtered by — bounded
+/// where the request is read ([`crate::state::rules_api::selectors`]), so neither how many
+/// values one request names nor what they cost to apply is the caller's to choose.
+fn repeated(
+    parameters: &[(String, String)],
+    name: &'static str,
+) -> Result<::std::collections::BTreeSet<String>, &'static str> {
+    crate::state::rules_api::selectors(
+        name,
+        parameters
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str()),
+    )
 }
 
 /// Whether a workspace serves its Prometheus endpoint.

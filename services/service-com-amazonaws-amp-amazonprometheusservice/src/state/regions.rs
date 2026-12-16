@@ -90,9 +90,10 @@ pub struct ComAmazonawsAmpAmazonprometheusserviceState {
     /// read one Region's resources while serving another Region's request, and only a
     /// create can add an entry here.
     regions: HashMap<String, RegionalState>,
-    /// Counts the identifiers this store has minted — workspace ids and resource-policy
-    /// revision ids both; see [`crate::state::mint_workspace_id`] and
-    /// [`crate::state::mint_revision_id`].
+    /// Counts the identifiers this store has minted — see
+    /// [`crate::state::mint_workspace_id`] and its siblings. (A resource-policy revision is
+    /// NOT one of them: it is an ordinal of the policy it belongs to,
+    /// [`crate::state::next_policy_revision`].)
     ///
     /// One counter for the whole store rather than one per Region, so no two Regions mint
     /// the same id and an id names at most one resource in the account.

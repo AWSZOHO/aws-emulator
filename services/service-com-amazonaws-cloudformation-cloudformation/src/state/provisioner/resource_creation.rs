@@ -2076,7 +2076,9 @@ impl Provisioner {
     /// A type whose owning service ADMITS the three on that in-process path — Amazon S3,
     /// whose crate refuses a reserved key to an API caller and takes one from a provisioning
     /// call, Amazon S3
-    /// Vectors, whose crate does the same, and Amazon EventBridge Pipes, whose crate reads
+    /// Vectors, whose crate does the same, Amazon Managed Service for Prometheus, whose crate
+    /// reads the same signal on every call of its that takes tags, and Amazon EventBridge
+    /// Pipes, whose crate reads
     /// the same signal —
     /// is NOT in the set below: the three travel with the create, and that service's own
     /// read of the resource's tags on the handle the stack publishes answers with them. A
@@ -2085,15 +2087,6 @@ impl Provisioner {
         let refuses_reserved_keys = matches!(
             self,
             Self::IamRole
-                // Amazon Managed Service for Prometheus refuses a tag key in the reserved
-                // namespace on every call that takes tags — the `tags` map of `CreateWorkspace`,
-                // `CreateAnomalyDetector` and `CreateRuleGroupsNamespace` as much as
-                // `TagResource`, in the one check its own crate makes ("Keys must not begin with
-                // aws:") — so each of those resources carries the stack's own tags without the
-                // three.
-                | Self::ApsWorkspace
-                | Self::ApsAnomalyDetector
-                | Self::ApsRuleGroupsNamespace
                 | Self::IamUser
                 | Self::CodePipelinePipeline
                 // CodePipeline refuses a tag key in the reserved namespace on

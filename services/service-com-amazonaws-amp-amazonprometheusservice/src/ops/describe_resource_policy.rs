@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeResourcePolicyOutput {
             policy_document: policy.policy_document.clone(),
             policy_status: policy.status_code.clone(),
-            revision_id: policy.revision_id.clone(),
+            revision_id: policy.revision_id(),
         })
     }
 }

@@ -43,8 +43,8 @@
 //! Nothing here checks a declared value: every constraint is that service's own — a rule groups
 //! namespace in a workspace this account does not hold is refused BY it with the 404 its
 //! `{workspaceId}` label answers for an unresolved parent, as is an anomaly detector whose
-//! Random Cut Forest query no supported PromQL aggregation operator wraps, a policy document it
-//! will not take and a tag key in the reserved namespace. Each of those refusals is what fails
+//! Random Cut Forest query no supported PromQL aggregation operator wraps and a policy document
+//! it will not take. Each of those refusals is what fails
 //! the resource and rolls the stack back, which is what a client calling that service directly
 //! would see.
 

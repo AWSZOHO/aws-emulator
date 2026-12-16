@@ -61,6 +61,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::state::promql;
+use crate::state::rules_api;
 use crate::state::rules_file;
 
 /// How often the ruler looks at its workspace: the resolution the per-group evaluation
@@ -313,6 +314,12 @@ async fn evaluating<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         let mut records: Vec<String> = Vec::new();
         let mut recorded: Vec<crate::state::TimeSeries> = Vec::new();
         let mut seen: BTreeMap<(String, String), SystemTime> = BTreeMap::new();
+        // What this round's evaluations came to, per namespace and group, which is what the
+        // Prometheus rules API reports about each rule ([`crate::state::rules_api`]). Written
+        // into the store at the end of the round, with the store's lock held for the write
+        // alone.
+        let mut performed: BTreeMap<String, BTreeMap<String, rules_api::GroupEvaluation>> =
+            BTreeMap::new();
         // Where the snapshot holds each series, so a recorded series replaces the one its
         // own label set carried in one lookup rather than in a scan of the snapshot.
         let mut held: BTreeMap<String, usize> = snapshot
@@ -356,6 +363,17 @@ async fn evaluating<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                     continue;
                 }
                 seen.insert(key, now);
+                // The group IS being evaluated now, so its own last evaluation is recorded
+                // whatever its rules come to — a group declaring no rule is still a group
+                // this round evaluated.
+                let group_record = performed
+                    .entry(namespace.clone())
+                    .or_default()
+                    .entry(group.name.clone())
+                    .or_default();
+                group_record.last_evaluation = Some(now);
+                group_record.duration = Duration::ZERO;
+                group_record.rules.clear();
                 // The rules of ONE group are evaluated in the order the file lists them,
                 // and what a recording rule records is part of what the rules after it
                 // read — which is how Prometheus evaluates a group.
@@ -375,26 +393,56 @@ async fn evaluating<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                         // cancellation — land inside a round rather than after it.
                         ::tokio::task::yield_now().await;
                     }
+                    let started = ::std::time::Instant::now();
+                    let mut alerts: Vec<rules_api::AlertInstance> = Vec::new();
                     let failure = match evaluated_rule(&rule.expression, &snapshot, now) {
                         Evaluated::NotPromQl => continue,
                         Evaluated::Failed(level, detail) => Some((level, detail)),
-                        Evaluated::Value(value) => match recorded_series(rule, &value, now) {
-                            Ok(series) => {
-                                for recording in series {
-                                    if recorded.len() >= MAX_RECORDED_SERIES_PER_ROUND {
-                                        break;
+                        Evaluated::Value(value) => {
+                            alerts = fired_alerts(rule, &value, now);
+                            match recorded_series(rule, &value, now) {
+                                Ok(series) => {
+                                    for recording in series {
+                                        if recorded.len() >= MAX_RECORDED_SERIES_PER_ROUND {
+                                            break;
+                                        }
+                                        remember(&mut snapshot, &mut held, &recording);
+                                        recorded.push(recording);
                                     }
-                                    remember(&mut snapshot, &mut held, &recording);
-                                    recorded.push(recording);
+                                    None
                                 }
-                                None
+                                // The evaluation itself succeeded and what it would record is
+                                // not a series set: that is a failure OF the rule, reported at
+                                // the severity its own evaluation failure would carry.
+                                Err(detail) => Some((WARNING_LEVEL, detail)),
                             }
-                            // The evaluation itself succeeded and what it would record is
-                            // not a series set: that is a failure OF the rule, reported at
-                            // the severity its own evaluation failure would carry.
-                            Err(detail) => Some((WARNING_LEVEL, detail)),
-                        },
+                        }
                     };
+                    // What this evaluation came to is recorded for the rules report, whether
+                    // it produced the rule's result or failed: the report states a rule's
+                    // health only where an evaluation decided it.
+                    let duration = started.elapsed();
+                    let group_record = performed
+                        .entry(namespace.clone())
+                        .or_default()
+                        .entry(group.name.clone())
+                        .or_default();
+                    group_record.duration += duration;
+                    group_record.rules.insert(
+                        rule.name.clone(),
+                        rules_api::RuleEvaluation {
+                            health: match failure {
+                                Some(_) => rules_api::HEALTH_ERROR.to_string(),
+                                None => rules_api::HEALTH_OK.to_string(),
+                            },
+                            last_error: failure
+                                .as_ref()
+                                .map(|(_, detail)| detail.clone()),
+                            last_evaluation: Some(now),
+                            duration,
+                            alerts,
+                        },
+                    );
                     let Some((level, detail)) = failure else {
                         continue;
                     };
@@ -415,6 +463,41 @@ async fn evaluating<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             }
         }
         evaluated = seen;
+
+        // What this round's evaluations came to is written onto the namespaces that declare
+        // the groups, so the Prometheus rules API reports each rule's own health and last
+        // evaluation rather than inventing one. The entries of a namespace are pruned to the
+        // groups its file still declares, so a file that drops a group leaves nothing behind.
+        if !performed.is_empty() {
+            let declared: BTreeMap<String, Vec<String>> = read
+                .iter()
+                .map(|(name, (_, groups))| {
+                    (
+                        name.clone(),
+                        groups.iter().map(|group| group.name.clone()).collect(),
+                    )
+                })
+                .collect();
+            let mut store = state.lock();
+            if let Some(workspace) = store
+                .held_region_mut(&region)
+                .and_then(|regional| regional.workspaces.get_mut(&workspace_id))
+            {
+                for (name, groups) in &declared {
+                    let Some(namespace) = workspace.rule_groups_namespaces.get_mut(name) else {
+                        continue;
+                    };
+                    namespace
+                        .evaluations
+                        .retain(|group, _| groups.iter().any(|declared| declared == group));
+                    for (group, evaluation) in performed.get(name).into_iter().flatten() {
+                        namespace
+                            .evaluations
+                            .insert(group.clone(), evaluation.clone());
+                    }
+                }
+            }
+        }
 
         // What the recording rules recorded is INGESTED into the workspace, as it is in
         // Prometheus: those series are the workspace's own from here on, so a query reads
@@ -599,6 +682,50 @@ fn recorded_series(
 /// The sentence Prometheus reports for a rule whose result would record one series twice.
 const DUPLICATE_RECORDED_SERIES: &str =
     "vector contains metrics with the same labelset after applying rule labels";
+
+/// The alerts one rule evaluation FIRED — what an alerting rule's result is.
+///
+/// An alerting rule fires one alert per element of its result: "whenever the alert expression
+/// results in one or more vector elements at a given point in time, the alert counts as active
+/// for these elements' label sets". Each alert carries that element's own labels with the
+/// rule's own `labels` applied over them, and the value the element carried. A result with no
+/// element fires nothing, which is what leaves the rule inactive; a RECORDING rule fires
+/// nothing at all, because what it produces is series.
+///
+/// Bounded by [`rules_api::MAX_REMEMBERED_ALERTS`]: the expression is caller-supplied, so what
+/// one rule's evaluation leaves in the store is capped here rather than by what it selected.
+fn fired_alerts(
+    rule: &rules_file::Rule,
+    value: &promql::QueryValue,
+    at: SystemTime,
+) -> Vec<rules_api::AlertInstance> {
+    if rule.kind != rules_file::RuleKind::Alerting {
+        return Vec::new();
+    }
+    let elements: Vec<(BTreeMap<String, String>, crate::state::Sample)> = match value {
+        promql::QueryValue::Vector(elements) => elements
+            .iter()
+            .map(|element| (element.labels.clone(), element.sample))
+            .collect(),
+        // A scalar result is one element with no labels of its own, as a recorded scalar is.
+        promql::QueryValue::Scalar(sample) => vec![(BTreeMap::new(), *sample)],
+    };
+    elements
+        .into_iter()
+        .take(rules_api::MAX_REMEMBERED_ALERTS)
+        .map(|(labels, sample)| {
+            let mut labels = labels;
+            for (label, value) in &rule.labels {
+                labels.insert(label.clone(), value.clone());
+            }
+            rules_api::AlertInstance {
+                labels,
+                value: sample.value,
+                active_at: at,
+            }
+        })
+        .collect()
+}
 
 /// Make `recording` part of what the rules AFTER it in the same round evaluate against: the
 /// sample of the series it names, replacing the one that series carried.

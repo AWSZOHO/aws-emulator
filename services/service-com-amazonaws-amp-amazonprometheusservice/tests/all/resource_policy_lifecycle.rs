@@ -52,7 +52,7 @@ pub(crate) async fn describe_policy(amp: &Amp, region: &str, workspace_id: &str)
 }
 
 /// `DeleteResourcePolicy`: `revisionId` and `clientToken` ride the query string
-/// (`@httpQuery`), and a revision id this service mints carries only hex and `-`, so it
+/// (`@httpQuery`), and a revision id this service mints is a decimal integer, so it
 /// needs no escaping.
 pub(crate) async fn delete_policy(
     amp: &Amp,
@@ -98,25 +98,27 @@ pub(crate) fn policy_document(sid_prefix: &str, statements: usize) -> String {
     serde_json::json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
 }
 
-/// A revision id is server-minted and opaque to the caller, so what a test can hold it
-/// to is its form: non-empty, within what `revisionId`'s `String` can carry on the
-/// query string, and the UUID this service mints (`state::mint_revision_id`).
+/// A revision id is server-minted, so what a test holds it to is its FORM: the recorded
+/// behaviour is a decimal integer string — an ordinal that advances per put — so it carries
+/// digits alone, names a positive number, and has no leading zero (`[1-9][0-9]*`).
+/// `NO_POLICY` ([`NO_POLICY_REVISION_ID`]) is the one non-numeric value, and it is a value the
+/// CALLER names rather than one the service mints.
 fn assert_well_formed_revision_id(case: &str, revision_id: &str) {
     assert!(
         !revision_id.is_empty() && revision_id.len() <= 64,
         "case {case:?}: revisionId must be a non-empty, bounded string, got {revision_id:?}"
     );
-    let groups: Vec<&str> = revision_id.split('-').collect();
-    assert_eq!(
-        groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
-        vec![8, 4, 4, 4, 12],
-        "case {case:?}: revisionId must be a UUID, got {revision_id:?}"
-    );
     assert!(
-        groups
-            .iter()
-            .all(|group| group.chars().all(|c| c.is_ascii_hexdigit())),
-        "case {case:?}: a revisionId's UUID must be hexadecimal, got {revision_id:?}"
+        revision_id.chars().all(|c| c.is_ascii_digit()) && !revision_id.starts_with('0'),
+        "case {case:?}: revisionId must be a decimal integer string matching [1-9][0-9]*, got \
+         {revision_id:?}"
+    );
+    let ordinal: u64 = revision_id.parse().unwrap_or_else(|error| {
+        panic!("case {case:?}: revisionId must parse as a number ({error}): {revision_id:?}")
+    });
+    assert!(
+        ordinal >= 1,
+        "case {case:?}: a revision's ordinal starts at one, got {ordinal}"
     );
 }
 
@@ -289,6 +291,20 @@ async fn put_persists_the_document_and_describe_reads_it_back() {
             "case {:?}: every accepted put must mint a new revision",
             case.name
         );
+        // The revision is an ORDINAL: each accepted put advances it by one, which is what a
+        // client that orders or numerically compares the revisions of one policy reads.
+        let ordinal = |revision: &str| -> u64 {
+            revision
+                .parse()
+                .unwrap_or_else(|error| panic!("a revision is a number ({error}): {revision:?}"))
+        };
+        assert_eq!(
+            ordinal(&second_revision),
+            ordinal(&first_revision) + 1,
+            "case {:?}: a put must advance the revision by one, got {first_revision:?} then \
+             {second_revision:?}",
+            case.name
+        );
         wait_for_due_transition();
         assert_eq!(
             described(&amp, case.region, &workspace_id).await,
@@ -401,7 +417,7 @@ async fn the_revision_lock_accepts_only_the_current_revision() {
             Revision::Current => Some(current.clone()),
             Revision::Previous => Some(previous.clone()),
             Revision::NoPolicy => Some(NO_POLICY_REVISION_ID.to_string()),
-            Revision::Unknown => Some("00000000-0000-0000-0000-000000000000".to_string()),
+            Revision::Unknown => Some("4096".to_string()),
             Revision::Malformed => Some("not-a-revision".to_string()),
         };
         let document = policy_document("Third", 3);

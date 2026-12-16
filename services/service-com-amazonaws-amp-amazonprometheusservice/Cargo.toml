@@ -71,6 +71,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one `mod <name>;` per `tests/all/<name>.rs`, so this crate's one integration
+# test target picks every suite up from the directory rather than from a hand-kept list.
+automod = { workspace = true }
 # The EC2 service, mounted beside this one in the test harness: that a scraper's source
 # is resolved against the subnets the account HAS can only be driven end to end with the
 # owner of subnets on the same engine. DEV-ONLY: this crate depends on no other

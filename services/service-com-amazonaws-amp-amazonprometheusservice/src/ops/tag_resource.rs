@@ -166,8 +166,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Keys must not begin with aws:" (`TagResource$tags`) — a rule the model
         // cannot express, so it is refused here as a 400 ValidationException, in the one
-        // form every aps refusal takes.
-        if crate::state::reserved_tag_key(input.tags.keys()).is_some() {
+        // form every aps refusal takes. It is AWS's rule for a CALLER's request: the tags in
+        // that namespace are AWS's own to set from inside itself, which is the path this
+        // request did not arrive on (`crate::state::tag_key_origin`).
+        if crate::state::reserved_tag_key(input.tags.keys(), crate::state::tag_key_origin(ctx))
+            .is_some()
+        {
             return Err(TagResourceErrorModeled::ValidationException(
                 crate::state::member_validation_failed(
                     "tags",

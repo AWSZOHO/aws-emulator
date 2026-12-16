@@ -151,7 +151,7 @@ async fn a_revision_id_that_is_not_the_current_one_is_refused_as_a_failed_precon
         },
         Case {
             name: "a well-formed revision this store never minted",
-            revision: Some("00000000-0000-4000-8000-000000000000"),
+            revision: Some("4096"),
             echo_free: true,
         },
         Case {
@@ -278,7 +278,7 @@ async fn the_first_put_refuses_every_revision_id_but_no_policy() {
     let region = "us-east-2";
     for (case, revision, accepted) in [
         ("NO_POLICY", NO_POLICY_REVISION_ID, true),
-        ("a revision this store never minted", "00000000-0000-4000-8000-000000000000", false),
+        ("a revision this store never minted", "4096", false),
         ("a value that is not a revision id", "nothing-like-a-revision", false),
         ("the empty string", "", false),
     ] {
