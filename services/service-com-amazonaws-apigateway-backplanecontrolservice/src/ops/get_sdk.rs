@@ -198,6 +198,16 @@ const RUBY_GEM_NAME: &str = "ruby.gem-name";
 /// `ruby`'s gem version: "Version number for your service gem. Defaults to 1.0.0".
 const RUBY_GEM_VERSION: &str = "ruby.gem-version";
 
+/// The directory a generated Ruby gem's own directory sits in inside the archive: a `ruby`
+/// SDK is laid out as `generated_src/<gem-name>/`, so every file of the archive is a file of
+/// the gem the request's parameters named and the gemspec a consumer builds is addressed by
+/// that gem's name.
+const RUBY_GENERATED_SOURCE: &str = "generated_src";
+
+/// The file of a generated Ruby gem that carries the gem's version, which the gemspec reads
+/// it from: the one place the version a `ruby` request configured is stated.
+const RUBY_VERSION_FILE: &str = "VERSION";
+
 /// The build systems the `java` generator sets a project up for, from
 /// [`JAVA_BUILD_SYSTEM`]'s own published description ("Currently supported: maven,
 /// gradle"). A request naming one of them gets that project; one naming anything else gets
@@ -263,7 +273,7 @@ enum Generator {
     Java,
     /// `javascript`: a package whose module hands back a client over `fetch`.
     JavaScript,
-    /// `android`: a Gradle project with a client over the HTTP client Android ships.
+    /// `android`: a Maven project with a client over the HTTP client Android ships.
     Android,
     /// `objectivec`: a class pair over `NSURLSession`.
     ObjectiveC,
@@ -341,6 +351,22 @@ impl Generator {
             .iter()
             .map(|name| ((*name).to_string(), true))
             .collect()
+    }
+
+    /// The `BadRequestException` message a request that left a property this generator
+    /// cannot be run without unset is refused with.
+    ///
+    /// API Gateway words this refusal per GENERATOR rather than once for the operation: the
+    /// `android` generator, whose required set `GetSdkRequest$parameters` fixes by name for
+    /// the sdkType, asks for that whole set in one sentence of its own
+    /// ([`android_properties_missing`]), while a generator configured through the properties
+    /// the catalog publishes names the ones the request left unset
+    /// ([`missing_properties`]).
+    fn missing_configuration(self, missing: &[String]) -> String {
+        match self {
+            Self::Android => android_properties_missing(),
+            _ => missing_properties(missing),
+        }
     }
 
     /// The project this generator writes for one stage: the archive entry path and the text
@@ -462,15 +488,15 @@ fn read_configuration(
         }
     }
     if !missing.is_empty() {
-        return Err(missing_properties(&missing));
+        return Err(generator.missing_configuration(&missing));
     }
     Ok(configuration)
 }
 
-/// The `BadRequestException` message a request missing required configuration properties is
-/// refused with: the fixed text, then EVERY property the generator cannot be run without
-/// that the request left unset, each named as the generator publishes it, comma-separated
-/// inside brackets.
+/// The `BadRequestException` message a request missing required configuration properties of
+/// a generator configured through published properties is refused with: the fixed text, then
+/// EVERY property the generator cannot be run without that the request left unset, each
+/// named as the generator publishes it, comma-separated inside brackets.
 ///
 /// The only variable part is that list of property names, which comes from the requirement
 /// set of the generator the request asked for ([`Generator::properties`]) matched against
@@ -478,6 +504,22 @@ fn read_configuration(
 /// whole request, so a client told what to supply is told all of it at once.
 fn missing_properties(names: &[String]) -> String {
     format!("Required SDK properties are missing: [{}]", names.join(", "))
+}
+
+/// The `BadRequestException` message an `android` request that left any of the parameters
+/// that sdkType's generation requires unset is refused with.
+///
+/// The whole sentence is fixed text: it asks for the FULL required set
+/// `GetSdkRequest$parameters` documents for the sdkType ("For sdkType of android, parameters
+/// named groupId, artifactId, artifactVersion, and invokerPackage are required"), in that
+/// documented order, whichever of them — one, several or all four — the request left unset,
+/// so a caller is told everything the generator needs at once rather than one property at a
+/// time.
+fn android_properties_missing() -> String {
+    format!(
+        "You must supply {GROUP_ID}, {ARTIFACT_ID}, {ARTIFACT_VERSION} and {INVOKER_PACKAGE} \
+         for Android SDK generation"
+    )
 }
 
 /// The camelCase spelling of a published property name: the segments of the dotted,
@@ -856,7 +898,7 @@ fn xml_text(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// `text` as a Ruby double-quoted string literal's contents: the escape character, the
+/// `text` as the contents of a Ruby double-quoted string literal: the escape character, the
 /// quote, and the `#` that would otherwise start an interpolation.
 fn ruby_text(text: &str) -> String {
     text.replace('\\', "\\\\")
@@ -993,8 +1035,18 @@ fn java_project(
     files
 }
 
-/// The `pom.xml` of a generated Maven project.
-fn java_pom(target: ClientTarget<'_>, names: &JavaNames<'_>) -> String {
+/// The `pom.xml` of a generated Maven project: the Maven coordinates the request configured
+/// (`groupId`, `artifactId` and the project's version), and the api the client is of.
+///
+/// Shared by the `java` generator (when the request asks for a Maven project) and the
+/// `android` one, which is always one, so every generated Maven project carries ONE pom
+/// whose coordinates are the ones the request's own parameters named.
+fn maven_pom(
+    target: ClientTarget<'_>,
+    group_id: &str,
+    artifact_id: &str,
+    version: &str,
+) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n\
@@ -1014,19 +1066,25 @@ fn java_pom(target: ClientTarget<'_>, names: &JavaNames<'_>) -> String {
          \x20   <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>\n\
          \x20 </properties>\n\
          </project>\n",
-        group = xml_text(&names.group_id),
-        artifact = xml_text(&names.artifact_id),
-        version = xml_text(names.version),
+        group = xml_text(group_id),
+        artifact = xml_text(artifact_id),
+        version = xml_text(version),
         name = xml_text(&target.api.name),
         description = xml_text(&target.generated_from()),
     )
 }
 
+/// The `pom.xml` of a generated `java` Maven project.
+fn java_pom(target: ClientTarget<'_>, names: &JavaNames<'_>) -> String {
+    maven_pom(target, &names.group_id, &names.artifact_id, names.version)
+}
+
 /// The `build.gradle` of a generated Gradle project: the Java library the client is, at the
 /// group and version the request configured.
 ///
-/// Shared by the `java` generator (when the request asks for a Gradle project) and the
-/// `android` one, which is always one.
+/// Written for the `java` generator when the request asks for a Gradle project; the project
+/// a `java` request configuring no supported build system gets is a Maven one
+/// ([`maven_pom`]).
 fn gradle_build(group_id: &str, version: &str) -> String {
     format!(
         "plugins {{\n\
@@ -1286,21 +1344,35 @@ struct RubyNames {
     module_name: String,
     /// The gem's version; defaults to [`DEFAULT_RUBY_GEM_VERSION`].
     version: String,
-    /// The gem's one library file, the path the gemspec lists and `require` loads.
+    /// The gem's entry file, the path the gemspec lists and `require "<gem-name>"` loads,
+    /// relative to the gem's own directory.
     library: String,
+    /// The file of the gem the client class is defined in, which the entry file loads:
+    /// `lib/<gem-name>/client.rb`, the path the gem's own namespace directory gives it.
+    client_library: String,
+    /// The directory of the archive the gem's files sit in: `generated_src/<gem-name>/`,
+    /// named from the gem the request configured.
+    directory: String,
+    /// What the gem is a client OF: the service the request's `service.name` names, the one
+    /// property whose published description states the client is named from it ("Name of the
+    /// service which is used to derive the name for your client").
+    service: String,
 }
 
 impl RubyNames {
     /// The names `configuration` asks for.
     fn of(configuration: &Configuration) -> Self {
-        let service = words(configuration.property_or(SERVICE_NAME, ""));
+        let service = configuration.property_or(SERVICE_NAME, "").to_string();
         let gem = configuration
             .property(RUBY_GEM_NAME)
-            .map_or_else(|| named(&service, "api", snake_case), ruby_gem_name);
+            .map_or_else(|| named(&words(&service), "api", snake_case), ruby_gem_name);
         Self {
             module_name: named(&words(&gem), "Api", pascal_case),
             library: format!("lib/{gem}.rb"),
+            client_library: format!("lib/{gem}/client.rb"),
+            directory: format!("{RUBY_GENERATED_SOURCE}/{gem}"),
             gem,
+            service,
             version: configuration
                 .property_or(RUBY_GEM_VERSION, DEFAULT_RUBY_GEM_VERSION)
                 .to_string(),
@@ -1331,8 +1403,10 @@ fn ruby_gem_name(configured: &str) -> String {
     named(&words(configured), "api", snake_case)
 }
 
-/// The Ruby project a `ruby` SDK is: the gemspec, the client the gem's one library file
-/// declares, and the README that states what the gem is.
+/// The Ruby project a `ruby` SDK is: the gemspec, the `VERSION` the gemspec reads the gem's
+/// version from, the README that states what the gem is, the gem's entry file, and the
+/// client class that entry file loads from the gem's own namespace directory — every one of
+/// them a file of the gem's own directory inside the archive ([`RubyNames::directory`]).
 fn ruby_project(
     target: ClientTarget<'_>,
     configuration: &Configuration,
@@ -1341,11 +1415,15 @@ fn ruby_project(
     let names = RubyNames::of(configuration);
     vec![
         (
-            format!("{}.gemspec", names.gem),
+            format!("{}/{}.gemspec", names.directory, names.gem),
             ruby_gemspec(target, &names),
         ),
         (
-            "README.md".to_string(),
+            format!("{}/{RUBY_VERSION_FILE}", names.directory),
+            format!("{}\n", names.version),
+        ),
+        (
+            format!("{}/README.md", names.directory),
             readme(
                 target,
                 operations,
@@ -1356,37 +1434,68 @@ fn ruby_project(
             ),
         ),
         (
-            names.library.clone(),
+            format!("{}/{}", names.directory, names.library),
+            ruby_entry(target, &names),
+        ),
+        (
+            format!("{}/{}", names.directory, names.client_library),
             ruby_client(target, &names, operations),
         ),
     ]
 }
 
-/// The gemspec of a generated gem.
+/// The entry file of a generated gem: the file `require "<gem-name>"` loads, which opens the
+/// gem's module and loads the client class from the gem's own namespace directory.
+fn ruby_entry(target: ClientTarget<'_>, names: &RubyNames) -> String {
+    format!(
+        "# frozen_string_literal: true\n\
+         \n\
+         require_relative \"{gem}/client\"\n\
+         \n\
+         # Ruby client for the {api} API, stage {stage}.\n\
+         {generated}\n\
+         module {module_name}\n\
+         end\n",
+        gem = ruby_text(&names.gem),
+        api = ruby_text(&target.api.name),
+        stage = ruby_text(&target.stage.stage_name),
+        generated = commented(&target.generated_from(), "# "),
+        module_name = names.module_name,
+    )
+}
+
+/// The gemspec of a generated gem: what the gem is called, what it is a client of, and the
+/// files it is built from.
+///
+/// The version is READ from the gem's own [`RUBY_VERSION_FILE`] rather than written into the
+/// spec, so the one place a generated gem states its version is that file, and re-stamping a
+/// gem is editing one line.
 fn ruby_gemspec(target: ClientTarget<'_>, names: &RubyNames) -> String {
     format!(
         "# frozen_string_literal: true\n\
          \n\
-         Gem::Specification.new do |spec|\n\
-         \x20 spec.name = \"{gem}\"\n\
-         \x20 spec.version = \"{version}\"\n\
-         \x20 spec.summary = \"Ruby client for the {api} API, stage {stage}\"\n\
-         \x20 spec.description = \"{description}\"\n\
-         \x20 spec.authors = [\"Amazon API Gateway\"]\n\
-         \x20 spec.files = [\"{library}\"]\n\
-         \x20 spec.require_paths = [\"lib\"]\n\
-         \x20 spec.metadata = {{\n\
+         Gem::Specification.new do |s|\n\
+         \x20 s.name = \"{gem}\"\n\
+         \x20 s.summary = \"{summary}\"\n\
+         \x20 s.version = \
+         File.read(File.expand_path(\"{RUBY_VERSION_FILE}\", __dir__)).strip\n\
+         \x20 s.authors = [\"Amazon API Gateway\"]\n\
+         \x20 s.require_paths = [\"lib\"]\n\
+         \x20 s.files = [\"{RUBY_VERSION_FILE}\", \"README.md\", \"{library}\", \
+         \"{client}\"]\n\
+         \x20 s.metadata = {{\n\
+         \x20   \"generated_from\" => \"{description}\",\n\
          \x20   \"rest_api_id\" => \"{api_id}\",\n\
          \x20   \"stage\" => \"{stage}\",\n\
          \x20   \"deployment_id\" => \"{deployment_id}\"\n\
          \x20 }}\n\
          end\n",
         gem = ruby_text(&names.gem),
-        version = ruby_text(&names.version),
-        api = ruby_text(&target.api.name),
+        summary = ruby_text(&names.service),
         stage = ruby_text(&target.stage.stage_name),
         description = ruby_text(&target.generated_from()),
         library = ruby_text(&names.library),
+        client = ruby_text(&names.client_library),
         api_id = ruby_text(&target.api.id),
         deployment_id = ruby_text(&target.deployment.id),
     )
@@ -1698,11 +1807,11 @@ fn javascript_method(operation: &ClientOperation) -> String {
 /// set by the time a project is written.
 #[derive(Debug)]
 struct AndroidNames {
-    /// The Gradle group id (`groupId`).
+    /// The Maven group id (`groupId`), the pom's `<groupId>`.
     group_id: String,
-    /// The Gradle project name (`artifactId`).
+    /// The Maven artifact id (`artifactId`), the pom's `<artifactId>`.
     artifact_id: String,
-    /// The project's version (`artifactVersion`).
+    /// The project's version (`artifactVersion`), the pom's `<version>`.
     version: String,
     /// The package the client is generated under (`invokerPackage`).
     package: String,
@@ -1729,9 +1838,10 @@ impl AndroidNames {
     }
 }
 
-/// The Android project an `android` SDK is: a Gradle project whose one class calls the stage
-/// over the HTTP client Android ships (`java.net.HttpURLConnection`), and the README that
-/// states what the project is.
+/// The Android project an `android` SDK is: a Maven project — one `pom.xml` carrying the
+/// `groupId`, `artifactId` and `artifactVersion` the request named — whose one class, under
+/// the `invokerPackage` the request named, calls the stage over the HTTP client Android
+/// ships (`java.net.HttpURLConnection`), and the README that states what the project is.
 fn android_project(
     target: ClientTarget<'_>,
     configuration: &Configuration,
@@ -1740,12 +1850,8 @@ fn android_project(
     let names = AndroidNames::of(configuration);
     vec![
         (
-            "build.gradle".to_string(),
-            gradle_build(&names.group_id, &names.version),
-        ),
-        (
-            "settings.gradle".to_string(),
-            format!("rootProject.name = '{}'\n", escaped_text(&names.artifact_id)),
+            "pom.xml".to_string(),
+            maven_pom(target, &names.group_id, &names.artifact_id, &names.version),
         ),
         (
             "README.md".to_string(),
@@ -2437,40 +2543,29 @@ fn readme(
 /// value that is not a package name cannot name a directory of sources, and `client` for a
 /// value that spells nothing at all.
 ///
-/// A segment that would start with a digit is prefixed with `_`, which is what makes it a
-/// Java identifier.
+/// A package the request names IS the directory its sources sit in, segment for segment, so
+/// it is reproduced as the request wrote it rather than rewritten.
 fn java_package(configured: &str) -> String {
     if is_java_package_name(configured) {
         return configured.to_string();
     }
-    let segments: Vec<String> = words(configured)
-        .into_iter()
-        .map(|word| {
-            if word.starts_with(|first: char| first.is_ascii_digit()) {
-                format!("_{word}")
-            } else {
-                word
-            }
-        })
-        .collect();
+    let segments: Vec<String> = words(configured);
     if segments.is_empty() {
         return "client".to_string();
     }
     segments.join(".")
 }
 
-/// Whether `package` is a Java package name: dot-separated identifiers, each starting with a
-/// letter or an underscore and carrying only letters, digits and underscores.
+/// Whether `package` is a Java package name: dot-separated segments of letters, digits and
+/// underscores, each of them a directory the sources can sit in.
 ///
-/// A configured package name that is not one cannot name a directory of sources, so the
-/// generated package is the one [`java_package`] derives from it instead.
+/// A configured package name that is not one — one carrying a separator, a relative segment
+/// or a character no directory of the project can be named with — cannot name a directory of
+/// sources, so the generated package is the one [`java_package`] derives from it instead.
 fn is_java_package_name(package: &str) -> bool {
     !package.is_empty()
         && package.split('.').all(|segment| {
-            segment
-                .chars()
-                .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            !segment.is_empty()
                 && segment
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric() || character == '_')

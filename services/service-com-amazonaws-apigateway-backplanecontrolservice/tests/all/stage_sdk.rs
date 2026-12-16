@@ -99,8 +99,7 @@ const PROJECTS: &[(&str, &[&str])] = &[
         "android",
         &[
             "README.md",
-            "build.gradle",
-            "settings.gradle",
+            "pom.xml",
             "src/main/java/com/petstore/invoker/PetstoreAndroidClient.java",
         ],
     ),
@@ -109,8 +108,23 @@ const PROJECTS: &[(&str, &[&str])] = &[
         "swift",
         &["Package.swift", "README.md", "Sources/PSClient/PSClient.swift"],
     ),
-    ("ruby", &["README.md", "lib/pet_store.rb", "pet_store.gemspec"]),
+    (
+        "ruby",
+        &[
+            "generated_src/pet_store/README.md",
+            "generated_src/pet_store/VERSION",
+            "generated_src/pet_store/lib/pet_store.rb",
+            "generated_src/pet_store/lib/pet_store/client.rb",
+            "generated_src/pet_store/pet_store.gemspec",
+        ],
+    ),
 ];
+
+/// The fixed sentence an `android` request that left any of the four parameters that
+/// sdkType's generation requires unset is refused with, whichever of them is missing.
+const ANDROID_PROPERTIES_MISSING: &str = "You must supply groupId, artifactId, \
+                                          artifactVersion and invokerPackage for Android SDK \
+                                          generation";
 
 /// The api's own `version`, so the attachment's file name — which is named for the version
 /// of the definition the SDK was generated from — is a stored value rather than a clock
@@ -437,9 +451,15 @@ fn assert_entries_are_inside_the_project(entries: &BTreeMap<String, String>, cas
 
 /// The `Operations` section of a generated README, whose method names are the same for every
 /// generator.
+///
+/// The README is found by its file name rather than at the archive root, because a generator
+/// whose project is laid out in a directory of its own (`ruby`) carries it inside that
+/// directory.
 fn readme_operations(entries: &BTreeMap<String, String>, case: &str) -> Vec<String> {
     let readme = entries
-        .get("README.md")
+        .iter()
+        .find(|(path, _)| *path == "README.md" || path.ends_with("/README.md"))
+        .map(|(_, text)| text)
         .unwrap_or_else(|| panic!("case {case}: expected a README.md, got {:?}", entries.keys()));
     readme
         .lines()
@@ -666,12 +686,13 @@ async fn a_configured_value_is_used_and_an_unset_property_falls_back_to_its_publ
     let defaulted = get_sdk(&gateway, &api, STAGE, "ruby", &[("service.name", "Pet Store")])
         .await
         .entries("GetSdk(ruby, defaults)");
-    let gemspec = defaulted
-        .get("pet_store.gemspec")
+    let version = defaulted
+        .get("generated_src/pet_store/VERSION")
         .expect("case GetSdk(ruby, defaults): the gem is named for the service");
-    assert!(
-        gemspec.contains("spec.version = \"1.0.0\""),
-        "case GetSdk(ruby, defaults): expected the published default version, got {gemspec}"
+    assert_eq!(
+        version.trim(),
+        "1.0.0",
+        "case GetSdk(ruby, defaults): expected the published default version, got {version:?}"
     );
     let configured = get_sdk(
         &gateway,
@@ -688,19 +709,26 @@ async fn a_configured_value_is_used_and_an_unset_property_falls_back_to_its_publ
     .entries("GetSdk(ruby, configured)");
     assert_eq!(
         configured.keys().cloned().collect::<BTreeSet<String>>(),
-        ["README.md", "lib/petstore_api.rb", "petstore_api.gemspec"]
-            .iter()
-            .map(|path| (*path).to_string())
-            .collect::<BTreeSet<String>>(),
+        [
+            "generated_src/petstore_api/README.md",
+            "generated_src/petstore_api/VERSION",
+            "generated_src/petstore_api/lib/petstore_api.rb",
+            "generated_src/petstore_api/lib/petstore_api/client.rb",
+            "generated_src/petstore_api/petstore_api.gemspec",
+        ]
+        .iter()
+        .map(|path| (*path).to_string())
+        .collect::<BTreeSet<String>>(),
         "case GetSdk(ruby, configured): expected the configured gem's own files, got {:?}",
         configured.keys()
     );
-    let gemspec = configured
-        .get("petstore_api.gemspec")
+    let version = configured
+        .get("generated_src/petstore_api/VERSION")
         .expect("case GetSdk(ruby, configured): the gem is named as configured");
-    assert!(
-        gemspec.contains("spec.version = \"4.5.6\""),
-        "case GetSdk(ruby, configured): expected the configured version, got {gemspec}"
+    assert_eq!(
+        version.trim(),
+        "4.5.6",
+        "case GetSdk(ruby, configured): expected the configured version, got {version:?}"
     );
 
     // The gem name is the only configured value that NAMES FILES of the project, so a value
@@ -788,20 +816,6 @@ async fn a_generator_missing_a_required_parameter_is_the_modelled_bad_request() 
         ("ruby", &[("service.name", "   ")], &["service.name"][..]),
         ("objectivec", &[], &["classPrefix"][..]),
         ("swift", &[("classPrefix", "")], &["classPrefix"][..]),
-        (
-            "android",
-            &[],
-            &["groupId", "artifactId", "artifactVersion", "invokerPackage"][..],
-        ),
-        (
-            "android",
-            &[
-                ("groupId", "com.petstore"),
-                ("artifactId", "petstore-android"),
-                ("artifactVersion", "2.1.0"),
-            ],
-            &["invokerPackage"][..],
-        ),
     ];
     for (sdk_type, parameters, properties) in missing {
         let case = format!("GetSdk({sdk_type}, without {properties:?})");
@@ -826,6 +840,64 @@ async fn a_generator_missing_a_required_parameter_is_the_modelled_bad_request() 
         assert!(
             !answer.message().contains("sdkType"),
             "case {case}: the refusal must not name the sdkType, got {:?}",
+            answer.message()
+        );
+    }
+
+    // `android`, whose required set `GetSdkRequest$parameters` fixes by name for the
+    // sdkType, is refused with that generator's OWN sentence, which asks for the whole set
+    // whichever of it the request left unset: the rows differ along how many are missing
+    // (all four, three of four, one of four), along WHICH one is missing, and along how it
+    // misses (absent, blank, whitespace only).
+    let android_parameters: &[&[(&str, &str)]] = &[
+        &[],
+        &[("groupId", "com.petstore")],
+        &[
+            ("groupId", "com.petstore"),
+            ("artifactId", "petstore-android"),
+            ("artifactVersion", "2.1.0"),
+        ],
+        &[
+            ("artifactId", "petstore-android"),
+            ("artifactVersion", "2.1.0"),
+            ("invokerPackage", "com.petstore.invoker"),
+        ],
+        &[
+            ("groupId", "com.petstore"),
+            ("artifactVersion", "2.1.0"),
+            ("invokerPackage", "com.petstore.invoker"),
+        ],
+        &[
+            ("groupId", "com.petstore"),
+            ("artifactId", "petstore-android"),
+            ("invokerPackage", "com.petstore.invoker"),
+        ],
+        &[
+            ("groupId", "com.petstore"),
+            ("artifactId", "petstore-android"),
+            ("artifactVersion", "2.1.0"),
+            ("invokerPackage", ""),
+        ],
+        &[
+            ("groupId", "   "),
+            ("artifactId", "petstore-android"),
+            ("artifactVersion", "2.1.0"),
+            ("invokerPackage", "com.petstore.invoker"),
+        ],
+    ];
+    for parameters in android_parameters {
+        let case = format!("GetSdk(android, with {parameters:?})");
+        let answer = get_sdk(&gateway, &api, STAGE, "android", parameters).await;
+        assert_eq!(
+            (answer.status, answer.error.as_deref()),
+            (400, Some("BadRequestException")),
+            "case {case}: expected the modelled refusal, got {:?}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.message(),
+            ANDROID_PROPERTIES_MISSING,
+            "case {case}: expected the android generator's own refusal, got {:?}",
             answer.message()
         );
     }
@@ -1018,4 +1090,242 @@ async fn the_sdk_is_of_the_deployment_the_stage_serves_and_generating_one_change
         "case GetSdk(javascript, redeployed): expected the project to name the deployment \
          {redeployment}, got {project}"
     );
+}
+
+/// `text` as the contents of an XML element: the three characters that would otherwise open
+/// markup, escaped, so a configured coordinate reaches the pom as the one value it is.
+fn element_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// One row of the android coordinate table: the `groupId`, `artifactId`, `artifactVersion`
+/// and `invokerPackage` the request carries, and the source file the invoker package names.
+type AndroidRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+#[tokio::test]
+async fn the_android_project_is_a_maven_project_carrying_the_requested_coordinates() {
+    let gateway = Gateway::new();
+    let (api, _, _) = deployed_api(&gateway).await;
+
+    // An `android` SDK is a Maven project: ONE pom.xml whose `<groupId>`, `<artifactId>` and
+    // `<version>` are the request's own `groupId`, `artifactId` and `artifactVersion`, and
+    // sources under the `invokerPackage` directory, which is the package the request named,
+    // segment for segment. The rows differ along the coordinates themselves — the number of
+    // package segments, a one-character id, a qualified and an unqualified version, a
+    // package segment that is no Java identifier, and a value carrying a character XML has
+    // to escape.
+    let rows: &[AndroidRow<'_>] = &[
+        (
+            "com.petstore",
+            "petstore-android",
+            "2.1.0",
+            "com.petstore.invoker",
+            "src/main/java/com/petstore/invoker/PetstoreAndroidClient.java",
+        ),
+        (
+            "org.example.pets",
+            "pets",
+            "1.0.0-SNAPSHOT",
+            "org.example",
+            "src/main/java/org/example/PetsClient.java",
+        ),
+        (
+            "a",
+            "b",
+            "0.0.1",
+            "a.b.c.d.e",
+            "src/main/java/a/b/c/d/e/BClient.java",
+        ),
+        (
+            "com.pets&co",
+            "pets-client",
+            "1.0",
+            "com.pets.client",
+            "src/main/java/com/pets/client/PetsClientClient.java",
+        ),
+        (
+            "com.example",
+            "orders",
+            "2.0",
+            "com.example.9lives.client",
+            "src/main/java/com/example/9lives/client/OrdersClient.java",
+        ),
+    ];
+    for (group_id, artifact_id, version, invoker_package, source) in rows {
+        let case = format!("GetSdk(android, {group_id}:{artifact_id}:{version})");
+        let answer = get_sdk(
+            &gateway,
+            &api,
+            STAGE,
+            "android",
+            &[
+                ("groupId", group_id),
+                ("artifactId", artifact_id),
+                ("artifactVersion", version),
+                ("invokerPackage", invoker_package),
+            ],
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case}: expected 200, got {} with {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let entries = answer.entries(&case);
+        assert_entries_are_inside_the_project(&entries, &case);
+
+        // Exactly one pom, the project's own: a build reads one set of coordinates.
+        let poms: Vec<&String> = entries
+            .keys()
+            .filter(|path| *path == "pom.xml" || path.ends_with("/pom.xml"))
+            .collect();
+        assert_eq!(
+            poms.len(),
+            1,
+            "case {case}: expected exactly one pom.xml, got {:?} among {:?}",
+            poms,
+            entries.keys()
+        );
+        let pom = entries
+            .get("pom.xml")
+            .unwrap_or_else(|| panic!("case {case}: expected a pom.xml, got {:?}", entries.keys()));
+        for expected in [
+            format!("<groupId>{}</groupId>", element_text(group_id)),
+            format!("<artifactId>{}</artifactId>", element_text(artifact_id)),
+            format!("<version>{}</version>", element_text(version)),
+        ] {
+            assert!(
+                pom.contains(&expected),
+                "case {case}: expected {expected} in the pom, got {pom}"
+            );
+        }
+
+        // The sources sit under the invoker package the request named, and declare it.
+        let client = entries.get(*source).unwrap_or_else(|| {
+            panic!(
+                "case {case}: expected the client under the invoker package at {source}, got {:?}",
+                entries.keys()
+            )
+        });
+        assert!(
+            client.contains(&format!("package {invoker_package};")),
+            "case {case}: expected the source to declare the invoker package, got {client}"
+        );
+
+        // A Maven project is built by Maven: no build file of the other build system.
+        let gradle: Vec<&String> = entries
+            .keys()
+            .filter(|path| path.ends_with(".gradle"))
+            .collect();
+        assert!(
+            gradle.is_empty(),
+            "case {case}: expected a Maven project, got {gradle:?} beside the pom"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_it_names() {
+    let gateway = Gateway::new();
+    let (api, _, _) = deployed_api(&gateway).await;
+
+    // A `ruby` SDK is laid out as `generated_src/<gem-name>/`, the gem named from the
+    // request's own parameters: the rows differ along where the gem name comes from — a
+    // configured name under either of its spellings, the service name it defaults to, a name
+    // carrying a separator, and one that is no gem name at all and is derived into one.
+    let rows: &[(&[(&str, &str)], &str)] = &[
+        (&[("service.name", "Pet Store")], "pet_store"),
+        (&[("serviceName", "Widget Depot")], "widget_depot"),
+        (
+            &[("service.name", "Pet Store"), ("ruby.gem-name", "widget-depot")],
+            "widget-depot",
+        ),
+        (
+            &[("service.name", "Pet Store"), ("ruby.gem-name", "stock_42")],
+            "stock_42",
+        ),
+        (
+            &[("service.name", "Pet Store"), ("ruby.gem-name", "../escape")],
+            "escape",
+        ),
+    ];
+    for (parameters, gem) in rows {
+        let case = format!("GetSdk(ruby, {parameters:?})");
+        let entries = get_sdk(&gateway, &api, STAGE, "ruby", parameters)
+            .await
+            .entries(&case);
+        let top = format!("generated_src/{gem}/");
+        let stray: Vec<&String> = entries
+            .keys()
+            .filter(|path| !path.starts_with(&top))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "case {case}: expected every entry under {top:?}, got {stray:?} of {}",
+            entries.len()
+        );
+        // The archive holds ONE gem directory, the one the parameters name.
+        let directories: BTreeSet<&str> = entries
+            .keys()
+            .filter_map(|path| path.strip_prefix("generated_src/"))
+            .filter_map(|path| path.split('/').next())
+            .collect();
+        assert_eq!(
+            directories,
+            BTreeSet::from([(*gem)]),
+            "case {case}: expected the gem directory {gem:?}, got {directories:?}"
+        );
+        assert_eq!(
+            entries.keys().cloned().collect::<BTreeSet<String>>(),
+            BTreeSet::from([
+                format!("{top}{gem}.gemspec"),
+                format!("{top}README.md"),
+                format!("{top}VERSION"),
+                format!("{top}lib/{gem}.rb"),
+                format!("{top}lib/{gem}/client.rb"),
+            ]),
+            "case {case}: expected the gem's gemspec, version, README, entry file and client, \
+             got {:?}",
+            entries.keys()
+        );
+        let gemspec = entries
+            .get(&format!("{top}{gem}.gemspec"))
+            .unwrap_or_else(|| panic!("case {case}: expected the gemspec of {gem}"));
+        assert!(
+            gemspec.contains(&format!("s.name = \"{gem}\"")),
+            "case {case}: expected the gemspec to name the gem, got {gemspec}"
+        );
+        assert!(
+            gemspec.contains(&format!("\"lib/{gem}.rb\", \"lib/{gem}/client.rb\"")),
+            "case {case}: expected the gemspec to list the gem's own sources, got {gemspec}"
+        );
+        // The gem states its version in its own VERSION file, which the gemspec reads.
+        assert!(
+            gemspec.contains("File.read(File.expand_path(\"VERSION\", __dir__)).strip"),
+            "case {case}: expected the gemspec to read the gem's VERSION, got {gemspec}"
+        );
+        // The entry file is what `require "<gem>"` loads, and it loads the client.
+        let entry = entries
+            .get(&format!("{top}lib/{gem}.rb"))
+            .unwrap_or_else(|| panic!("case {case}: expected the entry file of {gem}"));
+        assert!(
+            entry.contains(&format!("require_relative \"{gem}/client\"")),
+            "case {case}: expected the entry file to load the client, got {entry}"
+        );
+        // The gem is a client of the service the request's `service.name` named, under
+        // either of that property's spellings.
+        let service = parameters
+            .iter()
+            .find(|(name, _)| *name == "service.name" || *name == "serviceName")
+            .map(|(_, value)| *value)
+            .unwrap_or_else(|| panic!("case {case}: every row configures the service name"));
+        assert!(
+            gemspec.contains(&format!("s.summary = \"{service}\"")),
+            "case {case}: expected the gemspec to name the service {service:?}, got {gemspec}"
+        );
+    }
 }
