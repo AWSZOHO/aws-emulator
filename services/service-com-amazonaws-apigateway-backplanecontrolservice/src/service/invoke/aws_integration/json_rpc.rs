@@ -108,6 +108,7 @@ pub(super) struct JsonRpcApi {
 const SERVED: &[&JsonRpcApi] = &[
     &super::dynamodb::API,
     &super::kinesis::API,
+    &super::firehose::API,
     &super::states::API,
     &super::events::API,
 ];
@@ -594,6 +595,31 @@ mod tests {
                 "kinesis:ListStreams",
                 "arn:aws:kinesis:eu-west-1:000000000000:stream/*",
             ),
+            (
+                "a delivery-stream write naming its stream, an api whose inputs name no \
+                 resource by ARN at all",
+                &super::super::firehose::API,
+                "PutRecord",
+                r#"{"DeliveryStreamName":"orders","Record":{"Data":"aGk="}}"#,
+                "firehose:PutRecord",
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/orders",
+            ),
+            (
+                "a delivery-stream batch write, the other ingestion action of that api",
+                &super::super::firehose::API,
+                "PutRecordBatch",
+                r#"{"DeliveryStreamName":"orders","Records":[{"Data":"aGk="}]}"#,
+                "firehose:PutRecordBatch",
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/orders",
+            ),
+            (
+                "a delivery-stream request naming no stream",
+                &super::super::firehose::API,
+                "ListDeliveryStreams",
+                r#"{"Limit":10}"#,
+                "firehose:ListDeliveryStreams",
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/*",
+            ),
         ];
         for (case, api, action, body, expected_action, expected_resource) in rows {
             let call = call(api, action, body);
@@ -682,6 +708,31 @@ mod tests {
                 Addressed::Any,
             ),
             ("no body at all", &super::super::kinesis::API, "", Addressed::Any),
+            (
+                "a delivery-stream name",
+                &super::super::firehose::API,
+                r#"{"DeliveryStreamName":"orders","Record":{"Data":"aGk="}}"#,
+                Addressed::Named {
+                    resource_type: "deliverystream",
+                    name: "orders".to_string(),
+                },
+            ),
+            (
+                "a delivery-stream document carrying an ARN-valued member that names a \
+                 resource the stream WRITES rather than the one the call addresses",
+                &super::super::firehose::API,
+                r#"{"DeliveryStreamName":"orders","S3DestinationUpdate":{"BucketARN":"arn:aws:s3:::landing"}}"#,
+                Addressed::Named {
+                    resource_type: "deliverystream",
+                    name: "orders".to_string(),
+                },
+            ),
+            (
+                "a delivery-stream listing, which names no stream",
+                &super::super::firehose::API,
+                r#"{"Limit":10}"#,
+                Addressed::Any,
+            ),
         ];
         for (case, api, body, expected) in rows {
             let actual = addressed_resource(api, body.as_bytes());
@@ -743,6 +794,14 @@ mod tests {
                 "PutRecords",
                 r#"{"StreamARN":"arn:aws:kinesis:us-east-2:000000000000:stream/other","Records":[]}"#,
                 "arn:aws:kinesis:us-east-2:000000000000:stream/other",
+                ACCESS_DENIED_TYPE,
+            ),
+            (
+                "a delivery-stream write, whose frontend names it by the bare code too",
+                &super::super::firehose::API,
+                "PutRecord",
+                r#"{"DeliveryStreamName":"orders","Record":{"Data":"aGk="}}"#,
+                "arn:aws:firehose:eu-west-1:000000000000:deliverystream/orders",
                 ACCESS_DENIED_TYPE,
             ),
         ];
