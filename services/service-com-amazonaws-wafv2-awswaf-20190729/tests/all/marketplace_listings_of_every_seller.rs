@@ -77,14 +77,17 @@ async fn products_of_vendor(waf: &Waf, scope: &str, vendor: &str) -> Vec<Value> 
     )
 }
 
-/// The whole descriptor each cited listing is published with, one row per seller.
+/// The whole descriptor each cited listing is published with, one row per seller, and
+/// every listing of the seller that publishes more than one.
 ///
 /// The first row is a listing published on its seller's own notification topic and in
-/// named versions a web ACL can pin. The other two are published with the no-topic
-/// value and in no named versions — and each belongs to a seller that publishes no
-/// other listing, so a catalogue that dropped either would report that seller not at
-/// all. Every row carries the summary its seller publishes for that product, which
-/// reads nothing like the display name beside it.
+/// named versions a web ACL can pin. The others are published with the no-topic
+/// value and in no named versions — and the second belongs to a seller that publishes no
+/// other listing, so a catalogue that dropped it would report that seller not at
+/// all, while the last three are the three listings of ONE seller, so a catalogue that
+/// stopped at a seller's first listing would drop the rest of its inventory. Every row
+/// carries the summary its seller publishes for that product, which reads nothing like
+/// the display name beside it.
 fn cited_listings() -> Vec<Value> {
     vec![
         json!({
@@ -124,6 +127,34 @@ fn cited_listings() -> Vec<Value> {
                  XML external entity attacks) and server-side request forgery. The rule \
                  set includes support for XML and JSON payloads, and common web API \
                  frameworks.",
+            "SnsTopicArn": "n/a",
+            "IsVersioningSupported": false,
+            "IsAdvancedManagedRuleSet": false,
+        }),
+        json!({
+            "VendorName": "F5",
+            "ManagedRuleSetName": "Bots_Managed",
+            "ProductId": "41e4fe6f-3811-4ff6-a7ec-e5365fec1ce9",
+            "ProductLink": "https://aws.amazon.com/marketplace/pp/B0779MLFWS",
+            "ProductTitle": "Bot Protection Rules",
+            "ProductDescription": "Protect against automated attacks. Bot Protections \
+                 Rules is a partner managed rule group for AWS WAF that stops a broad \
+                 range of malicious bots activities such as vulnerability scanners, web \
+                 scrapers, DDoS tools, and forum spam tools.",
+            "SnsTopicArn": "n/a",
+            "IsVersioningSupported": false,
+            "IsAdvancedManagedRuleSet": false,
+        }),
+        json!({
+            "VendorName": "F5",
+            "ManagedRuleSetName": "CVE_Managed",
+            "ProductId": "1469b9da-f902-46b6-bccb-fbd4c5787faf",
+            "ProductLink": "https://aws.amazon.com/marketplace/pp/B0779MPHVH",
+            "ProductTitle": "Common Vulnerabilities & Exposures (CVE) Rules",
+            "ProductDescription": "Protect against CVEs. CVE Rules for AWS WAF provides \
+                 protection for high profile CVEs targeting the following: Apache, \
+                 Apache Struts, Bash, Elasticsearch, IIS, JBoss, JSP, Java, Joomla, \
+                 MySQL, Node.js, PHP, PHPMyAdmin, Perl, Ruby On Rails, and WordPress.",
             "SnsTopicArn": "n/a",
             "IsVersioningSupported": false,
             "IsAdvancedManagedRuleSet": false,

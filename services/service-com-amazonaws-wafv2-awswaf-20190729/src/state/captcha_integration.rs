@@ -13,10 +13,11 @@
 //! That is two halves, and both are this module's:
 //!
 //! * WHAT the URL is. A published address is one a client FETCHES, so the URL leads back
-//!   to THIS emulator ([`application_integration_url`]): the address this process is
-//!   ANSWERING ON — the emulator's own endpoint the request addressed, else the address it
-//!   is served at — with the PATH that is WAF's own, the account's integration id as the
-//!   single path segment and the trailing `/` a client appends an entry point to
+//!   to THIS emulator ([`application_integration_url`]): the address this PROCESS is
+//!   SERVED at — the one socket a later client can dial, since the reader of this member is
+//!   a page that loads the integration later and states no address of its own — with the
+//!   PATH that is WAF's own, the account's integration id as the single path segment and the
+//!   trailing `/` a client appends an entry point to
 //!   ([`integration_path`]). The authority AWS publishes
 //!   (`<id>.<region>.captcha-sdk.awswaf.com`) is the one part that cannot be published here:
 //!   nothing in this emulator resolves or answers on a name under AWS's own
@@ -136,17 +137,30 @@ pub fn captcha_integration_id() -> String {
 /// the URL names is the account's own on every call, and what the call moves is only WHERE
 /// that integration is reached.
 ///
-/// A URL an operation hands a caller to FETCH LATER has to lead back to this emulator, so the
-/// address is the one this process ANSWERS ON: the emulator's own endpoint the request
-/// addressed, else the address this process is served at, over the scheme that address is
-/// dialled over (`service_common::data_plane_addressing::announced_emulator_base`, the tree's
-/// one reading of the address this emulator announces of its own, which is also what keeps a
-/// request that reached this process through a front end published on the address that front
-/// end states the client dialled). AWS's own published authority
-/// (`<id>.<region>.captcha-sdk.<zone>`) is never published here: nothing in this emulator
-/// resolves or answers on a name under [`CAPTCHA_SDK_ZONE`], and a name composed under
-/// another zone resolves nowhere near this process either, so a client that followed one
-/// would fail to load the integration the answer says is there.
+/// A URL an operation hands a caller to FETCH LATER has to lead back to this emulator, and
+/// WHO dials this one decides which address of this process it names. The reader of this
+/// member is not the caller that read it: it is a PAGE — a script element, a build step, a
+/// host allow-list entry — that loads the integration later and states no address of its own,
+/// exactly the reader
+/// `service_common::data_plane_addressing::served_endpoint_authority` is the reading for. So
+/// the address published is the one this PROCESS is SERVED at, port included, because that is
+/// the one socket a later client can dial; the authority a CALLER stated is not it, since a
+/// request may state any `host[:port]` it likes and only this process's own listener answers.
+/// Two readings stand behind that one:
+///
+/// * a forwarding FRONT END states the address, and the scheme, a client dialled IT at
+///   (`forwarded_authority`, `forwarded_scheme`) — the client reaches this process through it,
+///   so that is where a later client reaches the integration too;
+/// * a process served on NO port at all (`::smithy_server_runtime::UNSERVED_URL_BASE` names no
+///   address — a router embedded in another program, or a test) answers every reader inside
+///   the process, where a request is resolved by the address it names rather than dialled, so
+///   there the address a caller stated is one this router answers on
+///   (`host_names_the_bound_interface`).
+///
+/// AWS's own published authority (`<id>.<region>.captcha-sdk.<zone>`) is never published here:
+/// nothing in this emulator resolves or answers on a name under [`CAPTCHA_SDK_ZONE`], and a
+/// name composed under another zone resolves nowhere near this process either, so a client
+/// that followed one would fail to load the integration the answer says is there.
 ///
 /// The PATH is AWS's own and the one this service SERVES the integration at
 /// ([`integration_path`], [`addressed_integration`], [`integration_asset`],
@@ -156,13 +170,37 @@ pub fn captcha_integration_id() -> String {
 /// points, or that fetches the same path at any other address this emulator answers on, reads
 /// and loads what it would on AWS.
 pub fn application_integration_url(parts: &::http::request::Parts, served_base: &str) -> String {
-    use ::service_common::data_plane_addressing as addressing;
-
     format!(
         "{}{}",
-        addressing::announced_emulator_base(parts, served_base),
+        integration_base(parts, served_base),
         integration_path()
     )
+}
+
+/// The `scheme://host[:port]` the integration is published at, for the reasons
+/// [`application_integration_url`] states: the address a front end says the client dialled it
+/// at, else the address this process is served at, else — for a process served on no port —
+/// the address its own callers state, where they name the interface this router answers on.
+fn integration_base(parts: &::http::request::Parts, served_base: &str) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let stated_by_the_front_end = addressing::forwarded_authority(&parts.headers);
+    let scheme = match stated_by_the_front_end.is_some() {
+        true => addressing::forwarded_scheme(&parts.headers).unwrap_or(addressing::ANNOUNCED_SCHEME),
+        false => addressing::ANNOUNCED_SCHEME,
+    };
+    let authority = stated_by_the_front_end
+        .or_else(|| addressing::served_endpoint_authority(served_base))
+        .or_else(|| {
+            addressing::reached_emulator_endpoint_of_parts(parts)
+                .filter(|authority| addressing::host_names_the_bound_interface(authority))
+        })
+        .unwrap_or_else(|| {
+            addressing::url_authority(served_base)
+                .trim_end_matches('/')
+                .to_string()
+        });
+    format!("{scheme}://{authority}")
 }
 
 /// The HOST AWS publishes an integration of `integration_id` answered in `region` under, in
@@ -446,62 +484,107 @@ fn integrates_with_the_application(vendor_name: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The request parts of one call a client made to `host`.
-    fn parts(host: &str) -> ::http::request::Parts {
-        ::http::Request::builder()
+    /// The request parts of one call a client made to `host`, carrying the `forwarded`
+    /// headers a front end in front of this process would have added.
+    fn forwarded_parts(host: &str, forwarded: &[(&str, &str)]) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder()
             .method("POST")
             .uri("/")
-            .header("host", host)
+            .header("host", host);
+        for (name, value) in forwarded {
+            builder = builder.header(*name, *value);
+        }
+        builder
             .body(())
             .expect("a request naming a host")
             .into_parts()
             .0
     }
 
+    /// One row of the table below: what it is, the base the process is served at, the host
+    /// the client dialled, the headers a front end in front of it added, and the base the
+    /// published URL must then be composed on.
+    type AddressRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+    );
+
     /// RULE: the `ApplicationIntegrationURL` this service publishes is the address this
-    /// process ANSWERS ON — the emulator's own endpoint the request addressed, else the
-    /// address it is served at — followed by the integration path WAF publishes and this
-    /// service serves, and it never names a host of AWS's own.
+    /// PROCESS is SERVED at — or the address a forwarding front end states the client
+    /// dialled it at, and, for a process served on no port, the address its own callers
+    /// state — followed by the integration path WAF publishes and this service serves, and
+    /// it never names a host of AWS's own.
     #[test]
     fn the_published_integration_url_is_an_address_this_emulator_answers_on() {
         // The rows differ along what the composition generalises over: the address this
         // process is served at (a loopback literal, a name an operator serves it under, and
-        // no served port at all) and the host the client dialled (one naming a service, the
-        // emulator's own endpoint, and another address of this emulator).
-        let rows: &[(&str, &str, &str, &str)] = &[
+        // no served port at all), the host the client dialled (one naming a service, the
+        // emulator's own endpoint, and another address of this emulator — which must not
+        // move the published address), and what a front end states.
+        let rows: &[AddressRow] = &[
             (
                 "a client that dialled a host naming a service",
                 "https://127.0.0.1:38081",
                 "wafv2.us-west-2.amazonaws.com",
+                &[],
                 "https://127.0.0.1:38081",
             ),
             (
                 "a client that dialled this emulator's own endpoint",
                 "https://127.0.0.1:38081",
                 "127.0.0.1:38081",
+                &[],
                 "https://127.0.0.1:38081",
             ),
             (
-                "a client that dialled another address of this emulator",
+                "a client that dialled another port than the one this process answers on",
                 "https://127.0.0.1:38081",
                 "127.0.0.1:9443",
-                "https://127.0.0.1:9443",
+                &[],
+                "https://127.0.0.1:38081",
             ),
             (
                 "an emulator served under a name of its own",
                 "https://waf-front-door.internal:8443",
                 "wafv2.us-west-2.amazonaws.com",
+                &[],
                 "https://waf-front-door.internal:8443",
+            ),
+            (
+                "the address a front end states the client dialled it at",
+                "https://127.0.0.1:38081",
+                "wafv2.us-west-2.amazonaws.com",
+                &[("x-forwarded-host", "10.0.0.5:8443")],
+                "https://10.0.0.5:8443",
+            ),
+            (
+                "the scheme a front end states that address is dialled over",
+                "https://127.0.0.1:38081",
+                "wafv2.us-west-2.amazonaws.com",
+                &[("x-forwarded-host", "10.0.0.5"), ("x-forwarded-proto", "http")],
+                "http://10.0.0.5",
             ),
             (
                 "an emulator served on no port at all",
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
                 "wafv2.us-west-2.amazonaws.com",
+                &[],
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
             ),
+            (
+                "a caller of an emulator served on no port at all",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                "127.0.0.1:9443",
+                &[],
+                "https://127.0.0.1:9443",
+            ),
         ];
-        for (case, served_base, host, expected_base) in rows {
-            let published = application_integration_url(&parts(host), served_base);
+        for (case, served_base, host, forwarded, expected_base) in rows {
+            let published =
+                application_integration_url(&forwarded_parts(host, forwarded), served_base);
             let expected = format!("{expected_base}{}", integration_path());
             assert_eq!(
                 published, expected,

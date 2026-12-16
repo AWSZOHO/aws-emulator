@@ -13,8 +13,8 @@
 //! that you have defined for the key". So the value is an ENCODING OVER THE KEY'S
 //! RECORD, sealed under a key only this service holds: the key's definition — the
 //! scope it was minted in, the set of token domains it was minted over, the version
-//! WAF manages it by and the instant it was minted at — is written into a document,
-//! the document is encrypted, and the encrypted document IS the key value. Decrypting
+//! WAF manages it by and the instant it was minted at — is written as a record, the
+//! record is encrypted, and the encrypted record IS the key value. Decrypting
 //! a key therefore recovers the record from the value itself, which is what "in
 //! decrypted form" names and what lets a caller check the token domains defined for a
 //! key by holding the key. It is also why a key is DECRYPTED rather than read: the
@@ -33,15 +33,22 @@
 //!
 //! Three consequences this module keeps:
 //!
-//! * a key's WIDTH follows the definition it encodes, because the sealed document
-//!   carries the token domains themselves — a key minted over one short domain is
-//!   narrower than one minted over five long ones, and nothing is padded out to the
-//!   widest definition the model would allow. The only fixed part is the sealing
-//!   itself ([`API_KEY_ENVELOPE_OVERHEAD_LEN`]: the nonce in front of the ciphertext
-//!   and the authentication tag behind it);
-//! * a key is still UNPREDICTABLE and unforgeable: every document carries the key's
+//! * a key's WIDTH is a function of the definition it encodes and of nothing else. The
+//!   record is sealed as the record's OWN BYTES ([`api_key_record`]), so a key is as wide
+//!   as the token domains it carries plus two FIXED parts and no more: the sealing itself
+//!   ([`API_KEY_ENVELOPE_OVERHEAD_LEN`]: the nonce in front of the ciphertext and the
+//!   authentication tag behind it) and the record's own fixed fields
+//!   ([`API_KEY_RECORD_OVERHEAD_LEN`]: the generation, the scope, the version, the
+//!   creation instant and the key's identifier). A key minted over one short domain is
+//!   narrower than one minted over five long ones by exactly the difference between the
+//!   two definitions, nothing is padded out to the widest definition the model would
+//!   allow, and none of this service's own bookkeeping — a document syntax, a member
+//!   name, an identifier written as text rather than as the bytes it is — widens the
+//!   value a client is handed, which is what keeps the published key's width the
+//!   definition's and not this build's;
+//! * a key is still UNPREDICTABLE and unforgeable: every record carries the key's
 //!   own fresh identifier, so two mints over one definition are two different values,
-//!   and the authentication tag over the whole document is what says a value handed
+//!   and the authentication tag over the whole record is what says a value handed
 //!   back is one this service sealed rather than one a client wrote itself;
 //! * the rendering is both the WRITER and the READER of a key, so the form a key is
 //!   accepted in ([`is_api_key_shaped`], [`api_key_envelope`]) and the widths it is
@@ -69,64 +76,85 @@ const API_KEY_TAG_LEN: usize = 16;
 /// of its own definition, so a key is this many bytes plus the definition it encodes.
 pub const API_KEY_ENVELOPE_OVERHEAD_LEN: usize = API_KEY_NONCE_LEN + API_KEY_TAG_LEN;
 
-/// The layout of the sealed document this build writes and reads, so a value sealed
+/// The GENERATION of the sealed record this build writes and reads, so a value sealed
 /// under a layout this build does not know is not read as though it were this one.
-const API_KEY_DOCUMENT_LAYOUT: i64 = 5;
+const API_KEY_RECORD_GENERATION: u8 = 6;
 
-/// The document member carrying [`API_KEY_DOCUMENT_LAYOUT`].
-const API_KEY_LAYOUT_MEMBER: &str = "Layout";
+/// How many bytes of the record [`API_KEY_RECORD_GENERATION`] takes.
+const API_KEY_GENERATION_LEN: usize = 1;
 
-/// The document member carrying the `Scope` the key was minted in
-/// (`smithy_query(query="shape",shape="Scope")` → `CLOUDFRONT | REGIONAL`).
-const API_KEY_SCOPE_MEMBER: &str = "Scope";
+/// How many bytes of the record the `Scope` the key was minted in takes: one of the two
+/// namespaces the model has (`smithy_query(query="shape",shape="Scope")` →
+/// `CLOUDFRONT | REGIONAL`), written as the byte that names it
+/// ([`api_key_scope_byte`]).
+const API_KEY_SCOPE_LEN: usize = 1;
 
-/// The document member carrying the key's token domains, named after the member every
-/// read of a key reports them as (`APIKeySummary$TokenDomains`,
-/// `GetDecryptedAPIKeyResponse$TokenDomains`).
-const API_KEY_TOKEN_DOMAINS_MEMBER: &str = "TokenDomains";
-
-/// The document member carrying when the key was minted, named after
-/// `APIKeySummary$CreationTimestamp`, in the milliseconds since the Unix epoch a
-/// modelled timestamp is compared at (see [`date_time_millis`]).
-const API_KEY_CREATION_TIMESTAMP_MEMBER: &str = "CreationTimestamp";
-
-/// The document member carrying the version WAF manages the key by, named after the
-/// member every read of a key reports it as (`APIKeySummary$Version`, "internal value
-/// used by WAF to manage the key" — [`MINTED_API_KEY_VERSION`]).
+/// How many bytes of the record the version WAF manages the key by takes
+/// (`APIKeySummary$Version`, an `APIKeyVersion`: "internal value used by WAF to manage
+/// the key", `range(min 0)` over a 32-bit integer — [`MINTED_API_KEY_VERSION`]).
 ///
 /// Part of the key's record, so it travels INSIDE the value like the rest of it: a
 /// value whose version is not the one the record beside it carries is not that key,
 /// which is what lets a read check the key it was handed against the key it holds
 /// rather than only against its own store.
-const API_KEY_VERSION_MEMBER: &str = "Version";
+const API_KEY_VERSION_LEN: usize = (i32::BITS / u8::BITS) as usize;
 
-/// The document member carrying the key's own fresh identifier.
-const API_KEY_IDENTIFIER_MEMBER: &str = "KeyId";
+/// How many bytes of the record the instant the key was minted at takes
+/// (`APIKeySummary$CreationTimestamp`), in the milliseconds since the Unix epoch a
+/// modelled timestamp is compared at (see [`date_time_millis`]).
+const API_KEY_CREATION_TIMESTAMP_LEN: usize = (i64::BITS / u8::BITS) as usize;
 
-/// How many bytes of [`fresh_entropy`] the key's own identifier is drawn from.
+/// How many bytes of [`fresh_entropy`] the key's own identifier is drawn from, carried
+/// in the record as those bytes themselves.
 ///
-/// The identifier is what makes a key UNPREDICTABLE: everything else the document
+/// The identifier is what makes a key UNPREDICTABLE: everything else the record
 /// carries is the definition the request named, so without it a key would be a
 /// function of the request and two mints over one definition would be one value.
 const API_KEY_IDENTIFIER_BYTES: usize = 16;
 
-/// How many characters the identifier renders as: two lowercase hex characters per
-/// byte.
-const API_KEY_IDENTIFIER_LEN: usize = API_KEY_IDENTIFIER_BYTES * 2;
-
 /// The identifier is drawn from a digest that HAS that many bytes, so the slice
-/// [`api_key_document`] renders is always there.
+/// [`api_key_record`] carries is always there.
 const _: () = assert!(API_KEY_IDENTIFIER_BYTES <= 32);
 
+/// The byte the record writes BETWEEN the token domains it carries.
+///
+/// A token domain is text over `TokenDomain`'s own pattern
+/// (`smithy_query(query="shape",shape="TokenDomain")` → `^[\w\.\-/]+$`), which admits no
+/// control character, so this separates the domains of a set unambiguously and costs one
+/// byte per FURTHER domain and nothing per key.
+const API_KEY_DOMAIN_SEPARATOR: u8 = b'\n';
+
+/// Everything the sealed record carries BESIDES the token domains themselves: the
+/// generation it is written under, the scope, the version, the creation instant and the
+/// key's own identifier.
+///
+/// The second of the two FIXED parts of a key's width (the sealing
+/// [`API_KEY_ENVELOPE_OVERHEAD_LEN`] is the first), which is what makes the width of a
+/// key a function of its definition alone: a key carries its domains' own bytes, one
+/// separator between each pair of them, and these.
+pub const API_KEY_RECORD_OVERHEAD_LEN: usize = API_KEY_GENERATION_LEN
+    + API_KEY_SCOPE_LEN
+    + API_KEY_VERSION_LEN
+    + API_KEY_CREATION_TIMESTAMP_LEN
+    + API_KEY_IDENTIFIER_BYTES;
+
+/// The shortest a token domain can be
+/// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`), which is the
+/// least a definition can add to a key.
+const MIN_TOKEN_DOMAIN_LENGTH: usize = 1;
+
 /// The NARROWEST envelope a value can be and still be a key: the sealing's own
-/// overhead plus the key's own identifier, which every document carries.
+/// overhead, the record's own fixed fields and the shortest definition a key can carry —
+/// one token domain of one character, since a key "contains a set of token domains" and
+/// `CreateAPIKey`'s `TokenDomains` is `length(min 1)`.
 ///
 /// A floor rather than a width: a key's width follows the definition it encodes, so
-/// what can be checked of a value without opening it is that it carries at least the
-/// sealing and an identifier, and no more than a key can be rendered in at all
+/// what can be checked of a value without opening it is that it carries at least a
+/// sealed record of a definition, and no more than a key can be rendered in at all
 /// ([`MAX_API_KEY_ENVELOPE_LEN`]).
-pub const MIN_API_KEY_ENVELOPE_LEN: usize =
-    API_KEY_ENVELOPE_OVERHEAD_LEN + API_KEY_IDENTIFIER_LEN;
+pub const MIN_API_KEY_ENVELOPE_LEN: usize = API_KEY_ENVELOPE_OVERHEAD_LEN
+    + API_KEY_RECORD_OVERHEAD_LEN
+    + MIN_TOKEN_DOMAIN_LENGTH;
 
 /// How many characters an envelope of `bytes` bytes renders as: base64 carries four
 /// characters per three bytes, and an UNPADDED rendering ([`api_key_coder`]) writes only
@@ -200,65 +228,75 @@ fn api_key_coder() -> &'static ::base64::engine::general_purpose::GeneralPurpose
     &::base64::engine::general_purpose::URL_SAFE_NO_PAD
 }
 
-/// The canonical `Scope` word `scope` names, or `None` for a value that names no scope
-/// at all — a key is minted in one of the two namespaces the model has, and a value
+/// The byte the record names `scope` by, or `None` for a value that names no scope at
+/// all — a key is minted in one of the two namespaces the model has, and a value
 /// outside them names none.
-fn api_key_scope_word(scope: &str) -> Option<&'static str> {
-    if scope == SCOPE_CLOUDFRONT {
-        Some(SCOPE_CLOUDFRONT)
-    } else if scope == SCOPE_REGIONAL {
-        Some(SCOPE_REGIONAL)
-    } else {
-        None
-    }
+fn api_key_scope_byte(scope: &str) -> Option<u8> {
+    API_KEY_SCOPE_BYTES
+        .iter()
+        .find(|(word, _)| *word == scope)
+        .map(|(_, byte)| *byte)
 }
 
-/// The document an API key's envelope seals: the key's RECORD — the scope it was
+/// The `Scope` word `byte` names, the inverse of [`api_key_scope_byte`], or `None` for a
+/// byte naming no namespace.
+fn api_key_scope_word(byte: u8) -> Option<&'static str> {
+    API_KEY_SCOPE_BYTES
+        .iter()
+        .find(|(_, named)| *named == byte)
+        .map(|(word, _)| *word)
+}
+
+/// The byte each `Scope` word is written as inside a key's record, stated once so the
+/// writer and the reader of a key cannot disagree on it.
+const API_KEY_SCOPE_BYTES: &[(&str, u8)] = &[(SCOPE_CLOUDFRONT, 1), (SCOPE_REGIONAL, 2)];
+
+/// The record an API key's envelope seals: the key's own RECORD — the scope it was
 /// minted in, the token domains it "contains" as the set they are
 /// ([`normalized_token_domains`]), the version WAF manages it by and the instant it was
-/// minted — beside the layout it is written under and the key's own fresh identifier.
+/// minted — beside the generation it is written under and the key's own fresh
+/// identifier.
 ///
-/// `None` when `scope` names neither namespace, which is no key to seal at all.
+/// `None` when there is no key to seal at all: a scope that names neither namespace, a
+/// definition naming no token domain (`TokenDomains` is `length(min 1)`), or a domain
+/// carrying the byte the record separates domains with, which no `TokenDomain` does.
 ///
-/// The document is written with the maintained JSON coder this crate already reads and
-/// writes documents with, so it is as wide as the record it carries and no wider,
-/// and a key is an encoding OVER that record rather than a bookkeeping record of
-/// fixed width beside it.
-fn api_key_document(
+/// The record is written as the record's OWN BYTES — its fixed fields
+/// ([`API_KEY_RECORD_OVERHEAD_LEN`]) and then the domains themselves, one
+/// [`API_KEY_DOMAIN_SEPARATOR`] between each pair — so it is as wide as the definition it
+/// carries and no wider, and a key is an encoding OVER that definition rather than a
+/// document of this service's own whose syntax a client would be handed the width of.
+fn api_key_record(
     scope: &str,
     token_domains: &[String],
     created_at_millis: i64,
 ) -> Option<Vec<u8>> {
-    let identifier = ::hex::encode(fresh_entropy().get(..API_KEY_IDENTIFIER_BYTES)?);
-    let mut document = ::serde_json::Map::new();
-    document.insert(
-        API_KEY_LAYOUT_MEMBER.to_string(),
-        ::serde_json::Value::from(API_KEY_DOCUMENT_LAYOUT),
-    );
-    document.insert(
-        API_KEY_SCOPE_MEMBER.to_string(),
-        ::serde_json::Value::from(api_key_scope_word(scope)?),
-    );
-    document.insert(
-        API_KEY_TOKEN_DOMAINS_MEMBER.to_string(),
-        ::serde_json::Value::from(normalized_token_domains(token_domains)),
-    );
-    document.insert(
-        API_KEY_CREATION_TIMESTAMP_MEMBER.to_string(),
-        ::serde_json::Value::from(created_at_millis),
-    );
+    let entropy = fresh_entropy();
+    let identifier = entropy.get(..API_KEY_IDENTIFIER_BYTES)?;
+    let domains = normalized_token_domains(token_domains);
+    if domains.is_empty()
+        || domains
+            .iter()
+            .any(|domain| domain.is_empty() || domain.as_bytes().contains(&API_KEY_DOMAIN_SEPARATOR))
+    {
+        return None;
+    }
+    let mut record: Vec<u8> = Vec::with_capacity(API_KEY_RECORD_OVERHEAD_LEN);
+    record.push(API_KEY_RECORD_GENERATION);
+    record.push(api_key_scope_byte(scope)?);
     // The version a key WAF minted carries, which is the version its record is written
     // with: nothing here re-versions a stored key, so the value and the record agree on
     // it for the key's whole life.
-    document.insert(
-        API_KEY_VERSION_MEMBER.to_string(),
-        ::serde_json::Value::from(MINTED_API_KEY_VERSION),
-    );
-    document.insert(
-        API_KEY_IDENTIFIER_MEMBER.to_string(),
-        ::serde_json::Value::from(identifier),
-    );
-    ::serde_json::to_vec(&::serde_json::Value::Object(document)).ok()
+    record.extend_from_slice(&MINTED_API_KEY_VERSION.to_be_bytes());
+    record.extend_from_slice(&created_at_millis.to_be_bytes());
+    record.extend_from_slice(identifier);
+    for (index, domain) in domains.iter().enumerate() {
+        if index > 0 {
+            record.push(API_KEY_DOMAIN_SEPARATOR);
+        }
+        record.extend_from_slice(domain.as_bytes());
+    }
+    Some(record)
 }
 
 /// A fresh API key value for a key defined in `scope` over `token_domains` at
@@ -270,11 +308,12 @@ fn api_key_document(
 /// `smithy_query(query="shape",shape="APIKey")`), and the key "contains a set of token
 /// domains" a caller can "check" by decrypting it. So the value is the key's own
 /// definition, sealed: a fresh [`API_KEY_NONCE_LEN`]-byte nonce, the ciphertext of
-/// [`api_key_document`] and its [`API_KEY_TAG_LEN`]-byte tag, rendered with
+/// [`api_key_record`] and its [`API_KEY_TAG_LEN`]-byte tag, rendered with
 /// [`api_key_coder`].
 ///
-/// A key is therefore as wide as what it encodes — [`API_KEY_ENVELOPE_OVERHEAD_LEN`]
-/// bytes plus the document of its definition — so a key minted over five long domains
+/// A key is therefore as wide as what it encodes — the definition's own bytes plus the
+/// two fixed parts of the scheme ([`API_KEY_ENVELOPE_OVERHEAD_LEN`] and
+/// [`API_KEY_RECORD_OVERHEAD_LEN`]) — so a key minted over five long domains
 /// is wider than one minted over a single short one, and every key stays inside
 /// `APIKey`'s own ceiling, which is the width a key is rendered up to at all
 /// ([`MAX_API_KEY_ENVELOPE_LEN`]).
@@ -298,13 +337,13 @@ pub fn new_api_key(
     let sealed = api_key_cipher()
         .encrypt(
             ::aes_gcm::Nonce::from_slice(nonce),
-            api_key_document(scope, token_domains, created_at_millis)?.as_slice(),
+            api_key_record(scope, token_domains, created_at_millis)?.as_slice(),
         )
         .ok()?;
     let mut envelope: Vec<u8> = Vec::with_capacity(nonce.len() + sealed.len());
     envelope.extend_from_slice(nonce);
     envelope.extend_from_slice(&sealed);
-    // A definition whose document does not render inside the length the model allows a
+    // A definition whose record does not seal inside the length the model allows a
     // key is no key to hand back: the mint reports that rather than answering a value
     // outside `APIKey`'s own bounds.
     if !(MIN_API_KEY_ENVELOPE_LEN..=MAX_API_KEY_ENVELOPE_LEN).contains(&envelope.len()) {
@@ -380,36 +419,57 @@ pub fn is_api_key_shaped(value: &str) -> bool {
 }
 
 /// What `value` decrypts to, or `None` when it is not a key this service sealed — a
-/// value of another form, one sealed under another document layout, or one whose
+/// value of another form, one sealed under another record generation, or one whose
 /// authentication tag does not hold.
 pub fn decrypt_api_key(value: &str) -> Option<DecryptedApiKey> {
     use ::aes_gcm::aead::Aead;
 
     let envelope = api_key_envelope(value)?;
     let (nonce, sealed) = envelope.split_at(API_KEY_NONCE_LEN);
-    let document = api_key_cipher()
+    let record = api_key_cipher()
         .decrypt(::aes_gcm::Nonce::from_slice(nonce), sealed)
         .ok()?;
-    decrypted_definition(&document)
+    decrypted_definition(&record)
 }
 
-/// The record the sealed `document` spells, or `None` for a document this build
-/// does not read as one: another layout, a scope naming no namespace, a member missing
-/// or carrying something else than the record's own type.
-fn decrypted_definition(document: &[u8]) -> Option<DecryptedApiKey> {
-    let document: ::serde_json::Value = ::serde_json::from_slice(document).ok()?;
-    if document.get(API_KEY_LAYOUT_MEMBER)?.as_i64()? != API_KEY_DOCUMENT_LAYOUT {
+/// The definition the sealed `record` spells, or `None` for a record this build does
+/// not read as one: another generation, a scope naming no namespace, a record too
+/// short to carry its fixed fields, or a definition naming no token domain.
+///
+/// The inverse of [`api_key_record`], field for field, so what a key is MINTED with is
+/// what a key READS back.
+fn decrypted_definition(record: &[u8]) -> Option<DecryptedApiKey> {
+    if *record.first()? != API_KEY_RECORD_GENERATION {
         return None;
     }
-    let scope = api_key_scope_word(document.get(API_KEY_SCOPE_MEMBER)?.as_str()?)?.to_string();
-    let created_at_millis = document.get(API_KEY_CREATION_TIMESTAMP_MEMBER)?.as_i64()?;
-    let version = i32::try_from(document.get(API_KEY_VERSION_MEMBER)?.as_i64()?).ok()?;
-    // The identifier is read even though no reader reports it: a document without one
-    // is not a document this service sealed.
-    document.get(API_KEY_IDENTIFIER_MEMBER)?.as_str()?;
+    let scope = api_key_scope_word(*record.get(API_KEY_GENERATION_LEN)?)?.to_string();
+    let version_at = API_KEY_GENERATION_LEN + API_KEY_SCOPE_LEN;
+    let version = i32::from_be_bytes(
+        record
+            .get(version_at..version_at + API_KEY_VERSION_LEN)?
+            .try_into()
+            .ok()?,
+    );
+    let minted_at = version_at + API_KEY_VERSION_LEN;
+    let created_at_millis = i64::from_be_bytes(
+        record
+            .get(minted_at..minted_at + API_KEY_CREATION_TIMESTAMP_LEN)?
+            .try_into()
+            .ok()?,
+    );
+    // The identifier is read even though no reader reports it: a record that does not
+    // carry one whole is not a record this service sealed.
+    record.get(minted_at + API_KEY_CREATION_TIMESTAMP_LEN..API_KEY_RECORD_OVERHEAD_LEN)?;
     let mut token_domains: Vec<String> = Vec::new();
-    for domain in document.get(API_KEY_TOKEN_DOMAINS_MEMBER)?.as_array()? {
-        token_domains.push(domain.as_str()?.to_string());
+    for domain in record
+        .get(API_KEY_RECORD_OVERHEAD_LEN..)?
+        .split(|byte| *byte == API_KEY_DOMAIN_SEPARATOR)
+    {
+        let domain = ::std::str::from_utf8(domain).ok()?;
+        if domain.is_empty() {
+            return None;
+        }
+        token_domains.push(domain.to_string());
     }
     Some(DecryptedApiKey {
         scope,

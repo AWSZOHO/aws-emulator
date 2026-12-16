@@ -293,10 +293,10 @@ const IMPERVA: MarketplaceSeller = MarketplaceSeller {
     notification_topic: None,
 };
 
-/// The seller of the `API_Managed` managed rule group, which the catalogue publishes
-/// no notification topic of.
+/// The seller of the `API_Managed`, `Bots_Managed` and `CVE_Managed` managed rule
+/// groups, which the catalogue publishes no notification topic of.
 ///
-/// A fifth seller, and the one whose listing is published under a title that names
+/// A fifth seller, and the one whose listings are published under titles that name
 /// neither the seller nor the Marketplace: a `VendorName` is what identifies a group's
 /// publisher, so nothing about a listing is read off the words of its title.
 const F5: MarketplaceSeller = MarketplaceSeller {
@@ -441,6 +441,33 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
          attacks) and server-side request forgery. The rule set includes support for \
          XML and JSON payloads, and common web API frameworks.",
         "https://aws.amazon.com/marketplace/pp/B07M948X2H",
+    ),
+    // The same seller's two further listings, published after its API-security one: a
+    // seller publishes as many products as it offers, and the catalogue carries each on
+    // the identity its publisher publishes it under, so the family does not stop at the
+    // first listing of a seller. Both are published with no topic their changes are
+    // announced on and in no named versions a web ACL can pin.
+    unannounced_listing(
+        &F5,
+        "Bots_Managed",
+        Some("41e4fe6f-3811-4ff6-a7ec-e5365fec1ce9"),
+        "Bot Protection Rules",
+        "Protect against automated attacks. Bot Protections Rules is a partner managed \
+         rule group for AWS WAF that stops a broad range of malicious bots activities \
+         such as vulnerability scanners, web scrapers, DDoS tools, and forum spam \
+         tools.",
+        "https://aws.amazon.com/marketplace/pp/B0779MLFWS",
+    ),
+    unannounced_listing(
+        &F5,
+        "CVE_Managed",
+        Some("1469b9da-f902-46b6-bccb-fbd4c5787faf"),
+        "Common Vulnerabilities & Exposures (CVE) Rules",
+        "Protect against CVEs. CVE Rules for AWS WAF provides protection for high \
+         profile CVEs targeting the following: Apache, Apache Struts, Bash, \
+         Elasticsearch, IIS, JBoss, JSP, Java, Joomla, MySQL, Node.js, PHP, \
+         PHPMyAdmin, Perl, Ruby On Rails, and WordPress.",
+        "https://aws.amazon.com/marketplace/pp/B0779MPHVH",
     ),
 ];
 

@@ -10,10 +10,13 @@
 //! an address a client LOADS the integration from — a script element in a page, a build step
 //! that fetches it, a host allow-list entry something then loads from.
 //!
-//! The RULE asserted here: such a URL has to lead back to THIS emulator, so it is published
-//! as the address this process is ANSWERING ON — the emulator's own endpoint the call
-//! addressed, else the address it is served at, over the scheme that address is dialled over
-//! — carrying the PATH WAF publishes the integration under, `/<integration id>/`, the
+//! The RULE asserted here: such a URL has to lead back to THIS emulator, and the client that
+//! follows it is not the caller that read it — it is a PAGE that loads the integration later
+//! and states no address of its own — so it is published as the address this PROCESS is
+//! SERVED at, port included, over the scheme that address is dialled over, and not as the
+//! authority a caller happened to state. The one address that is not this process's own served
+//! base is the one a forwarding FRONT END states the client dialled IT at, because the client
+//! reaches this process through it. The PATH is WAF's own, `/<integration id>/`, the
 //! account's integration id as the single path segment. AWS's own
 //! `<id>.<region>.captcha-sdk.awswaf.com` authority is NOT published here, nor any name
 //! composed under another zone: nothing in this emulator resolves such a name, so a client
@@ -26,11 +29,12 @@
 //!
 //! The rows span what the rule generalises over — what one answer can be composed from, and
 //! what must not change it: a client that dialled a host naming a service, one that dialled
-//! the emulator's own endpoint, one that dialled another address of this emulator, the address
-//! and scheme a forwarding front end states the client dialled, an emulator served at a NAMED
-//! host rather than an address literal, an emulator served on no port at all, and a call
-//! signed for another Region, which must move nothing. Each row then LOADS the integration
-//! from the URL the answer published, and the entry points it serves are a table of their own.
+//! the emulator's own endpoint, one that dialled another port than the one this process
+//! answers on, the address and scheme a forwarding front end states the client dialled, an
+//! emulator served at a NAMED host rather than an address literal, an emulator served on no
+//! port at all, and a call signed for another Region, which must move nothing. Each row then
+//! LOADS the integration from the URL the answer published, and the entry points it serves are
+//! a table of their own.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -240,10 +244,10 @@ fn port_of(authority: &str) -> Option<&str> {
 
 /// The integration id `url` carries, asserting the whole published form for a call answered by
 /// an emulator served at `expected_base` (`scheme://host[:port]`, no path): the address this
-/// emulator answers on, and then the path WAF publishes the integration under — the account's
-/// integration id as the single path segment with its trailing `/`. No part of the value may
-/// sit in AWS's own [`CAPTCHA_SDK_ZONE`] or carry its [`CAPTCHA_SDK_LABEL`], which nothing
-/// here answers on.
+/// emulator is reached at, and then the path WAF publishes the integration under — the
+/// account's integration id as the single path segment with its trailing `/`. No part of the
+/// value may sit in AWS's own [`CAPTCHA_SDK_ZONE`] or carry its [`CAPTCHA_SDK_LABEL`], which
+/// nothing here answers on.
 ///
 /// Shared with the sibling suites that read the same member, so one reading of the published
 /// form covers every operation that reports it.
@@ -344,11 +348,11 @@ type AddressRow = (
     &'static str,
 );
 
-/// RULE: the integration URL an answer publishes is the address this emulator answered the
-/// call on — over the scheme that address is dialled over — followed by the path WAF
-/// publishes the integration under, the account's integration id as the single path segment;
-/// and the integration is served at that path, both at the published address and at the
-/// emulator's own.
+/// RULE: the integration URL an answer publishes is the address this emulator is SERVED at —
+/// or the address a forwarding front end states the client dialled it at, over the scheme that
+/// address is dialled over — followed by the path WAF publishes the integration under, the
+/// account's integration id as the single path segment; and the integration is served at that
+/// path, both at the published address and at the emulator's own.
 #[tokio::test]
 async fn the_published_integration_url_is_served_at_the_path_it_names() {
     let rows: &[AddressRow] = &[
@@ -369,12 +373,12 @@ async fn the_published_integration_url_is_served_at_the_path_it_names() {
             SERVED_BASE,
         ),
         (
-            "a client that dialled another address of this emulator",
+            "a client that dialled another port than the one this process answers on",
             SERVED_BASE,
             TEST_REGION,
             "127.0.0.1:9443",
             &[],
-            "https://127.0.0.1:9443",
+            SERVED_BASE,
         ),
         (
             "the address a front end states the client dialled",
@@ -437,7 +441,7 @@ async fn the_published_integration_url_is_served_at_the_path_it_names() {
 }
 
 /// RULE: the published AUTHORITY is one THIS emulator answers on — the host and port of the
-/// address the call was answered at — and never a name of AWS's own, and the published PATH is
+/// address this process is served at — and never a name of AWS's own, and the published PATH is
 /// WAF's: the account's integration id as its single segment.
 ///
 /// Read by decomposing the URL rather than by composing the expected one, so the form is
