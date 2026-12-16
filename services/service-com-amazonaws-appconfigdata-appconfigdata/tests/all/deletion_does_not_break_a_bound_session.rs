@@ -918,8 +918,9 @@ const CHAIN_CASES: &[ChainCase] = &[
 /// from the binding until that instant and refused with the
 /// modelled `ResourceNotFoundException` from it on, however deep the rotation had been
 /// walked when the triple went. Polling on cannot keep a withdrawn configuration alive: a
-/// poll can neither renew the deadline nor escape it, and a token the chain has already
-/// spent is no way back to the withdrawn configuration either.
+/// poll can neither renew the deadline nor escape it, and presenting an earlier token of the
+/// chain is no way back to the withdrawn configuration either — the refusal is the chain's,
+/// whichever of its tokens asks.
 #[tokio::test]
 async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
     for case in CHAIN_CASES {
@@ -941,8 +942,8 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
 
         // The chain as the store holds it: the token the session was started with, plus
         // one for each poll it has made. Each poll presents the token the one before it
-        // handed back, a token answering one call, so the client ends up holding the last
-        // of them while the entries of the others stay in the store for their lifetimes.
+        // handed back, and the entries of the earlier ones stay in the store for their
+        // lifetimes.
         let mut chain = vec![emulator.session_token(application, environment, profile).await];
         for poll in 0..case.polls_before {
             let holding = chain
@@ -1059,25 +1060,18 @@ async fn the_withdrawal_is_owed_by_every_token_of_the_poll_chain() {
             profile,
         );
 
-        // And a token the chain has already SPENT is no way back to the withdrawn
-        // configuration: it answers no poll at all, whatever the chain's deadline says.
+        // And presenting an EARLIER token of the chain is no way back to the withdrawn
+        // configuration: the refusal is owed by the chain, so every token of it answers the
+        // same way as the one the client is holding.
         for (index, token) in chain.iter().take(chain.len() - 1).enumerate() {
-            let spent = emulator.get_latest_configuration(token).await;
-            assert_eq!(
-                spent.status,
-                400,
-                "case {name}: token {index}, which has served its one call, expected 400, got \
-                 {} body {}",
-                spent.status,
-                spent.text()
-            );
-            assert_eq!(
-                spent.json()["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"]
-                    .as_str(),
-                Some("Expired"),
-                "case {name}: token {index} expected the modelled problem for a token that can \
-                 no longer be used, got {}",
-                spent.text()
+            let replayed = Withdrawal::read(&emulator, token).await;
+            replayed.assert_is(
+                name,
+                &format!("token {index} of the chain, presented once the withdrawal was due"),
+                case.withdrawn,
+                application,
+                environment,
+                profile,
             );
         }
     }

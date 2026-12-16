@@ -3,22 +3,23 @@
 //! The poll-rate obligation a configuration session carries, driven end to end over HTTP.
 //!
 //! The rule under test, which is about the rate a session is polled at and not about one
-//! payload, one identifier or one interval value: a configuration token is valid for ONE
-//! call to `GetLatestConfiguration`, so the successor each served poll hands back is the
-//! token the next poll of that session presents, and a session may not be polled before the
-//! interval it negotiated has elapsed since the poll that minted the token presented. A poll
+//! payload, one identifier or one interval value: the successor each served poll hands back
+//! is the token the next poll of that session should present, and a session may not be
+//! polled before the interval it negotiated has elapsed since the poll that minted the token
+//! presented. A poll
 //! inside the interval is refused with the modelled `BadRequestException` (400) and
-//! `PollIntervalNotSatisfied`, and the refusal has NO effect — it serves no configuration,
-//! rotates no token and spends no token, so the very same token is accepted once the
-//! interval has passed. A token the session has already spent on its one call is refused
-//! like a token past its lifetime, whatever the clock says. A session that negotiated no
+//! `PollIntervalNotSatisfied`, and the refusal has NO effect — it serves no configuration
+//! and rotates no token — so the very same token is accepted once the
+//! interval has passed. Answering a poll does not use a token up: a token presented again
+//! inside its own lifetime is served again, with the same answer the entry it names
+//! describes, whatever it has already answered. A session that negotiated no
 //! floor of its own has no interval to enforce, and a brand-new session is never made to
 //! wait: it has not polled yet.
 //!
 //! The same holds however DEEP the poll chain has been walked
-//! ([`every_token_a_poll_chain_has_spent_is_refused_however_deep_the_chain`]): exactly one
-//! token of a chain is presentable — the one its last served poll minted — so holding THAT
-//! token to the interval is what holds the whole session to the cadence it negotiated.
+//! ([`every_token_of_a_poll_chain_keeps_answering_however_deep_the_chain`]): the token each
+//! poll hands back carries that poll's instant, so a client following the rotation it is
+//! handed is held to the cadence it negotiated.
 //!
 //! Every case drives real requests through the router harness the polling suite sets up
 //! ([`super::configuration_session_poll::Emulator`]), which mounts AppConfigData and the
@@ -250,16 +251,14 @@ async fn a_next_poll_token_may_not_be_presented_before_its_interval_has_elapsed(
     }
 }
 
-/// A configuration token is valid for ONE call: the poll it authorises is served, and the
-/// same token presented again is refused as a token that can no longer be used — the clock
-/// never restores it, so re-presenting one is no way around the floor either. The successor
-/// that poll minted is the token the next poll presents, and the interval the session
+/// Answering a poll does not use a token up: the poll it authorises is served, and the same
+/// token presented again is served again, with the same answer — only the token's own
+/// lifetime stops it resolving. The successor
+/// that poll minted is the token the next poll should present, and the interval the session
 /// negotiated binds it: refused `PollIntervalNotSatisfied` until the interval has passed
-/// since the poll that minted it, served once it has, and spent by the poll it then serves.
-/// A session that negotiated no floor waits for nothing, and still spends each token on one
-/// call.
+/// since the poll that minted it, and served once it has.
 #[tokio::test]
-async fn a_token_is_valid_for_one_call_and_its_successor_carries_the_floor() {
+async fn a_token_presented_again_is_served_the_same_answer_and_its_successor_carries_the_floor() {
     for case in POLL_RATE_CASES {
         let name = case.name;
         let emulator = Emulator::new();
@@ -268,7 +267,7 @@ async fn a_token_is_valid_for_one_call_and_its_successor_carries_the_floor() {
                 .await;
 
         // The first poll of a session is served: it presents the token the session was
-        // STARTED with, which no poll has spent and which no interval has to have elapsed
+        // STARTED with, which no interval has to have elapsed
         // for, the session never having polled.
         let initial = start_session(&emulator, &hierarchy, case.requested).await;
         let first = emulator.get_latest_configuration(&initial).await;
@@ -280,6 +279,7 @@ async fn a_token_is_valid_for_one_call_and_its_successor_carries_the_floor() {
             first.text()
         );
         let successor = first.next_token();
+        let reported = case.reported.to_string();
 
         // Which token carries the instant the session last polled is what the floor turns
         // on: the token the session was started with carries none, and the successor carries
@@ -290,57 +290,52 @@ async fn a_token_is_valid_for_one_call_and_its_successor_carries_the_floor() {
             "case {name}: only the token a poll minted may carry a mint instant, got \
              {instants:?}"
         );
-        // And the token that served that poll is spent, while the successor is not.
+        // And the store records that the presented token answered a poll, while its
+        // successor has answered none — a record of use, which stops neither of them
+        // resolving.
         assert_eq!(
             (
-                token_is_spent(&emulator, &initial),
-                token_is_spent(&emulator, &successor)
+                token_has_answered(&emulator, &initial),
+                token_has_answered(&emulator, &successor)
             ),
             (Some(true), Some(false)),
-            "case {name}: the poll must spend the token it was presented and leave its \
-             successor unspent, store says {:?}",
+            "case {name}: the poll must be recorded on the token it was presented and not on \
+             its successor, store says {:?}",
             (
-                token_is_spent(&emulator, &initial),
-                token_is_spent(&emulator, &successor)
+                token_has_answered(&emulator, &initial),
+                token_has_answered(&emulator, &successor)
             )
         );
 
-        // The spent token answers no further poll, and answers the same way however often it
-        // is presented: a refusal serves nothing, so it cannot restore the call it served.
+        // The token that answered the poll answers the next presentation of it too, and
+        // answers it the same way however often it is presented: the answer is the state the
+        // entry it names describes, which that entry's own poll did not change. The session
+        // it names has been served nothing, so each replay serves the configuration again.
         for attempt in [
-            "the first presentation of the spent token",
-            "the second presentation of the spent token",
+            "the first replay of the token the session started with",
+            "the second replay of the token the session started with",
         ] {
             let replayed = emulator.get_latest_configuration(&initial).await;
-            assert_spent(&replayed, name, attempt);
+            assert_served(&replayed, name, attempt, case.content, &reported);
         }
 
-        let reported = case.reported.to_string();
         let Some(requested) = case.requested else {
             // A session that asked for no floor has no interval to enforce: the successor it
             // was just handed is served at once, with the empty payload of a version it
-            // already holds — and is spent by that poll in its turn.
-            let immediate = emulator.get_latest_configuration(&successor).await;
-            assert_eq!(
-                immediate.status,
-                200,
-                "case {name}: a session with no negotiated floor may poll at once, got {} body {}",
-                immediate.status,
-                immediate.text()
-            );
-            assert!(
-                immediate.body.is_empty(),
-                "case {name}: an unchanged configuration serves an empty payload, got {:?}",
-                immediate.body
-            );
-            let spent = emulator.get_latest_configuration(&successor).await;
-            assert_spent(&spent, name, "the successor once it had served its own poll");
+            // already holds — and is served again on the next presentation of it.
+            for attempt in [
+                "the successor of a session with no negotiated floor",
+                "that successor presented again",
+            ] {
+                let immediate = emulator.get_latest_configuration(&successor).await;
+                assert_served(&immediate, name, attempt, b"", &reported);
+            }
             continue;
         };
         let interval = Duration::from_secs(u64::from(requested.unsigned_abs()));
 
         // The token the poll MINTED is inside its interval: refused, and refused again,
-        // because a refusal serves nothing and spends nothing.
+        // because a refusal serves nothing and records nothing.
         for attempt in ["the first early presentation", "the second early presentation"] {
             let early = emulator.get_latest_configuration(&successor).await;
             assert_too_early(&early, name, attempt);
@@ -372,29 +367,37 @@ async fn a_token_is_valid_for_one_call_and_its_successor_carries_the_floor() {
         );
         let rotated = accepted.next_token();
 
-        // And that token has now served its one call, so it is refused from here on — with
-        // its whole interval behind it, which is what tells the two refusals apart: what
-        // ended this token is the call it served, not the clock.
+        // That token's own interval is behind it, so presenting it again is served again,
+        // with the same answer: what the floor measures is the poll that minted the token,
+        // which the poll it just answered did not move.
         let again = emulator.get_latest_configuration(&successor).await;
-        assert_spent(
+        assert_served(
             &again,
             name,
-            "the successor once its own interval had passed and it had served its poll",
+            "the successor presented again once its own interval had passed",
+            b"",
+            &reported,
         );
-        // The token the session was started with has been spent longest of all, and is
-        // refused the same way.
+        // The token the session was started with carries no mint instant at all, so no
+        // interval binds it and it is served whenever it is presented.
         let oldest = emulator.get_latest_configuration(&initial).await;
-        assert_spent(&oldest, name, "the token the session was started with");
+        assert_served(
+            &oldest,
+            name,
+            "the token the session was started with",
+            case.content,
+            &reported,
+        );
 
         // While the successor THAT poll minted is inside the interval, so it is refused as
-        // the poll it is: too early, not spent.
+        // the poll it is: too early.
         let early = emulator.get_latest_configuration(&rotated).await;
         assert_too_early(&early, name, "the successor of the accepted poll");
     }
 }
 
 /// One poll chain, walked `depth` served polls forward before every token it has already
-/// spent, and the one it has not, are presented.
+/// answered with, and the one it has not, are presented.
 ///
 /// The rows differ along what the rule generalises over: how many tokens the client has
 /// already polled (the chain's depth), the interval the session asks for — each published
@@ -409,7 +412,7 @@ struct ChainCase {
     requested: Option<i32>,
     /// The interval every poll of the chain must report, which is also the one it enforces.
     reported: i32,
-    /// How many polls of the chain are served before its spent tokens are presented again:
+    /// How many polls of the chain are served before its earlier tokens are presented again:
     /// at least one, since the first poll is what mints a successor at all.
     depth: usize,
     content: &'static [u8],
@@ -459,17 +462,18 @@ const CHAIN_CASES: &[ChainCase] = &[
     },
 ];
 
-/// Whatever depth a poll chain has reached, exactly ONE of its tokens is presentable — the
-/// one its last served poll minted — and every token the chain has already spent, from the
-/// one the session was started with to the predecessor of the newest, is refused as a token
-/// that can no longer be used, serving nothing and rotating nothing. So the rotation is the
-/// only way a session is polled, which is what holds the whole session to the interval it
-/// negotiated: the one presentable token is refused until that interval has passed.
+/// Whatever depth a poll chain has reached, every token of it whose own lifetime is still
+/// running keeps answering: each is served the answer the entry it names describes — the
+/// configuration for the token the session was started with, which has been served nothing,
+/// and the empty payload of an unchanged version for every token a poll minted carrying what
+/// that poll served. What holds the session to the interval it negotiated is the instant
+/// each token carries: a client polling with the successor it was just handed is refused
+/// until that interval has passed.
 ///
 /// A session that negotiated no floor has no interval to enforce, so its newest token is
-/// served at once — and spent by that poll like any other.
+/// served at once.
 #[tokio::test]
-async fn every_token_a_poll_chain_has_spent_is_refused_however_deep_the_chain() {
+async fn every_token_of_a_poll_chain_keeps_answering_however_deep_the_chain() {
     for case in CHAIN_CASES {
         let name = case.name;
         let emulator = Emulator::new();
@@ -518,21 +522,29 @@ async fn every_token_a_poll_chain_has_spent_is_refused_however_deep_the_chain() 
             chain.push(minted);
         }
 
-        // Every token the chain has already SPENT is refused, whichever position it holds
-        // and however deep the chain has been walked — including the one the session was
-        // started with, spent by the chain's very first poll.
+        // Every token the chain has already answered with keeps answering, whichever
+        // position it holds and however deep the chain has been walked — including the one
+        // the session was started with, which answered the chain's very first poll. Each is
+        // served what the entry it names describes: the configuration for the session's own
+        // first token, which has been served nothing, and the empty payload of a version it
+        // already holds for every token a poll minted. None of them is early: the chain was
+        // walked by a client honouring its obligation, so each token's interval is behind
+        // it, and the session's first token carries no mint instant at all.
         for (position, token) in chain.iter().take(case.depth).enumerate() {
+            let expected: &[u8] = if position == 0 { case.content } else { b"" };
             let replayed = emulator.get_latest_configuration(token).await;
-            assert_spent(
+            assert_served(
                 &replayed,
                 name,
-                &format!("token {position} of the chain, which has served its one call"),
+                &format!("token {position} of the chain, presented again"),
+                expected,
+                &reported,
             );
         }
 
-        // The newest token is the one the last served poll minted and no poll has spent: it
-        // is the one token the floor binds, so it is refused while its interval runs — and
-        // served at once by a session that negotiated no floor at all.
+        // The newest token is the one the last served poll minted: it carries that poll's
+        // instant, so it is refused while its interval runs — and served at once by a
+        // session that negotiated no floor at all.
         let newest = chain
             .last()
             .expect("the walk above pushed the token its last poll minted")
@@ -552,7 +564,7 @@ async fn every_token_a_poll_chain_has_spent_is_refused_however_deep_the_chain() 
         assert_eq!(
             served.status,
             200,
-            "case {name}: the one token the chain has not spent must be served once its \
+            "case {name}: the token the chain's last poll minted must be served once its \
              interval has passed, got {} body {}",
             served.status,
             served.text()
@@ -571,10 +583,16 @@ async fn every_token_a_poll_chain_has_spent_is_refused_however_deep_the_chain() 
              {minted} back"
         );
 
-        // And that poll spent it in its turn, so the chain again holds exactly one
-        // presentable token.
-        let spent = emulator.get_latest_configuration(&newest).await;
-        assert_spent(&spent, name, "the newest token once it had served its poll");
+        // And that poll recorded itself on the token it was presented without using it up,
+        // so the same token answers the next presentation of it too.
+        let again = emulator.get_latest_configuration(&newest).await;
+        assert_served(
+            &again,
+            name,
+            "the newest token presented again after its own poll",
+            b"",
+            &reported,
+        );
     }
 }
 
@@ -639,8 +657,8 @@ fn assert_too_early(reply: &Reply, name: &str, attempt: &str) {
     );
 }
 
-/// A refused poll leaves the token it refused usable: the entry is still there and has
-/// not been marked as having served a call.
+/// A refused poll records nothing on the token it refused: the entry is still there and
+/// shows no poll answered through it.
 fn assert_token_usable(emulator: &Emulator, token: &str, name: &str, attempt: &str) {
     let state = emulator.state();
     let served = state
@@ -651,13 +669,13 @@ fn assert_token_usable(emulator: &Emulator, token: &str, name: &str, attempt: &s
     assert_eq!(
         served,
         Some(false),
-        "case {name}: {attempt} must leave the token usable, store says {served:?}"
+        "case {name}: {attempt} must leave the token untouched, store says {served:?}"
     );
 }
 
-/// Whether the entry `token` is keyed by has served the one call that token authorises —
+/// Whether the entry `token` is keyed by has answered a poll —
 /// `None` when the store holds no entry for it at all.
-fn token_is_spent(emulator: &Emulator, token: &str) -> Option<bool> {
+fn token_has_answered(emulator: &Emulator, token: &str) -> Option<bool> {
     let state = emulator.state();
     let store = state.lock();
     store
@@ -666,49 +684,34 @@ fn token_is_spent(emulator: &Emulator, token: &str) -> Option<bool> {
         .map(|session| session.has_served_a_poll())
 }
 
-/// The whole refusal AppConfigData owes a poll presenting a token that has already served
-/// the one call it authorises: HTTP 400, the modelled error code and reason, the service's
-/// own sentence for a parameter that can no longer be used, the structured discriminator a
-/// client branches on — and no configuration and no rotated token, because a refusal serves
-/// nothing.
-fn assert_spent(reply: &Reply, name: &str, attempt: &str) {
+/// The whole answer a served poll owes, as the token that earned it describes it: HTTP 200,
+/// the payload `expected` (empty for a session already holding the deployed version), the
+/// interval the session negotiated and a rotated successor of its own.
+fn assert_served(reply: &Reply, name: &str, attempt: &str, expected: &[u8], reported: &str) {
     assert_eq!(
         reply.status,
-        400,
-        "case {name}: {attempt} expected 400, got {} body {}",
+        200,
+        "case {name}: {attempt} expected 200, got {} body {}",
         reply.status,
         reply.text()
     );
-    let body = reply.json();
     assert_eq!(
-        reply.error_code(),
-        "BadRequestException",
-        "case {name}: {attempt} expected BadRequestException, got {}",
-        reply.text()
+        reply.body.as_ref(),
+        expected,
+        "case {name}: {attempt} expected the payload {expected:?}, got {:?}",
+        reply.body
     );
     assert_eq!(
-        body["Message"].as_str(),
-        Some("Token expired"),
-        "case {name}: {attempt} expected the service's sentence for a token that can no \
-         longer be used, got {}",
-        reply.text()
+        reply.header("next-poll-interval-in-seconds"),
+        Some(reported),
+        "case {name}: {attempt} must report a {reported}s obligation, got {:?}",
+        reply.header("next-poll-interval-in-seconds")
     );
-    assert_eq!(
-        body["Reason"].as_str(),
-        Some("InvalidParameters"),
-        "case {name}: {attempt} expected the modelled Reason, got {}",
-        reply.text()
-    );
-    assert_eq!(
-        body["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"].as_str(),
-        Some("Expired"),
-        "case {name}: {attempt} expected the modelled problem, got {}",
-        reply.text()
-    );
-    assert_eq!(
-        reply.header("next-poll-configuration-token"),
-        None,
-        "case {name}: {attempt} must rotate no token, got {:?}",
+    assert!(
+        reply
+            .header("next-poll-configuration-token")
+            .is_some_and(|token| !token.is_empty()),
+        "case {name}: {attempt} must hand back a successor token, got {:?}",
         reply.header("next-poll-configuration-token")
     );
 }

@@ -207,8 +207,8 @@ async fn a_session_opened_before_a_deletion_converges_on_the_refusal() {
     );
 
     // The client keeps polling the session, presenting the token its last poll handed back
-    // — a token answers one call — and looking again until the refusal has fallen due
-    // rather than waiting a fixed time for it.
+    // — the successor a client is told to poll with next — and looking again until the
+    // refusal has fallen due rather than waiting a fixed time for it.
     let mut holding = served.next_token();
     let give_up_at = Instant::now() + CONVERGENCE_DEADLINE;
     let refusal = loop {

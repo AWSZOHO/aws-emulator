@@ -7,10 +7,11 @@
 //! configuration session keyed by the opaque token the client currently holds, and
 //! the name bindings of [`NameBindings`].
 //! `StartConfigurationSession` inserts one session; each `GetLatestConfiguration`
-//! inserts the rotated successor of the token it was called with and records that the
-//! token it was called with has served its one call, so the token a client holds resolves
-//! to its session until it has served that call or its own lifetime runs out, whichever
-//! comes first ([`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`]).
+//! inserts the rotated successor of the token it was called with and records the poll on
+//! the entry that token is keyed by, which keeps resolving to its session until the
+//! token's own lifetime runs out — the one thing that stops a token resolving
+//! ([`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`]), so a token presented
+//! again is answered again from the same session state.
 //!
 //! Everything else a poll answers with — which applications, environments and
 //! configuration profiles exist, which configuration version is deployed into an
@@ -102,18 +103,17 @@ pub const DEFAULT_POLL_INTERVAL_IN_SECONDS: i32 = 60;
 /// Every poll stores the successor token's session, so a client polling in a loop
 /// would otherwise grow the map for as long as the process lives. Expiry alone does
 /// not bound it — a token lives up to [`TOKEN_LIFETIME`] — so the store also keeps a
-/// hard cap, past which the entries least likely to serve another poll are dropped
-/// first (the ones that have already served one, then the ones nearest their expiry). A
-/// real client holds one token at a time, so the cap is reached only by a request loop,
-/// and the token it is holding is the last thing evicted.
+/// hard cap, past which the entries touched longest ago are dropped first
+/// ([`Session::last_touched_at`]). A real client holds one token at a time, so the cap is
+/// reached only by a request loop, and the token it is polling with is the last thing
+/// evicted.
 pub const MAX_SESSIONS: usize = 4_096;
 
 /// Upper bound on the number of reclaimed tokens
 /// [`ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_tokens`] remembers.
 ///
 /// WHICH problem a refused token is given is a property of the TOKEN — a token this
-/// service minted that has served its one call, or whose lifetime has run out, can no
-/// longer be used, and only a token
+/// service minted whose lifetime has run out can no longer be used, and only a token
 /// the service cannot recognise at all is not understood — so dropping an entry must
 /// not change the verdict its token earns. The store therefore keeps the instant the
 /// entries it has reclaimed stopped being usable, long after the entries themselves are
@@ -162,7 +162,8 @@ fn expiry(now: SystemTime) -> SystemTime {
 ///
 /// A session is stored once per token: rotating a token stores the (updated) session
 /// under a new key and records the poll on the old entry, which stays usable for the
-/// rest of its own lifetime.
+/// rest of its own lifetime — so the answer a token earns is the one its own entry
+/// describes, however many times that token has been presented.
 #[derive(Debug, Clone)]
 pub struct Session {
     /// `ApplicationIdentifier` as the session was started with.
@@ -261,24 +262,22 @@ pub struct Session {
     /// what the session's own minimum poll interval is measured from. `None` for the token
     /// a session was STARTED with, which no poll minted.
     ///
-    /// The instant is the SESSION's last served poll and not merely one token's: a
-    /// configuration token is valid for ONE call ([`Session::last_used_at`]), so the only
-    /// token of a poll chain a client can still present is the one that chain's last served
-    /// poll handed back, and the instant written on it is that poll's. Refusing it until
-    /// the interval has passed is therefore what bounds the RATE the session is polled at —
-    /// "the client that established the session can't call `GetLatestConfiguration` more
-    /// frequently than every 60 seconds" — however deep the chain has been walked. The
-    /// token a session was STARTED with carries no instant because the session has not
-    /// polled yet, so its first poll has nothing to wait for.
+    /// The instant is the one the PRESENTED token carries, which is how a client following
+    /// the rotation is held to the cadence it negotiated — "the client that established the
+    /// session can't call `GetLatestConfiguration` more frequently than every 60 seconds" —
+    /// however deep the chain has been walked: each poll's answer names the successor to
+    /// present next, and that successor is refused until the interval has passed since the
+    /// poll that minted it. The token a session was STARTED with carries no instant because
+    /// the session has not polled yet, so its first poll has nothing to wait for.
     pub minted_by_poll_at: Option<SystemTime>,
-    /// When the token this entry is keyed by served the one call it authorises, if it has.
+    /// When the token this entry is keyed by last answered a poll, if it has.
     ///
-    /// "Each configuration token is only valid for one call to GetLatestConfiguration", so
-    /// this is what SPENDS a token: an entry whose token has served that call resolves no
-    /// further poll, whatever is left of the token's own lifetime
-    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`]). It is also what
-    /// orders eviction when the store is at its cap ([`MAX_SESSIONS`]), a spent entry being
-    /// the one that can serve nothing more.
+    /// A record of use and nothing more: it stops no token resolving — the token is "valid
+    /// for up to 24 hours" and only that lifetime running out does
+    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`]). What it orders is
+    /// eviction when the store is at its cap ([`MAX_SESSIONS`],
+    /// [`Session::last_touched_at`]), so an entry a client keeps polling with outlives one
+    /// nothing has touched since it was minted.
     pub last_used_at: Option<SystemTime>,
 }
 
@@ -312,30 +311,29 @@ impl Session {
         self.last_served.as_deref() == Some(configuration)
     }
 
-    /// Whether the token this entry is keyed by has already served the one call it
-    /// authorises — so it is spent, the client was handed a successor to present instead,
-    /// and this entry is the one the store gives up first when it has to give one up.
+    /// Whether the token this entry is keyed by has already answered a poll. A record of
+    /// use: it changes nothing about what that token is worth at its next presentation.
     pub fn has_served_a_poll(&self) -> bool {
         self.last_used_at.is_some()
     }
 
-    /// When this entry was last touched: the poll that minted its token, or — for a
-    /// session's first token, which no poll has used yet — when the session started.
-    /// The order the store reclaims by when it is at its cap.
+    /// When this entry was last touched: the poll it last answered, or — for a token no
+    /// poll has presented yet — the poll that minted it, or the start of the session for a
+    /// session's first token. The order the store reclaims by when it is at its cap.
     pub fn last_touched_at(&self) -> SystemTime {
-        self.minted_at
+        self.last_used_at.unwrap_or(self.minted_at)
     }
 
-    /// The instant the token this entry is keyed by stopped, or will stop, being usable:
-    /// the poll it served if it is spent, else its own expiry.
+    /// The instant the token this entry is keyed by stops being usable: its own expiry,
+    /// which is the only thing that stops it resolving.
     ///
     /// This is what the store remembers of an entry it gives up
     /// ([`ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_token_has_expired`]), so
     /// the verdict a presented token earns does not turn on whether its entry is still held:
-    /// a spent token earns the same refusal whichever side of the housekeeping it is
-    /// presented on.
+    /// a token past its lifetime earns the same refusal whichever side of the housekeeping
+    /// it is presented on.
     pub fn unusable_since(&self) -> SystemTime {
-        self.last_used_at.unwrap_or(self.expires_at)
+        self.expires_at
     }
 }
 
@@ -507,19 +505,16 @@ impl NameBindings {
 /// [`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`] decides it.
 ///
 /// The two refusing variants are the modelled `InvalidParameterProblem` values a
-/// presented token can earn — a token this store minted that can no longer be used,
-/// because it has served the one call it authorised or because its own lifetime has run
-/// out, and only a value the service cannot recognise at all is not understood — and
+/// presented token can earn — a token this store minted whose own lifetime has run out,
+/// and a value the service cannot recognise at all, which is not understood — and
 /// they are told apart here, once, so every lookup of one token answers it the same way
 /// however the store's housekeeping has run in between.
 #[derive(Debug)]
 pub enum TokenLookup<'a> {
-    /// The token resolves to this session, has served no call yet and its own lifetime is
-    /// still running.
+    /// The token resolves to this session and its own lifetime is still running.
     Usable(&'a Session),
-    /// A token this store MINTED that can no longer be used: it has already served the one
-    /// call it authorised, or its lifetime has run out. The entry it resolved to may still
-    /// be held or may since have been reclaimed, which changes nothing.
+    /// A token this store MINTED whose lifetime has run out. The entry it resolved to may
+    /// still be held or may since have been reclaimed, which changes nothing.
     Expired,
     /// A value this store cannot recognise as one of its own tokens.
     Unrecognised,
@@ -773,24 +768,20 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// precedes the later lookup's — so a token swept in between is answered
     /// [`TokenLookup::Expired`], the verdict its lifetime earns it.
     ///
-    /// What makes a token unusable is either of two things the model states about it. "Each
-    /// configuration token is only valid for one call to `GetLatestConfiguration`", so a
-    /// token that has served its call is spent and the successor that call handed back is
-    /// the one the next poll presents; and the token is valid "for up to 24 hours", so one
-    /// that has served no call is unusable once its own [`TOKEN_LIFETIME`] has run out. A
-    /// token answers for exactly one poll, and both ways of running out earn the one
-    /// modelled problem for a parameter that can no longer be used.
+    /// ONE thing makes a token unusable, and the model states it on the token itself: it is
+    /// valid "for up to 24 hours", and "if a `GetLatestConfiguration` call uses an expired
+    /// token, the system returns `BadRequestException`". Answering a poll is not that thing:
+    /// the successor a response hands back is the token the next poll SHOULD present — which
+    /// is what makes each poll's answer the state of the session as of that poll — but a
+    /// token whose lifetime is still running keeps resolving to its own entry, so presenting
+    /// it again is answered again, identically, from the state that entry describes.
     pub fn lookup_token(&self, token: &str, now: SystemTime) -> TokenLookup<'_> {
         match self.sessions.get(token) {
-            // The entry is held, the one call its token authorises is still unserved and
-            // the token's own lifetime is still running: it may be used, and the session it
-            // resolves to is what the call is answered from.
-            Some(session) if !session.has_served_a_poll() && now < session.expires_at => {
-                TokenLookup::Usable(session)
-            }
-            // A token this store minted that has served its one call or run out of
-            // lifetime, whether the entry it resolved to is still held or has since been
-            // reclaimed.
+            // The entry is held and the token's own lifetime is still running: it may be
+            // used, and the session it resolves to is what the call is answered from.
+            Some(session) if now < session.expires_at => TokenLookup::Usable(session),
+            // A token this store minted that has run out of lifetime, whether the entry it
+            // resolved to is still held or has since been reclaimed.
             Some(_) => TokenLookup::Expired,
             None if self.reclaimed_token_has_expired(token, now) => TokenLookup::Expired,
             // A value this store cannot recognise as one of its own tokens — including
@@ -805,12 +796,12 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     ///
     /// What makes a token unusable belongs to the token and not to the housekeeping of the
     /// store: an entry this store reclaims leaves behind the instant its token stopped
-    /// being usable — its own expiry, or the poll it served if it was spent before that
-    /// ([`Self::reclaimed_tokens`]) — so a token presented after its entry
+    /// being usable — its own expiry ([`Self::reclaimed_tokens`]) — so a token presented
+    /// after its entry
     /// is gone is still answered as the token it is rather than as a value this service
     /// never minted. `false` for a token this store does not recognise at all, and for
-    /// one whose entry was given up at the store's cap with its one call unserved and its
-    /// lifetime still running.
+    /// one whose entry was given up at the store's cap while its lifetime was still
+    /// running.
     pub fn reclaimed_token_has_expired(&self, token: &str, now: SystemTime) -> bool {
         self.reclaimed_tokens
             .get(token)
@@ -823,14 +814,13 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         self.reclaimed_tokens.len()
     }
 
-    /// Record that `token` served the one call it authorises, at `now` — which SPENDS it.
+    /// Record that `token` answered a poll at `now`.
     ///
-    /// "Each configuration token is only valid for one call to `GetLatestConfiguration`",
-    /// so from here on this token resolves no poll ([`Self::lookup_token`]): the successor
-    /// the call handed back is the token the client presents next. It is also what tells
-    /// the store which entries to give up first at its cap
-    /// ([`Session::has_served_a_poll`]).
-    pub fn spend_token(&mut self, token: &str, now: SystemTime) {
+    /// A record of use and nothing more: the token keeps resolving to its entry for the
+    /// rest of its own lifetime ([`Self::lookup_token`]), and the successor the call handed
+    /// back is the token the client SHOULD present next. What it orders is which entries
+    /// the store gives up first at its cap ([`Session::last_touched_at`]).
+    pub fn record_poll(&mut self, token: &str, now: SystemTime) {
         if let Some(session) = self.sessions.get_mut(token) {
             session.last_used_at = Some(now);
         }
@@ -840,12 +830,11 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// to [`MAX_SESSIONS`].
     ///
     /// Two classes go, in order: an entry past its own expiry (it can serve no poll
-    /// again), and — only if the store is still at the cap — the entries least
-    /// likely to serve another poll: the ones that have already served one first, then
-    /// the ones whose token was minted longest ago. So under a mint flood an idle
-    /// session is evicted before an active one, and the entry the current call is about
-    /// to store always survives it; a client that holds one token at a time never
-    /// reaches the cap at all.
+    /// again), and — only if the store is still at the cap — the entries touched longest
+    /// ago ([`Session::last_touched_at`]): the poll each last answered, or the poll that
+    /// minted it. So under a mint flood an idle session is evicted before one that is
+    /// being polled, and the entry the current call is about to store always survives it;
+    /// a client that holds one token at a time never reaches the cap at all.
     ///
     /// Every entry given up leaves behind the instant its token stopped being usable
     /// ([`Session::unusable_since`], [`Self::remember_reclaimed`]), because WHICH refusal a
@@ -863,22 +852,15 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         // One slot for the entry about to be stored.
         if self.sessions.len() >= MAX_SESSIONS {
             let excess = self.sessions.len() + 1 - MAX_SESSIONS;
-            let mut candidates: Vec<(bool, SystemTime, String)> = self
+            let mut candidates: Vec<(SystemTime, String)> = self
                 .sessions
                 .iter()
-                .map(|(token, session)| {
-                    (
-                        !session.has_served_a_poll(),
-                        session.last_touched_at(),
-                        token.clone(),
-                    )
-                })
+                .map(|(token, session)| (session.last_touched_at(), token.clone()))
                 .collect();
-            // `!has_served_a_poll` sorts the entries that already served one first, then
-            // the oldest activity; the token breaks a tie so eviction does not depend on
-            // hash order.
+            // The entries touched longest ago sort first; the token breaks a tie so
+            // eviction does not depend on hash order.
             candidates.sort();
-            for (_, _, token) in candidates.into_iter().take(excess) {
+            for (_, token) in candidates.into_iter().take(excess) {
                 if let Some(session) = self.sessions.remove(&token) {
                     reclaimed.push((token, session.unusable_since()));
                 }

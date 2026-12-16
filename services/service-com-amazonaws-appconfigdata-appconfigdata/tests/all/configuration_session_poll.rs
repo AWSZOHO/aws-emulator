@@ -1589,7 +1589,7 @@ async fn a_sessions_minimum_poll_interval_is_reported_and_enforced() {
             assert_eq!(
                 session.map(|session| session.has_served_a_poll()),
                 Some(false),
-                "case {name}: a refused poll must leave the token usable"
+                "case {name}: a refused poll must record nothing on the token it refused"
             );
         }
     }
