@@ -339,19 +339,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The groups this store contributes: its own source, named by the group key,
-        // while the aggregator takes that source in, the filters admit it, and it
-        // actually HOLDS a conformance pack. "The count of compliant and noncompliant
-        // conformance packs" is a roll-up over the conformance packs the aggregated
-        // scope holds, so a source holding none contributes no row at all rather than a
-        // row of zeroes: the summary enumerates what is there, and a scope with nothing
-        // to summarise is this operation's documented empty result page — the same page
-        // a source the filters exclude, or one the aggregator does not take in, leaves.
-        // Collected as a list so the page walk below is the one every group
-        // takes, however many a group key resolves to — this store's one account in one
-        // Region is why at most one group reaches it.
-        let contributes = !excluded_by_filters
-            && aggregator.aggregates_source(account_id, &region)
-            && !store.conformance_packs.is_empty();
+        // while the aggregator takes that source in and the filters admit it. "The count
+        // of compliant and noncompliant conformance packs" is a COUNT over the aggregated
+        // scope rather than an enumeration of what that scope holds, so a source the
+        // aggregator takes in is a group whether or not it holds a conformance pack: one
+        // holding none is reported with both counts at zero, which is what a counting
+        // roll-up says about an empty scope. The documented empty result page is what a
+        // scope with no SOURCE in it leaves — a source the filters exclude, or one the
+        // aggregator does not take in. Collected as a list so the page walk below is the
+        // one every group takes, however many a group key resolves to — this store's one
+        // account in one Region is why at most one group reaches it.
+        let contributes = !excluded_by_filters && aggregator.aggregates_source(account_id, &region);
         let mut groups: Vec<&str> = Vec::new();
         if contributes {
             groups.push(group_name);

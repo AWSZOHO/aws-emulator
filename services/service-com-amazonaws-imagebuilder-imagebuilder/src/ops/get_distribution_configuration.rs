@@ -7,10 +7,10 @@
 //! caller sees is unchanged.
 //!
 //! An ARN this Region holds no configuration under names nothing, which is reported
-//! MISSING (`ResourceNotFoundException`) rather than as an invalid request, by quoting
-//! the ARN the request carried and naming no kind
-//! ([`crate::state::resource_arn_not_found_message`]) — the sentence a call whose whole
-//! subject is one configuration's own ARN carries.
+//! MISSING (`ResourceNotFoundException`) rather than as an invalid request, as the
+//! required resource it is: the KIND that ARN identifies, then the ARN the request
+//! carried ([`crate::state::required_resource_not_found_message`]) — the sentence every
+//! lookup of this service reports a resource it could not resolve with.
 //!
 //! ## Shape of an operation
 //!
@@ -189,17 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // An ARN this Region holds no distribution configuration under is
-                        // reported by quoting that ARN alone
-                        // (`crate::state::resource_arn_not_found_message`): a call whose
-                        // whole subject is one configuration's own ARN, resolving nothing
-                        // else, reports the ARN it was asked for and names no kind — the
-                        // sentence the sibling INFRASTRUCTURE configuration's read carries
-                        // for the same condition. A request that only REFERENCED a
-                        // configuration it could not resolve reports it as the required
-                        // resource it is, naming the kind that ARN identifies
-                        // (`crate::state::required_resource_not_found_message`).
-                        message: Some(crate::state::resource_arn_not_found_message(
+                        // An ARN this Region holds no distribution configuration under
+                        // is reported as the required resource it is, naming the KIND
+                        // that ARN identifies and then quoting the ARN
+                        // (`crate::state::required_resource_not_found_message`) — the
+                        // sentence every lookup of this service reports a resource it
+                        // could not resolve with, whether the resource was the call's
+                        // whole subject or only referenced by it.
+                        message: Some(crate::state::required_resource_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },

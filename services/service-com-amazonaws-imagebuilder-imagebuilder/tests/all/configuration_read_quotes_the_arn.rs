@@ -6,15 +6,15 @@
 //! serialization and the handlers — so what is asserted is what a signed AWS SDK request
 //! observes.
 //!
-//! RULE: a call whose whole subject is one configuration's own ARN, and which resolves nothing
-//! else — `GetDistributionConfiguration` and `GetInfrastructureConfiguration`, each taking that
-//! one required `@httpQuery` ARN
-//! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
-//! — reports an ARN the calling Region resolves nothing for with the error this service models
+//! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of its
+//! FAMILY. The INFRASTRUCTURE configuration's read
+//! (`smithy_query(query="operation",operation="GetInfrastructureConfiguration")`, taking one
+//! required `@httpQuery` ARN as its whole subject)
+//! reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), quoting the ARN the
-//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — for BOTH
-//! families, while a call that only MUTATES or references a configuration reports it as the
+//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — while every
+//! route that resolves a DISTRIBUTION configuration, its own read included, reports it as the
 //! required resource it is, naming the kind its ARN identifies, "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -206,10 +206,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read quotes the ARN alone too: a call whose whole
-/// subject is one configuration's ARN reports that ARN and names no kind.
+/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every route
+/// that resolves a distribution configuration does.
 fn distribution_read_sentence(arn: &str) -> String {
-    arn_sentence(arn)
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 const DISTRIBUTION: Family = Family {

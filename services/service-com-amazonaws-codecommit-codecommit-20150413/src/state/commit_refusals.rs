@@ -8,7 +8,7 @@
 //! differently: `CommitDoesNotExistException` has a template per kind of lookup,
 //! `InvalidCommitException` words a specifier that is present and names no commit at
 //! all, and `CommitRequiredException` is the refusal for a specifier the request did
-//! not send — which names the member that was left out
+//! not send — which carries no message at all
 //! ([`commit_required_message`]).
 
 /// The commit specifier an operation reads when the request names none.
@@ -177,14 +177,17 @@ pub const COMMIT_IDS_LIST_REQUIRED_MESSAGE: &str =
 /// operation that resolves a specifier.
 pub const EMPTY_COMMIT_SPECIFIER_MESSAGE: &str = "Commit Specifier cannot be empty";
 
-/// What `CommitRequiredException` says: the member the request left out, worded by
-/// the one rule every refusal this service earns from an ABSENT `@required` member
-/// shares ([`crate::state::absent_required_member_message`]).
+/// What `CommitRequiredException` says: nothing — the refusal for a commit specifier
+/// the request did not send carries its code and status alone, worded by the one rule
+/// every refusal this service earns from an ABSENT `@required` blob id or commit
+/// specifier shares ([`crate::state::absent_required_member_message`]).
 ///
-/// A specifier member the request did not send is refused before any handler runs, so
-/// that is where this is read (`crate::service::absent_commit_specifier`). A specifier
-/// that IS present and carries no character reaches the handler, which refuses it as
-/// `InvalidCommitException` ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]).
+/// A specifier member the request did not send is refused while the request is being
+/// READ, before any handler runs, so that is where this is read
+/// (`crate::service::absent_commit_specifier`). A specifier that IS present and carries
+/// no character reaches the handler, which refuses it as `InvalidCommitException`
+/// ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]) — a sentence of its own, because by then the
+/// request has been read.
 pub fn commit_required_message(member: &str) -> Option<String> {
     crate::state::absent_required_member_message(member)
 }

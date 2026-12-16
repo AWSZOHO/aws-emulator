@@ -387,7 +387,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // `InvalidBlobIdException` naming the rejected id
         // (`crate::state::invalid_blob_id_message`) — which this table cannot do,
         // because it words a refusal with a fixed sentence. And the ABSENCE of one is
-        // `BlobIdRequiredException`, which names the member the request left out
+        // `BlobIdRequiredException`, which carries no message at all
         // (`crate::state::absent_required_member_message`) and belongs to the
         // operations that require one rather than to the member's name, so it is
         // answered by [`blob_id_refusals`] before dispatch.
@@ -575,7 +575,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // The two commit specifiers a merge is evaluated between, and the after side
         // of a comparison: each "must provide a valid branch name, tag, or full commit
         // ID". An ABSENT one is deliberately NOT listed — it is
-        // `CommitRequiredException`, which names the member the request left out
+        // `CommitRequiredException`, which carries no message at all
         // (`crate::state::commit_required_message`) and belongs to the operations that
         // require one rather than to the member's name, so it is answered by
         // [`absent_commit_specifier`] before dispatch.

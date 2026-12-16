@@ -359,7 +359,10 @@ async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits()
         holds_a_rule: bool,
         /// The `Filters` the request carries, if any.
         filters: Option<Value>,
-        /// Whether a row is expected for this account's source.
+        /// Whether a row is expected for this account's source: every source the
+        /// aggregator takes in and the filters admit is one, whether or not it holds a
+        /// pack, because the summary COUNTS the scope's packs rather than enumerating
+        /// them.
         reported: bool,
     }
 
@@ -405,14 +408,14 @@ async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits()
             holds_a_pack: false,
             holds_a_rule: true,
             filters: None,
-            reported: false,
+            reported: true,
         },
         Case {
             case: "nothing in the account",
             holds_a_pack: false,
             holds_a_rule: false,
             filters: None,
-            reported: false,
+            reported: true,
         },
     ];
 

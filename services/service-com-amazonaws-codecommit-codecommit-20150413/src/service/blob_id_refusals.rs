@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal this service answers a request whose BLOB ID member is absent with:
-//! `BlobIdRequiredException`, naming the member the request left out.
+//! `BlobIdRequiredException`, carrying its code alone.
 //!
 //! # The rule
 //!
 //! `BlobIdRequiredException` is the refusal for a blob id member the request did not
 //! send, worded by the one rule every refusal this service earns from an absent
-//! `@required` member shares ([`crate::state::absent_required_member_message`]): the
-//! member as the request carries it on the wire, then that it is required. One request
-//! may carry TWO blob ids (`GetBlobDifferences` takes a before and an after side), so
-//! naming the absent one is how a caller learns which side it left out.
+//! `@required` blob id or commit specifier shares
+//! ([`crate::state::absent_required_member_message`]): the code and the status, with no
+//! `message` member at all, because such a member is found absent while the request is
+//! being READ.
 //!
 //! A blob id that IS present and does not name a git object is a different refusal
 //! and carries a message of its own: `InvalidBlobIdException` naming the rejected

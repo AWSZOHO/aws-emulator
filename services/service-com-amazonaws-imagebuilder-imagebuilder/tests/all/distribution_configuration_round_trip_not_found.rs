@@ -13,15 +13,14 @@
 //! reported, on every route of that family that resolves one, with the not-found error this
 //! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404; the
 //! shape carries one `message` member and no text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence THAT ROUTE
-//! carries: its own read, whose whole subject is that ARN, quotes it alone — "The resource ARN
-//! '<arn>' was not found.", fixed text "The resource ARN '" and "' was not found." — while its
-//! update, whose request only needed the configuration, reports it as the required resource it
-//! is, naming the kind that ARN identifies. Nothing
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), as the required resource
+//! it is: the kind that ARN identifies, then the ARN — "The following required resource
+//! 'DistributionConfiguration' cannot be found: '<arn>'." — on its own read as on its update.
+//! Nothing
 //! else of the request — the Region it was signed for, the client token, the tags the
-//! configuration carried, how many target Regions it distributed to — reaches either sentence.
+//! configuration carried, how many target Regions it distributed to — reaches that sentence.
 //! The sibling INFRASTRUCTURE configuration's own read, which the boundary test pins, quotes the
-//! ARN alone too.
+//! ARN alone.
 //!
 //! The rows span what the rule generalises over: the form of the configuration name the modelled
 //! pattern admits (`DistributionConfigurationArn` is
@@ -214,8 +213,8 @@ struct RoundTrip {
 }
 
 /// RULE: a distribution configuration a round trip created and deleted is reported by its own
-/// READ with the ARN it was asked for, alone, and by its own UPDATE as the required resource it
-/// is — naming the kind its ARN identifies — whatever the configuration carried while it lived.
+/// READ and by its own UPDATE alike, as the required resource it is — naming the kind its ARN
+/// identifies, then the ARN — whatever the configuration carried while it lived.
 #[tokio::test]
 async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentence() {
     // The rows differ in the form of the name, the number of target Regions, the optional
@@ -357,10 +356,9 @@ async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentenc
             row.case
         );
 
-        // The two routes of the family whose whole subject is this ARN each report it in the
-        // sentence their own route carries: the read quotes the ARN alone, while the update,
-        // whose request only NEEDED the configuration, names the kind that ARN identifies.
-        let expected = arn_sentence(&arn);
+        // Both routes of the family whose whole subject is this ARN report it as the required
+        // resource it is: the kind that ARN identifies, then the ARN.
+        let expected = kind_sentence("DistributionConfiguration", &arn);
         let read_message = assert_reports_missing(
             &router,
             &format!("{}: the read after the delete", row.case),
@@ -404,7 +402,7 @@ async fn a_deleted_distribution_configuration_is_reported_in_each_routes_sentenc
         // The sentence's fixed text is the same for every row: strip the ARN out of it and what
         // is left is the template.
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let template = arn_sentence("<arn>");
+        let template = kind_sentence("DistributionConfiguration", "<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
@@ -499,9 +497,9 @@ struct Family {
 }
 
 /// RULE's discriminator, in one store: the sentence a post-delete OWN READ carries is a fact of
-/// the ROUTE — a read whose whole subject is one CONFIGURATION's ARN quotes that ARN alone,
-/// whichever of the two configuration families it belongs to, while the versioned component's
-/// read is recorded naming the kind its ARN identifies.
+/// the ROUTE — the INFRASTRUCTURE configuration's read quotes its ARN alone, while the
+/// distribution configuration's read and the versioned component's read are recorded naming the
+/// kind their ARN identifies.
 #[tokio::test]
 async fn each_routes_own_read_reports_a_deleted_resource_in_that_routes_sentence() {
     let router = emulator();
@@ -523,7 +521,7 @@ async fn each_routes_own_read_reports_a_deleted_resource_in_that_routes_sentence
             minted: "distributionConfigurationArn",
             read: "/GetDistributionConfiguration?distributionConfigurationArn=",
             delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-            read_kind: None,
+            read_kind: Some("DistributionConfiguration"),
         },
         Family {
             case: "the infrastructure configuration",

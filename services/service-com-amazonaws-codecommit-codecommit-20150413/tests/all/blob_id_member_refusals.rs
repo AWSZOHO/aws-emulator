@@ -7,11 +7,9 @@
 //! `ObjectId` (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences")`
 //! — `GetBlob`'s `blobId` and `GetBlobDifferences`'s `afterBlobId`):
 //!
-//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, whose
-//!   message names that member followed by the fixed text ` is required.` — the
-//!   member as the request carries it on the wire is the one fact the refusal adds,
-//!   because a comparison takes a before and an after side and only the absent one is
-//!   named;
+//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, with
+//!   NO `message` member at all — such a member is found absent while the request is
+//!   being read, so the answer states which value was required through its code alone;
 //! * a member that IS present and does not name a git object — the 40 hexadecimal
 //!   characters an object name is wide — is `InvalidBlobIdException`, HTTP 400, whose
 //!   message is the value the request sent followed by the fixed text
@@ -21,8 +19,10 @@
 //! So the tables below vary what the rule generalises over: which operation and which
 //! member carried the id, whether the request's other members were sent, and — for the
 //! malformed class — the WAY the value fails the object-name rule (its width, its
-//! alphabet, emptiness, blankness, a reference name rather than an object name). The
-//! sibling suites own the neighbouring rules: `blob_content.rs` and
+//! alphabet, emptiness, blankness, a reference name rather than an object name). One
+//! table reads the ABSENCE rule across BOTH codes this service words that way, the
+//! commit specifier's `CommitRequiredException` beside the blob id's. The sibling suites
+//! own the neighbouring rules: `blob_content.rs` and
 //! `blob_differences.rs` pin which error each unservable request earns, and
 //! `git_object_and_commit_specifier_messages.rs` pins `InvalidBlobIdException`'s text
 //! across every member that carries a blob id.
@@ -80,15 +80,15 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
     string_at(&written, "/blobId")
 }
 
-/// A blob id member the request did not send is refused with the code, the status and
-/// a message naming the member that was left out.
+/// A blob id member the request did not send is refused with the code and the status,
+/// and says nothing further.
 ///
 /// The rows differ along which operation and which `@required` member was left out,
 /// and along what else the request carried — nothing beyond the repository, the
 /// comparison's other (optional) side, and members that are valid in their own right
 /// — because none of that changes the refusal.
 #[tokio::test]
-async fn a_blob_id_the_request_did_not_send_is_refused_naming_that_member() {
+async fn a_blob_id_the_request_did_not_send_is_refused_with_the_code_alone() {
     let router = emulator();
     let repository = "absent-blob-id";
     let held = seeded(&router, repository).await;
@@ -139,9 +139,10 @@ async fn a_blob_id_the_request_did_not_send_is_refused_naming_that_member() {
             "case {case:?}: expected BlobIdRequiredException, got {answered}"
         );
         assert_eq!(
-            answered.get("message").and_then(Value::as_str),
-            Some(format!("{member} is required.").as_str()),
-            "case ({case:?}, no {member}): this refusal names the absent member, got {answered}"
+            answered.get("message"),
+            None,
+            "case ({case:?}, no {member}): this refusal carries no message at all, got \
+             {answered}"
         );
     }
 
@@ -156,6 +157,110 @@ async fn a_blob_id_the_request_did_not_send_is_refused_naming_that_member() {
         read.get("content").is_some(),
         "a refused read must leave the stored object readable, got {read}"
     );
+}
+
+/// The two classes of refusal this service earns from an ABSENT `@required` member share
+/// ONE answer: the code the model names for that class of value, HTTP 400, and no `message`
+/// member at all — while the same member sent with a value the operation cannot use is a
+/// different refusal that DOES carry a sentence of its own.
+///
+/// The rows differ along the class (the object name of a blob, a commit specifier), the code
+/// each class carries, the operation the member was carried to and which of that operation's
+/// members was left out, so the rule is read across both codes rather than for one of them.
+#[tokio::test]
+async fn an_absent_required_member_is_refused_with_its_code_and_no_message_at_all() {
+    let router = emulator();
+    let repository = "absent-member-classes";
+    let held = seeded(&router, repository).await;
+
+    // (case, operation, the code the class carries, the request, which member it leaves out)
+    let absent: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "GetBlob with no blobId",
+            "GetBlob",
+            "BlobIdRequiredException",
+            json!({ "repositoryName": repository }),
+        ),
+        (
+            "GetBlobDifferences with no afterBlobId",
+            "GetBlobDifferences",
+            "BlobIdRequiredException",
+            json!({ "repositoryName": repository, "beforeBlobId": held }),
+        ),
+        (
+            "GetMergeOptions with no sourceCommitSpecifier",
+            "GetMergeOptions",
+            "CommitRequiredException",
+            json!({ "repositoryName": repository, "destinationCommitSpecifier": "main" }),
+        ),
+        (
+            "GetMergeOptions with no destinationCommitSpecifier",
+            "GetMergeOptions",
+            "CommitRequiredException",
+            json!({ "repositoryName": repository, "sourceCommitSpecifier": "main" }),
+        ),
+        (
+            "GetDifferences with no afterCommitSpecifier",
+            "GetDifferences",
+            "CommitRequiredException",
+            json!({ "repositoryName": repository }),
+        ),
+    ];
+
+    for (case, operation, expected, body) in absent {
+        let (status, answered) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {case:?}: expected HTTP {CLIENT_ERROR_STATUS}, got {status} with {answered}"
+        );
+        assert_eq!(
+            code_of(&answered),
+            expected,
+            "case {case:?}: expected {expected}, got {answered}"
+        );
+        assert_eq!(
+            answered.get("message"),
+            None,
+            "case {case:?}: this refusal carries no message at all, got {answered}"
+        );
+    }
+
+    // The boundary: a member that IS present and carries a value the operation cannot use
+    // reaches the handler, which words its own refusal — so the silence above belongs to the
+    // ABSENCE and not to these codes' shapes.
+    let worded: Vec<(&str, &str, Value, &str, &str)> = vec![
+        (
+            "GetBlob with a blobId that names no git object",
+            "GetBlob",
+            json!({ "repositoryName": repository, "blobId": "" }),
+            "InvalidBlobIdException",
+            " is not a valid git object ID",
+        ),
+        (
+            "GetMergeOptions with a blank sourceCommitSpecifier",
+            "GetMergeOptions",
+            json!({
+                "repositoryName": repository,
+                "sourceCommitSpecifier": "",
+                "destinationCommitSpecifier": "main",
+            }),
+            "InvalidCommitException",
+            "Commit Specifier cannot be empty",
+        ),
+    ];
+
+    for (case, operation, body, expected_code, expected_text) in worded {
+        let (code, message) =
+            error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
+        assert_eq!(
+            code, expected_code,
+            "case {case:?}: expected {expected_code}, got {code:?} saying {message:?}"
+        );
+        assert!(
+            message.contains(expected_text),
+            "case {case:?}: expected a message containing {expected_text:?}, got {message:?}"
+        );
+    }
 }
 
 /// The values that are PRESENT and do not name a git object, spanning the ways a

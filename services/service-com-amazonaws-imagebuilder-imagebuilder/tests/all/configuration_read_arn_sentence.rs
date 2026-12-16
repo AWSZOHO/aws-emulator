@@ -10,11 +10,11 @@
 //! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE the
 //! call took, under the error this service models for a resource it does not
 //! hold (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A call whose whole SUBJECT
-//! is one configuration's own ARN — either family's own read, and the infrastructure
-//! configuration's own delete — reports the ARN it could not resolve, quoted
-//! and by itself: "The resource ARN '<arn>' was not found.", while every other lookup — the
-//! update and the delete of a DISTRIBUTION configuration, an update of an
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
+//! configuration's own read and its own delete report the ARN they could not resolve, quoted
+//! and by itself: "The resource ARN '<arn>' was not found.", while every other lookup — every
+//! route of the DISTRIBUTION configuration family (its read, its update, its delete), an update
+//! of an
 //! infrastructure configuration, a tagging write, a reference a create resolves, and the reads
 //! of the versioned families — is reported in the kind-naming sentence "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
@@ -52,10 +52,10 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the ARN it was asked for,
-/// alone, as the sibling family's read reports one.
+/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN identifies,
+/// then the ARN, as every route that resolves a distribution configuration reports one.
 fn distribution_sentence(arn: &str) -> String {
-    arn_sentence(arn)
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.

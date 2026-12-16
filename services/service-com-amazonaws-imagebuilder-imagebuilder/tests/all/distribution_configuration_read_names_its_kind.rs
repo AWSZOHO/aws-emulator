@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
-//! configuration they could not resolve by NAMING ITS KIND — the routes that
-//! MUTATE one and its tagging writes — against the ARN-only sentence this family's own read and
-//! the sibling INFRASTRUCTURE configuration's read carry.
+//! configuration they could not resolve by NAMING ITS KIND — its own read, the routes that
+//! MUTATE one and its tagging writes — against the ARN-only sentence the sibling
+//! INFRASTRUCTURE configuration's read carries.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -13,11 +13,11 @@
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
 //! message text), and WHICH sentence that refusal carries follows the ROUTE the call took: a
-//! distribution configuration a route that MUTATES one, a tagging write on one, or a reference
-//! another resource's request carried could not resolve is reported as the required resource it
-//! is, naming the kind its ARN identifies, "The following required resource '<Kind>' cannot be
-//! found: '<arn>'." — while a call whose whole SUBJECT is one configuration's own ARN, either
-//! family's read, quotes the ARN it was asked for
+//! distribution configuration a route of its own family — its read, a route that MUTATES one, a
+//! tagging write on one — or a reference another resource's request carried could not resolve
+//! is reported as the required resource it is, naming the kind its ARN identifies, "The
+//! following required resource '<Kind>' cannot be found: '<arn>'." — while the sibling
+//! INFRASTRUCTURE configuration's own read quotes the ARN it was asked for
 //! by itself, "The resource ARN '<arn>' was not found.", which the contrast test pins.
 //!
 //! The rows span what the rule generalises over: which route of the family performs the lookup,
@@ -331,10 +331,10 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             );
         }
 
-        // The family's OWN read of the same ARN quotes the ARN alone: the sentence follows the
-        // ROUTE, and a read's whole subject is that one ARN.
+        // The family's OWN read of the same ARN names the kind too: every route that
+        // resolves a distribution configuration reports one it could not resolve as the
+        // required resource it is.
         let case = format!("GetDistributionConfiguration on {row}");
-        let read_expected = arn_sentence(arn);
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -342,12 +342,12 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             "GET",
             &distribution_read(arn),
             None,
-            &read_expected,
+            &expected,
         )
         .await;
         assert_eq!(
-            read_message, read_expected,
-            "case {case:?}: expected the ARN-quoting sentence {read_expected:?}, got \
+            read_message, expected,
+            "case {case:?}: expected the kind-naming sentence {expected:?}, got \
              {read_message:?}"
         );
     }

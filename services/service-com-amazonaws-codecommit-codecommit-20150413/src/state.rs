@@ -1103,26 +1103,33 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
-/// What a refusal earned by the ABSENCE of a `@required` member says: the member
-/// the request left out, and that it is required.
+/// What a refusal earned by the ABSENCE of a `@required` BLOB ID or COMMIT SPECIFIER
+/// says: NOTHING — the refusal carries its code and status alone, with no `message`
+/// member at all.
 ///
 /// The one place this crate words that class of refusal, for every code that names
 /// it — `BlobIdRequiredException` for the object name of a blob
 /// (`crate::service::blob_id_refusals`), `CommitRequiredException` for a commit
-/// specifier (`crate::service::absent_commit_specifier`). The variable part is the
-/// member as the request carries it on the wire, which is the one fact such a
-/// refusal adds: an operation may take two members of the same class (a comparison
-/// takes a before and an after side), so naming the absent one is how a client
-/// learns which it left out.
+/// specifier (`crate::service::absent_commit_specifier`). Such a member is found
+/// absent while the REQUEST IS BEING READ, before any sentence about the call can be
+/// composed, so the answer states which value was required through the code alone and
+/// says nothing further; `message` is an optional member of both shapes ("Any message
+/// associated with the exception"), and an answer that omits it is as modelled as one
+/// that carries it.
 ///
-/// A member the model marks `@required` never reaches a handler, so this is read
-/// where such a request is refused, before dispatch. A value that IS present and
-/// cannot be used is a different refusal with its own code and wording —
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixtures
+/// `codecommit-get-blob-missing-blob-id-rejected` (step `task#4`, a `GetBlob` sending
+/// no `blobId`) and `codecommit-merge-options-commit-required` (step `task#6`, a
+/// `GetMergeOptions` sending no `sourceCommitSpecifier`), each answered `400` with the
+/// code and no `message` member.
+///
+/// A value that IS present and cannot be used is a different refusal, raised by the
+/// handler that READ it, and that one does carry a sentence of its own —
 /// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]),
 /// `InvalidCommitException` for a blank specifier
-/// ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]).
-pub fn absent_required_member_message(member: &str) -> Option<String> {
-    Some(format!("{member} is required."))
+/// ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]) — because by then the request has been read.
+pub fn absent_required_member_message(_member: &str) -> Option<String> {
+    None
 }
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the

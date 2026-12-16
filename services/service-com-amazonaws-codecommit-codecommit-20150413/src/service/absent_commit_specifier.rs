@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal this service answers a request that sent NO commit specifier with:
-//! `CommitRequiredException`, naming the member the request left out.
+//! `CommitRequiredException`, carrying its code alone.
 //!
 //! # The rule
 //!
 //! `CommitRequiredException` is the refusal for a commit specifier member the request
 //! did not send, worded by the one rule every refusal this service earns from an
-//! absent `@required` member shares
-//! ([`crate::state::commit_required_message`]): the member as the request carries it
-//! on the wire, then that it is required. One request may carry TWO specifiers (a
-//! merge takes a source and a destination side), so naming the absent one is how a
-//! caller learns which side it left out.
+//! absent `@required` blob id or commit specifier shares
+//! ([`crate::state::commit_required_message`]): the code and the status, with no
+//! `message` member at all, because such a member is found absent while the request is
+//! being READ.
 //!
 //! A specifier that IS present and carries no character is a different refusal and
 //! carries a message of its own: `InvalidCommitException` stating that a commit

@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusals this service answers a request that did not send a `@required` member
-//! with: the code the model names for that class of value, and a message naming the
-//! member the request left out.
+//! with: the code the model names for that class of value, and — for the two classes
+//! below — no message at all.
 //!
 //! # The rule
 //!
 //! CodeCommit models one error per value an operation cannot run without —
 //! `CommitRequiredException` for a commit specifier ([`super::absent_commit_specifier`]),
 //! `BlobIdRequiredException` for the object name of a blob
-//! ([`super::blob_id_refusals`]) — and words each of them the same way: the member as
-//! the request carries it on the wire, then that it is required
-//! ([`crate::state::absent_required_member_message`]). The member is the one fact such
-//! a refusal adds, because an operation may take two members of the same class (a
-//! comparison takes a before and an after side), so naming the absent one is how a
-//! client learns which side it left out.
+//! ([`super::blob_id_refusals`]) — and answers each of them the same way
+//! ([`crate::state::absent_required_member_message`]): the code and the status alone,
+//! with no `message` member, because such a member is found absent while the request is
+//! being READ and the answer states which value was required through its code.
 //!
 //! A member that IS present and carries a value the operation cannot use is a
 //! different refusal and carries a message of its own, raised by the handler that
@@ -57,7 +55,7 @@
 //! This module holds the machinery ONCE — which violation it answers, how the modelled
 //! refusal is serialized, and the operation the router is handed — and each class of
 //! refusal is one module naming its own members, its modelled error shape and the
-//! operations that take such a member, through [`messageless_absence`].
+//! operations that take such a member, through [`absent_member_refusal`].
 
 use std::marker::PhantomData;
 

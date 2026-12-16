@@ -15,8 +15,9 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one recorded for THAT ROUTE: both families' reads quote the ARN and name no kind,
-//! "The resource ARN '<arn>' was not found.", where every other route that resolves a resource
+//! is the one recorded for THAT ROUTE: the INFRASTRUCTURE family's read quotes the ARN and names
+//! no kind, "The resource ARN '<arn>' was not found.", where the DISTRIBUTION family's read and
+//! every other route that resolves a resource
 //! its request REQUIRED — a reference a create resolves, a tagging write, a mutation of a
 //! configuration — names the kind its ARN identifies, "The following required resource '<Kind>'
 //! cannot be found: '<arn>'.", which the boundary test pins.
@@ -234,8 +235,8 @@ struct Family {
 
 impl Family {
     /// The whole sentence this family's own READ has to carry for `arn`: the one recorded for
-    /// THAT route — for a read, whose whole subject is the configuration's own ARN, that is
-    /// the ARN quoted by itself.
+    /// THAT route — the kind the ARN identifies where the family's routes name one, and the ARN
+    /// quoted by itself where they do not.
     fn read_sentence(self, arn: &str) -> String {
         match self.read_kind {
             Some(kind) => kind_sentence(kind, arn),
@@ -253,7 +254,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_kind: None,
+    read_kind: Some("DistributionConfiguration"),
 };
 
 /// The infrastructure configuration, as the model addresses it.
