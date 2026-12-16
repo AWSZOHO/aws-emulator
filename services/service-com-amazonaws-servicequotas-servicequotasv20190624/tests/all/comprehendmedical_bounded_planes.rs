@@ -8,28 +8,29 @@
 //! `QuotaName`, `Value`, `Unit`, `Adjustable`, `GlobalQuota` and the sentence under
 //! `Description` — and both single reads resolve the same row. Where a service publishes a
 //! whole CLASS of quotas under one wording, the sentence of a row of the class is that row's
-//! own name read as a statement of the bound the name states: a name that already names its
+//! own name read as a statement of the bound the name states: a name that OPENS with its
 //! bound — a size plane published as a ceiling (`Maximum …`) or as a floor (`Minimum …`) —
-//! states that word once rather than being read as a second maximum in front of it, a name
-//! this service publishes AS a sentence is that sentence unchanged, and every other measure
-//! is a ceiling.
+//! states that word once rather than being read as a second maximum in front of it, and
+//! closes with one full stop however the name itself closes; a name that states its plane
+//! mid-name while the service publishes it AS a sentence is that sentence unchanged; and
+//! every other measure is a ceiling.
 //!
 //! The table below spans the class along what the rule generalises over rather than one
-//! recorded row: all four of this service's row shapes (a per-call rate, a per-call document
-//! size, a batch-job ceiling and a batch-job FLOOR), the units `None`, `Kilobytes` and
-//! `Bytes`, limits of 1, 5, 10 and 20, rows published both ways round on `Adjustable`, and
-//! operations from three different job families. The invariant test then applies the
-//! sentence rule to the WHOLE served catalog of the service, so a row added to any of these
-//! classes later cannot drift from the wording, and asserts each branch of the rule
-//! non-vacuous.
+//! recorded row: all of this service's row shapes (a per-call rate, a per-call document
+//! size, a batch-job ceiling, a per-FILE ceiling and a batch-job FLOOR), the units `None`,
+//! `Kilobytes`, `Gigabytes` and `Bytes`, limits of 1, 5, 10 and 20, rows published both
+//! ways round on `Adjustable`, a name published already AS a sentence beside names the
+//! sentence restates, an operation named bare beside operations named as `the <Api>
+//! operation`, and operations from three different job families. The invariant test then
+//! applies the sentence rule to the WHOLE served catalog of the service, so a row added to
+//! any of these classes later cannot drift from the wording, and asserts each branch of the
+//! rule non-vacuous.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of the
 //! `comprehendmedical` service code (what `aws service-quotas
 //! list-aws-default-service-quotas --service-code comprehendmedical` reports), the same
-//! source `src/state/quota_rows/comprehendmedical.rs` carries; for a document-size row's
-//! limit, the UTF-8 characters the bounded operation's own input accepts
-//! (`smithy_query(model_path="services/service-com-amazonaws-comprehendmedical-comprehendmedical-20181030/smithy-model/com-amazonaws-comprehendmedical-comprehendmedical-20181030.json",
-//! query="operation", operation="DetectPHI")` reports `Text` with `@length 1..20000`).
+//! source `src/state/quota_rows/comprehendmedical.rs` carries — the name, the unit, the
+//! limit and the adjustability published under each code alike.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`) is the one
 //! `quota_workflow.rs` owns.
@@ -54,8 +55,7 @@ struct Row {
 /// The rows this suite pins, one per shape this service publishes.
 const ROWS: &[Row] = &[
     // The per-call DOCUMENT-SIZE plane of a synchronous operation, a hard limit in
-    // Kilobytes of the UTF-8 characters that operation's own input accepts. Its name
-    // already names its bound, so the sentence states "maximum" once.
+    // Kilobytes. Its name already names its bound, so the sentence states "maximum" once.
     Row {
         quota_code: "L-067D6AC2",
         quota_name: "Maximum document size (UTF-8 characters) for the DetectPHI operation",
@@ -63,6 +63,17 @@ const ROWS: &[Row] = &[
         unit: "Kilobytes",
         adjustable: false,
         description: "The maximum document size (UTF-8 characters) for the DetectPHI operation.",
+    },
+    // The same plane for another synchronous operation, published at a quarter of that
+    // limit and under a name that states the operation BARE rather than as `the <Api>
+    // operation`: the plane's name and its figure are each the row's own.
+    Row {
+        quota_code: "L-C66FE385",
+        quota_name: "Maximum document size (UTF-8 characters) for InferSNOMEDCT",
+        value: 5.0,
+        unit: "Kilobytes",
+        adjustable: false,
+        description: "The maximum document size (UTF-8 characters) for InferSNOMEDCT.",
     },
     // Two rows of the per-call REQUEST-rate plane of the same job family, published at
     // different rates: the operation that describes a job is served at twice the rate of
@@ -86,6 +97,40 @@ const ROWS: &[Row] = &[
         description: "The maximum transactions per second (TPS) for the \
                       StartEntitiesDetectionV2Job operation.",
     },
+    // The third operation of that job family, the one that STOPS a job, served at the same
+    // rate as the starter and published as adjustable.
+    Row {
+        quota_code: "L-5C7158CA",
+        quota_name: "Transactions per second (TPS) for the StopEntitiesDetectionV2Job operation",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum transactions per second (TPS) for the \
+                      StopEntitiesDetectionV2Job operation.",
+    },
+    // The JOB-WIDE batch ceiling, in Gigabytes, published under a name that OPENS with the
+    // bound it states and already closes with a full stop: the sentence reads that name as a
+    // statement of its bound and closes with the one stop.
+    Row {
+        quota_code: "L-FA0DC70B",
+        quota_name: "Maximum batch job size (sum total for all the files submitted in a batch \
+                     job).",
+        value: 1.0,
+        unit: "Gigabytes",
+        adjustable: false,
+        description: "The maximum batch job size (sum total for all the files submitted in a \
+                      batch job).",
+    },
+    // The per-FILE ceiling of one job family, in Kilobytes, under a name the sentence
+    // restates.
+    Row {
+        quota_code: "L-362B6CD2",
+        quota_name: "Maximum individual file size for InferSNOMEDCT batch jobs",
+        value: 5.0,
+        unit: "Kilobytes",
+        adjustable: false,
+        description: "The maximum individual file size for InferSNOMEDCT batch jobs.",
+    },
     // The batch-job plane published as a FLOOR: the smallest input a job's files may carry
     // between them, in Bytes. Read as a maximum it would state the opposite of the quota.
     Row {
@@ -106,11 +151,11 @@ const SERVICE_NAME: &str = "Amazon Comprehend Medical";
 const BOUND_NAMING_WORDS: [&str; 2] = ["maximum ", "minimum "];
 
 /// The sentence this service publishes for `quota_name`: the name read as a statement of the
-/// bound it states, with the measure's leading word in lower case.
+/// bound it states, with the measure's leading word in lower case. A name that OPENS with
+/// its bound states that word once and closes with one full stop however the name closes; a
+/// name that states its plane mid-name while the service publishes it AS a sentence is that
+/// sentence.
 fn class_sentence(quota_name: &str) -> String {
-    if quota_name.ends_with('.') {
-        return quota_name.to_string();
-    }
     let mut characters = quota_name.chars();
     let plane = match characters.next() {
         Some(leading) => leading
@@ -119,13 +164,21 @@ fn class_sentence(quota_name: &str) -> String {
             .collect::<String>(),
         None => String::new(),
     };
-    if BOUND_NAMING_WORDS
+    let names_its_bound = BOUND_NAMING_WORDS
         .iter()
-        .any(|word| plane.starts_with(word))
-    {
-        format!("The {plane}.")
+        .any(|word| plane.starts_with(word));
+    if !names_its_bound && quota_name.ends_with('.') {
+        return quota_name.to_string();
+    }
+    let stated = if names_its_bound {
+        plane
     } else {
-        format!("The maximum {plane}.")
+        format!("maximum {plane}")
+    };
+    if stated.ends_with('.') {
+        format!("The {stated}")
+    } else {
+        format!("The {stated}.")
     }
 }
 
@@ -213,12 +266,12 @@ async fn every_row_states_its_own_bound_in_the_sentence_published_for_it() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: a row carries a name, got {quota}"));
 
-        if name.ends_with('.') {
-            already_sentences += 1;
-        } else if name.starts_with("Maximum ") {
+        if name.starts_with("Maximum ") {
             ceilings += 1;
         } else if name.starts_with("Minimum ") {
             floors += 1;
+        } else if name.ends_with('.') {
+            already_sentences += 1;
         } else {
             measures += 1;
         }
@@ -233,7 +286,7 @@ async fn every_row_states_its_own_bound_in_the_sentence_published_for_it() {
     for (branch, published) in [
         ("a name naming a ceiling", ceilings),
         ("a name naming a floor", floors),
-        ("a name already a sentence", already_sentences),
+        ("a name already a sentence of its own", already_sentences),
         ("a measure naming neither", measures),
     ] {
         assert!(

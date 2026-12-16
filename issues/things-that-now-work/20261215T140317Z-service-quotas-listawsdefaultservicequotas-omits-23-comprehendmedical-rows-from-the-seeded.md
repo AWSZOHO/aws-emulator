@@ -71,3 +71,16 @@ Model cited (services/service-com-amazonaws-servicequotas-servicequotasv20190624
 2. Replay the wire fixture corpus for trace set simparity-wire-aws-v1.
 3. Inspect the step for fixture service-quotas-catalog-list-aws-default-service-quotas-comprehendmedical, step task#1 - i.e. call service-quotas ListAWSDefaultServiceQuotas with ServiceCode='comprehendmedical' and page through the result.
 4. Observe HTTP 200 and a well-formed Quotas list whose entries all match AWS, but which contains no entry for QuotaCode L-C66FE385, L-FA0DC70B, L-362B6CD2, L-5C7158CA or the other 19 codes listed in the evidence; AWS returns all 23 as complete ServiceQuota rows.
+
+## Resolution and residual gap
+
+Four of the 23 codes are published now — every one whose quota this report's own evidence binds: which plane the code publishes, under which name, at which limit, in which unit and with which adjustability.
+
+* `L-C66FE385` — the document the synchronous SNOMED CT linking operation accepts in one call, a hard limit of five of this service's Kilobytes, published under a name that states the operation BARE rather than as `the <Api> operation`.
+* `L-362B6CD2` — the per-FILE ceiling of that family's batch jobs, five Kilobytes, a hard limit.
+* `L-FA0DC70B` — the job-wide batch ceiling published for a batch job of any family, one Gigabyte, a hard limit, beside the ontology-linking family's own (`L-74A11988`).
+* `L-5C7158CA` — the call rate of the operation that STOPS an entity-detection job, 5 per second, adjustable.
+
+Two things the size class publishes are now the ROW's own rather than derived: the limit, because this service publishes the document plane at five Kilobytes for one operation whose input accepts ten thousand UTF-8 characters and at ten for another that accepts the same ten thousand; and the name, because the bounded operation is published either as `the <Api> operation` or bare. The sentence rule now also covers a name that OPENS with the bound it states and already closes with a full stop: such a name is read as a statement of that bound (`The maximum …`) and closes with that one stop, while a name that states its plane mid-name and is published as a sentence is still published unchanged.
+
+RESIDUAL GAP, still owed: 19 QuotaCodes of this ServiceCode are published under no row — L-0F270C16, L-2FF7DD8B, L-65E555CE, L-697FACA2, L-6D2451A2, L-861CEBF7, L-898A29B5, L-9160F74C, L-92538F24, L-94FD3525, L-A599138D, L-A7A39B63, L-D2B25B86, L-D3E9A826, L-DA25DEBE, L-E5CDCBCE, L-ECD06837, L-F142A440 and L-FFBD9DE3. Neither this report nor any other source available in this checkout states which quota those codes publish: not the operation or plane each one bounds, not its limit, not its unit, and not whether this service publishes it as adjustable (this service publishes rows of one class both ways round, and publishes the same plane at different limits for different operations, so neither adjustability nor a figure can be carried across the class). A QuotaCode identifies ONE quota, so a guessed binding would serve one quota's name, value and sentence under another AWS-minted code — the fault the catalog's own rule exists to avoid. Each of these codes is published the moment its own facts can be sourced, exactly as the four above were.
