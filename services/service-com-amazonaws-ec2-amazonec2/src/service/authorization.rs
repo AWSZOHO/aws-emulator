@@ -70,6 +70,18 @@
 //! ([`super::request_conditions`]), so a statement conditioned on a key the request answers
 //! — the instance type a launch asks for — is decided rather than left undecided.
 //!
+//! The CREDENTIAL publishes keys of its own into that same context, and the TAGS of the
+//! principal it speaks for are among them: `aws:PrincipalTag/<key>` holds "the tag attached
+//! to the principal making the request" (AWS General Reference, *Global condition context
+//! keys*), which for an assumed-role session is the `Tags` its `sts:AssumeRole` passed
+//! beside the tags the ROLE itself carries, and for an IAM user's long-term key the user's
+//! own tags. They travel under [`PRINCIPAL_TAG_CONDITION_KEY_FAMILY`], and where the account
+//! holds that tag set in full the family is DECLARED
+//! ([`Caller::published_condition_keys`]), so a clause over a tag key the principal does not
+//! carry is decided as absent rather than left undecided. Without those values a grant gated
+//! on a principal tag could never hold, and the session a caller tagged exactly as AWS
+//! documents would be refused the action its own policy allows.
+//!
 //! ## What a refusal hands the caller to decode
 //!
 //! "Only certain Amazon Web Services operations return an encoded message"
@@ -141,6 +153,11 @@ pub const NOT_AUTHORIZED_SENTENCE: &str = "You are not authorized to perform thi
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
 const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
+
+/// The condition-key FAMILY a principal's own tags are published under, each member named
+/// after the tag key it carries: `aws:PrincipalTag/Department` holds the value the calling
+/// principal carries under the tag key `Department` (see the module docs).
+const PRINCIPAL_TAG_CONDITION_KEY_FAMILY: &str = "aws:PrincipalTag/";
 
 /// The name prefix of the EC2 operations whose action IAM judges over every resource. See
 /// the module docs for the documented rule this is the one test of.
@@ -390,18 +407,22 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
     let documents = Documents::of(&caller);
-    // The keys the REQUEST carries, plus the CLASS of the credential it was signed with,
-    // which is what a statement conditioned on `aws:PrincipalType` selects on and which this
-    // gate holds for every request whose credential it resolved.
+    // The keys the REQUEST carries, plus the ones the CREDENTIAL publishes: the session tags
+    // the mint attached to it, and the CLASS of credential it is, which is what a statement
+    // conditioned on `aws:PrincipalType` selects on and which this gate holds for every
+    // request whose credential it resolved.
     let mut context = conditions.to_vec();
+    context.extend(caller.principal_tag_conditions());
     context.extend(
         ::service_common::temporary_credential_classes::principal_type_conditions(
             caller.principal_type,
         ),
     );
+    let published = caller.published_condition_keys();
     let asked = Asked {
         action: &action,
         conditions: &context,
+        published: &published,
     };
     // An action that supports no resource-level permissions is judged over EVERY resource,
     // and a refusal of it names no resource because there is none to name.
@@ -437,14 +458,16 @@ struct Asked<'a> {
     action: &'a str,
     /// The condition keys the request carries a value for, as `(key, value)` pairs.
     conditions: &'a [(String, String)],
+    /// The condition keys this decision DECLARES it answers whether or not it carries a
+    /// value for each ([`Caller::published_condition_keys`]).
+    published: &'a [&'a str],
 }
 
-/// The condition keys a decision of this gate DECLARES it answers: the class of the
-/// credential the request was signed with, which this gate holds for every request whose
-/// credential it resolved — so a clause over it is decided rather than left undecided. Every
-/// other key keeps the undecided reading, which refuses nothing.
-const PUBLISHED_CONDITION_KEYS: &[&str] =
-    &[::service_common::temporary_credential_classes::PRINCIPAL_TYPE_CONDITION_KEY];
+/// The condition key naming the CLASS of the credential a request was signed with, which
+/// this gate holds for every request whose credential it resolved — so a clause over it is
+/// decided rather than left undecided.
+const PRINCIPAL_TYPE_CONDITION_KEY: &str =
+    ::service_common::temporary_credential_classes::PRINCIPAL_TYPE_CONDITION_KEY;
 
 /// Every document in force on the caller, PARSED ONCE for the whole request.
 ///
@@ -516,7 +539,7 @@ fn decide(
     // condition keys the request carries.
     let request = iam::Request::new(action, judged, &caller.principals)
         .with_context(asked.conditions)
-        .with_published_keys(PUBLISHED_CONDITION_KEYS);
+        .with_published_keys(asked.published);
     let identity_said = iam::identity_decision_prepared(&documents.identity, &request);
     let granted = identity_grants(
         caller,
@@ -594,7 +617,7 @@ fn decide_over_any_resource(
     let action = asked.action;
     let request = iam::Request::new(action, EVERY_RESOURCE, &caller.principals)
         .with_context(asked.conditions)
-        .with_published_keys(PUBLISHED_CONDITION_KEYS);
+        .with_published_keys(asked.published);
     let identity_said = iam::identity_decision_prepared(&documents.identity, &request);
     let granted = identity_grants(
         caller,
@@ -690,6 +713,16 @@ struct Caller {
     /// naming the calling principal's type answers with. `None` for a request this gate
     /// resolved no credential for, which carries no value for the key at all.
     principal_type: Option<&'static str>,
+    /// The tags the principal carries: the session tags STS recorded on the credential's
+    /// mint, and the tags the IAM identity behind it holds itself
+    /// ([`Caller::read_tags_of`]) — together the values `aws:PrincipalTag/<key>` holds for
+    /// every request this credential signs.
+    tags: Vec<(String, String)>,
+    /// Set when those tags are the WHOLE set the principal carries — a session this
+    /// emulator's STS registry holds, or an identity the IAM store does — which is what lets
+    /// a clause over a tag key the principal does NOT carry be decided rather than left
+    /// undecided.
+    tags_known: bool,
     /// Set when this request presents the account's own published credential, which holds
     /// no IAM policies (see the module docs).
     account_credential: bool,
@@ -699,6 +732,35 @@ struct Caller {
 }
 
 impl Caller {
+    /// The condition keys this caller's own TAGS answer: one `aws:PrincipalTag/<key>` per
+    /// tag the principal carries (see the module docs).
+    fn principal_tag_conditions(&self) -> Vec<(String, String)> {
+        self.tags
+            .iter()
+            .map(|(key, value)| {
+                (
+                    format!("{PRINCIPAL_TAG_CONDITION_KEY_FAMILY}{key}"),
+                    value.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The condition keys a decision about this caller DECLARES it answers, whether or not
+    /// it carries a value for each: the class of the credential the request was signed with,
+    /// and — for a credential whose whole tag set is known — the principal-tag family. Every
+    /// other key keeps the undecided reading, which refuses nothing.
+    fn published_condition_keys(&self) -> Vec<&'static str> {
+        let mut published = Vec::with_capacity(2);
+        if self.principal_type.is_some() {
+            published.push(PRINCIPAL_TYPE_CONDITION_KEY);
+        }
+        if self.tags_known {
+            published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
+        }
+        published
+    }
+
     /// Whether nothing the identity-based decision found can refuse this caller once no
     /// readable document DENIES the action: the account's own credential, which holds no
     /// IAM policies, or a principal carrying a grant this emulator cannot read.
@@ -759,7 +821,8 @@ impl Caller {
 
     /// Read what the IAM identity `identity_arn` names may do, through the IAM service's
     /// own accessors: the documents in force on it, whether it carries an attachment whose
-    /// document this emulator cannot read, and the permissions boundary that caps it.
+    /// document this emulator cannot read, the permissions boundary that caps it, and the
+    /// tags it itself carries.
     fn read_policies_of(
         &mut self,
         store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
@@ -772,6 +835,39 @@ impl Caller {
             self.unreadable_attachment = !policies.uncarried.is_empty();
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
+        self.read_tags_of(store, identity_arn);
+    }
+
+    /// Add the tags the IAM identity `identity_arn` ITSELF carries to the ones the
+    /// credential's mint attached, which together are what `aws:PrincipalTag/<key>` answers.
+    ///
+    /// A request an assumed-role session signs is made by a principal holding both sets, and
+    /// an IAM user's long-term key by one holding the user's own, so both are read here —
+    /// through the IAM service's own reader of a resource's tag set, the one its tagging
+    /// calls write. One key holds one value, and a session tag is the more specific of the
+    /// two, so where both name the same tag the SESSION's value is the one in force; which
+    /// two keys name one tag is IAM's own comparison for a principal's tags, read without
+    /// case.
+    ///
+    /// A tag set the account holds is known in FULL, so the family is published from here on
+    /// ([`Self::published_condition_keys`]) and a clause over a tag key the principal does
+    /// not carry is decided as absent.
+    fn read_tags_of(
+        &mut self,
+        store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
+        identity_arn: &str,
+    ) {
+        let Some(held) = store.resource_tags(identity_arn) else {
+            return;
+        };
+        for tag in held {
+            if !self.tags.iter().any(|(key, _)| {
+                iam_store::TagListTarget::Principal.same_tag_key(key, &tag.key)
+            }) {
+                self.tags.push((tag.key.clone(), tag.value.clone()));
+            }
+        }
+        self.tags_known = true;
     }
 }
 
@@ -798,6 +894,10 @@ fn caller<Eng: Send + Sync + 'static>(
                 caller.principal_type(),
                 caller.identity,
                 caller.session_policies,
+                caller.tags,
+                // A session this registry HOLDS carries a tag set that is known in full;
+                // a long-term key names no session, so nothing is known of its tags.
+                caller.kind.is_some(),
             )
         }),
         // No STS store on this engine: the only identity a request can present is the
@@ -806,9 +906,11 @@ fn caller<Eng: Send + Sync + 'static>(
             ::service_common::temporary_credential_classes::PRINCIPAL_TYPE_USER,
             sts_store::ambient_identity(),
             sts_store::SessionPolicies::default(),
+            Vec::new(),
+            false,
         )),
     };
-    let (principal_type, identity, session_policies) = match resolved {
+    let (principal_type, identity, session_policies, tags, tags_known) = match resolved {
         Ok(resolved) => resolved,
         // The session credential has expired, so it speaks for nobody: no documents, no
         // principal spelling, and every action it asks for falls to the default deny. The
@@ -836,6 +938,10 @@ fn caller<Eng: Send + Sync + 'static>(
         // store is there; where there is one, the scope is re-read below so a managed
         // session policy counts at the version in force NOW.
         scope: sts_store::session_scoping_documents(None, &session_policies),
+        // The session tags the mint attached, which answer `aws:PrincipalTag/<key>` for
+        // every request this credential signs.
+        tags,
+        tags_known,
         ..Caller::default()
     };
     let Some(iam) = iam_store::service_state(engine) else {

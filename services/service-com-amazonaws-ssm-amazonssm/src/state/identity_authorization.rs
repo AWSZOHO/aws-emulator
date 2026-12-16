@@ -23,7 +23,7 @@
 //! The three pieces, each held in exactly one place:
 //!
 //! 1. **who** — the principal the request's access key id speaks for, read from the SAME
-//!    place `sts:GetCallerIdentity` answers from ([`sts_store::resolve_caller`]) for a
+//!    place `sts:GetCallerIdentity` answers from ([`sts_store::resolve_request_caller`]) for a
 //!    session credential, and from IAM's own `access_keys` map (the map `iam:GetUser`
 //!    resolves a caller through) for a long-term key, so the principal a refusal blames is
 //!    the one the caller reads back for the credentials it signed with;
@@ -38,6 +38,20 @@
 //!    of those documents against `(action, resource)`, so this service and every other one
 //!    handed the same documents answer alike — and the one place the sentence a refusal
 //!    carries is worded.
+//!
+//! ## The condition context one decision is taken in
+//!
+//! A statement's `Condition` is decided in the context the CREDENTIAL publishes about the
+//! principal that signed, and the principal's TAGS are part of it:
+//! `aws:PrincipalTag/<key>` holds "the tag attached to the principal making the request" (AWS
+//! General Reference, *Global condition context keys*), which for an assumed-role session is
+//! the `Tags` its `sts:AssumeRole` passed beside the tags the ROLE itself carries, and for an
+//! IAM user's long-term key the user's own tags. They travel under
+//! [`PRINCIPAL_TAG_CONDITION_KEY_FAMILY`], and where the account holds that tag set in full
+//! the family is DECLARED ([`Caller::published_condition_keys`]), so a clause over a tag key
+//! the principal does not carry is decided as absent rather than left undecided. Without
+//! those values a grant gated on a principal tag could never hold, and a session tagged
+//! exactly as AWS documents would be refused the call its own policy allows.
 //!
 //! ## The two kinds of document, evaluated together
 //!
@@ -375,16 +389,25 @@ fn decide_action(
     resource_policies: &[String],
 ) -> Option<String> {
     let refused = |reason: &str| Some(not_authorized(&caller.arn, action, resource, reason));
+    // The condition keys the CREDENTIAL publishes about the principal that signed: its own
+    // tags, which is what an ABAC grant conditioned on `aws:PrincipalTag/<key>` is decided
+    // against (see the module docs).
+    let context = caller.principal_tag_conditions();
+    let published = caller.published_condition_keys();
     // A GRANT is read under the caller's own spellings — the session ARN and the role behind
     // it — because a statement naming the ACCOUNT delegates rather than grants. An
     // identity-based document states no `Principal` element at all, so for those documents
     // the decision rests on the action and the resource alone.
-    let granting = iam::Request::new(action, resource, &caller.principals);
+    let granting = iam::Request::new(action, resource, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(published);
     // A DENY is read under those spellings AND the account's: a statement that denies the
     // account denies each of its principals.
     let mut named = caller.principals.clone();
     named.extend(iam::account_principals(&caller.arn));
-    let denying = iam::Request::new(action, resource, &named);
+    let denying = iam::Request::new(action, resource, &named)
+        .with_context(&context)
+        .with_published_keys(published);
 
     // An explicit `Deny` in the addressed resource's OWN policy refuses whatever any grant
     // says — including the callers the identity-based half of this gate does not bound.
@@ -479,7 +502,21 @@ struct Caller {
     /// Set when the principal has a policy attached whose document the IAM store does not
     /// hold — an AWS-managed policy (see the module docs).
     unreadable_attachment: bool,
+    /// The tags the principal carries: the session tags STS recorded on the credential's
+    /// mint, and the tags the IAM identity behind it holds itself — together the values
+    /// `aws:PrincipalTag/<key>` holds for every request this credential signs.
+    tags: Vec<(String, String)>,
+    /// Set when those tags are the WHOLE set the principal carries — a session this
+    /// emulator's STS registry holds, or an identity the IAM store does — which is what lets
+    /// a clause over a tag key the principal does NOT carry be decided rather than left
+    /// undecided.
+    tags_known: bool,
 }
+
+/// The condition-key FAMILY a principal's own tags are published under, each member named
+/// after the tag key it carries: `aws:PrincipalTag/Department` holds the value the calling
+/// principal carries under the tag key `Department` (see the module docs).
+const PRINCIPAL_TAG_CONDITION_KEY_FAMILY: &str = "aws:PrincipalTag/";
 
 impl Caller {
     /// Whether nothing the identity-based decision found can refuse this caller once no
@@ -487,6 +524,30 @@ impl Caller {
     /// IAM policies, or a principal carrying a grant this emulator cannot read.
     fn identity_is_unbounded(&self) -> bool {
         self.account_credential || self.unreadable_attachment
+    }
+
+    /// The condition keys this caller's own TAGS answer: one `aws:PrincipalTag/<key>` per tag
+    /// the principal carries (see the module docs).
+    fn principal_tag_conditions(&self) -> Vec<(String, String)> {
+        self.tags
+            .iter()
+            .map(|(key, value)| {
+                (
+                    format!("{PRINCIPAL_TAG_CONDITION_KEY_FAMILY}{key}"),
+                    value.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The condition keys a decision about this caller DECLARES it answers, whether or not it
+    /// carries a value for each: the principal-tag family, for a credential whose whole tag
+    /// set is known. Every other key keeps the undecided reading, which refuses nothing.
+    fn published_condition_keys(&self) -> &'static [&'static str] {
+        if self.tags_known {
+            return &[PRINCIPAL_TAG_CONDITION_KEY_FAMILY];
+        }
+        &[]
     }
 
     /// Read what the IAM identity `identity_arn` names may do, through the IAM service's OWN
@@ -504,6 +565,38 @@ impl Caller {
             self.unreadable_attachment = !policies.uncarried.is_empty();
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
+        self.read_tags_of(store, identity_arn);
+    }
+
+    /// Add the tags the IAM identity `identity_arn` ITSELF carries to the ones the
+    /// credential's mint attached, which together are what `aws:PrincipalTag/<key>` answers.
+    ///
+    /// A request an assumed-role session signs is made by a principal holding both sets, and
+    /// an IAM user's long-term key by one holding the user's own, so both are read here —
+    /// through the IAM service's own reader of a resource's tag set. One key holds one value
+    /// and a session tag is the more specific of the two, so where both name the same tag the
+    /// SESSION's value is the one in force; which two keys name one tag is IAM's own
+    /// comparison for a principal's tags, read without case. A tag set the account holds is
+    /// known in FULL, which is what lets a clause over a key the principal does not carry be
+    /// decided as absent.
+    fn read_tags_of(
+        &mut self,
+        store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
+        identity_arn: &str,
+    ) {
+        let Some(held) = store.resource_tags(identity_arn) else {
+            return;
+        };
+        for tag in held {
+            if !self
+                .tags
+                .iter()
+                .any(|(key, _)| iam_store::TagListTarget::Principal.same_tag_key(key, &tag.key))
+            {
+                self.tags.push((tag.key.clone(), tag.value.clone()));
+            }
+        }
+        self.tags_known = true;
     }
 }
 
@@ -519,20 +612,24 @@ fn caller<Eng: Send + Sync + 'static>(
 ) -> Caller {
     let access_key_id = ::emulator_server::extract_akid(&ctx.parts().headers);
     let identity = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_caller(
+        Some(sts) => sts_store::resolve_request_caller(
             &mut sts.lock(),
             &access_key_id,
             SystemTime::now(),
             ctx.credential_store(),
-        ),
+            sts_store::ambient_identity(),
+        )
+        // The session tags its mint attached travel with the credential, beside who it
+        // speaks for: both are read from the one registry answer.
+        .map(|caller| (caller.identity, caller.tags, caller.kind.is_some())),
         // No STS store on this engine: the only identity a request can present is the
         // account's own published credential, which holds no identity policy.
-        None => Ok(sts_store::ambient_identity()),
+        None => Ok((sts_store::ambient_identity(), Vec::new(), false)),
     };
     // An expired session credential speaks for nobody: it carries no document, so every
     // action it asks for is refused — and the refusal still names what was presented rather
     // than a blank principal.
-    let identity = match identity {
+    let (identity, tags, tags_known) = match identity {
         Ok(identity) => identity,
         Err(expired) => {
             return Caller {
@@ -547,6 +644,8 @@ fn caller<Eng: Send + Sync + 'static>(
         // statement can name the caller by; the role behind a session is added below.
         principals: vec![identity.arn.clone()],
         arn: identity.arn,
+        tags,
+        tags_known,
         ..Caller::default()
     };
     let Some(iam) = iam_store::service_state(engine) else {

@@ -158,7 +158,11 @@ async fn call(
 
 /// One awsQuery call to IAM or STS, signed with the account's own credential, which must
 /// succeed.
-async fn query(
+///
+/// `pub(crate)` for the reason [`assumed_role`] and [`call_as`] are: a sibling suite that
+/// makes principals of its own ([`crate::principal_tag_gated_parameter_reads`]) builds them
+/// through this one spelling of an IAM/STS setup call rather than a second copy.
+pub(crate) async fn query(
     router: &MultiServiceRouter,
     signing_name: &str,
     version: &str,
@@ -211,7 +215,10 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+///
+/// `pub(crate)` for the reason [`query`] is: a sibling suite reading the session its own
+/// `AssumeRole` minted reads it through this one spelling.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
