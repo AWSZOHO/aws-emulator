@@ -42,8 +42,13 @@ const CONNECTOR_VENDOR_SELF: &str = "AWS";
 /// The category token of a source read through its own vendor's API.
 const CATEGORY_SAAS: &str = "SAAS";
 
+/// The origin this service's documentation is published on: every published documentation
+/// address is an absolute address on it, because `ConnectionTypeBrief$DocumentationUrl` is a
+/// `UrlString` a client dereferences.
+const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
+
 /// The page whose sections describe what a connection of a type the service maintains is
-/// configured with.
+/// configured with, as a path on [`DOCUMENTATION_ORIGIN`].
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
 
 /// The connection types the catalog documents on a PAGE of its own rather than in a section of
@@ -395,10 +400,12 @@ fn published_documentation(connection_type: &str, vendor: &str) -> Option<String
     }
     DOCUMENTATION_PAGES
         .iter()
-        .find_map(|(declared, page)| (*declared == connection_type).then(|| (*page).to_string()))
+        .find_map(|(declared, page)| {
+            (*declared == connection_type).then(|| format!("{DOCUMENTATION_ORIGIN}{page}"))
+        })
         .or_else(|| {
             Some(format!(
-                "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+                "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
                 connection_type.to_ascii_lowercase()
             ))
         })

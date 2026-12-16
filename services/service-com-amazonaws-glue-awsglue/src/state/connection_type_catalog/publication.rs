@@ -98,6 +98,11 @@ pub fn catalog_entry_description(display_name: &str) -> String {
 /// catalog records one of its own for it ([`CONNECTION_TYPE_DOCUMENTATION_PAGES`]), and
 /// otherwise the section of the connection-properties page named for the type, which is the
 /// type's own name in lower case.
+///
+/// It is published as an ABSOLUTE address ([`DOCUMENTATION_ORIGIN`]), as every URL member of a
+/// read is: `ConnectionTypeBrief$DocumentationUrl` is a `UrlString` a client dereferences, and
+/// a path alone resolves against whatever origin the client happens to hold, which is not where
+/// the documentation is published.
 #[must_use]
 pub fn connection_type_documentation_url(
     connection_type: &str,
@@ -110,15 +115,22 @@ pub fn connection_type_documentation_url(
         .iter()
         .find_map(|(declared, page)| (*declared == connection_type).then_some(*page))
     {
-        return Some(page.to_string());
+        return Some(format!("{DOCUMENTATION_ORIGIN}{page}"));
     }
     Some(format!(
-        "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+        "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
         connection_type.to_ascii_lowercase()
     ))
 }
 
-/// The page [`connection_type_documentation_url`] names a section of.
+/// The origin this service's own documentation is published on, which every published
+/// documentation address is absolute against ([`connection_type_documentation_url`]). The pages
+/// recorded beside it are the paths ON this origin, so one row states the page and this states
+/// where the pages are served from.
+pub const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
+
+/// The page [`connection_type_documentation_url`] names a section of, as a path on
+/// [`DOCUMENTATION_ORIGIN`].
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
 
 /// The connection types whose documentation the catalog publishes a PAGE of its own for,

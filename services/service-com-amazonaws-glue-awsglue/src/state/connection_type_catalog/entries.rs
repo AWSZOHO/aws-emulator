@@ -35,10 +35,18 @@
 //!
 //! RECORDED catalog data. Source: the recorded `ListConnectionTypes` page, whose brief for a
 //! type carries that type's published vendor id, categories and capabilities — the rows for
-//! `ADOBEANALYTICS`, `ASANA`, `AZURECOSMOS`, `AZURESQL` and `BIGQUERY` are the ones that page
-//! discloses, and `BIGQUERY` is why none of this can follow the family: it is read through the
+//! `ADOBEANALYTICS`, `ASANA`, `AZURECOSMOS`, `AZURESQL`, `BIGQUERY`, `CLOUDERAHIVE` and
+//! `CLOUDERAIMPALA` are the ones that page discloses, and `BIGQUERY` is why none of this can
+//! follow the family: it is read through the
 //! vendor's own API and is published as a DATABASE, under this service's own vendor id, usable
-//! from a federated catalog. A type whose brief the recorded page does not disclose carries
+//! from a federated catalog. The two Cloudera rows are why the COMPUTE ENVIRONMENTS cannot
+//! follow it either: both are relational engines reached the same way as `AZURESQL`, and the
+//! catalog publishes them as FEDERATED-CATALOG connectors — usable from the federated-catalog
+//! environment alone, read there rather than written, and published as federating — where it
+//! publishes `AZURESQL` for the Spark runtime, read and written, federating nothing. A type
+//! usable from the federated-catalog environment alone is published read-only, because what
+//! queries it is a catalog federation.
+//! A type whose brief the recorded page does not disclose carries
 //! the capability set every disclosed brief shows for a connector of its kind — the Spark
 //! runtime, no federated query and no proxy of the caller's — because a flag or an environment
 //! published without the catalog being recorded as publishing it claims a capability the
@@ -87,8 +95,10 @@ const SPARK: &[&str] = &[COMPUTE_ENVIRONMENT_SPARK];
 /// The compute environments published for a connector that is run by the Spark runtime and is
 /// also queryable through a federated catalog.
 const SPARK_AND_ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_SPARK, COMPUTE_ENVIRONMENT_ATHENA];
-/// The compute environments published for the engine a view's Athena dialect is validated
-/// against, which is that one environment.
+/// The compute environments published for a connector that is queryable through a FEDERATED
+/// CATALOG and from no Glue runtime of its own: the engine a view's Athena dialect is validated
+/// against, and a store whose connector the catalog publishes for a catalog federation rather
+/// than for the Spark runtime.
 const ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_ATHENA];
 /// The compute environments published for a type no Glue compute environment uses: an Amazon
 /// Redshift view validation is run by Redshift itself.
@@ -756,23 +766,29 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: a relational engine the catalog publishes as a FEDERATED-CATALOG connector
+        // rather than a Spark one — queryable through a federated catalog, usable from that one
+        // compute environment, and read there rather than written.
         "CLOUDERAHIVE",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
-        READ_AND_WRITE,
-        SPARK,
-    ),
+        READ_ONLY,
+        ATHENA,
+    )
+    .federated(),
     entry(
+        // Recorded beside `CLOUDERAHIVE` and published the same way.
         "CLOUDERAIMPALA",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
-        READ_AND_WRITE,
-        SPARK,
-    ),
+        READ_ONLY,
+        ATHENA,
+    )
+    .federated(),
     entry(
         "CLOUDWATCH",
         ConnectionFamily::AwsService,

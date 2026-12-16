@@ -16,8 +16,8 @@
 //! PAIRS of types whose reads answer the same property and option descriptors — which is what
 //! says the service reaches them the same way — while their publications differ in named
 //! members. The second is a table of whole published briefs, spanning the types the recorded
-//! listing discloses (`ADOBEANALYTICS`, `ASANA`, `AZURECOSMOS`, `AZURESQL`, `BIGQUERY`) and
-//! types it did not cite (`DATADOG`, `MYSQL`, `TIMESTREAM`, `NETWORK`,
+//! listing discloses (`ADOBEANALYTICS`, `ASANA`, `AZURECOSMOS`, `AZURESQL`, `BIGQUERY`,
+//! `CLOUDERAHIVE`) and types it did not cite (`DATADOG`, `MYSQL`, `TIMESTREAM`, `NETWORK`,
 //! `VIEW_VALIDATION_ATHENA`), each read twice, from the listing and from the read of that type.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is asserted
@@ -67,6 +67,13 @@ const SAME_WAY_PAIRS: &[SameWayPair] = &[
         left: "BIGQUERY",
         right: "ZENDESK",
         differing_members: &["Vendor", "Categories", "Capabilities", "DocumentationUrl"],
+    },
+    SameWayPair {
+        case: "two relational engines, one published for the Spark runtime and one as a \
+               federated-catalog connector",
+        left: "AZURESQL",
+        right: "CLOUDERAHIVE",
+        differing_members: &["Capabilities"],
     },
     SameWayPair {
         case: "two SaaS applications whose connectors take different credentials",
@@ -148,7 +155,8 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for Azure Cosmos",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html#connection-properties-azurecosmos",
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-azurecosmos",
         ),
         authentication_types: &["CUSTOM"],
         data_operations: &["READ", "WRITE"],
@@ -164,7 +172,8 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for Azure SQL",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html#connection-properties-azuresql",
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-azuresql",
         ),
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
@@ -180,10 +189,30 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         vendor: CONNECTOR_VENDOR_SELF,
         categories: &["DATABASE"],
         description: "Connect to Google BigQuery.",
-        documentation_url: Some("/glue/latest/dg/connecting-to-data-bigquery.html"),
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/glue/latest/dg/connecting-to-data-bigquery.html",
+        ),
         authentication_types: &["CUSTOM"],
         data_operations: &["READ", "WRITE"],
         compute_environments: &["SPARK", "ATHENA"],
+        catalog_federation: true,
+        service_managed_authorization: false,
+    },
+    PublishedBrief {
+        case: "a relational engine published as a federated-catalog connector rather than a \
+               Spark one",
+        connection_type: "CLOUDERAHIVE",
+        display_name: "Cloudera Hive",
+        vendor: CONNECTOR_VENDOR_SELF,
+        categories: &["DATABASE"],
+        description: "Connection Type for Cloudera Hive",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-clouderahive",
+        ),
+        authentication_types: &["BASIC"],
+        data_operations: &["READ"],
+        compute_environments: &["ATHENA"],
         catalog_federation: true,
         service_managed_authorization: false,
     },
@@ -209,7 +238,8 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["DATABASE"],
         description: "Connection Type for MySQL",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html#connection-properties-mysql",
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-mysql",
         ),
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
@@ -225,7 +255,8 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["AWS"],
         description: "Connection Type for Amazon Timestream",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html#connection-properties-timestream",
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-timestream",
         ),
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
@@ -241,7 +272,8 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["NETWORK"],
         description: "Connection Type for Network",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html#connection-properties-network",
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
+             #connection-properties-network",
         ),
         authentication_types: &[],
         data_operations: &[],
@@ -257,7 +289,7 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         categories: &["VIEW_VALIDATION"],
         description: "Connection Type for Amazon Athena",
         documentation_url: Some(
-            "/glue/latest/dg/connection-properties.html\
+            "https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html\
              #connection-properties-view_validation_athena",
         ),
         authentication_types: &["IAM"],

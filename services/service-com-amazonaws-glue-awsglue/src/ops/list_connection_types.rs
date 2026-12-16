@@ -21,7 +21,9 @@
 //! A brief carries one member BEYOND the modelled ones: where this service's own documentation
 //! describes what a connection of the type is configured with, which the catalog publishes for
 //! the connectors the service maintains and documents itself
-//! ([`crate::state::connection_type_documentation_url`]) and for no other. It is declared from
+//! ([`crate::state::connection_type_documentation_url`]) and for no other — as an ABSOLUTE
+//! address on the origin that documentation is served from, because the member is a URL a client
+//! dereferences. It is declared from
 //! this crate's overlay model, like the capability flags beside it
 //! (`smithy-model/LOCAL-ADDITIONS.md`).
 //!

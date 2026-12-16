@@ -140,13 +140,13 @@ targets)
 `ConnectionTypeBrief$DocumentationUrl`
 
 - **What AWS does**: a listing of the connection types answers, for a type whose connector the
-  service maintains and therefore documents itself, the section of its own
+  service maintains and therefore documents itself, the absolute address of the section of its own
   connection-properties documentation that describes what a connection of the type is
   configured with; for a connector the source's own vendor publishes and documents it answers
   none. The snapshot binds no such member.
 - **Where it is filled**: `crate::state::connection_type_documentation_url`, from the type's own
-  name (or the page the catalog records for it), for the types whose catalog row publishes the
-  connector under this service's own vendor id.
+  name (or the page the catalog records for it) on the origin the documentation is served from,
+  for the types whose catalog row publishes the connector under this service's own vendor id.
 
 ## The catalog, database and resource identity the catalog answers with
 
