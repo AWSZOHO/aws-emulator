@@ -326,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             object_type_name: stored.object_type_name.clone(),
             created_at: crate::state::to_date_time(stored.created_at),
             last_updated_at: crate::state::to_date_time(stored.last_updated_at),
-            tags: stored.tags.clone(),
+            tags: stored.reported_tags(),
             object_type_names: stored.object_type_names.clone(),
             // `WorkflowId` identifies the ingestion WORKFLOW a
             // `CreateIntegrationWorkflow` runs; a put attaches an integration without

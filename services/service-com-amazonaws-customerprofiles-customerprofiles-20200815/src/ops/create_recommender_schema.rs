@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fields: stored.fields.clone(),
             created_at: crate::state::to_date_time(stored.created_at),
             status: stored.status(),
-            tags: stored.tags.clone(),
+            tags: stored.reported_tags(),
         };
 
         domain

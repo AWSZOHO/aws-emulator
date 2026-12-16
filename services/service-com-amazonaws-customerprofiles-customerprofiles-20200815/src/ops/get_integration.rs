@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             object_type_name: integration.object_type_name.clone(),
             created_at: crate::state::to_date_time(integration.created_at),
             last_updated_at: crate::state::to_date_time(integration.last_updated_at),
-            tags: integration.tags.clone(),
+            tags: integration.reported_tags(),
             object_type_names: integration.object_type_names.clone(),
             // No ingestion workflow was run for an integration a put attached, so there is
             // none to name — the same answer `PutIntegration` gave for it.

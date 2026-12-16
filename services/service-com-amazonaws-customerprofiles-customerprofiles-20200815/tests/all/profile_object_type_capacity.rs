@@ -137,12 +137,17 @@ async fn ingest(emulator: &Emulator, case: &str, domain: &str, object_type: &str
 
 /// RULE 1, over a table spanning what decides the reported capacity and tags: whether the
 /// definition assigned an allowance, how large it is, how many objects the domain holds
-/// under the type, and whether the type carries tags. The listing and the single read must
-/// agree, because both report the same stored type.
+/// under the type, and whether the type carries tags and of what shape. The put, the
+/// listing and the single read must agree, because all three report the same stored type.
 #[tokio::test]
 async fn an_object_type_reports_its_remaining_capacity_and_its_tag_map() {
     let emulator = Emulator::new();
     emulator.create_domain("capacitydom", 30).await;
+
+    // The longest tag key and value the model admits: `TagKey` is @length(1..128) and
+    // `TagValue` @length(0..256) (`smithy_query(query="shape", shape="TagKey,TagValue")`).
+    let longest_key = "k".repeat(128);
+    let longest_value = "v".repeat(256);
 
     // (case, object type name, the members beside the shared ones, objects to ingest,
     //  the expected MaxAvailableProfileObjectCount, the expected Tags)
@@ -195,6 +200,22 @@ async fn an_object_type_reports_its_remaining_capacity_and_its_tag_map() {
             DEFAULT_ALLOWANCE,
             json!({ "team": "crm", "env": "test" }),
         ),
+        (
+            "a type carrying the longest tag key and value the model admits",
+            "Longest_Tag_Type",
+            json!({ "Tags": { longest_key.as_str(): longest_value.as_str() } }),
+            0,
+            DEFAULT_ALLOWANCE,
+            json!({ longest_key.as_str(): longest_value.as_str() }),
+        ),
+        (
+            "an assigned allowance far above the service's default, partly used",
+            "Large_Allowance",
+            json!({ "MaxProfileObjectCount": 100_000, "Tags": { "team": "crm" } }),
+            1,
+            99_999,
+            json!({ "team": "crm" }),
+        ),
     ];
 
     for (case, name, extra, objects, available, tags) in rows {
@@ -213,6 +234,20 @@ async fn an_object_type_reports_its_remaining_capacity_and_its_tag_map() {
             status, 200,
             "case {case:?}: expected the definition {body:?} to be stored, got {status} \
              {put_response:?}"
+        );
+        // The PUT answers the record it stored, so it reports both members too — the whole
+        // provisioned allowance, since the objects below are ingested after it.
+        let available_at_put = available + objects as i64;
+        assert_eq!(
+            (
+                put_response
+                    .get("MaxAvailableProfileObjectCount")
+                    .and_then(Value::as_i64),
+                put_response.get("Tags")
+            ),
+            (Some(available_at_put), Some(&tags)),
+            "case {case:?}: expected the put to report {available_at_put} available and \
+             the tags {tags:?}, got {put_response:?}"
         );
         for index in 0..objects {
             ingest(

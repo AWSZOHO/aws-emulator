@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     domain
                         .profiles
                         .get(profile_id)
-                        .map(|stored| stored.profile.clone()),
+                        .map(|stored| stored.reported_profile()),
                 ));
             }
             (definition, domain.segment_definitions.clone(), requested)

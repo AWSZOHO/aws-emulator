@@ -283,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter_map(|profile_id| {
                     domain.profiles.get(profile_id).map(|stored| {
                         (
-                            stored.profile.clone(),
+                            stored.reported_profile(),
                             domain.profile_index_keys(&stored.profile),
                         )
                     })

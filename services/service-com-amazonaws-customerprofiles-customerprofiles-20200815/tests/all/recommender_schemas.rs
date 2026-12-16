@@ -252,10 +252,13 @@ async fn a_created_recommender_schema_round_trips_through_the_reader() {
             "case {case:?}: expected the Fields the request carried, got {:?}",
             created.get("Fields")
         );
+        // `Tags` is reported for as long as the schema exists: the map the request
+        // carried, or the empty map for a schema created with none.
+        let expected_tags = request.get("Tags").cloned().unwrap_or_else(|| json!({}));
         assert_eq!(
             created.get("Tags"),
-            request.get("Tags"),
-            "case {case:?}: expected the Tags the request carried, got {:?}",
+            Some(&expected_tags),
+            "case {case:?}: expected the Tags {expected_tags:?}, got {:?}",
             created.get("Tags")
         );
         let expected_arn = engine::emulator_arn(

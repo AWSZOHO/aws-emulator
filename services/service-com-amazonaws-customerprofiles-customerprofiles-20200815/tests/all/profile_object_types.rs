@@ -17,6 +17,8 @@
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::DEFAULT_MAX_PROFILE_OBJECT_COUNT;
+
 use crate::domain_profile_lifecycle::{error_code, Emulator};
 
 /// The members the `TemplateId` documentation names as supplied by the template, in the
@@ -301,7 +303,7 @@ async fn a_put_persists_the_definition_and_the_read_reports_it() {
         let provisioned = body
             .get("MaxProfileObjectCount")
             .and_then(Value::as_i64)
-            .unwrap_or(1000);
+            .unwrap_or_else(|| DEFAULT_MAX_PROFILE_OBJECT_COUNT.into());
         assert_eq!(
             read.get("MaxAvailableProfileObjectCount").and_then(Value::as_i64),
             Some(provisioned),

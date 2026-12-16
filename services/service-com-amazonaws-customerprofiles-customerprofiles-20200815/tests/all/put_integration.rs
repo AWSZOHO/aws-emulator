@@ -210,7 +210,12 @@ async fn a_put_integration_persists_the_record_a_read_then_serves() {
                     "EventTriggerNames",
                     case.event_trigger_names.map(|v| json!(v)),
                 ),
-                ("Tags", case.tags.map(|v| v())),
+                // `Tags` is reported for as long as the object type exists: the map the
+                // put carried, or the empty map for one that carries none.
+                (
+                    "Tags",
+                    Some(case.tags.map(|v| v()).unwrap_or_else(|| json!({}))),
+                ),
                 // A put attaches an integration without running an ingestion workflow —
                 // that is `CreateIntegrationWorkflow`'s job — so there is no `WorkflowId`
                 // to name.

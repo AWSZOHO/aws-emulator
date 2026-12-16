@@ -173,7 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             match domain.profiles.get(profile_id) {
-                Some(stored) => profiles.push(stored.profile.clone()),
+                // The profile as a response reports it: its custom attribute map is
+                // PRESENT for as long as the profile exists, empty for one that holds no
+                // attribute ([`crate::state::StoredProfile::reported_profile`]).
+                Some(stored) => profiles.push(stored.reported_profile()),
                 // The per-item entry identifies the item that failed through `ProfileId`
                 // and classifies it through `Code`; its `Message` is the service's fixed
                 // sentence for the failure class and interpolates nothing.

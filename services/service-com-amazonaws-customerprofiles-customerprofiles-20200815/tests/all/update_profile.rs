@@ -228,7 +228,9 @@ async fn an_update_replaces_named_members_removes_empty_ones_and_keeps_the_rest(
         (
             "removing every attribute leaves none",
             json!({ "Attributes": { "tier": "", "segment": "" } }),
-            vec![("Attributes", None)],
+            // The map stays PRESENT and goes empty: a profile that holds no custom
+            // attribute still reports the map it has none in.
+            vec![("Attributes", Some(json!({})))],
         ),
         (
             "attributes are stored for a profile that carried none",
@@ -639,14 +641,15 @@ async fn attributes_accumulate_only_up_to_the_per_profile_cap() {
         .expect("the stored profile must still be readable");
     assert_eq!(
         attribute_count(&still_bare),
-        None,
+        Some(0),
         "case \"one-past-the-cap-in-one-request\": a refused update must write nothing, got {:?} attributes",
         attribute_count(&still_bare)
     );
 }
 
-/// How many attributes a profile read back carries, or `None` when it carries no
-/// `Attributes` member at all.
+/// How many attributes a profile read back carries. The member is always reported — empty
+/// for a profile that holds no custom attribute — so `None` means it was not reported at
+/// all, which is itself a failure.
 fn attribute_count(profile: &Value) -> Option<usize> {
     profile
         .get("Attributes")

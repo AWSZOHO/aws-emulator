@@ -88,6 +88,13 @@ impl StoredIntegration {
             .map(|_| true)
     }
 
+    /// `Tags` as an integration projection reports it: the tag map this integration
+    /// carries, PRESENT and empty for one that carries none, exactly as
+    /// [`super::Domain::reported_tags`] reports a domain's.
+    pub fn reported_tags(&self) -> Option<HashMap<String, String>> {
+        Some(self.tags.clone().unwrap_or_default())
+    }
+
     /// This integration as one entry of a LISTING of the integrations of `domain_name`:
     /// every member `ListIntegrationItem` declares, read off this same stored record, so a
     /// listing reports an integration exactly as a read of that one integration does.
@@ -103,7 +110,7 @@ impl StoredIntegration {
             object_type_name: self.object_type_name.clone(),
             created_at: super::to_date_time(self.created_at),
             last_updated_at: super::to_date_time(self.last_updated_at),
-            tags: self.tags.clone(),
+            tags: self.reported_tags(),
             object_type_names: self.object_type_names.clone(),
             workflow_id: None,
             is_unstructured: self.is_unstructured(),

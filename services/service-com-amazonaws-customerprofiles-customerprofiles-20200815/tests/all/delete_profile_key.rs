@@ -808,10 +808,10 @@ async fn every_completed_removal_appends_one_history_record_in_order() {
 }
 
 /// Each `DELETED_PROFILE_KEY` record describes an action on the PROFILE itself: it names
-/// the standard profile model, names no profile object, reports the principal whose
-/// request performed it, carries an `Id` of the modelled shape, and — being a log entry
-/// nothing updates afterwards — reports no `LastUpdatedAt`. Each filter the listing
-/// carries selects it by one of those members.
+/// the standard profile model and that profile's own standard object, reports the
+/// principal whose request performed it, carries an `Id` of the modelled shape, and —
+/// being a log entry nothing updates afterwards — reports no `LastUpdatedAt`. Each filter
+/// the listing carries selects it by one of those members.
 #[tokio::test]
 async fn a_removal_record_describes_an_action_on_the_profile_itself() {
     let emulator = Emulator::new();
@@ -861,16 +861,23 @@ async fn a_removal_record_describes_an_action_on_the_profile_itself() {
     );
 
     let mut ids = std::collections::BTreeSet::new();
+    let mut object_keys = std::collections::BTreeSet::new();
     for record in &removals {
         assert_eq!(
             member(record, "ObjectTypeName"),
             STANDARD_PROFILE,
             "expected the standard profile model as the object type, got {record:?}"
         );
+        // An action on the profile itself is an action on the profile's own standard
+        // object, so the record names that object's service-generated key — the same key
+        // on every record of this profile's own data.
+        let unique_key = member(record, "ProfileObjectUniqueKey");
         assert!(
-            record.get("ProfileObjectUniqueKey").is_none(),
-            "an action on the profile itself names no profile object, got {record:?}"
+            (1..=255).contains(&unique_key.len()),
+            "expected a ProfileObjectUniqueKey within the modelled 1..255 characters, \
+             got {unique_key:?} in {record:?}"
         );
+        object_keys.insert(unique_key);
         assert_eq!(
             member(record, "PerformedBy"),
             caller_principal(),
@@ -894,6 +901,12 @@ async fn a_removal_record_describes_an_action_on_the_profile_itself() {
             "nothing updates a record after the action it describes, got {record:?}"
         );
     }
+    assert_eq!(
+        object_keys.len(),
+        1,
+        "expected every record of this profile's own data to name the one standard object \
+         of that profile, got {object_keys:?}"
+    );
 
     // Each filter selects the removal records by one of the members asserted above, and a
     // value no removal record carries selects none of them.

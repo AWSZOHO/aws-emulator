@@ -437,7 +437,9 @@ async fn a_value_that_is_not_a_service_arn_is_a_bad_request() {
 
 /// A no-op untag writes nothing: a request naming keys the resource does not carry leaves
 /// the stored record exactly as it was, so another operation's read of that record cannot
-/// tell the untag happened.
+/// tell the untag happened — in particular a resource carrying no tag at all keeps
+/// reporting the same empty map, and a key it does carry survives a removal of one it does
+/// not.
 #[tokio::test]
 async fn an_untag_that_removes_nothing_leaves_the_record_as_it_was() {
     let emulator = Emulator::new();

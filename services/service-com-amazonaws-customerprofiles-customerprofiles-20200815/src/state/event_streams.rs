@@ -109,7 +109,7 @@ impl StoredEventStream {
             state: self.state(),
             stopped_since: None,
             destination_summary: Some(self.destination_summary()),
-            tags: self.tags.clone(),
+            tags: self.reported_tags(),
         }
     }
 }

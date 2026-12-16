@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    Address, AttributeDetails, AttributeTypesSelector, Conditions,
+    Address, AttributeDetails, AttributeTypesSelector, AutoMerging, Conditions,
     CreateCalculatedAttributeDefinitionInput, DataStoreResponse, DomainStats, Filter,
     MatchingRequest, MatchingResponse, ObjectTypeField, ObjectTypeKey, Profile, Readiness,
     RecommenderSchemaField, RuleBasedMatchingRequest, RuleBasedMatchingResponse,
@@ -1197,6 +1197,13 @@ impl StoredRecommenderSchema {
     pub fn status(&self) -> String {
         RECOMMENDER_SCHEMA_ACTIVE.to_string()
     }
+
+    /// `Tags` as a recommender-schema projection reports it: the tag map this schema
+    /// carries, PRESENT and empty for one that carries none, exactly as
+    /// [`Domain::reported_tags`] reports a domain's.
+    pub fn reported_tags(&self) -> Option<HashMap<String, String>> {
+        Some(self.tags.clone().unwrap_or_default())
+    }
 }
 
 /// One stored profile: the modelled shape plus the timestamps the service keeps for it.
@@ -1210,6 +1217,22 @@ pub struct StoredProfile {
     pub created_at: SystemTime,
     /// When the profile was last written.
     pub last_updated_at: SystemTime,
+}
+
+impl StoredProfile {
+    /// This profile as a response projection reports it: the stored profile, with its
+    /// custom attribute map PRESENT for as long as the profile exists — the attributes it
+    /// holds, and the empty map for a profile holding none.
+    ///
+    /// `Profile$Attributes` is "a key value pair of attributes of a customer profile", a
+    /// map every profile has, so a caller that merges or iterates it can tell "this
+    /// profile holds no custom attribute" from "its attributes were not reported" — the
+    /// same distinction [`Domain::reported_tags`] draws for a tag map.
+    pub fn reported_profile(&self) -> Profile {
+        let mut profile = self.profile.clone();
+        profile.attributes.get_or_insert_with(HashMap::new);
+        profile
+    }
 }
 
 /// The identity of one ingested profile object within a domain: the `ObjectTypeName` it
@@ -1336,9 +1359,21 @@ impl Domain {
         self.object_types.contains_key(dataset_type)
     }
 
-    /// `Matching` as the wire reports it.
+    /// `Matching` as the wire reports it: the stored configuration, with the auto-merging
+    /// structure materialised for a domain whose matching process is ENABLED.
+    ///
+    /// `AutoMerging$Enabled` is `@required` (`smithy_query(query="shape",
+    /// shape="AutoMerging")`), so a matching process that runs has an auto-merging setting
+    /// either way: a domain that configured none runs with it off, which is the structure
+    /// present and `Enabled` false rather than no structure at all. A caller reading
+    /// `Matching.AutoMerging.Enabled` to decide whether duplicates are merged
+    /// automatically therefore reads a boolean, not a missing structure.
     pub fn matching_response(&self) -> Option<MatchingResponse> {
-        self.matching.clone()
+        let mut response = self.matching.clone()?;
+        if response.enabled == Some(true) && response.auto_merging.is_none() {
+            response.auto_merging = Some(AutoMerging::default());
+        }
+        Some(response)
     }
 
     /// `Tags` as a domain projection reports it: the tag map this domain carries, PRESENT
