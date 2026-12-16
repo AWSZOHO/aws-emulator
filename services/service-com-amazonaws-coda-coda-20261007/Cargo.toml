@@ -20,6 +20,9 @@ tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
+# SHA-256, for the digest the idempotency-token ledger compares a retried request's
+# parameters by (so remembering a token costs 32 bytes, not the whole request).
+sha2 = { workspace = true }
 tracing = { workspace = true }
 
 [build-dependencies]
@@ -27,7 +30,6 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 automod = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 
 [lints]

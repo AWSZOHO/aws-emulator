@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDelegation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDelegation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDelegation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: answers the stored delegation and the capability snapshot taken when it
+//! was created.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +143,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDelegation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDelegationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDelegation"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetDelegationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::STORE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // `@readonly`, and the only write here is the one the clock already owed on the
+        // delegation this request names: its request window closing is due whether or not
+        // anybody read it.
+        let Some(delegation) = store.settled_delegation(&input.delegation_arn, now) else {
+            return Err(GetDelegationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!("The delegation {} does not exist.", input.delegation_arn),
+                    resource_id: Some(input.delegation_arn.clone()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_DELEGATION.to_string()),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetDelegationOutput {
+            delegation: delegation.detail(),
+            capabilities: crate::state::optional_list(&delegation.capabilities),
+        })
     }
 }

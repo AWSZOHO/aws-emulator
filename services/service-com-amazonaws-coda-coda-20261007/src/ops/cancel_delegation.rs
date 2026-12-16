@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelDelegation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelDelegation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelDelegation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: moves a `REQUESTED` delegation to `CANCELLED` in the store, so the next
+//! reader sees the cancellation.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +149,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelDelegation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelDelegationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelDelegation"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CancelDelegationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::STORE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        let Some(delegation) = store.settled_delegation(&input.delegation_arn, now) else {
+            return Err(CancelDelegationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!("The delegation {} does not exist.", input.delegation_arn),
+                    resource_id: Some(input.delegation_arn.clone()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_DELEGATION.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "only while the delegation is REQUESTED. If the delegation is already
+        // CANCELLED, the operation returns it unchanged. For any other status, the
+        // operation fails with ConflictException."
+        if delegation.status == crate::state::DELEGATION_STATUS_CANCELLED {
+            return Ok(CancelDelegationOutput {
+                delegation: delegation.detail(),
+            });
+        }
+        if !delegation.is_requested() {
+            let status = delegation.status.clone();
+            return Err(CancelDelegationErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "The delegation {} is in {status} status and can be canceled only while \
+                         it is {}.",
+                        input.delegation_arn,
+                        crate::state::DELEGATION_STATUS_REQUESTED
+                    ),
+                    resource_id: Some(input.delegation_arn.clone()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_DELEGATION.to_string()),
+                },
+            )
+            .into());
+        }
+
+        delegation.status = crate::state::DELEGATION_STATUS_CANCELLED.to_string();
+        delegation.updated_at_millis = now;
+
+        Ok(CancelDelegationOutput {
+            delegation: delegation.detail(),
+        })
     }
 }

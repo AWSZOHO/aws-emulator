@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCapability
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCapability`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: mints a capability, persists it, and answers the stored record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCapability::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A capability "cannot be changed after creation", so this is the only operation that
+//! writes one; the rules its members must satisfy live in `crate::state::capabilities`.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +171,124 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCapability` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCapabilityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCapability"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateCapabilityErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::STORE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let managed_policy_arns = input.managed_policy_arns.unwrap_or_default();
+        let parameter_definitions = input.parameter_definitions.unwrap_or_default();
+        if let Err(message) = crate::state::validate_capability_members(
+            &input.r#type,
+            input.default_role_name.as_deref(),
+            &managed_policy_arns,
+            input.policy_document.as_deref(),
+            &parameter_definitions,
+        ) {
+            return Err(
+                CreateCapabilityErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
+        let tags = crate::state::tags_from_input(input.tags);
+        let now = crate::state::now_millis();
+        // The members that make this request the request it is, in a fixed order: a retry
+        // repeats every one of them.
+        let fingerprint = crate::state::request_fingerprint(&::serde_json::json!([
+            input.name,
+            input.r#type,
+            input.description,
+            input.default_role_name,
+            managed_policy_arns,
+            input.policy_document,
+            parameter_definitions
+                .iter()
+                .map(|definition| {
+                    ::serde_json::json!([
+                        definition.name,
+                        definition.r#type,
+                        definition.description,
+                        definition.is_required,
+                        definition.source,
+                    ])
+                })
+                .collect::<Vec<_>>(),
+            tags.iter().collect::<Vec<_>>(),
+        ]));
+        let mut store = state.lock();
+
+        // `@idempotencyToken`: a retry carrying the token of a call that already created
+        // a capability answers that capability instead of minting a second one, and the
+        // same token with different parameters is refused.
+        match store.replay(Self::NAME, input.client_token.as_deref(), &fingerprint) {
+            crate::state::TokenReplay::Replay(arn) => {
+                if let Some(existing) = store.capabilities.get(&arn) {
+                    return Ok(CreateCapabilityOutput {
+                        capability: existing.detail(),
+                    });
+                }
+            }
+            crate::state::TokenReplay::Mismatch => {
+                return Err(CreateCapabilityErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_MISMATCH.to_string(),
+                    },
+                )
+                .into());
+            }
+            crate::state::TokenReplay::New => {}
+        }
+
+        if store.capabilities.len() >= crate::state::MAX_RESOURCES_PER_FAMILY {
+            return Err(CreateCapabilityErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The request would exceed the quota of {} capabilities for this account.",
+                        crate::state::MAX_RESOURCES_PER_FAMILY
+                    ),
+                    quota_code: None,
+                    service_code: Some(crate::state::SERVICE_CODE.to_string()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_CAPABILITY.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let sequence = store.next_sequence();
+        let arn = crate::state::capability_arn(sequence);
+        let capability = crate::state::Capability {
+            arn: arn.clone(),
+            // "The type of owner of the capability": this emulator serves the
+            // service-provider surface, and `CreateCapability` is the provider's own call.
+            owner_type: crate::state::OWNER_TYPE_SERVICE_PROVIDER.to_string(),
+            name: input.name,
+            description: input.description,
+            r#type: input.r#type,
+            default_role_name: input.default_role_name,
+            managed_policy_arns,
+            policy_document: input.policy_document,
+            parameter_definitions,
+            tags,
+            created_at_millis: now,
+            updated_at_millis: now,
+        };
+        let detail = capability.detail();
+        store.capabilities.insert(arn.clone(), capability);
+        store.record_idempotency(
+            Self::NAME,
+            input.client_token.as_deref(),
+            fingerprint,
+            &arn,
+        );
+
+        Ok(CreateCapabilityOutput {
+            capability: detail,
+        })
     }
 }

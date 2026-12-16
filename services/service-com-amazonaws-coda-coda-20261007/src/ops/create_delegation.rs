@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDelegation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDelegation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDelegation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the package and the access group against the store, snapshots
+//! the capabilities the offer provisions, and persists the delegation in `REQUESTED`
+//! status.
 //!
 //! ## Shape of an operation
 //!
@@ -189,18 +183,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDelegation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDelegationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDelegation"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateDelegationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::STORE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let capability_parameters = input.capability_parameters.unwrap_or_default();
+        let tags = crate::state::tags_from_input(input.tags);
+        let role_tags = crate::state::tags_from_input(input.role_tags);
+        let expires_at_millis = input.expires_at.to_millis().unwrap_or_default();
+        let now = crate::state::now_millis();
+        let fingerprint = crate::state::request_fingerprint(&::serde_json::json!([
+            input.package_arn,
+            input.default_access_group_arn,
+            crate::state::target_members(&input.target),
+            input.target_name,
+            expires_at_millis,
+            input.message,
+            input.description,
+            capability_parameters
+                .iter()
+                .map(|entry| {
+                    ::serde_json::json!([
+                        entry.capability_arn,
+                        entry.role_name,
+                        entry.parameters.as_deref().unwrap_or_default()
+                            .iter()
+                            .map(|value| ::serde_json::json!([value.name, value.value]))
+                            .collect::<Vec<_>>(),
+                    ])
+                })
+                .collect::<Vec<_>>(),
+            role_tags.iter().collect::<Vec<_>>(),
+            tags.iter().collect::<Vec<_>>(),
+        ]));
+        let mut store = state.lock();
+
+        // `@idempotencyToken`: a retry carrying the token of a call that already created
+        // a delegation answers that delegation instead of offering a second one, and the
+        // same token with different parameters is refused.
+        match store.replay(Self::NAME, input.client_token.as_deref(), &fingerprint) {
+            crate::state::TokenReplay::Replay(arn) => {
+                if let Some(existing) = store.delegations.get(&arn) {
+                    return Ok(CreateDelegationOutput {
+                        delegation: existing.detail(),
+                    });
+                }
+            }
+            crate::state::TokenReplay::Mismatch => {
+                return Err(CreateDelegationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_MISMATCH.to_string(),
+                    },
+                )
+                .into());
+            }
+            crate::state::TokenReplay::New => {}
+        }
+
+        let Some(package) = store.packages.get(&input.package_arn) else {
+            return Err(CreateDelegationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!("The package {} does not exist.", input.package_arn),
+                    resource_id: Some(input.package_arn.clone()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_PACKAGE.to_string()),
+                },
+            )
+            .into());
+        };
+        if !store
+            .access_groups
+            .contains_key(&input.default_access_group_arn)
+        {
+            return Err(CreateDelegationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!(
+                        "The access group {} does not exist.",
+                        input.default_access_group_arn
+                    ),
+                    resource_id: Some(input.default_access_group_arn.clone()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_ACCESS_GROUP.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // Each `CapabilityParameters` entry is "per-capability inputs for one capability
+        // in a delegation", so it must name a capability the offered package bundles;
+        // otherwise the entry would be silently ignored.
+        for entry in &capability_parameters {
+            if !package.capability_arns.contains(&entry.capability_arn) {
+                return Err(CreateDelegationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "CapabilityParameters names the capability {}, which the package \
+                             {} does not bundle.",
+                            entry.capability_arn, input.package_arn
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // "the permissions that each capability of the delegation provisions", taken from
+        // the stored capabilities as they are now and kept with the delegation, so a
+        // later read reports the offer the customer was made.
+        let mut capabilities = Vec::with_capacity(package.capability_arns.len());
+        for capability_arn in &package.capability_arns {
+            let Some(capability) = store.capabilities.get(capability_arn) else {
+                return Err(CreateDelegationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: format!("The capability {capability_arn} does not exist."),
+                        resource_id: Some(capability_arn.clone()),
+                        resource_type: Some(crate::state::RESOURCE_TYPE_CAPABILITY.to_string()),
+                    },
+                )
+                .into());
+            };
+            let entry = capability_parameters
+                .iter()
+                .find(|entry| &entry.capability_arn == capability_arn);
+            let supplied = entry
+                .and_then(|entry| entry.parameters.as_deref())
+                .unwrap_or_default();
+            if let Err(message) = crate::state::validate_parameter_values(capability, supplied) {
+                return Err(CreateDelegationErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+            capabilities.push(crate::state::delegation_capability(capability, entry));
+        }
+
+        // "If the request would exceed your quota for pending delegations … the operation
+        // fails with ServiceQuotaExceededException." The store's own ceiling on the whole
+        // family is checked with it, so a create-then-cancel loop cannot grow the store
+        // without limit.
+        if let Some(population) = store.delegation_quota_exceeded(now) {
+            return Err(CreateDelegationErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The request would exceed the quota of {} {population} for this account.",
+                        crate::state::MAX_RESOURCES_PER_FAMILY
+                    ),
+                    quota_code: None,
+                    service_code: Some(crate::state::SERVICE_CODE.to_string()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_DELEGATION.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let sequence = store.next_sequence();
+        let arn = crate::state::delegation_arn(sequence);
+        let delegation = crate::state::Delegation {
+            arn: arn.clone(),
+            package_arn: input.package_arn,
+            default_access_group_arn: input.default_access_group_arn,
+            target_account_id: crate::state::target_account_id(&input.target),
+            target: input.target,
+            target_name: input.target_name,
+            // "The delegation starts in `REQUESTED` status."
+            status: crate::state::DELEGATION_STATUS_REQUESTED.to_string(),
+            status_reason: None,
+            renewal_status: None,
+            proposed_expires_at_millis: None,
+            description: input.description,
+            message: input.message,
+            expires_at_millis,
+            accepted_at_millis: None,
+            revoked_at_millis: None,
+            created_at_millis: now,
+            updated_at_millis: now,
+            capabilities,
+            role_tags,
+            tags,
+            acceptance_acknowledgments: Vec::new(),
+        };
+        let detail = delegation.detail();
+        store.delegations.insert(arn.clone(), delegation);
+        store.record_idempotency(
+            Self::NAME,
+            input.client_token.as_deref(),
+            fingerprint,
+            &arn,
+        );
+
+        Ok(CreateDelegationOutput {
+            delegation: detail,
+        })
     }
 }

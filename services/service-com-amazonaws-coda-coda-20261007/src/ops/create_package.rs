@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePackage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePackage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: resolves each capability against the store, then mints and persists the
+//! package.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePackage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A package "cannot be changed after creation", so this is the only operation that
+//! writes one.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +157,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePackage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePackageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePackage"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreatePackageErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::STORE_UNAVAILABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let tags = crate::state::tags_from_input(input.tags);
+        let now = crate::state::now_millis();
+        let fingerprint = crate::state::request_fingerprint(&::serde_json::json!([
+            input.name,
+            input.capability_arns,
+            input.description,
+            tags.iter().collect::<Vec<_>>(),
+        ]));
+        let mut store = state.lock();
+
+        // `@idempotencyToken`: a retry carrying the token of a call that already created
+        // a package answers that package instead of minting a second one, and the same
+        // token with different parameters is refused.
+        match store.replay(Self::NAME, input.client_token.as_deref(), &fingerprint) {
+            crate::state::TokenReplay::Replay(arn) => {
+                if let Some(existing) = store.packages.get(&arn) {
+                    return Ok(CreatePackageOutput {
+                        package: existing.detail(),
+                    });
+                }
+            }
+            crate::state::TokenReplay::Mismatch => {
+                return Err(CreatePackageErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_MISMATCH.to_string(),
+                    },
+                )
+                .into());
+            }
+            crate::state::TokenReplay::New => {}
+        }
+
+        // Every bundled capability must be one this account holds: the package's
+        // `CapabilityArns` are read back out of the store rather than echoed from the
+        // request, so a package can only ever name capabilities that exist.
+        let mut capability_arns = Vec::with_capacity(input.capability_arns.len());
+        for requested in &input.capability_arns {
+            let Some(capability) = store.capabilities.get(requested) else {
+                return Err(CreatePackageErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: format!("The capability {requested} does not exist."),
+                        resource_id: Some(requested.clone()),
+                        resource_type: Some(crate::state::RESOURCE_TYPE_CAPABILITY.to_string()),
+                    },
+                )
+                .into());
+            };
+            capability_arns.push(capability.arn.clone());
+        }
+
+        if store.packages.len() >= crate::state::MAX_RESOURCES_PER_FAMILY {
+            return Err(CreatePackageErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The request would exceed the quota of {} packages for this account.",
+                        crate::state::MAX_RESOURCES_PER_FAMILY
+                    ),
+                    quota_code: None,
+                    service_code: Some(crate::state::SERVICE_CODE.to_string()),
+                    resource_type: Some(crate::state::RESOURCE_TYPE_PACKAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let sequence = store.next_sequence();
+        let arn = crate::state::package_arn(sequence);
+        let package = crate::state::Package {
+            arn: arn.clone(),
+            // `OwnerType`: "A package is always owned by a service provider."
+            owner_type: crate::state::OWNER_TYPE_SERVICE_PROVIDER.to_string(),
+            name: input.name,
+            description: input.description,
+            capability_arns,
+            tags,
+            created_at_millis: now,
+            updated_at_millis: now,
+        };
+        let detail = package.detail();
+        store.packages.insert(arn.clone(), package);
+        store.record_idempotency(
+            Self::NAME,
+            input.client_token.as_deref(),
+            fingerprint,
+            &arn,
+        );
+
+        Ok(CreatePackageOutput { package: detail })
     }
 }
