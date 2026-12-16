@@ -413,3 +413,21 @@ pub use update_worker_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use crate::service::types_local::*;
 
+// The two shapes above that `shared_types` ALSO renders, named one by one.
+//
+// Both are restated by hand against a target the published snapshot declares — one from the
+// overlay model beside it, one with a `skip_validation` the model cannot express — so the
+// generator renders its own declaration of each from the snapshot into `shared_types`, and
+// this module glob-imports both. Two glob imports of one name are an AMBIGUITY, not a
+// shadowing: every USE of the name is then rejected (`E0659`), wherever in the crate it is
+// written. An explicit import takes precedence over every glob, so these lines are what
+// decide which declaration `ConflictException` and `BudgetActionToAdd` name — the
+// hand-authored one, which is the one this service answers on. Each name the declaration
+// puts in the module is listed — the struct and the shape schema `#[smithy_macros::smithy]`
+// emits beside it — so a later use of any of them resolves the same way.
+#[allow(unused_imports)]
+pub use crate::service::types_local::{
+    BUDGET_ACTION_TO_ADD_SCHEMA, BudgetActionToAdd, ConflictException,
+    SCHEMA_CONFLICT_EXCEPTION,
+};
+

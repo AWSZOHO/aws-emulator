@@ -32,6 +32,14 @@
 //! so the `#[path]` below points back into `types/` for the one module that was already
 //! there. This is a module DIRECTORY so the `src/ops/*.rs` scan in `build.rs` never
 //! mistakes it for an operation.
+//!
+//! WHAT A MODEL UPDATE STILL LEAVES TO DO. Two of the shapes below are restated against a
+//! target the snapshot itself declares, so the generator renders its own declaration of each
+//! into `shared_types` from every refreshed snapshot. Both declarations then reach `types`
+//! through a glob, and two glob imports of one name are an AMBIGUITY in Rust, not a
+//! shadowing: every use of the name is rejected until one of them is named explicitly. The
+//! end of `types/mod.rs` is where they are, beside the glob that re-exports this module —
+//! a name added here that the snapshot also declares has to be listed there too.
 
 /// The 409 whose `context` carries a list, and the two values that `context` holds.
 pub mod conflict_exception_wire;

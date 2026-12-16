@@ -239,12 +239,15 @@ pub struct ResourceNotFoundException {
     pub context: Option<std::collections::HashMap<String, String>>,
 }
 
-// `ConflictException` is NOT declared here: it is declared once, in
-// `src/ops/types_local/conflict_exception_wire.rs`, against the overlay model beside the
-// snapshot — the recorded 409 states a LIST under one `context` entry, which the
-// snapshot's string-valued `ExceptionContext` can hold no part of
-// (`smithy-model/LOCAL-ADDITIONS.md`) — and re-exported through `types/mod.rs`, so every
-// `crate::ops::types::ConflictException` path resolves to that one declaration.
+#[smithy_macros::smithy(shape = "com.amazonaws.deadline#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: String,
+    pub reason: String,
+    pub resource_id: String,
+    pub resource_type: String,
+    pub context: Option<std::collections::HashMap<String, String>>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.deadline#MeteredProductSummary")]
 #[derive(Debug, Clone, Default)]
@@ -421,11 +424,13 @@ pub enum UsageTrackingResource {
     queueId(String),
 }
 
-// `BudgetActionToAdd` is NOT declared here: it is declared once, in
-// `src/ops/types/budget_action_to_add_types.rs` (whose `mod` line lives in
-// `src/ops/types_local/mod.rs`), against this same target but with the `skip_validation`
-// this crate chose for one member — a decision the model cannot express — and re-exported
-// through `types/mod.rs`. See that module for the whole account.
+#[smithy_macros::smithy(shape = "com.amazonaws.deadline#BudgetActionToAdd")]
+#[derive(Debug, Clone, Default)]
+pub struct BudgetActionToAdd {
+    pub r#type: String,
+    pub threshold_percentage: f32,
+    pub description: Option<String>,
+}
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.deadline#BudgetSchedule")]
 #[allow(clippy::large_enum_variant)]
@@ -1031,7 +1036,7 @@ pub const USAGE_STATISTIC_VALUES: &[&str] = &["AVG", "MAX", "MIN", "SUM"];
 
 
 /// The values `UsageType` accepts on the wire.
-pub const USAGE_TYPE_VALUES: &[&str] = &["COMPUTE", "LICENSE", "PERSISTENT_VOLUME"];
+pub const USAGE_TYPE_VALUES: &[&str] = &["COMPUTE", "COMPUTE_IDLE", "LICENSE", "PERSISTENT_VOLUME"];
 
 
 /// The values `ValidationExceptionReason` accepts on the wire.
