@@ -7,22 +7,23 @@
 //! OPERATIONS.md "Wire protocol").
 //!
 //! The rule: a base endpoint DNS name is the name the endpoint-specific names of an endpoint to
-//! the service EXTEND — the service's PUBLISHED DNS identity, which a consumer reads the service
-//! and its Region out of and builds an endpoint name under — so it is reported in the domain
-//! Amazon Web Services publishes that service under, exactly like the service's default public
-//! name beside it (`ServiceDetail$PrivateDnsName`). Which domain follows the way the service is
-//! reached: an INTERFACE endpoint service is reached through PrivateLink, whose names sit in the
-//! Region's PrivateLink domain (`<service-host>.<region>.vpce.<partition-suffix>`), and a GATEWAY
+//! the service EXTEND — a consumer appends its own endpoint's labels to it and then RESOLVES AND
+//! DIALS the result — so it is ANNOUNCED in the DNS zone this emulator answers in, carrying the
+//! published labels of the service ahead of it. Which labels follow the way the service is
+//! reached: an INTERFACE endpoint service is reached through PrivateLink, whose names sit under
+//! the Region's PrivateLink label (`<service-host>.<region>.vpce.<announced-zone>`), and a GATEWAY
 //! endpoint service is reached through the service's own prefix list in a route table, which
-//! leaves the service's own endpoint (`<service-host>.<region>.<partition-suffix>`) as the one
+//! leaves the service's own endpoint (`<service-host>.<region>.<announced-zone>`) as the one
 //! name there is for it. The `<service-host>` is the host form of the service name's label (its
 //! dotted components in reverse order), never the possibly-wildcard host of the service's default
 //! public name, which is a different member (`ServiceDetail$PrivateDnsName`).
 //!
-//! The address a client RESOLVES AND DIALS is a different member: the entries an endpoint of this
-//! account announces (`VpcEndpoint$DnsEntries`), which carry the host this emulator is reached at
-//! — the suite that rule belongs to is `vpc_endpoint_announced_dns_entries.rs`. So no base
-//! endpoint DNS name sits in the zone this emulator answers in.
+//! A name in the domain Amazon Web Services publishes the service under
+//! (`<service-host>.<region>.vpce.amazonaws.com`) is NOT what this member can carry: that zone is
+//! served by Amazon Web Services, so a consumer resolving a name built under it reaches nothing
+//! near this process or, worse, genuine infrastructure. The entries an endpoint of this account
+//! announces (`VpcEndpoint$DnsEntries`) carry the host this emulator is reached at for the same
+//! reason — the suite that rule belongs to is `vpc_endpoint_announced_dns_entries.rs`.
 //!
 //! Every row is a distinct input along what that rule generalises over: how many components the
 //! label has, which published name family it belongs to (`com.amazonaws`, `aws.api` with a global
@@ -45,22 +46,17 @@ const INTERFACE: &str = "Interface";
 const GATEWAY: &str = "Gateway";
 
 /// The label Amazon Web Services publishes the PrivateLink endpoint names of a Region under,
-/// between the Region's own label and the DNS suffix of its partition — the `vpce` of
-/// `<service>.<region>.vpce.amazonaws.com`. Written out here, independently of the code that
-/// builds the reported name.
+/// between the Region's own label and the DNS suffix — the `vpce` of
+/// `<service>.<region>.vpce.amazonaws.com`, which an announced name carries ahead of this
+/// emulator's own zone. Written out here, independently of the code that builds the reported
+/// name.
 const PRIVATE_LINK_LABEL: &str = "vpce";
 
-/// The Regions the table is driven in, each with the DNS suffix of the partition it belongs to
-/// (Amazon Web Services General Reference, "AWS service endpoints": the endpoints of a partition
-/// sit under its own suffix, `amazonaws.com.cn` for AWS China and `amazonaws.com` for the
-/// commercial and GovCloud partitions): two commercial Regions of different naming, one of AWS
-/// China and one of GovCloud, so neither the Region nor the partition is fixed.
-const REGIONS: [(&str, &str); 4] = [
-    ("us-west-2", "amazonaws.com"),
-    ("eu-central-1", "amazonaws.com"),
-    ("cn-north-1", "amazonaws.com.cn"),
-    ("us-gov-west-1", "amazonaws.com"),
-];
+/// The Regions the table is driven in: two commercial Regions of different naming, one of AWS
+/// China and one of GovCloud, so neither the Region nor the partition it belongs to is fixed —
+/// the DNS suffix of a partition is what the announced name replaces with this emulator's own
+/// zone, so a Region of each partition is driven to pin that it is replaced rather than kept.
+const REGIONS: [&str; 4] = ["us-west-2", "eu-central-1", "cn-north-1", "us-gov-west-1"];
 
 /// One row: an endpoint service of the published catalogue and the host its name names.
 struct Row {
@@ -169,13 +165,14 @@ async fn ok(case: &str, router: &MultiServiceRouter, region: &str, params: &[Par
     body
 }
 
-/// The base endpoint DNS name of each endpoint service published under one name is the name the
-/// way it is reached carries, in the domain its partition publishes it under.
+/// The base endpoint DNS name of each endpoint service published under one name carries the
+/// labels the way it is reached gives it, in the zone this emulator answers in.
 #[tokio::test]
-async fn a_base_endpoint_dns_name_is_the_published_name_of_the_way_the_service_is_reached() {
+async fn a_base_endpoint_dns_name_is_the_announced_name_of_the_way_the_service_is_reached() {
     let router = super::ec2_query::emulator().0;
+    let zone = super::ec2_query::announced_zone();
 
-    for (region, suffix) in REGIONS {
+    for region in REGIONS {
         for row in &ROWS {
             let name = service_name(row, region);
             let case = format!("{} ({name} asked about in {region})", row.case);
@@ -198,15 +195,16 @@ async fn a_base_endpoint_dns_name_is_the_published_name_of_the_way_the_service_i
                      {types:?}"
                 );
                 // The one name the way this endpoint service is reached carries: the Region's
-                // PrivateLink domain for an interface endpoint, and the service's own endpoint
-                // for a gateway one — both under the DNS suffix of the Region's partition.
+                // PrivateLink label for an interface endpoint, and the service's own endpoint
+                // for a gateway one — both in the zone this emulator answers in, which is what a
+                // consumer builds an endpoint name under and then dials.
                 let expected = if *endpoint_type == INTERFACE {
                     vec![format!(
-                        "{host}.{region}.{PRIVATE_LINK_LABEL}.{suffix}",
+                        "{host}.{region}.{PRIVATE_LINK_LABEL}.{zone}",
                         host = row.dns_host
                     )]
                 } else {
-                    vec![format!("{host}.{region}.{suffix}", host = row.dns_host)]
+                    vec![format!("{host}.{region}.{zone}", host = row.dns_host)]
                 };
                 assert_eq!(
                     base_names, &expected,
@@ -232,7 +230,8 @@ const FIPS_SIBLINGS: [(&str, &str); 3] = [
 #[tokio::test]
 async fn a_query_naming_a_service_and_its_fips_endpoint_reports_a_row_for_each() {
     let router = super::ec2_query::emulator().0;
-    let (region, suffix) = REGIONS[0];
+    let region = REGIONS[0];
+    let zone = super::ec2_query::announced_zone();
 
     for (plain, fips) in FIPS_SIBLINGS {
         let names = [
@@ -247,7 +246,7 @@ async fn a_query_naming_a_service_and_its_fips_endpoint_reports_a_row_for_each()
         // in the order the catalogue walks, which is by name.
         let expected: Vec<Vec<String>> = [plain, fips]
             .iter()
-            .map(|label| vec![format!("{label}.{region}.{PRIVATE_LINK_LABEL}.{suffix}")])
+            .map(|label| vec![format!("{label}.{region}.{PRIVATE_LINK_LABEL}.{zone}")])
             .collect();
         let reported_base_names: Vec<Vec<String>> = services
             .iter()
@@ -261,20 +260,21 @@ async fn a_query_naming_a_service_and_its_fips_endpoint_reports_a_row_for_each()
     }
 }
 
-/// Every name the whole catalogue of a Region reports is the service's published identity — under
-/// the PrivateLink or service-endpoint labels of that Region, in its partition's DNS suffix — and
-/// never a name in the zone this emulator answers in, which is what an endpoint's own entries
-/// carry instead. A page of the catalogue rather than a name-scoped query, so nothing of the rule
+/// Every name the whole catalogue of a Region reports carries the service's published labels —
+/// under the PrivateLink or service-endpoint labels of that Region — in the zone this emulator
+/// answers in, and never a name in a domain Amazon Web Services serves, which nothing here could
+/// resolve. A page of the catalogue rather than a name-scoped query, so nothing of the rule
 /// above rests on the request naming the service.
 #[tokio::test]
-async fn every_catalogued_base_endpoint_dns_name_is_the_services_published_name() {
+async fn every_catalogued_base_endpoint_dns_name_is_announced_in_this_emulators_zone() {
     let router = super::ec2_query::emulator().0;
-    let announced_zone = format!(".{}", super::ec2_query::announced_zone());
+    let zone = super::ec2_query::announced_zone();
+    let announced_zone = format!(".{zone}");
 
-    for (region, suffix) in REGIONS {
+    for region in REGIONS {
         let case = format!("the catalogue of {region}");
-        let private_link = format!(".{region}.{PRIVATE_LINK_LABEL}.{suffix}");
-        let service_endpoint = format!(".{region}.{suffix}");
+        let private_link = format!(".{region}.{PRIVATE_LINK_LABEL}.{zone}");
+        let service_endpoint = format!(".{region}.{zone}");
         let mut seen = 0usize;
         for (types, base_names) in reported(&case, &ok(&case, &router, region, &[]).await) {
             for base_name in &base_names {
@@ -296,13 +296,13 @@ async fn every_catalogued_base_endpoint_dns_name_is_the_services_published_name(
                     "case {case:?}: expected a service host ahead of {expected_suffix:?}, got \
                      {base_name:?}"
                 );
-                // And never a name of this emulator's own: the catalogue reports what the
-                // SERVICE publishes, while an endpoint's entries carry the host this emulator is
-                // reached at.
+                // And always a name of this emulator's own: the name a consumer builds an
+                // endpoint name under has to lead back to this process, exactly like an
+                // endpoint's own entries.
                 assert!(
-                    !base_name.ends_with(announced_zone.as_str()),
-                    "case {case:?}: expected the service's published name rather than one in \
-                     this emulator's own zone {announced_zone:?}, got {base_name:?}"
+                    base_name.ends_with(announced_zone.as_str()),
+                    "case {case:?}: expected a name in this emulator's own zone \
+                     {announced_zone:?}, got {base_name:?}"
                 );
             }
         }

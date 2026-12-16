@@ -2540,6 +2540,36 @@ pub fn private_link_dns_domain(region: &str) -> String {
     format!("{PRIVATE_LINK_DNS_LABEL}.{}", partition_dns_suffix(region))
 }
 
+/// One base endpoint DNS name as THIS emulator announces it: the published name's own labels
+/// — the service's label, its Region and, for an interface service, the PrivateLink label —
+/// in `announced_zone`, the DNS zone this emulator answers in
+/// ([`announced_endpoint_zone`]), which for an emulator reached at an address is the loopback
+/// zone: `s3.us-west-2.localhost`, `cassandra-streams.us-west-2.vpce.localhost`.
+///
+/// `ServiceDetail$BaseEndpointDnsNames` is the name an endpoint's own names EXTEND: a
+/// consumer appends its endpoint's labels to it and then RESOLVES AND DIALS the result, so
+/// the name has to lead back to this process, exactly like the entries an endpoint announces
+/// ([`crate::ops::create_vpc_endpoint::dns_entries`]) and a Region's announced endpoint
+/// ([`announced_region_endpoint`]). The DNS suffix Amazon Web Services publishes the service
+/// under — the Region's partition suffix ([`partition_dns_suffix`]) or the `api.aws` domain
+/// of the two API families ([`API_SERVICE_DNS_SUFFIX`]) — names a zone Amazon Web Services
+/// serves, which resolves nowhere near this process or, worse, at genuine infrastructure.
+///
+/// A name carrying neither suffix is already a name of nobody's published estate and is
+/// answered as it stands.
+pub fn announced_base_endpoint_dns_name(
+    published: &str,
+    region: &str,
+    announced_zone: &str,
+) -> String {
+    for suffix in [partition_dns_suffix(region), API_SERVICE_DNS_SUFFIX] {
+        if let Some(labels) = published.strip_suffix(&format!(".{suffix}")) {
+            return format!("{labels}.{announced_zone}");
+        }
+    }
+    published.to_string()
+}
+
 /// The hosted zone id a DNS name the service has NOT published yet is reported under
 /// (`DnsEntry$HostedZoneId`).
 ///
@@ -3554,10 +3584,10 @@ impl EndpointServiceRecord {
         key
     }
 
-    /// This service as `DescribeVpcEndpointServices` reports it: every DNS name of the record as
-    /// the service PUBLISHES it ([`private_link_dns_domain`]), both sources of a reported service
-    /// alike.
-    pub fn to_service_detail(&self) -> ServiceDetail {
+    /// This service as `DescribeVpcEndpointServices` reports it, with every base endpoint DNS
+    /// name ANNOUNCED in `announced_zone` — the DNS zone THIS emulator answers in
+    /// ([`announced_base_endpoint_dns_name`]).
+    pub fn to_service_detail(&self, announced_zone: &str) -> ServiceDetail {
         ServiceDetail {
             service_name: Some(self.service_name.clone()),
             service_id: Some(self.service_id.clone()),
@@ -3574,13 +3604,28 @@ impl EndpointServiceRecord {
             availability_zones: Some(self.availability_zones.clone()),
             owner: Some(self.owner.clone()),
             // "The DNS names for the service" (`ServiceDetail$BaseEndpointDnsNames`): the base
-            // name the endpoint-specific names of an endpoint to this service EXTEND, reported
-            // as the service PUBLISHES it ([`private_link_dns_domain`]) — the name IDENTIFIES
-            // the endpoint service and the Region hosting it, which is what a consumer reads out
-            // of it and builds an endpoint name under, and it is the member the recorded
-            // catalogue carries in that form. The address an endpoint of this account is dialled
-            // at is `DnsEntry$DnsName` instead.
-            base_endpoint_dns_names: Some(self.base_endpoint_dns_names.clone()),
+            // name the endpoint-specific names of an endpoint to this service EXTEND — a
+            // consumer appends its endpoint's own labels to it and then RESOLVES AND DIALS the
+            // result — so it is announced in the zone THIS emulator answers in
+            // ([`announced_base_endpoint_dns_name`]), the way the endpoint's own entries are
+            // (`DnsEntry$DnsName`, `crate::ops::create_vpc_endpoint::dns_entries`) and the way a
+            // Region's endpoint is ([`announced_region_endpoint`]). The labels left of the zone
+            // are the published ones, so the service and the Region hosting it are still read
+            // out of the name; the name Amazon Web Services publishes the service under lives in
+            // a zone it serves, which resolves nowhere near this process or, worse, at genuine
+            // infrastructure.
+            base_endpoint_dns_names: Some(
+                self.base_endpoint_dns_names
+                    .iter()
+                    .map(|published| {
+                        announced_base_endpoint_dns_name(
+                            published,
+                            &self.service_region,
+                            announced_zone,
+                        )
+                    })
+                    .collect(),
+            ),
             private_dns_name: self.private_dns_name.clone(),
             // "The private DNS names assigned to the VPC endpoint service"
             // (`ServiceDetail$PrivateDnsNames`): every name this service answers its API on,

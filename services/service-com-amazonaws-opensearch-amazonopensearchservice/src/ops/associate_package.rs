@@ -14,6 +14,13 @@
 //! package it names, so a prerequisite is satisfied only by an association the domain
 //! already has.
 //!
+//! What THIS call does when the one association it names already IS what it asks for is
+//! its own: a request for a single package that asks for nothing at all is refused with
+//! the modelled 409 `ConflictException`
+//! ([`crate::state::package_already_in_desired_state`]), leaving the stored association
+//! exactly as it stands — where the BATCH operation reconciles a desired SET and reports
+//! a member already in place as it stands.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -219,6 +226,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let package = store
             .plan_package_association(&input.domain_name, &request, &BTreeSet::new())
             .map_err(refuse)?;
+
+        // The ONE package this call names is already on the domain, at the version this
+        // call would put there and under the terms it states, so the request asks for
+        // nothing to be done: it is refused as a conflict with the state that association
+        // is already in rather than answered as an install that did not happen. Judged
+        // AFTER the plan, so a domain with a change still landing, a package with no
+        // content in place and an unresolvable name are each reported as what they are
+        // first.
+        if store.package_association_is_desired_state(&input.domain_name, &package, &request) {
+            return Err(AssociatePackageErrorModeled::ConflictException(
+                crate::state::package_already_in_desired_state(),
+            )
+            .into());
+        }
 
         let details = store
             .put_package_association(&input.domain_name, &package, &request, now)

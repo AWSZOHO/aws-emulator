@@ -492,32 +492,34 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ValidationException"),
-            "case {name:?}: a name the uniqueness requirement refuses is the modelled input \
-             validation failure, got {:?}",
+            Some("ConflictException"),
+            "case {name:?}: a create for a name another router holds conflicts with that \
+             router, which is the modelled conflict, got {:?}",
             again.error
         );
-        // The refusal states the name the request asked for, and nothing else about the
-        // request or the store.
+        // The refusal states the name the request asked for AND the id of the router
+        // already holding it, read out of the store, so a caller can address that router.
         let held_by = first
             .text("promptRouterArn")
             .rsplit_once('/')
             .expect("a minted router ARN carries its id")
             .1
             .to_string();
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
-        );
+        let expected = format!("A router named {name} already exists: {held_by}.");
+        let stated = again
+            .body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         assert_eq!(
-            again.body.get("message").and_then(Value::as_str),
-            Some(expected.as_str()),
+            stated, expected,
             "case {name:?}: expected the message {expected:?}, got {:?}",
             again.body
         );
         assert!(
-            !expected.contains(&held_by),
-            "case {name:?}: the sentence states the name alone, got {expected:?}"
+            stated.contains(&held_by),
+            "case {name:?}: the sentence the service answered names the router holding the \
+             name, got {stated:?}"
         );
 
         let elsewhere = create_in_region(&emu, other_region, create_body(name, 5.0)).await;

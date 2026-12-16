@@ -963,6 +963,27 @@ pub fn concurrent_package_operation() -> ConflictException {
     }
 }
 
+/// The `ConflictException` payload for an associate call naming ONE package whose
+/// association already is what the call asks for.
+///
+/// `AssociatePackage` installs one package on one domain, so a call naming a package the
+/// domain already holds — at the version this call would put there, under the terms it
+/// states ([`PackageAssociation::is_desired_state_of`]) — asks for nothing at all, and the
+/// service refuses it as a conflict with the state that association is already in. The
+/// wording is this service's own fixed sentence for that condition
+/// ([`PACKAGE_ALREADY_IN_DESIRED_STATE`]): it is about the REQUEST rather than the values
+/// it carried, so neither the package nor the domain is interpolated into it.
+///
+/// The BATCH call (`AssociatePackages`) is a different request: it reconciles a whole
+/// desired set, so a member already in place is reported as it stands and the rest of the
+/// batch is made
+/// ([`crate::state::ComAmazonawsOpensearchAmazonopensearchserviceState::put_package_association`]).
+pub fn package_already_in_desired_state() -> ConflictException {
+    ConflictException {
+        message: Some(PACKAGE_ALREADY_IN_DESIRED_STATE.to_string()),
+    }
+}
+
 /// The `ValidationException` payload for a prerequisite that the domain does not
 /// have and the call does not associate either.
 ///

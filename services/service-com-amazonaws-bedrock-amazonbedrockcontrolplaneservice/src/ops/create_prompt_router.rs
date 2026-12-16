@@ -21,11 +21,11 @@
 //!
 //! A replay of the same `clientRequestToken` answers with the router that token already
 //! minted (`@idempotencyToken`), and a name another router already holds in the same
-//! region is refused with the modelled 400 `ValidationException`, stating that the resource
-//! could not be created because a prompt router of that name already exists
+//! region is refused with the modelled 400 `ConflictException`, naming the name asked for
+//! and the ID of the router already holding it
 //! ([`crate::state::duplicate_prompt_router_message`]): the name "must be unique within your
-//! Amazon Web Services account in the current region", so a name that is taken is a value the
-//! request got wrong.
+//! Amazon Web Services account in the current region", so a create for a name that is taken
+//! conflicts with the router that holds it.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -231,15 +231,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if store.prompt_router_names.contains_key(&name_key) {
+        if let Some(held) = store.prompt_router_names.get(&name_key) {
             // The name a create submits "must be unique within your Amazon Web Services
-            // account in the current region", so a name another router holds is a value this
-            // request got wrong — the modelled `ValidationException` — and the refusal states
-            // that the resource could not be created for that name
-            // ([`crate::state::duplicate_prompt_router_message`]).
-            return Err(validation(crate::state::duplicate_prompt_router_message(
+            // account in the current region", so a name another router already holds puts
+            // this request in CONFLICT with that router — the modelled `ConflictException`
+            // — and the refusal names both the name asked for and the router holding it,
+            // read out of the store ([`crate::state::duplicate_prompt_router_message`]), so
+            // a caller can address the router it collided with.
+            let message = crate::state::duplicate_prompt_router_message(
                 &input.prompt_router_name,
-            )));
+                crate::state::prompt_router_id_of(held),
+            );
+            return Err(CreatePromptRouterErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this

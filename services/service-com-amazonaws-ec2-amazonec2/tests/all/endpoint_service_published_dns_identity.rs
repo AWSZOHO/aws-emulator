@@ -8,16 +8,18 @@
 //!
 //! The rule: "the DNS names for the service" (`ServiceConfiguration$BaseEndpointDnsNames`,
 //! `ServiceDetail$BaseEndpointDnsNames`) is the base name the endpoint-specific names of an
-//! endpoint TO the service EXTEND — the service's published DNS identity, which a consumer reads
-//! the service and its Region out of and builds an endpoint name under — so every operation that
-//! reports it reports the name as Amazon Web Services publishes it: the service under its Region
-//! in that Region's PrivateLink domain (`<service>.<region>.vpce.<partition-suffix>`). The
-//! spelling is one spelling: the create mints it, and the configuration read and the catalogue
-//! read of the SAME service both answer that one string.
+//! endpoint TO the service EXTEND. The OWNER's own views of its configuration — the create and the
+//! configuration read — report the identity that create minted for the service: the service under
+//! its Region in that Region's PrivateLink domain (`<service>.<region>.vpce.<partition-suffix>`),
+//! one spelling answered by both. The CATALOGUE a consumer selects the service through announces
+//! that same name in the DNS zone this emulator answers in
+//! (`<service>.<region>.vpce.<announced-zone>`), because that is the name the consumer appends its
+//! endpoint's labels to and then RESOLVES AND DIALS — a name under a domain Amazon Web Services
+//! serves resolves nowhere near this process.
 //!
 //! The boundary the rule stops at is the address an ENDPOINT is dialled at: `DnsEntry$DnsName` of
-//! an endpoint a consumer created carries the host this emulator is reached at, not the service's
-//! published name — the suite that rule belongs to is `vpc_endpoint_announced_dns_entries.rs`.
+//! an endpoint a consumer created carries the host this emulator is reached at, not a name built
+//! under the service's — the suite that rule belongs to is `vpc_endpoint_announced_dns_entries.rs`.
 //!
 //! Every row is a distinct input along what the rule generalises over: which Region hosts the
 //! service, and which kind of load balancer is behind it — which decides the endpoint type it is
@@ -182,8 +184,9 @@ async fn the_two_reads_of_one_service_report_its_published_base_endpoint_dns_nam
              {configuration}"
         );
 
-        // And so does the catalogue read a CONSUMER selects the service through, which reports
-        // the account's own services beside the Region's published ones.
+        // And the catalogue read a CONSUMER selects the service through announces that same
+        // name in the zone this emulator answers in: it is the name the consumer extends and
+        // then dials, so it has to lead back to this process.
         let catalogue = ok(
             case,
             &router,
@@ -192,17 +195,27 @@ async fn the_two_reads_of_one_service_report_its_published_base_endpoint_dns_nam
             &indexed("ServiceName", &[service_name.as_str()]),
         )
         .await;
+        let announced: Vec<String> = expected
+            .iter()
+            .map(|published| {
+                published
+                    .strip_suffix(PARTITION_SUFFIX)
+                    .map_or_else(|| published.clone(), |labels| {
+                        format!("{labels}{}", super::ec2_query::announced_zone())
+                    })
+            })
+            .collect();
         assert_eq!(
             set_items(case, &catalogue, "baseEndpointDnsNameSet"),
-            expected,
-            "case {case:?}: expected the catalogue read to report {expected:?}, got {catalogue}"
+            announced,
+            "case {case:?}: expected the catalogue read to announce {announced:?}, got {catalogue}"
         );
     }
 }
 
 /// A consumer's endpoint to a published service answers on an address of this emulator's, while
-/// the service keeps reporting its published name: the two members answer different questions, so
-/// neither carries the other's value.
+/// the catalogue keeps announcing the service's own base name: the two members answer different
+/// questions, so neither carries the other's value.
 #[tokio::test]
 async fn an_endpoints_entries_are_not_the_services_published_base_name() {
     let router = super::ec2_query::emulator().0;
@@ -222,9 +235,10 @@ async fn an_endpoints_entries_are_not_the_services_published_base_name() {
     assert_eq!(
         base_names,
         vec![format!(
-            "logs.{region}.{PRIVATE_LINK_LABEL}.{PARTITION_SUFFIX}"
+            "logs.{region}.{PRIVATE_LINK_LABEL}.{}",
+            super::ec2_query::announced_zone()
         )],
-        "case {case:?}: expected the service's published base endpoint DNS name, got {catalogue}"
+        "case {case:?}: expected the service's announced base endpoint DNS name, got {catalogue}"
     );
 
     let vpc = ok(

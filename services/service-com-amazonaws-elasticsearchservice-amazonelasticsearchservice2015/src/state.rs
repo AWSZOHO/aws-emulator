@@ -1379,6 +1379,17 @@ pub const NOT_ON_LATEST_SOFTWARE_MESSAGE: &str =
     "The domain is not on the latest software version. Upgrade the domain to start using this \
      feature. ";
 
+/// The refusal `AssociatePackage` gives a request that asks for an association
+/// the domain already holds in the state the request would put it in.
+///
+/// Installing a package the domain already has installed asks for no change, and
+/// the service refuses that as a conflict with the state the resource is already
+/// in rather than reporting a fresh install. The sentence is the service's own
+/// fixed text for the condition — it is about the REQUEST rather than about the
+/// values it carried, so neither the package nor the domain is interpolated into
+/// it.
+pub const PACKAGE_ALREADY_IN_DESIRED_STATE: &str = "Package is already in desired state";
+
 /// The key one association is stored under: the region, the package and the
 /// domain.
 ///

@@ -11,9 +11,10 @@
 //! > and every dissociate on that domain is refused with the modelled `ConflictException` (409)
 //! > stating the concurrent operation — whichever package the call names, and whatever state
 //! > that package's own association is in — and the refused call changes nothing. That is the
-//! > ONLY conflict such a call meets: once nothing is in flight the set the domain holds
-//! > decides the call, and a request asking for the state an association already has asks for
-//! > no change rather than conflicting with one, so it is served and changes nothing.
+//! > only conflict about the DOMAIN such a call meets: once nothing is in flight the set the
+//! > domain holds decides the call, and a request asking for the state an association already
+//! > has asks for no change — which the batch serves and reports as it stands, and the
+//! > single-package call refuses as the conflict with that state it is. Neither changes it.
 //!
 //! That ordering is what a client racing two calls depends on: it is told its call lost to a
 //! change in progress, which it retries, rather than being told the package is already as it
@@ -270,10 +271,11 @@ async fn a_change_in_flight_refuses_every_package_call_on_the_domain_alike() {
 }
 
 /// RULE (the other half): once nothing is in flight, the set the domain holds decides the
-/// call — so a request asking for the state an association already has is served and changes
-/// nothing, and a request that asks for a change the domain can make is served and makes it.
+/// call — so a request asking for the state an association already has changes nothing
+/// (served by the batch, refused by the single-package call), and a request that asks for a
+/// change the domain can make is served and makes it.
 #[tokio::test]
-async fn once_nothing_is_in_flight_a_repeat_is_served_and_changes_nothing() {
+async fn once_nothing_is_in_flight_a_repeat_changes_nothing() {
     let emulator = Emulator::new();
     let ids = available_pair(&emulator).await;
     let domain = "pkg-race-settled";
@@ -293,9 +295,16 @@ async fn once_nothing_is_in_flight_a_repeat_is_served_and_changes_nothing() {
     for call in [Call::AssociateMany, Call::AssociateOne] {
         let case = format!("{call:?} of an association that already is what it asks for");
         let repeated = make(&emulator, call, domain, &ids[0]).await;
+        // The batch reconciles a desired SET, so a member already in place is reported as
+        // it stands; the single-package call asks for nothing at all and is refused as the
+        // conflict with the state the association is already in. Neither changes it.
+        let expected_status = match call {
+            Call::AssociateOne => 409,
+            _ => 200,
+        };
         assert_eq!(
-            repeated.status, 200,
-            "case {case}: expected a repeat to be served, got {} with {:?}",
+            repeated.status, expected_status,
+            "case {case}: expected {expected_status}, got {} with {:?}",
             repeated.status, repeated.body
         );
         assert_eq!(

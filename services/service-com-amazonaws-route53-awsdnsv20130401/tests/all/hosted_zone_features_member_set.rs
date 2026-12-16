@@ -8,9 +8,9 @@
 //! feature that applies to a zone of THAT KIND:
 //!
 //! * a PUBLIC zone carries the Change History status its tier decides and one entry per
-//!   change guardrail of the service's catalog, plus the accelerated-recovery status of the
-//!   setting an accepted `UpdateHostedZoneFeatures` left — which a zone no features request
-//!   has touched holds none of, so the member is left out of its container;
+//!   change guardrail of the service's catalog, plus the accelerated-recovery status it is
+//!   in — the setting an accepted `UpdateHostedZoneFeatures` left, and the off status for a
+//!   zone no features request has touched;
 //! * a PRIVATE zone carries the public-DNS fallback status, the feature "supported only for
 //!   private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`), the same Change
 //!   History status, and one entry per guardrail that applies to it — all but the one that
@@ -33,12 +33,11 @@ use crate::hosted_zone_features_envelope::{features_blocks, features_of, update_
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone};
 
-/// The member of `HostedZoneFeatures` a container carries only once an accepted
-/// `UpdateHostedZoneFeatures` has configured that feature: every status it can carry is a
-/// state such an update puts the zone into, so a zone nothing configured reports none. The
-/// feature is a PUBLIC zone's, which the update refuses to configure on a private zone at
-/// all.
-const MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
+/// The member of `HostedZoneFeatures` only a PUBLIC zone's container carries: accelerated
+/// recovery is the feature a caller uses to "update DNS records in your public hosted zone
+/// even when the us-east-1 region is unavailable", which the update refuses to configure on
+/// a private zone at all, so a private zone is in no state of it to report.
+const MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
 
 /// The members of `HostedZoneFeatures` a PRIVATE zone's container carries and a public
 /// one's does not.
@@ -112,8 +111,8 @@ async fn create_zone(router: &MultiServiceRouter, row: &ZoneRow, reference: &str
 }
 
 /// Assert one container carries exactly the members a zone of this kind reports. `private`
-/// is the zone's kind; no zone of the table has had a feature configured on it, so none
-/// carries [`MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES`].
+/// is the zone's kind, which decides both the fallback member and
+/// [`MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES`].
 fn assert_member_set(case: &str, container: &str, private: bool) {
     for member in MEMBERS_NO_READER_CARRIES {
         assert!(
@@ -127,10 +126,12 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
             "case {case:?}: {member} is reported for every zone, got {container:?}"
         );
     }
-    assert!(
-        !container.contains(&format!("<{MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}>")),
-        "case {case:?}: nothing configured accelerated recovery on this zone, so its \
-         container reports no {MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES}, got {container:?}"
+    assert_eq!(
+        container.contains(&format!("<{MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES}>")),
+        !private,
+        "case {case:?}: {MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES} is reported for a public zone, \
+         whose state of accelerated recovery it is, and for no private one, got \
+         {container:?}"
     );
     for member in PRIVATE_ZONE_MEMBERS {
         let carried = container.contains(&format!("<{member}>"));

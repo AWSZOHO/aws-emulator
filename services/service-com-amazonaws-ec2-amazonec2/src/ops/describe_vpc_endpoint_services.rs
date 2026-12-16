@@ -285,6 +285,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Web Services offers in each Region asked about, which are derived from the Region
         // and nothing this call could change, and the account's OWN service configurations
         // hosted in one of those Regions, which the store holds.
+        // The DNS zone THIS emulator may announce a name of its own in, for the request being
+        // served — read once, so every entry of the page announces the same zone.
+        let announced_zone = state::announced_endpoint_zone(ctx);
         let mut candidates: Vec<state::EndpointServiceRecord> = regions
             .iter()
             .flat_map(|region| state::endpoint_services_in_region(region))
@@ -410,11 +413,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_details: Some(
                 page.iter()
                     .take(limit)
-                    // Every DNS name a reported entry carries is the one the SERVICE publishes:
-                    // these members are the service's published identity, which a consumer
-                    // compares against a name and builds an endpoint name from
+                    // Every DNS name a reported entry ANNOUNCES is a name of this emulator's
+                    // own: a base endpoint DNS name is the name an endpoint's own names
+                    // extend, which a consumer then resolves and dials, so it is reported in
+                    // the zone this emulator answers in
                     // ([`crate::state::EndpointServiceRecord::to_service_detail`]).
-                    .map(|service| service.to_service_detail())
+                    .map(|service| service.to_service_detail(&announced_zone))
                     .collect(),
             ),
             next_token,

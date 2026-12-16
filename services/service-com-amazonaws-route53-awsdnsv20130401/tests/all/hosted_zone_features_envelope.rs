@@ -440,14 +440,14 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection of this zone must report
-    /// while nothing has configured the feature on it: NOTHING, public or private. Every
-    /// status the member carries is a state an accepted `UpdateHostedZoneFeatures` puts the
-    /// zone into, so a zone no features request has touched has none to report.
+    /// while nothing has configured the feature on it: the OFF status on a PUBLIC zone,
+    /// which is the state the feature is in for it, and NOTHING on a private one, which the
+    /// feature does not apply to.
     ///
     /// Kept a row accessor, like [`ZoneRow::expected_fallback`] beside it, so a table row
     /// names what the projection of THAT row must carry in one place.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
@@ -781,7 +781,7 @@ struct FeatureState {
     /// the zone only reaches once the propagation span is up.
     settled: Option<&'static str>,
     /// The `AcceleratedRecoveryStatus` the `Features` container must report in this state,
-    /// and `None` for a state no accepted update has left a status of the feature in.
+    /// and `None` for a state in which the feature has no state on the zone at all.
     expected: Option<&'static str>,
 }
 
@@ -793,7 +793,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "no features configuration at all",
             updates: &[],
             settled: None,
-            expected: None,
+            expected: Some(ACCELERATED_RECOVERY_DISABLED),
         },
         FeatureState {
             case: "an accepted enable, still moving",
@@ -828,8 +828,8 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
     // configuration serialises its `Features` container on every projection, and the
     // accelerated-recovery status inside it is the state the zone is in — the moving status
     // while an accepted `UpdateHostedZoneFeatures` is still propagating, the settled one
-    // after that — while a zone nothing configured reports no status for that feature at
-    // all. The rows cross
+    // after that, and the off status for a zone nothing configured, the feature being off
+    // for it. The rows cross
     // every zone of the table (label count, public/private, commented or not) with every
     // state the configuration can be in: none at all, both settings while they are
     // still moving and both once they have settled. A private zone cannot have
@@ -870,9 +870,9 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
             }
 
             // A private zone's update was refused, so it is still a zone with no
-            // features configuration whatever the row asked for and reports no status at
-            // all; a public zone reports the state the updates of its row left, and nothing
-            // while they left none.
+            // features configuration whatever the row asked for, and the feature does not
+            // apply to it at all, so it reports no status; a public zone reports the state
+            // the updates of its row left, and the off status while they left none.
             let expected = if row.private { None } else { state.expected };
             if let (false, Some(want)) = (row.private, state.settled) {
                 let (status, body) = poll_until_status(&router, &zone_id, want).await;
@@ -1494,11 +1494,18 @@ impl PostureRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
-    /// settled ON status for a zone an accepted update configured, and nothing for a zone
-    /// no accepted update has configured the feature on — which a private zone never can
-    /// be.
+    /// settled ON status for a zone an accepted update configured, the OFF status for a
+    /// public zone nothing configured — the state the feature is in for it — and nothing at
+    /// all for a private zone, which the feature does not apply to.
     fn read_accelerated(&self) -> Option<&'static str> {
-        (!self.private && self.configure).then_some(ACCELERATED_RECOVERY_ENABLED)
+        if self.private {
+            return None;
+        }
+        Some(if self.configure {
+            ACCELERATED_RECOVERY_ENABLED
+        } else {
+            ACCELERATED_RECOVERY_DISABLED
+        })
     }
 }
 

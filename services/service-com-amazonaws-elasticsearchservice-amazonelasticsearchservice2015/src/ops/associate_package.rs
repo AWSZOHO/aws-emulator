@@ -9,7 +9,11 @@
 //! A domain takes a package only once it is on the latest service software,
 //! which a domain still provisioning a change is not: that request is refused
 //! with the modelled 400 `ValidationException` BEFORE anything is written, so
-//! the refused call leaves both lists exactly as they were.
+//! the refused call leaves both lists exactly as they were. A request naming a
+//! package the domain ALREADY holds asks for no change at all and is refused
+//! with the modelled 409 `ConflictException`
+//! ([`crate::state::PACKAGE_ALREADY_IN_DESIRED_STATE`]), leaving the stored
+//! association as it stands.
 //!
 //! ## Shape of an operation
 //!
@@ -82,7 +86,7 @@ use super::types::*;
 use crate::service::types_local::package_records_wire::AssociatePackageAnswer;
 use crate::state::{
     DomainPackage, MAX_ASSOCIATIONS_TOTAL, MAX_PACKAGES_PER_DOMAIN,
-    NOT_ON_LATEST_SOFTWARE_MESSAGE,
+    NOT_ON_LATEST_SOFTWARE_MESSAGE, PACKAGE_ALREADY_IN_DESIRED_STATE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -227,13 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let key = crate::state::association_key(&region, &input.package_id, &input.domain_name);
-        // An association this domain already holds for this package is reported
-        // as it stands: the package is installed, so there is nothing to install
-        // again and nothing about the stored association to move.
-        if let Some(held) = store.package_associations.get(&key) {
-            return Ok(AssociatePackageAnswer(AssociatePackageOutput {
-                domain_package_details: Some(held.to_details(&package, now)),
-            }));
+        // An association this domain already holds for this package asks for NO
+        // CHANGE: the package is installed, so there is nothing to install again
+        // and nothing about the stored association to move. That is a conflict
+        // with the state the association is already in, and it is refused as one
+        // (the modelled `ConflictException`, HTTP 409) rather than answered as a
+        // fresh install — so a client telling "already associated" from "newly
+        // associating" reads the refusal instead of a success it did not cause.
+        // The store is left exactly as it was.
+        if store.package_associations.contains_key(&key) {
+            return Err(AssociatePackageErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(PACKAGE_ALREADY_IN_DESIRED_STATE.to_string()),
+                },
+            )
+            .into());
         }
 
         // The documented per-domain quota, and the store's ceiling across every

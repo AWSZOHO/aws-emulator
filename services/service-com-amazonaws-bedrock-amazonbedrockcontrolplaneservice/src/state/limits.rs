@@ -177,28 +177,25 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
-/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
+/// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
 /// whose `promptRouterName` another router of this account and region already holds.
 ///
-/// A message BUILT FROM THE REQUEST: Amazon Bedrock states that the resource could not be
-/// created because a prompt router of that NAME is already there, so the fixed text is
-/// `Failed to create the resource because the prompt router with name `, ` already exists.`
-/// and the only variable part is the name the request asked for — not the id of the router
-/// holding it, which this refusal does not report. The name "must be unique within your Amazon
-/// Web Services account in the current region"
-/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// which is the rule this refusal reports.
+/// A message BUILT FROM THE REQUEST AND FROM STATE: Amazon Bedrock states that a router of
+/// that NAME is already there and names the router holding it, so the fixed text is
+/// `A router named `, ` already exists: ` and the terminating period, and the variable parts
+/// are the name the request asked for and the ID of the router already holding it — the
+/// resource half of its `PromptRouterArn` ([`crate::state::prompt_router_id_of`]), which is
+/// what lets a caller address the router it collided with.
 ///
-/// The refusal itself is the operation's modelled `ValidationException` (HTTP 400): the
-/// uniqueness the member documents is a requirement on the VALUE the request submitted, and
-/// Amazon Bedrock answers a name that breaks it as input validation rather than as a conflict
-/// over the router already holding it.
+/// The name "must be unique within your Amazon Web Services account in the current region"
+/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
+/// which is the rule this refusal reports. The refusal itself is the operation's modelled
+/// `ConflictException` (HTTP 400): the request conflicts with a router that already exists,
+/// which is the conflict that shape is modelled on this operation for, rather than a value
+/// the request got wrong.
 #[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
+pub fn duplicate_prompt_router_message(prompt_router_name: &str, prompt_router_id: &str) -> String {
+    format!("A router named {prompt_router_name} already exists: {prompt_router_id}.")
 }
 
 /// What this service answers as its `ValidationException` message for a delete addressing a

@@ -9,8 +9,9 @@
 //!
 //! * accelerated recovery lets a caller "update DNS records in your public hosted zone even
 //!   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so only a
-//!   PUBLIC zone can hold a setting of it, and the status is reported only once an accepted
-//!   update has left one — no row of the table below configures it, so no row reports it;
+//!   PUBLIC zone is in a state of it — the status an accepted update left, and the off
+//!   status for a zone nothing configured, which is every row of the table below — and a
+//!   private zone reports none;
 //! * public DNS fallback retries a name the zone does not answer against public DNS and is
 //!   "supported only for private hosted zones"
 //!   (`CreateHostedZone$EnablePublicDNSFallback`), so a PRIVATE zone has a posture for it
@@ -40,8 +41,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
-    PUBLIC_DNS_FALLBACK_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -109,12 +110,12 @@ impl Row {
         })
     }
 
-    /// The accelerated-recovery status every projection of this zone must report: NONE.
-    /// Every status the member can carry is a state an accepted `UpdateHostedZoneFeatures`
-    /// puts the zone into, and no row of this table asks for one — on a private zone the
-    /// update refuses to configure the feature at all.
+    /// The accelerated-recovery status every single-zone projection of this zone must
+    /// report: the OFF status on a public zone, which is the state the feature is in for a
+    /// zone nothing configured it on, and NOTHING on a private one, which the feature does
+    /// not apply to at all — the update refuses to configure it there.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The guardrail set every projection of this zone must report: one entry per published

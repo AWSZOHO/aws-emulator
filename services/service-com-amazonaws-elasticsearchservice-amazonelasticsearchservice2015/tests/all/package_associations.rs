@@ -42,6 +42,12 @@ const NOT_ON_LATEST_SOFTWARE: &str =
     "The domain is not on the latest software version. Upgrade the domain to start using this \
      feature. ";
 
+/// The refusal AWS gives an associate that asks for an association the domain
+/// already holds. Fixed text for the condition: it is about the REQUEST rather
+/// than the values it carried, so neither the package nor the domain appears in
+/// it.
+const ALREADY_IN_DESIRED_STATE: &str = "Package is already in desired state";
+
 async fn create_domain(router: &MultiServiceRouter, name: &str) -> Answer {
     call_in(
         router,
@@ -151,6 +157,56 @@ fn listed(answer: &Answer, case: &str) -> Vec<Value> {
         .clone()
 }
 
+/// A GENEROUS deadline for a move the clock owes: far above the emulator's own
+/// span, because what a poll waits for is the CONDITION and not a duration.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long one poll waits before looking again.
+const POLL_PAUSE: Duration = Duration::from_millis(25);
+
+/// Associate `package_id` with `domain_name` once the domain is on its service
+/// software: the associate is refused while the domain's own create is still
+/// provisioning, so the call is retried until it is SERVED (or anything other
+/// than that refusal comes back), rather than waited out for a fixed time.
+async fn associate_when_ready(
+    router: &MultiServiceRouter,
+    package_id: &str,
+    domain_name: &str,
+) -> Answer {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let answer = associate(router, package_id, domain_name).await;
+        let provisioning = answer.status == 400
+            && answer
+                .body
+                .pointer("/message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message == NOT_ON_LATEST_SOFTWARE);
+        if !provisioning || std::time::Instant::now() >= deadline {
+            return answer;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+}
+
+/// Look at the packages of `domain_name` until the association reports `status`,
+/// or [`SETTLE_DEADLINE`] passes, and hand back what it last reported.
+async fn poll_until_status(
+    router: &MultiServiceRouter,
+    domain_name: &str,
+    status: &str,
+) -> Vec<String> {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let listing = packages_for_domain(router, domain_name, "").await;
+        let reported = member_of(&listed(&listing, "the poll"), "DomainPackageStatus");
+        if reported.iter().all(|held| held == status) || std::time::Instant::now() >= deadline {
+            return reported;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+}
+
 /// The value of `member` in every entry a list reported.
 fn member_of(entries: &[Value], member: &str) -> Vec<String> {
     entries
@@ -242,10 +298,9 @@ async fn an_accepted_associate_persists_and_both_lists_answer_from_the_store() {
     let router = router();
     let package_id = package(&router, "assoc-live-dict").await;
     let domain_name = domain(&router, "assoc-live-domain").await;
-    // Both the domain's create and the package's copy are due by now.
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
-    let associated = associate(&router, &package_id, &domain_name).await;
+    // Served once the domain's create has landed, which the call itself reports.
+    let associated = associate_when_ready(&router, &package_id, &domain_name).await;
     assert_eq!(
         associated.status, 200,
         "the associate must answer 200, got {} {}",
@@ -298,8 +353,13 @@ async fn an_accepted_associate_persists_and_both_lists_answer_from_the_store() {
         }
     }
 
-    // The transition is due by the clock alone; nothing polls for it.
-    tokio::time::sleep(PAST_PROVISIONING).await;
+    // The transition is the clock's own: the reads below look until it has
+    // landed rather than moving it.
+    assert_eq!(
+        poll_until_status(&router, &domain_name, "ACTIVE").await,
+        vec!["ACTIVE".to_string()],
+        "the install must settle on ACTIVE"
+    );
     for case in ["first read once installed", "second read once installed"] {
         for entries in [
             listed(&packages_for_domain(&router, &domain_name, "").await, case),
@@ -314,19 +374,25 @@ async fn an_accepted_associate_persists_and_both_lists_answer_from_the_store() {
         }
     }
 
-    // Associating the same pair again reports the association as it stands and
-    // adds no second entry.
+    // Associating the same pair again asks for no change: the package is
+    // already installed, so the call is refused as a conflict with the state the
+    // association is already in and adds no second entry.
     let again = associate(&router, &package_id, &domain_name).await;
     assert_eq!(
-        again.status, 200,
-        "a repeated associate must answer 200, got {} {}",
+        again.status, 409,
+        "a repeated associate must be refused 409, got {} {}",
         again.status, again.body
     );
     assert_eq!(
-        again.at("the repeated associate", &format!("{details}/DomainPackageStatus")),
-        &json!("ACTIVE"),
-        "a repeated associate must report the association as it stands, got {:?}",
-        again.body.pointer(&format!("{details}/DomainPackageStatus"))
+        again.error_type, "ConflictException",
+        "a repeated associate must name ConflictException, got {:?} {}",
+        again.error_type, again.body
+    );
+    assert_eq!(
+        again.text("the repeated associate", "/message"),
+        ALREADY_IN_DESIRED_STATE,
+        "a repeated associate must carry the service's own sentence, got {}",
+        again.body
     );
     assert_eq!(
         listed(
@@ -336,6 +402,17 @@ async fn an_accepted_associate_persists_and_both_lists_answer_from_the_store() {
         .len(),
         1,
         "a repeated associate must not add a second entry"
+    );
+    assert_eq!(
+        member_of(
+            &listed(
+                &packages_for_domain(&router, &domain_name, "").await,
+                "after the repeat"
+            ),
+            "DomainPackageStatus"
+        ),
+        vec!["ACTIVE".to_string()],
+        "a refused repeat must leave the stored association exactly as it was"
     );
 }
 
@@ -619,5 +696,121 @@ async fn a_resource_the_region_does_not_hold_is_not_found() {
         listed(&after, "after every refusal").is_empty(),
         "a refused associate must write nothing, got {}",
         after.body
+    );
+}
+
+/// RULE 6: an associate naming a package the domain ALREADY holds asks for no
+/// change and is refused with the modelled 409 `ConflictException`, whatever
+/// status the held association is in — while a pair the domain does NOT hold is
+/// still associated normally.
+///
+/// The rows span the class the rule is about: the number of packages the domain
+/// already holds, WHICH of the domain's packages the repeat names, and whether
+/// the held association is still installing or has settled. The one recorded
+/// case (a settled single association, repeated) is one row of it.
+#[tokio::test]
+async fn an_associate_of_a_package_the_domain_already_holds_is_refused() {
+    let router = router();
+    let first = package(&router, "assoc-repeat-one").await;
+    let second = package(&router, "assoc-repeat-two").await;
+    let holder = domain(&router, "assoc-repeat-dom").await;
+    let other = domain(&router, "assoc-repeat-other").await;
+
+    // The domain takes the first package; the repeat below is issued at once,
+    // while that association is still installing: what the domain HOLDS is what
+    // the call asks for, so there is nothing left to ask for.
+    let installed = associate_when_ready(&router, &first, &holder).await;
+    assert_eq!(
+        installed.status, 200,
+        "the first associate must answer 200, got {} {}",
+        installed.status, installed.body
+    );
+    let in_flight = associate(&router, &first, &holder).await;
+    assert_refused_as_held(&in_flight, "the repeat while the install is still in flight");
+
+    // The same repeat once the install has SETTLED: the status the association
+    // rests in does not change the answer, because the condition is about the
+    // domain already holding the package.
+    assert_eq!(
+        poll_until_status(&router, &holder, "ACTIVE").await,
+        vec!["ACTIVE".to_string()],
+        "the install must settle on ACTIVE before the settled row runs"
+    );
+    let settled = associate(&router, &first, &holder).await;
+    assert_refused_as_held(&settled, "the repeat of the only package the domain holds");
+
+    // A pair the domain does NOT hold is a different request: the second package
+    // installs on the same domain, and the first package installs on the other
+    // domain, both answering with their own stored details.
+    for (case, package_id, domain_name) in [
+        ("a second package on the same domain", &second, &holder),
+        ("the same package on another domain", &first, &other),
+    ] {
+        let accepted = associate_when_ready(&router, package_id, domain_name).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: expected 200, got {} {}",
+            accepted.status, accepted.body
+        );
+        assert_eq!(
+            &accepted.text(case, "/DomainPackageDetails/PackageID"),
+            package_id,
+            "case {case:?}: the answer must name the package it associated, got {}",
+            accepted.body
+        );
+    }
+    // And each repeat of THOSE pairs is refused in turn, so the rule holds for
+    // every pair a domain holds rather than only for the first one.
+    for (case, package_id, domain_name) in [
+        ("the repeat of the second package", &second, &holder),
+        ("the repeat on the other domain", &first, &other),
+    ] {
+        let refused = associate(&router, package_id, domain_name).await;
+        assert_refused_as_held(&refused, case);
+    }
+
+    // Nothing a refusal did grew either list: the holder reports its two
+    // packages and the other domain its one.
+    assert_eq!(
+        member_of(
+            &listed(&packages_for_domain(&router, &holder, "").await, "the holder"),
+            "PackageID"
+        )
+        .len(),
+        2,
+        "the refusals must leave the holder with exactly the two packages it took"
+    );
+    assert_eq!(
+        member_of(
+            &listed(
+                &packages_for_domain(&router, &other, "").await,
+                "the other domain"
+            ),
+            "PackageID"
+        ),
+        vec![first.clone()],
+        "the refusals must leave the other domain with exactly the package it took"
+    );
+}
+
+/// Assert ONE refused repeat: the modelled conflict, its status and the
+/// service's own sentence for a request asking for the state the resource is
+/// already in.
+fn assert_refused_as_held(answer: &Answer, case: &str) {
+    assert_eq!(
+        answer.status, 409,
+        "case {case:?}: expected 409, got {} {}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_type, "ConflictException",
+        "case {case:?}: expected ConflictException, got {:?} {}",
+        answer.error_type, answer.body
+    );
+    assert_eq!(
+        answer.text(case, "/message"),
+        ALREADY_IN_DESIRED_STATE,
+        "case {case:?}: expected the service's own sentence, got {}",
+        answer.body
     );
 }

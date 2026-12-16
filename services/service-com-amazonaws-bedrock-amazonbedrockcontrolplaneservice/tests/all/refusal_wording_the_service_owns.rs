@@ -14,12 +14,12 @@
 //!    the same URI spells appears in it. The rows span WHY the result cannot be resolved (a
 //!    test this policy never minted, a test another policy holds, a test this policy holds
 //!    that no test workflow has run) and the FORM of the id refused, over two policies.
-//! 2. **A create refused for a name another router holds states that name**: the refusal is
-//!    `400` `ValidationException` carrying
-//!    `Failed to create the resource because the prompt router with name <promptRouterName>
-//!    already exists.` — the name comes from the request and is the sentence's only variable
-//!    part, so nothing of the store leaks into it, and the router holding that name still reads
-//!    back `200`. The rows span the name's form and length, including the modelled maximum.
+//! 2. **A create refused for a name another router holds names that router**: the refusal is
+//!    `400` `ConflictException` carrying
+//!    `A router named <promptRouterName> already exists: <id of the router holding it>.` —
+//!    the name comes from the request and the id is read out of the store, which is what lets
+//!    a caller address the router it collided with, and that router still reads back `200`.
+//!    The rows span the name's form and length, including the modelled maximum.
 //! 3. **A delete refused for a stale `lastUpdatedAt` states the concurrency fault alone**:
 //!    the refusal is `400` `ConflictException` carrying one FIXED sentence about the
 //!    `lastUpdateTime` provided, over two policies and two workflows of different types and
@@ -292,24 +292,21 @@ async fn a_duplicate_router_name_names_the_router_that_already_holds_it() {
         let again = create_router(&emu, name).await;
         assert_eq!(
             (again.status, again.error.as_deref()),
-            (400, Some("ValidationException")),
-            "case {name:?}: a second create of one name must be refused as input validation, \
+            (400, Some("ConflictException")),
+            "case {name:?}: a second create of one name conflicts with the router holding it, \
              got {} {:?}",
             again.status,
             again.body
         );
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
-        );
+        let expected = format!("A router named {name} already exists: {}.", router_id_of(&arn));
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
             "case {name:?}: expected {expected:?}, got {stated:?}"
         );
         assert!(
-            !stated.contains(&router_id_of(&arn)),
-            "case {name:?}: the sentence states the name alone, got {stated:?}"
+            stated.contains(&router_id_of(&arn)),
+            "case {name:?}: the sentence names the router holding the name, got {stated:?}"
         );
 
         // The refusal changed nothing: the router holding that name still reads back.

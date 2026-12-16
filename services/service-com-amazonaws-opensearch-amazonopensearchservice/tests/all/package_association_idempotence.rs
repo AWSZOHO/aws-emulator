@@ -4,23 +4,29 @@
 //! association already IS, driven over the real wire path: a `restJson1` request through
 //! the multi-service router into the mounted service.
 //!
-//! ONE rule:
+//! TWO rules, one per call:
 //!
-//! > an associate call whose association the domain already holds — that package's content
-//! > at the version the call would put there, under the prerequisites and the configuration
-//! > the call states — asks for no change: it is SERVED, it writes nothing, and it answers
-//! > with the stored association in the status it already rests in, so the other packages a
-//! > batch names are associated beside it. The ONE conflict such a call can meet is about
-//! > the DOMAIN rather than about the association it names: while a change to that domain's
-//! > associations has not landed, every associate and dissociate on it is refused with the
-//! > modelled `ConflictException` (409) stating the concurrent operation, and that window
-//! > outlasts the gap between the call that starts a change and the SAME client's next
-//! > call.
+//! > an `AssociatePackages` BATCH whose member the domain already holds — that package's
+//! > content at the version the call would put there, under the prerequisites and the
+//! > configuration the call states — asks for no change for that member: the batch is
+//! > SERVED, writes nothing for it, and answers with the stored association in the status it
+//! > already rests in, so the other packages the batch names are associated beside it.
+//! >
+//! > the SINGLE-package `AssociatePackage` naming that same association asks for nothing at
+//! > all, and is refused with the modelled `ConflictException` (409) stating that the
+//! > package is already in the state asked for, leaving the stored association exactly as it
+//! > stands.
+//! >
+//! > Either call meets one further conflict, about the DOMAIN rather than about the
+//! > association it names: while a change to that domain's associations has not landed,
+//! > every associate and dissociate on it is refused with the modelled `ConflictException`
+//! > (409) stating the concurrent operation, and that window outlasts the gap between the
+//! > call that starts a change and the SAME client's next call.
 //!
 //! That is what lets a client reconcile a desired set of associations: it sends the whole
-//! set, has the members already in place reported back as they are and the missing ones
-//! made, and the only refusal it has to retry is the one that says another change is still
-//! in progress.
+//! set through the batch, has the members already in place reported back as they are and the
+//! missing ones made, and the only refusal it has to retry is the one that says another
+//! change is still in progress.
 //!
 //! The rows span what the rule generalises over: the CALL made (both wire forms of
 //! associate), the PACKAGE named (one per `PackageType` value, so the content's kind cannot
@@ -37,7 +43,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
+    concurrent_package_operation, package_already_in_desired_state,
+    DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
 };
 
 use super::domain_lifecycle::{create_baseline, error_code, Answer, Emulator, PREFIX};
@@ -125,11 +132,12 @@ fn terms(row: usize, prerequisite: &str) -> Value {
     }
 }
 
-/// RULE: a call asking for the association the domain already holds is served, changes
-/// nothing, and reports that association as it stands — while the packages the same call
-/// names that are NOT on the domain are associated beside it.
+/// RULE: the single-package call asking for the association the domain already holds is
+/// REFUSED as the conflict it is, while the batch naming that same association is served,
+/// changes nothing, and reports it as it stands — and the packages the batch names that are
+/// NOT on the domain are associated beside it.
 #[tokio::test]
-async fn an_associate_that_asks_for_the_state_already_in_place_changes_nothing_and_is_served() {
+async fn an_associate_that_asks_for_the_state_already_in_place_changes_nothing() {
     let emulator = Emulator::new();
 
     // One row per `PackageType` value times each operation that makes an association, each
@@ -185,20 +193,43 @@ async fn an_associate_that_asks_for_the_state_already_in_place_changes_nothing_a
             in_place(&emulator, &domain, &held, &case).await;
             let settled = listed_for(&emulator, &domain, &held, &case).await;
 
-            // The identical call, now that the domain IS what it asks for: served, with the
-            // association reported in the status it already reached.
+            // The identical call, now that the domain IS what it asks for: the batch
+            // reports the association in the status it already reached, and the
+            // single-package call is refused as a conflict with that state.
             let again = associate(&emulator, way, &domain, &[entry.clone()]).await;
-            let repeat = reported(&again, way, &case);
-            assert_eq!(
-                member(&repeat[0], "DomainPackageStatus", &case),
-                DOMAIN_PACKAGE_STATUS_ACTIVE,
-                "case {case}: a repeat reports the association as it stands, got {repeat:?}"
-            );
-            assert_eq!(
-                member(&repeat[0], "PackageVersion", &case),
-                member(&settled, "PackageVersion", &case),
-                "case {case}: a repeat reports the version in place, got {repeat:?}"
-            );
+            if *way == "AssociatePackage" {
+                assert_eq!(
+                    again.status, 409,
+                    "case {case}: expected HTTP 409 from the single-package repeat, got {} \
+                     with {:?}",
+                    again.status, again.body
+                );
+                assert_eq!(
+                    error_code(&again),
+                    "ConflictException",
+                    "case {case}: expected the modelled conflict refusal, got {:?}",
+                    again.body
+                );
+                assert_eq!(
+                    again.body["message"].as_str(),
+                    package_already_in_desired_state().message.as_deref(),
+                    "case {case}: expected the service's sentence for a package already in \
+                     the state asked for, got {:?}",
+                    again.body
+                );
+            } else {
+                let repeat = reported(&again, way, &case);
+                assert_eq!(
+                    member(&repeat[0], "DomainPackageStatus", &case),
+                    DOMAIN_PACKAGE_STATUS_ACTIVE,
+                    "case {case}: a repeat reports the association as it stands, got {repeat:?}"
+                );
+                assert_eq!(
+                    member(&repeat[0], "PackageVersion", &case),
+                    member(&settled, "PackageVersion", &case),
+                    "case {case}: a repeat reports the version in place, got {repeat:?}"
+                );
+            }
             // NOTHING was written: the record a later reader sees is the one the first call
             // left, down to the instant its status last moved.
             let after = listed_for(&emulator, &domain, &held, &case).await;
@@ -374,16 +405,36 @@ async fn a_change_in_flight_refuses_the_same_client_s_next_call_with_the_concurr
         }
 
         // Once the change has landed, the identical call for the package already in place
-        // is served and the one for the other package makes its association: the refusal
-        // was the change in flight, not either request.
+        // is answered on its own terms — the batch serves it, the single-package call
+        // refuses it as a conflict with the state it asks for — and the one for the other
+        // package makes its association: the refusal above was the change in flight, not
+        // either request.
         in_place(&emulator, &domain, &held, &case).await;
         let repeat = associate(&emulator, way, &domain, &[json!({ "PackageID": held })]).await;
-        let settled = reported(&repeat, way, &case);
-        assert_eq!(
-            member(&settled[0], "DomainPackageStatus", &case),
-            DOMAIN_PACKAGE_STATUS_ACTIVE,
-            "case {case}: the repeat of a settled association is served, got {settled:?}"
-        );
+        if *way == "AssociatePackage" {
+            assert_eq!(
+                (repeat.status, error_code(&repeat).as_str()),
+                (409, "ConflictException"),
+                "case {case}: expected the single-package repeat to be refused as a conflict, \
+                 got {} with {:?}",
+                repeat.status,
+                repeat.body
+            );
+            assert_eq!(
+                repeat.body["message"].as_str(),
+                package_already_in_desired_state().message.as_deref(),
+                "case {case}: expected the sentence for a package already in the state asked \
+                 for, got {:?}",
+                repeat.body
+            );
+        } else {
+            let settled = reported(&repeat, way, &case);
+            assert_eq!(
+                member(&settled[0], "DomainPackageStatus", &case),
+                DOMAIN_PACKAGE_STATUS_ACTIVE,
+                "case {case}: the repeat of a settled association is served, got {settled:?}"
+            );
+        }
         let accepted = associate(&emulator, way, &domain, &[json!({ "PackageID": other })]).await;
         let made = reported(&accepted, way, &case);
         assert_eq!(

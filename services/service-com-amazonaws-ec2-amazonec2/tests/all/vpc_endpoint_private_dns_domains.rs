@@ -250,8 +250,13 @@ async fn the_catalogue_reports_each_services_own_domain_and_offering() {
             })
             .unwrap_or_default();
         // The base name a consumer builds an endpoint name from: the service's own labels, under
-        // the `vpce` label and the DNS suffix Amazon Web Services publishes those names in.
-        let expected_base = format!("{}.vpce.amazonaws.com", row.base_dns_host);
+        // the `vpce` label Amazon Web Services publishes those names under, in the DNS zone THIS
+        // emulator answers in — the name is extended and then dialled, so it leads back here.
+        let expected_base = format!(
+            "{}.vpce.{}",
+            row.base_dns_host,
+            super::ec2_query::announced_zone()
+        );
         assert!(
             base_names.contains(&expected_base),
             "case {case:?}: expected the base endpoint DNS name {expected_base:?} among \
