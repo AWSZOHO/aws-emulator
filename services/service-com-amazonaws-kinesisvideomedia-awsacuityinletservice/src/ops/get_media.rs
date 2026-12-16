@@ -238,6 +238,13 @@ const STREAM_ARN_MEMBER: &str = "StreamARN";
 /// what keeps a token and a stream name out of an error channel that states neither.
 pub const UNDECODABLE_CONTINUATION_TOKEN_MESSAGE: &str = "Illegal embedded sign character";
 
+/// The message a `StartSelector$StartTimestamp` the epoch-millisecond space cannot hold is
+/// refused with, in the one cursor resolution that READS that member.
+///
+/// Fixed text naming the member that missed the requirement and nothing from the request or
+/// from this service's state, like every other sentence this route refuses a value with.
+const START_TIMESTAMP_OUT_OF_RANGE: &str = "StartSelector.StartTimestamp is out of range.";
+
 /// `InvalidArgumentException` (HTTP 400) for a `StartSelector$AfterFragmentNumber` that
 /// names no fragment on the stream the request addressed.
 ///
@@ -1185,7 +1192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `StartSelector$StartSelectorType`: FRAGMENT_NUMBER needs
         // `AfterFragmentNumber`, PRODUCER_TIMESTAMP / SERVER_TIMESTAMP need
         // `StartTimestamp`, CONTINUATION_TOKEN needs `ContinuationToken`, and NOW /
-        // EARLIEST take nothing further.
+        // EARLIEST take nothing further. A member the type the request chose does NOT
+        // need says nothing about the chunk that type names, so it is read nowhere but
+        // in the arm that resolves the cursor from it: each companion is decoded,
+        // checked and refused THERE, which is what keeps a value no cursor resolution
+        // looks at from deciding whether the read is served at all.
         let selector = &input.start_selector;
         let selector_type = selector.start_selector_type.as_str();
         match selector_type {
@@ -1217,18 +1228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )))
             }
         }
-
-        // The caller's `StartTimestamp` in epoch milliseconds — computed BEFORE any
-        // state is locked, and refused when it does not fit. The member carries no
-        // modelled range, so a client may send any JSON number, and unchecked
-        // arithmetic on it would either panic on the request path (inside the state
-        // guard, had it been taken) or silently wrap into a different cursor.
-        let start_timestamp_millis = match selector.start_timestamp.as_ref() {
-            Some(timestamp) => Some(wire_timestamp_millis(timestamp).ok_or_else(|| {
-                invalid_argument("StartSelector.StartTimestamp is out of range.")
-            })?),
-            None => None,
-        };
 
         // The connection an admitted read holds on its stream while the session is served.
         // Constructed BEFORE the store is locked, so the store's own guard is released first
@@ -1339,7 +1338,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // one this crate resolves from a stamp, over whichever of the two stamps
                 // the selector names ([`cursor_from_stamp`] states that rule).
                 "PRODUCER_TIMESTAMP" | "SERVER_TIMESTAMP" => {
-                    let wanted = start_timestamp_millis.unwrap_or_default();
+                    // The caller's `StartTimestamp` in epoch milliseconds, read HERE
+                    // because this is the only cursor resolution that reads it: a
+                    // member no other selector type consumes says nothing about the
+                    // session those types name, so it is neither converted nor
+                    // refused for them. The member carries no modelled range, so a
+                    // client may send any JSON number — the conversion is CHECKED, so
+                    // nothing on this path can panic or silently wrap into a
+                    // different cursor, and a number the millisecond space cannot
+                    // hold names no instant this archive stamps a fragment at.
+                    let wanted = match selector.start_timestamp.as_ref() {
+                        Some(timestamp) => wire_timestamp_millis(timestamp)
+                            .ok_or_else(|| invalid_argument(START_TIMESTAMP_OUT_OF_RANGE))?,
+                        // Unreachable: a read of these two types carrying no
+                        // `StartTimestamp` was refused above.
+                        None => 0,
+                    };
                     let stamp: fn(&crate::state::Fragment) -> i64 =
                         if selector_type == "PRODUCER_TIMESTAMP" {
                             producer_millis_of
