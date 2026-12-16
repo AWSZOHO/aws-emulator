@@ -1341,6 +1341,16 @@ impl Intent {
         self.parent_intent_signature.is_none()
     }
 
+    /// Is this THE fallback intent — the one Amazon Lex creates every locale with, built on
+    /// the built-in intent [`FALLBACK_INTENT_SIGNATURE`] names?
+    ///
+    /// It is the signature rather than the name that decides: the name is a label a bot
+    /// author can give any intent, while the built-in an intent is based on is what makes it
+    /// the intent Amazon Lex falls back to.
+    pub fn is_fallback(&self) -> bool {
+        self.parent_intent_signature.as_deref() == Some(FALLBACK_INTENT_SIGNATURE)
+    }
+
     /// Does this intent carry at least one VALID sample utterance? An utterance with no
     /// text in it is not one Amazon Lex can recognise, so it does not count, and neither
     /// does an intent that carries no utterances at all.

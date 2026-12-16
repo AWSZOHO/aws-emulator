@@ -12,9 +12,13 @@
 //!
 //! The rules under test, each asserted over a TABLE of inputs rather than one case:
 //!
-//! * a recommendation is made for a locale that holds nothing a bot author defined, and a
-//!   locale that holds a custom intent or a custom slot type is refused with the modelled
-//!   `ValidationException` and records nothing — so a listing of that locale stays empty;
+//! * a recommendation is made for a locale that holds no intent besides the fallback intent
+//!   Amazon Lex creates it with, and a locale holding any OTHER intent is refused with the
+//!   modelled `ValidationException` and records nothing — so a listing of that locale stays
+//!   empty;
+//! * the feature is offered in only some of the locales Amazon Lex V2 accepts, and a request
+//!   for one outside them is refused as a validation failure naming that locale, whether or
+//!   not the bot defines it;
 //! * a started recommendation is `Processing` until the status the clock owes falls due, and
 //!   then reports the two addresses its results are served at and the statistics of what it
 //!   found;
@@ -32,6 +36,7 @@ use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{call, emulator, error_code, member, text};
+use crate::bot_locale::{host_bot, locale_body, locales_uri};
 use crate::export_archive::fetch;
 use crate::intents_and_builds::{create_intent, intent_body};
 use crate::slot_type::{create_slot_type, host_locale, slot_type_body};
@@ -59,12 +64,30 @@ type DiscoveryRow = (&'static str, Value, Vec<(&'static str, i64)>);
 /// One row of the search table: the case, the request body, and the transcripts served.
 type SearchRow = (&'static str, Value, Vec<&'static str>);
 
-/// The sentence Amazon Lex V2 refuses a bot recommendation for a locale that already holds a
-/// definition with, written out here rather than read off the implementation's own constant:
-/// the message is part of what a client reads, so the test states it.
+/// One row of the pre-flight table: the case, the intent the locale is given (its name and
+/// the built-in its `parentIntentSignature` names, if any), whether a slot type is added, and
+/// whether the recommendation is then admitted.
+type PreflightRow = (
+    &'static str,
+    Option<(&'static str, Option<&'static str>)>,
+    bool,
+    bool,
+);
+
+/// The sentence Amazon Lex V2 refuses a bot recommendation for a locale that holds an intent
+/// of its own with, written out here rather than read off the implementation's own constant:
+/// the message is part of what a client reads, so the test states it. It carries no variable
+/// part.
 const NOT_SUPPORTED_MESSAGE: &str =
-    "Bot recommendation requests aren't supported when the bot locale has custom intents or \
-     slot types.";
+    "Bot recommendation requests aren't supported when the locale contains an intent other \
+     than the FallbackIntent.";
+
+/// The sentence Amazon Lex V2 refuses a bot recommendation asked for in a locale the feature
+/// is not offered in with — fixed text apart from the locale the request named — written out
+/// here for the same reason as [`NOT_SUPPORTED_MESSAGE`].
+fn unsupported_locale_message(locale_id: &str) -> String {
+    format!("StartBotRecommendation isn't supported in locale {locale_id}.")
+}
 
 /// `StartBotRecommendation`'s URI, which is `ListBotRecommendations`'s too.
 fn recommendations_uri(bot_id: &str, locale_id: &str) -> String {
@@ -460,21 +483,42 @@ async fn the_results_are_served_at_the_addresses_the_read_announces() {
     }
 }
 
-/// RULE: a recommendation is offered for a bot locale that holds nothing a bot author defined,
-/// so a locale carrying a custom intent or a custom slot type is refused with the modelled
-/// `ValidationException` and records nothing — while the fallback intent Amazon Lex creates a
-/// locale with is not such a definition.
+/// RULE: a recommendation is offered for a bot locale that holds no intent besides the
+/// fallback intent Amazon Lex creates it with, so a locale holding any OTHER intent — one the
+/// bot defines itself or one built on another built-in — is refused with the modelled
+/// `ValidationException` and records nothing, while what the locale holds besides intents is
+/// not what the feature is refused on.
 ///
-/// The rows differ in WHAT the locale holds: the intent, the slot type, both, and neither.
+/// The rows differ in WHAT the locale holds: no addition, a custom intent, an intent built on
+/// another built-in, a slot type, and an intent together with a slot type.
 #[tokio::test]
-async fn a_locale_holding_a_custom_definition_is_refused() {
+async fn a_locale_holding_an_intent_other_than_the_fallback_is_refused() {
     let bucket = "lex-recommendation-suite-refusals";
 
-    let rows: &[(&str, bool, bool, bool)] = &[
-        ("a locale nothing was added to", false, false, true),
-        ("a locale holding a custom intent", true, false, false),
-        ("a locale holding a custom slot type", false, true, false),
-        ("a locale holding both", true, true, false),
+    // The intent each row adds, as `parentIntentSignature` names what it is built on: `None`
+    // for an intent the bot defines itself, and a built-in signature for one built on an
+    // Amazon Lex built-in other than the fallback intent.
+    let rows: &[PreflightRow] = &[
+        ("a locale nothing was added to", None, false, true),
+        (
+            "a locale holding a custom intent",
+            Some(("OrderPizza", None)),
+            false,
+            false,
+        ),
+        (
+            "a locale holding an intent built on another built-in",
+            Some(("KendraSearch", Some("AMAZON.KendraSearchIntent"))),
+            false,
+            false,
+        ),
+        ("a locale holding only a slot type", None, true, true),
+        (
+            "a locale holding an intent and a slot type",
+            Some(("OrderPizza", None)),
+            true,
+            false,
+        ),
     ];
 
     for (case, with_intent, with_slot_type, admitted) in rows {
@@ -487,14 +531,12 @@ async fn a_locale_holding_a_custom_definition_is_refused() {
             logged_turn("book a flight", "BookFlight").as_bytes(),
         )
         .await;
-        if *with_intent {
-            create_intent(
-                &router,
-                &bot_id,
-                LOCALE,
-                &intent_body("OrderPizza", json!({})),
-            )
-            .await;
+        if let Some((intent_name, parent_signature)) = with_intent {
+            let extra = match parent_signature {
+                Some(signature) => json!({ "parentIntentSignature": signature }),
+                None => json!({}),
+            };
+            create_intent(&router, &bot_id, LOCALE, &intent_body(intent_name, extra)).await;
         }
         if *with_slot_type {
             create_slot_type(
@@ -529,8 +571,8 @@ async fn a_locale_holding_a_custom_definition_is_refused() {
                 text(&answered, "message").as_str()
             ),
             (400, "ValidationException", NOT_SUPPORTED_MESSAGE),
-            "case {case:?}: expected the modelled refusal for a locale that holds a custom \
-             definition, got {status} {answered:?}"
+            "case {case:?}: expected the modelled refusal for a locale that holds an intent \
+             other than the fallback intent, got {status} {answered:?}"
         );
 
         // Nothing was recorded for the refused request, so the locale's listing stays empty.
@@ -546,6 +588,132 @@ async fn a_locale_holding_a_custom_definition_is_refused() {
             (200, json!([])),
             "case {case:?}: a refused request records no recommendation, got {status} \
              {listed:?}"
+        );
+    }
+}
+
+/// RULE: the bot recommendation feature is offered in only a SUBSET of the locales Amazon Lex
+/// V2 accepts, so a request asking for it in a locale outside that subset is refused as a
+/// validation failure (HTTP 400, the modelled `ValidationException`) naming the locale it
+/// asked for — whatever the bot and the locale themselves stand at, because the request is
+/// invalid rather than the resource missing — while every locale the feature IS offered in is
+/// accepted.
+///
+/// The rows differ in WHICH accepted locale is asked for, including ones the fixture that
+/// found this did not name, and in whether the bot defines that locale at all.
+#[tokio::test]
+async fn a_locale_the_feature_is_not_offered_in_is_refused() {
+    let bucket = "lex-recommendation-suite-locales";
+
+    // Locales Amazon Lex V2 itself accepts (`state::SUPPORTED_LOCALES`) that the
+    // recommendation feature is not offered in (`state::BOT_RECOMMENDATION_LOCALE_IDS`).
+    let rows: &[(&str, &str, bool)] = &[
+        ("an accepted locale the bot defines", "en_GB", true),
+        ("an accepted locale the bot never defined", "en_GB", false),
+        ("another accepted locale the bot defines", "de_DE", true),
+        ("another accepted locale the bot never defined", "ja_JP", false),
+    ];
+
+    for (case, locale_id, defined) in rows {
+        assert!(
+            !state::BOT_RECOMMENDATION_LOCALE_IDS.contains(locale_id)
+                && state::locale_name(locale_id).is_some(),
+            "case {case:?}: {locale_id} must be a locale Amazon Lex accepts and the \
+             recommendation feature is not offered in"
+        );
+        // One emulator per row, so what one row defined cannot reach another's.
+        let router = emulator();
+        let bot_id = host_bot(&router, "RecommendationLocaleBot").await;
+        // The source is staged and valid, so the locale is the only thing the refusal can be
+        // about.
+        stage_object(&router, &format!("/{bucket}"), b"").await;
+        stage_object(
+            &router,
+            &format!("/{bucket}/turns.jsonl"),
+            logged_turn("book a flight", "BookFlight").as_bytes(),
+        )
+        .await;
+        if *defined {
+            let (status, created) = call(
+                &router,
+                "PUT",
+                &locales_uri(&bot_id, "DRAFT"),
+                Some(locale_body(locale_id, 0.4, json!({}))),
+            )
+            .await;
+            assert_eq!(
+                status, 202,
+                "case {case:?}: expected CreateBotLocale to answer 202, got {status} \
+                 {created:?}"
+            );
+        }
+
+        let body = start_body(bucket, Value::Null, json!({}));
+        let (status, answered) = call(
+            &router,
+            "PUT",
+            &recommendations_uri(&bot_id, locale_id),
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered),
+                text(&answered, "message").as_str()
+            ),
+            (
+                400,
+                "ValidationException",
+                unsupported_locale_message(locale_id).as_str()
+            ),
+            "case {case:?}: expected the modelled refusal naming the locale, got {status} \
+             {answered:?}"
+        );
+
+        // Nothing was recorded for the refused request: the locale's listing reports no
+        // recommendation — an empty listing where the bot defines the locale, and the 404 of
+        // a resource this control plane does not hold where it does not.
+        let (status, listed) = call(
+            &router,
+            "POST",
+            &recommendations_uri(&bot_id, locale_id),
+            Some(json!({})),
+        )
+        .await;
+        let summaries = member(&listed, "botRecommendationSummaries");
+        assert!(
+            summaries
+                .as_array()
+                .is_none_or(|entries| entries.is_empty()),
+            "case {case:?}: a refused request records no recommendation, got {status} \
+             {listed:?}"
+        );
+    }
+
+    // Every locale the feature IS offered in takes the request.
+    for locale_id in state::BOT_RECOMMENDATION_LOCALE_IDS {
+        let router = emulator();
+        let bot_id = host_locale(&router, "RecommendationOfferedBot", locale_id).await;
+        stage_object(&router, &format!("/{bucket}"), b"").await;
+        stage_object(
+            &router,
+            &format!("/{bucket}/turns.jsonl"),
+            logged_turn("book a flight", "BookFlight").as_bytes(),
+        )
+        .await;
+        let body = start_body(bucket, Value::Null, json!({}));
+        let (status, answered) = call(
+            &router,
+            "PUT",
+            &recommendations_uri(&bot_id, locale_id),
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "locale {locale_id}: expected the recommendation to be accepted, got {status} \
+             {answered:?}"
         );
     }
 }

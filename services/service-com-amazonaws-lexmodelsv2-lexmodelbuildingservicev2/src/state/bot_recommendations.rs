@@ -52,17 +52,44 @@ pub const BOT_RECOMMENDATION_STATUS_AVAILABLE: &str = "Available";
 /// failure are listed in the failureReasons field".
 pub const BOT_RECOMMENDATION_STATUS_FAILED: &str = "Failed";
 
-/// What this service says when a recommendation is asked for a locale a bot author has
-/// already defined something in.
+/// What this service says when a recommendation is asked for a locale that already holds an
+/// intent other than the one Amazon Lex creates every locale with.
 ///
-/// The Amazon Lex V2 recommendation PROPOSES the intents and slot types of a bot locale, so it
-/// is offered for a locale that holds none of its own: one carrying a custom intent or a
-/// custom slot type is refused with this sentence, which has no variable part — it names
-/// neither the locale nor the definitions it holds, so a client matching on this refusal sees
-/// the same text whatever the locale carried.
+/// The Amazon Lex V2 recommendation PROPOSES the intents of a bot locale, so it is offered for
+/// a locale that holds no intent of its own: the fallback intent a locale is created with
+/// ([`FALLBACK_INTENT_SIGNATURE`]) is not one, and a locale holding any OTHER intent is refused
+/// with this sentence. It has no variable part — it names neither the locale nor the intents it
+/// holds — so a client matching on this refusal sees the same text whatever the locale carried.
 pub const BOT_RECOMMENDATION_NOT_SUPPORTED_MESSAGE: &str =
-    "Bot recommendation requests aren't supported when the bot locale has custom intents or \
-     slot types.";
+    "Bot recommendation requests aren't supported when the locale contains an intent other \
+     than the FallbackIntent.";
+
+/// Every locale the Automated Chatbot Designer — the feature `StartBotRecommendation` drives —
+/// is offered in, which is a SUBSET of the locales Amazon Lex V2 itself accepts
+/// ([`SUPPORTED_LOCALES`]).
+///
+/// The modelled `localeId` is a plain string whose doc says only that it "must match one of
+/// the supported locales"
+/// (`smithy_query(query="doc",shape="StartBotRecommendationRequest",member="localeId")`), so
+/// the subset comes from the published Amazon Lex V2 documentation of the automated chatbot
+/// designer, which offers it for English (US) alone.
+pub const BOT_RECOMMENDATION_LOCALE_IDS: [&str; 1] = ["en_US"];
+
+/// Is a bot recommendation offered in the locale that id names — see
+/// [`BOT_RECOMMENDATION_LOCALE_IDS`]?
+#[must_use]
+pub fn bot_recommendation_offered_in_locale(locale_id: &str) -> bool {
+    BOT_RECOMMENDATION_LOCALE_IDS.contains(&locale_id)
+}
+
+/// What this service says when a recommendation is asked for in a locale the feature is not
+/// offered in ([`BOT_RECOMMENDATION_LOCALE_IDS`]): the request itself is invalid for that
+/// locale, so the sentence names the operation that is not offered and the locale it was
+/// asked for — the only variable part, taken from the request.
+#[must_use]
+pub fn bot_recommendation_unsupported_locale_message(locale_id: &str) -> String {
+    format!("StartBotRecommendation isn't supported in locale {locale_id}.")
+}
 
 /// Every member of the modelled `TranscriptFormat` enum
 /// (`smithy_query(query="shape",shape="TranscriptFormat")`), which names only the Amazon Lex
@@ -587,25 +614,23 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .collect()
     }
 
-    /// Does the locale that triple names hold any definition a bot author added to it — a
-    /// CUSTOM intent ([`Intent::is_custom`]) or a custom slot type?
+    /// Does the locale that triple names hold any intent OTHER than the fallback intent
+    /// Amazon Lex creates it with?
     ///
-    /// The fallback intent Amazon Lex creates a locale with is not one: it is built on a
-    /// built-in intent ([`FALLBACK_INTENT_SIGNATURE`]), so a locale nothing was added to
-    /// holds no custom definition.
+    /// The fallback intent is built on a built-in intent ([`Intent::is_fallback`]), so a
+    /// locale nothing was added to holds no other intent; anything a bot author defined — a
+    /// custom intent, or one built on another built-in — is one. What the locale holds
+    /// besides intents (its slot types, say) is not: the recommendation proposes the
+    /// locale's INTENTS, and that is what it is refused on.
     #[must_use]
-    pub fn locale_holds_custom_definitions(
+    pub fn locale_holds_intent_other_than_fallback(
         &self,
         bot_id: &str,
         bot_version: &str,
         locale_id: &str,
     ) -> bool {
         self.intents_in_locale(bot_id, bot_version, locale_id)
-            .any(Intent::is_custom)
-            || self
-                .slot_types_in_locale(bot_id, bot_version, locale_id)
-                .next()
-                .is_some()
+            .any(|intent| !intent.is_fallback())
     }
 
     /// Drop the OLDEST recommendations until the artifacts this store holds fit inside

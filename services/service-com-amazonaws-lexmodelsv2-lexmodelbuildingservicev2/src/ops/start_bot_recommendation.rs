@@ -5,9 +5,12 @@
 //! Records a bot recommendation over the transcripts the request points at, in
 //! [`crate::state`]: "use this to provide your transcript data, and to start the bot
 //! recommendation process". The locale the recommendation is of is resolved against the
-//! store first, then the one precondition the feature has — a locale a bot author has
-//! already defined intents or slot types in is not one a recommendation can be made for —
-//! and only then is anything read or recorded, so a refusal leaves no job behind.
+//! store first, then the one precondition the feature has — a locale that already holds an
+//! intent other than the fallback intent Amazon Lex creates it with is not one a
+//! recommendation can be made for — and only then is anything read or recorded, so a refusal
+//! leaves no job behind. Before any of that, the locale is checked against the locales the
+//! feature is offered in at all ([`crate::state::BOT_RECOMMENDATION_LOCALE_IDS`]): a request
+//! for a locale outside them is invalid whatever the store holds.
 //!
 //! What this records is the JOB together with what it found: the objects the
 //! `transcriptSourceSetting` names are listed and read out of the caller's own bucket and
@@ -198,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The Automated Chatbot Designer this operation drives is offered in only some of
+        // the locales Amazon Lex V2 itself accepts
+        // ([`crate::state::BOT_RECOMMENDATION_LOCALE_IDS`]), so a request asking for it in
+        // another locale is invalid for that locale however the bot and the locale stand —
+        // which is why it is answered as a validation failure BEFORE anything is resolved
+        // against the store, rather than as a resource that did not resolve.
+        if !crate::state::bot_recommendation_offered_in_locale(&input.locale_id) {
+            return Err(invalid(
+                crate::state::bot_recommendation_unsupported_locale_message(&input.locale_id),
+            ));
+        }
+
         // "The object representing the Amazon S3 bucket containing the transcript": the
         // modelled shape carries one optional member per kind of source
         // (`smithy_query(query="shape",shape="TranscriptSourceSetting")`), and a
@@ -224,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The locale the recommendation is of has to be there to be recommended for, and it
-        // has to be one no bot author has defined anything in yet. Both are resolved before
+        // has to be one that holds no intent of its own yet. Both are resolved before
         // anything is read or recorded; the guard is taken for the resolve alone.
         {
             let mut store = state.lock();
@@ -234,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(not_found());
             }
-            if store.locale_holds_custom_definitions(
+            if store.locale_holds_intent_other_than_fallback(
                 &input.bot_id,
                 &input.bot_version,
                 &input.locale_id,
@@ -283,16 +298,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The precondition is asked AGAIN by the call that records the job, because the guard
         // was dropped while the transcripts were read: a locale that was deleted, or that had
-        // a custom intent or slot type added, in the meantime is the locale a recommendation
-        // cannot be made for NOW, and nothing is recorded for it.
+        // an intent other than the fallback intent added, in the meantime is the locale a
+        // recommendation cannot be made for NOW, and nothing is recorded for it.
         if store
             .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
             .is_none()
         {
             return Err(not_found());
         }
-        if store.locale_holds_custom_definitions(&input.bot_id, &input.bot_version, &input.locale_id)
-        {
+        if store.locale_holds_intent_other_than_fallback(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+        ) {
             return Err(invalid(
                 crate::state::BOT_RECOMMENDATION_NOT_SUPPORTED_MESSAGE.to_string(),
             ));
