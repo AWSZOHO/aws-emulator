@@ -31,11 +31,12 @@
 //!   so a value the answer already carries under that name is not added again;
 //! * the `Server` header is the one attribute that is not a value: the header is the LOAD
 //!   BALANCER's own ([`LOAD_BALANCER_SERVER`]), which it names itself in while the attribute
-//!   allows it — in place of whatever a target returned under that name, because one `Server`
-//!   header travels and that one is the load balancer's. Once a caller removes it the load
-//!   balancer adds nothing under that name, and a target's own `Server` header reaches the
-//!   client unchanged: the switch governs the load balancer's own header and takes nothing off
-//!   the answer.
+//!   allows it — on an answer that carries no `Server` header of its own, which is every answer
+//!   the load balancer produced itself and every target answer that set none. An answer that
+//!   ALREADY carries that header carries the producer's own value, and that value travels: the
+//!   switch governs the header the LOAD BALANCER adds and takes nothing off the answer, exactly
+//!   as a configured header value adds beside what the target said rather than replacing it.
+//!   Once a caller removes the switch the load balancer adds nothing under that name at all.
 //!
 //! Applied where the answer LEAVES the load balancer ([`super::data_plane::serve`]), to
 //! every answer the listener sends — the response of a target, and the status the load
@@ -92,10 +93,13 @@ fn switched_on(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("true")
 }
 
-/// Send `name` with `value` on this answer, replacing whatever it already carried under that
-/// name: the header is the load balancer's own, so one value of it travels.
+/// Send `name` with `value` on an answer that names none itself: the load balancer's own value
+/// is what an answer with no header of that name travels with, and an answer that carries one
+/// already carries the value its producer set, which is the value that travels.
 fn sent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
-    removed(headers, name);
+    if headers.iter().any(|(held, _value)| held.eq_ignore_ascii_case(name)) {
+        return;
+    }
     headers.push((name.to_string(), value.to_string()));
 }
 
@@ -115,11 +119,6 @@ fn added(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     headers.push((name.to_string(), value.to_string()));
 }
 
-/// Take `name` off this answer, however the hop that produced it spelled the name.
-fn removed(headers: &mut Vec<(String, String)>, name: &str) {
-    headers.retain(|(held, _value)| !held.eq_ignore_ascii_case(name));
-}
-
 /// Apply one listener's response-header attributes to the headers of the answer it is
 /// sending: every configured header value added, and the load balancer's own `Server` header
 /// sent while the switch allows it.
@@ -132,10 +131,10 @@ fn removed(headers: &mut Vec<(String, String)>, name: &str) {
 pub(super) fn applied(headers: &mut Vec<(String, String)>, attributes: &[(String, String)]) {
     for (key, value) in attributes {
         if key == SERVER_ENABLED_ATTRIBUTE {
-            // Allowed: the load balancer names itself in that header, in place of whatever a
-            // target returned under it. Removed: the load balancer adds nothing, and the
-            // answer keeps whatever the target said — the switch is about the load balancer's
-            // own header and takes nothing off the answer.
+            // Allowed: the load balancer names itself in that header on an answer that carries
+            // none, and leaves the value a target set under it alone. Removed: the load balancer
+            // adds nothing, and the answer keeps whatever the target said — the switch is about
+            // the load balancer's own header and takes nothing off the answer.
             if switched_on(value) {
                 sent(headers, SERVER_HEADER, LOAD_BALANCER_SERVER);
             }
@@ -251,8 +250,9 @@ mod tests {
                 .collect()
         };
         let rows: &[(&str, Vec<&str>)] = &[
-            // The load balancer's own header travels in place of the target's.
-            ("server", vec![LOAD_BALANCER_SERVER]),
+            // The TARGET named itself in that header, so its own value travels: the load
+            // balancer's own names an answer that carries none.
+            ("server", vec!["gunicorn/20.1.0"]),
             // ... and a configured value beside the target's own header of that name.
             (
                 "strict-transport-security",
@@ -290,6 +290,77 @@ mod tests {
             "case the target set the configured value itself: expected one header, got \
              {headers:?}"
         );
+    }
+
+    /// One row of [`the_load_balancers_own_server_header_names_an_answer_that_carries_none`]:
+    /// the headers the action left the answer with, and the `Server` values it must travel with.
+    struct ServerRow {
+        case: &'static str,
+        produced: &'static [(&'static str, &'static str)],
+        expected: &'static [&'static str],
+    }
+
+    /// RULE: the switch allows the load balancer to name ITSELF in the `Server` header of an
+    /// answer that carries none — the answers it produces itself, and a target answer that set no
+    /// such header — while an answer that already carries one travels with the value its producer
+    /// set.
+    ///
+    /// The rows span what the rule generalises over: whether the answer carries a `Server` header
+    /// at all, the spelling of the name it carries it under (header names are case-insensitive),
+    /// and the value under it — including the load balancer's own value, which is one header
+    /// either way.
+    #[test]
+    fn the_load_balancers_own_server_header_names_an_answer_that_carries_none() {
+        let attributes: Vec<(String, String)> =
+            vec![(SERVER_ENABLED_ATTRIBUTE.to_string(), "true".to_string())];
+        let rows: &[ServerRow] = &[
+            ServerRow {
+                case: "an answer the load balancer produced itself",
+                produced: &[],
+                expected: &[LOAD_BALANCER_SERVER],
+            },
+            ServerRow {
+                case: "a target answer carrying no Server header",
+                produced: &[("content-type", "text/plain")],
+                expected: &[LOAD_BALANCER_SERVER],
+            },
+            ServerRow {
+                case: "a target that named itself",
+                produced: &[("Server", "gunicorn/20.1.0")],
+                expected: &["gunicorn/20.1.0"],
+            },
+            ServerRow {
+                case: "a target that named itself, header name in upper case",
+                produced: &[("SERVER", "sim2real-origin/7.3")],
+                expected: &["sim2real-origin/7.3"],
+            },
+            ServerRow {
+                case: "a target carrying the load balancer's own value",
+                produced: &[("server", LOAD_BALANCER_SERVER)],
+                expected: &[LOAD_BALANCER_SERVER],
+            },
+        ];
+        for ServerRow {
+            case,
+            produced,
+            expected,
+        } in rows
+        {
+            let mut headers: Vec<(String, String)> = produced
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            applied(&mut headers, &attributes);
+            let answered: Vec<&str> = headers
+                .iter()
+                .filter(|(held, _value)| held.eq_ignore_ascii_case(SERVER_HEADER))
+                .map(|(_held, value)| value.as_str())
+                .collect();
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected the Server headers {expected:?}, got {headers:?}"
+            );
+        }
     }
 
     /// RULE: the switch at `false` has the load balancer add no `Server` header, and leaves

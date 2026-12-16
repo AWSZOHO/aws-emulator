@@ -10,12 +10,12 @@
 //! `routing.http.response.server.enabled` ("enables you to allow or remove the HTTP response
 //! server header") and `routing.http.response.strict_transport_security.header_value`
 //! ("informs browsers that the site should only be accessed using HTTPS") — and the rule is one
-//! rule over both: while the switch allows it the load balancer names ITSELF in the `Server`
-//! header of the answer, in place of whatever the target said; once a caller removes it the load
-//! balancer adds nothing under that name and the target's OWN `Server` header reaches the
-//! client unchanged; and a header-value attribute carrying a value adds that header once beside
-//! whatever the target already sent, while the empty string — the value the collection reports
-//! until a caller writes one — adds nothing.
+//! rule over both: the load balancer ADDS, it does not overwrite. While the switch allows it the
+//! load balancer names ITSELF in the `Server` header of an answer that carries none — its own
+//! answers, and a target answer that set no such header — while a target's OWN `Server` header
+//! reaches the client unchanged whether the switch is on or off; and a header-value attribute
+//! carrying a value adds that header once beside whatever the target already sent, while the
+//! empty string — the value the collection reports until a caller writes one — adds nothing.
 //!
 //! Why it is a suite of its own beside `alb_listener_response_headers.rs`, which tables the
 //! whole attribute family: that one drives the plane over the router, in the clear, against the
@@ -398,10 +398,16 @@ async fn an_https_listener_applies_its_response_header_attributes_to_a_targets_a
             "case {case:?}: expected the target's answer, got {}",
             answered.status
         );
+        // The load balancer's own `Server` header names an answer that carries none; the one
+        // the target set itself travels as the target wrote it.
+        let expected_server: Vec<&str> = match path {
+            "/own" => vec![TARGET_SERVER],
+            _other => vec![LOAD_BALANCER_SERVER],
+        };
         assert_eq!(
             answered.values("server"),
-            vec![LOAD_BALANCER_SERVER],
-            "case {case:?}: expected the load balancer's own Server header, got {:?}",
+            expected_server,
+            "case {case:?}: expected the Server headers {expected_server:?}, got {:?}",
             answered.headers
         );
         let hsts = answered.values("strict-transport-security");
@@ -484,10 +490,14 @@ async fn an_https_listener_applies_its_response_header_attributes_to_a_targets_a
     for path in PROBED {
         let case = format!("the restored pair, {path}");
         let answered = probe(&case, &published, path).await;
+        let expected_server: Vec<&str> = match path {
+            "/own" => vec![TARGET_SERVER],
+            _other => vec![LOAD_BALANCER_SERVER],
+        };
         assert_eq!(
             answered.values("server"),
-            vec![LOAD_BALANCER_SERVER],
-            "case {case:?}: expected the load balancer's own Server header again, got {:?}",
+            expected_server,
+            "case {case:?}: expected the Server headers {expected_server:?} again, got {:?}",
             answered.headers
         );
         let expected_hsts: Vec<&str> = match path {

@@ -72,3 +72,45 @@ Cause 2 (elbv2.elbv2attr-deep-elbv2-1-server-header-removed-and-hsts-injected):
 3. DescribeListenerAttributes — routing.http.response.server.enabled is "true" and routing.http.response.strict_transport_security.header_value is "".
 4. HTTPS GET /bare, /own and /fixed at the load balancer's published endpoint and inspect Server and Strict-Transport-Security. On the emulator none of the three paths answers 200 with the expected body, so the check never gets past this control leg.
 5. ModifyListenerAttributes setting routing.http.response.server.enabled=false and routing.http.response.strict_transport_security.header_value=<value>, re-GET the three paths and check the headers, then restore both attributes and check the defaults return.
+
+## Resolution
+
+Cause 2 is FIXED. The defect was in the response-header stage
+(`services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/src/service/response_headers.rs`):
+while `routing.http.response.server.enabled` allowed it, the load balancer REPLACED whatever the
+answer already carried under `Server` with its own `awselb/2.0`, so a target that named itself in
+that header never reached the client with its own value and the check's default (control) leg could
+never be satisfied. The load balancer now ADDS that header only to an answer that carries none — its
+own answers and a target answer that set none — exactly as every other `routing.http.response.*`
+attribute adds beside what the target said. Pinned by a table in that module and end to end by
+`tests/all/alb_response_headers_over_a_target.rs` and
+`tests/all/alb_https_listener_response_headers.rs`; the check
+`elbv2.elbv2attr-deep-elbv2-1-server-header-removed-and-hsts-injected` now replays green.
+
+Cause 1: every graded leg of the recording is SERVED, and is now pinned end to end by
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/elbv2_stack_replacement_and_deletion_protection.rs`,
+which deploys the check's own estate (own VPC, two subnets in two zones, internet gateway and
+default route, a security group open on 80, an internet-facing load balancer, an empty target group,
+an HTTP:80 listener forwarding to it and two fixed-response rules on one path) and drives the whole
+sequence: `CREATE_COMPLETE`, five consecutive `200 "v1"` at `/a` and `503` at `/unmatched` read over
+a connection really dialled at the published address (and a run on one kept-alive connection), the
+in-place rule update (same `RuleArn`, priority `5`, the new body served), the target-group
+replacement (new `TargetGroupArn`, the listener re-pointed, the superseded group refused
+`TargetGroupNotFound` / "One or more target groups not found"), `deletion_protection.enabled=true`
+leaving `DeleteStack` at `DELETE_FAILED` with the `Alb` resource `DELETE_FAILED` and the load
+balancer still `active`, the following `UpdateStack` refused `ValidationError` /
+"Stack:&lt;stackId&gt; is in DELETE_FAILED state and can not be updated.", and the retried delete
+reaching `DELETE_COMPLETE` with the load balancer and the target group then refused
+`LoadBalancerNotFound` / `TargetGroupNotFound`. The whole sequence settles in about nine seconds.
+
+Residue, recorded here rather than only in the fix's explanation: the replay of
+`elbv2.deploy-elbv2-1-rule-update-tg-replace-deletion-protection` still reports
+`Check timed out after 60.0s` inside the harness' own `_wait_stack` sleep, with no assertion
+reported as mismatched. No divergence between the emulator's answers and the recorded legs was
+found: each of the six stack operations the check makes settles on the terminal status the
+recording names, and the published address answers what the rules render. The same estate written
+the canonical way a client writes it — zones from `Fn::GetAZs`, each subnet associated with the
+route table carrying the default route, the security-group rule a resource of its own, no load
+balancer, target group or listener named by the template, and a stack name as long as a scenario's
+own identifier — settles and serves alike (the second test of that suite). What remains is time
+spent in the check's own poll loops, which this report cannot close from inside the emulator.

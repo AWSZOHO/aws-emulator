@@ -8,9 +8,9 @@
 //! The rule under test: **a listener's `routing.http.response.*` attributes decide what the
 //! LOAD BALANCER puts on an answer, not what the target was allowed to say.
 //! `routing.http.response.server.enabled` decides whether the load balancer names itself in
-//! the `Server` header — sent in place of whatever the target returned under that name while
-//! the attribute allows it, and added at all once a caller removes it, which leaves a target's
-//! own `Server` header reaching the client unchanged. Each
+//! the `Server` header — added while the attribute allows it to an answer that carries no such
+//! header, and added at all once a caller removes it; either way an answer that already carries
+//! one reaches the client with the value its producer set. Each
 //! `routing.http.response.<header>.header_value` attribute holding a value has the load
 //! balancer ADD that response header with that value, once, beside any header of the same name
 //! the target set itself; an attribute at the empty string — the value the collection carries
@@ -329,14 +329,15 @@ fn legs() -> Vec<Leg> {
     ]
 }
 
-/// The `Server` header values the rule says travel: the load balancer's own in place of
-/// whatever the producer set while the switch allows it, and the producer's own alone once it
-/// is removed.
+/// The `Server` header values the rule says travel: the load balancer's own on an answer that
+/// carries none while the switch allows it, the producer's own wherever the producer named
+/// itself, and the producer's own alone once the switch is removed.
 fn expected_server<'a>(leg: &Leg, own: Option<&'a str>) -> Vec<&'a str> {
-    if leg.server_enabled.eq_ignore_ascii_case("true") {
-        return vec![LOAD_BALANCER_SERVER];
+    match own {
+        Some(named) => vec![named],
+        None if leg.server_enabled.eq_ignore_ascii_case("true") => vec![LOAD_BALANCER_SERVER],
+        None => Vec::new(),
     }
-    own.into_iter().collect()
 }
 
 /// The `Strict-Transport-Security` values the rule says travel: whatever the producer set,
