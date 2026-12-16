@@ -1,0 +1,63 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__config.deploy-config-aggregation-authorization-region-change-replaces-it cloudformation__config.deploy-config-aggregation-authorization-region-move-onto-an-authorized-region-rejected cloudformation__config.deploy-config-aggregator-rename-replaces-it cloudformation__config.deploy-config-aggregator-rename-onto-a-taken-name-rejected
+Issue-Key: cloudformation__config.deploy-config-aggregation-authorization-region-change-replaces-it|until#12|Timeout|time.sleep(2)
+Issue-Key: cloudformation__config.deploy-config-aggregation-authorization-region-move-onto-an-authorized-region-rejected|until#13|Timeout|time.sleep(2)
+Issue-Key: cloudformation__config.deploy-config-aggregator-rename-replaces-it|until#11|Timeout|time.sleep(2)
+Issue-Key: config-service|DescribeConfigurationAggregators|NoSuchConfigurationAggregatorException
+Issue-Finder-Service: com.amazonaws.configservice#StarlingDoveService
+Issue-Trace-Services: com.amazonaws.cloudformation#CloudFormation com.amazonaws.configservice#StarlingDoveService
+Issue-Commit: 90ab7802670ab9777e8814960e23f76c9aff07da
+
+# cloudformation__config: stack UPDATEs that replace or rename account-scoped AWS::Config resources never settle, and a stack-provisioned ConfigurationAggregator is not readable through Config (2 causes)
+
+> _Note: this issue was identified against the code base at commit `90ab7802670ab9777e8814960e23f76c9aff07da`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+UpdateStack
+
+## Description
+TWO distinct net-new root causes on the CloudFormation provisioning path for account-scoped AWS Config resources, grounded in the four failing checks of service heading `cloudformation__config` that are not already owned. TWO CAUSES must be closed before submitting.
+
+Neither is covered by the open issue 20261109T154050Z-cloudformation-config-2-net-new-causes-aws-config.md, which owns the other two failures of this heading: it covers (a) AWS::Config::StoredQuery not being a registered type and (b) AWS::Config::AggregationAuthorization's physical resource id being minted instead of `<account>|<region>`. Neither of those is the update/settle behaviour or the aggregator read below.
+
+--- Cause 1 of 2: an UpdateStack that REPLACES an AWS::Config::AggregationAuthorization (its AuthorizedAwsRegion changed) or RENAMES an AWS::Config::ConfigurationAggregator never reaches a terminal stack status.
+AWS: both properties are create-only, so changing them replaces the resource and the update reaches a terminal status: UPDATE_COMPLETE when the new identity is free (the old authorization/aggregator is removed, the new one carries a new ARN, and Ref reports the new identity), and UPDATE_ROLLBACK_COMPLETE when the new identity is already taken by another resource — in which case the resource's UPDATE_FAILED event carries a resource-handler failure reason and the stack keeps its original resource (recorded behavior; documented for aws-resource-config-aggregationauthorization and aws-resource-config-configurationaggregator).
+Emulator: the CREATE leg works (the checks' stacks reach CREATE_COMPLETE), but after UpdateStack the stack never settles — all three checks exhaust their wall budget while polling DescribeStacks for a terminal status and are killed at the 60 s cap, having asserted nothing further. No UPDATE_COMPLETE and no UPDATE_ROLLBACK_COMPLETE is ever observed for these resources.
+Why: a client deploying Config aggregation as infrastructure-as-code cannot change an authorization's Region or an aggregator's name: UpdateStack blocks forever, the stack is left mid-update (so no further operation on it is possible), and the rollback path that AWS guarantees for a conflicting identity is never taken. A caller cannot distinguish a hung update from a slow one.
+Fix: the AWS::Config::AggregationAuthorization and AWS::Config::ConfigurationAggregator resource providers' UPDATE/replacement path in the CloudFormation service (and the stack-operation state machine that must drive each resource to a terminal status) — perform the create-only replacement, remove the predecessor, and settle the stack UPDATE_COMPLETE, or fail the resource and settle UPDATE_ROLLBACK_COMPLETE with the handler reason on the resource's UPDATE_FAILED event.
+Traces: cloudformation__config.deploy-config-aggregation-authorization-region-change-replaces-it, cloudformation__config.deploy-config-aggregation-authorization-region-move-onto-an-authorized-region-rejected, cloudformation__config.deploy-config-aggregator-rename-replaces-it.
+
+--- Cause 2 of 2: in the aggregator-rename flow, DescribeConfigurationAggregators raises NoSuchConfigurationAggregatorException for an aggregator that must exist, so a stack-provisioned AWS::Config::ConfigurationAggregator is not readable through Config by the ConfigurationAggregatorName the template declares (and/or a rolled-back rename removes an aggregator it must leave intact).
+AWS: a stack whose template declares AWS::Config::ConfigurationAggregator with ConfigurationAggregatorName=<name> creates exactly that aggregator in Config: once the stack is CREATE_COMPLETE, DescribeConfigurationAggregators(ConfigurationAggregatorNames=[<name>]) returns it and its ConfigurationAggregatorArn equals the stack's Fn::GetAtt ConfigurationAggregatorArn, while Ref returns the name. After a rename onto a name Config already holds, the rolled-back stack still owns its original aggregator under its original name and ARN, and the independently created aggregator that held the name keeps its ARN, its AccountAggregationSources and its tags. Smithy: PutConfigurationAggregator/DescribeConfigurationAggregators key aggregators by ConfigurationAggregatorName, and DescribeConfigurationAggregators models NoSuchConfigurationAggregatorException (httpError 400) for a name it does not hold.
+Emulator: the check aborts with an unhandled botocore NoSuchConfigurationAggregatorException from DescribeConfigurationAggregators ("The configuration aggregator does not exist. Check the configuration aggregator name and try again.") at a point in the flow where the aggregator is required to exist — either the aggregator the CREATE_COMPLETE stack provisioned is not registered under its template name, or the rolled-back rename deleted an aggregator (the stack's own or the independently held one) that must have survived.
+Why: the aggregator a stack provisions is invisible to Config's own API, so nothing can read, tag or aggregate through it, and a failed rename destroys state AWS preserves — a client loses an aggregator (and its sources/tags) on a rollback that AWS guarantees is side-effect free.
+Fix: the AWS::Config::ConfigurationAggregator resource provider — provision the aggregator in Config's own state under the template's ConfigurationAggregatorName (so DescribeConfigurationAggregators by that name resolves it and its ARN matches GetAtt ConfigurationAggregatorArn), and make the failed-replacement/rollback path leave both the stack's existing aggregator and any independently created aggregator untouched.
+Traces: cloudformation__config.deploy-config-aggregator-rename-onto-a-taken-name-rejected.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator built from this checkout: 193/237 passed, bootstrap_signal false (the emulator was serving — cloudformation__config__s3 4/4 and cloudformation__config__iam__s3 1/1 passed). Service heading `cloudformation__config`: 0/8 passed; four of those eight are owned by 20261109T154050Z and skipped here.
+
+Cause 1 — three checks, each killed at the suite's per-check wall cap with no further assertion:
+  cloudformation__config.deploy-config-aggregation-authorization-region-change-replaces-it [mismatch]: Error: Check timed out after 60.0s
+  cloudformation__config.deploy-config-aggregation-authorization-region-move-onto-an-authorized-region-rejected [mismatch]: Error: Check timed out after 60.0s
+  cloudformation__config.deploy-config-aggregator-rename-replaces-it [mismatch]: Error: Check timed out after 60.0s
+  Shape of each flow (from the replayed sources): create a stack holding one AWS::Config::AggregationAuthorization (AuthorizedAccountId={Ref:AWS::AccountId}, AuthorizedAwsRegion=<home>) or one AWS::Config::ConfigurationAggregator (ConfigurationAggregatorName=<name>, AccountAggregationSources=[{AccountIds:[{Ref:AWS::AccountId}], AllAwsRegions:true}]), wait for CREATE_COMPLETE, then UpdateStack with the same template under a different AuthorizedAwsRegion / ConfigurationAggregatorName and wait for a terminal status. The create legs are reached; the post-update wait never terminates. Expected terminal statuses: UPDATE_COMPLETE when the new identity is free (old resource gone, new ARN, Ref reporting the new identity), UPDATE_ROLLBACK_COMPLETE when it is taken, with failed_reason(events,'<logicalId>','UPDATE_FAILED') carrying the resource-handler reason and both the stack's and the other resource's ARNs/sources/tags unchanged.
+
+Cause 2 — cloudformation__config.deploy-config-aggregator-rename-onto-a-taken-name-rejected [error]:
+  Flow: PutConfigurationAggregator creates the HELD aggregator (AccountAggregationSources [{AccountIds:[<account>], AwsRegions:[<region>]}], tag sim2real); a stack is created with AWS::Config::ConfigurationAggregator named <own>; the stack is then updated to rename it onto <held>.
+  File "client.py", line 1100, in _make_api_call
+  botocore.errorfactory.NoSuchConfigurationAggregatorException: An error occurred (NoSuchConfigurationAggregatorException) when calling the DescribeConfigurationAggregators operation: The configuration aggregator does not exist. Check the configuration aggregator name and try again.
+  expected at every point the check reads it: DescribeConfigurationAggregators(ConfigurationAggregatorNames=[<own>]) resolves the stack's aggregator with ConfigurationAggregatorArn == the stack Output AggArn, and DescribeConfigurationAggregators(ConfigurationAggregatorNames=[<held>]) resolves the held aggregator with its original ARN, AccountAggregationSources [{AccountIds:[<account>], AwsRegions:[<region>], AllAwsRegions:false}] and tags {'sim2real': <held>}, including after the rename rolls back; the handler reason is expected to be ("Resource of type 'AWS::Config::ConfigurationAggregator' with identifier '<name>' already exists.", 'AlreadyExists').
+  got:      the operation raised NoSuchConfigurationAggregatorException and the check aborted.
+
+Per-run values (stack/aggregator names from ctx.unique_name, the account id, generated ARNs/suffixes, request ids, timestamps) are not part of any requirement; the requirements are the terminal stack statuses, the resource-handler failure reason form, and the readability of the stack's aggregator through Config under the template's name.
+
+## Steps to Reproduce
+1. git_clone the repo; build and boot the emulator; replay simparity-behavioral-aws-v1.
+2. Cause 1a: CreateStack with one AWS::Config::AggregationAuthorization (AuthorizedAccountId={"Ref":"AWS::AccountId"}, AuthorizedAwsRegion=<this region>) and Outputs Ref/GetAtt AggregationAuthorizationArn; wait for CREATE_COMPLETE; UpdateStack with the same template under a different AuthorizedAwsRegion and wait for a terminal status — it must reach UPDATE_COMPLETE (old authorization gone, new ARN), not hang.
+3. Cause 1b: repeat 2 but first PutAggregationAuthorization for the target Region directly, so the update collides: the stack must reach UPDATE_ROLLBACK_COMPLETE with the resource's UPDATE_FAILED event carrying the handler reason, and both authorizations must keep their ARNs.
+4. Cause 1c: CreateStack with one AWS::Config::ConfigurationAggregator, then UpdateStack renaming it to a free name: must reach UPDATE_COMPLETE with Ref == the new name and a new ARN.
+5. Cause 2: PutConfigurationAggregator a 'held' aggregator with sources and a tag; CreateStack with an aggregator named differently and wait for CREATE_COMPLETE; confirm DescribeConfigurationAggregators(ConfigurationAggregatorNames=[<stack's name>]) resolves it with ConfigurationAggregatorArn equal to the stack's GetAtt output. Then UpdateStack renaming onto the held name and confirm the rollback leaves BOTH aggregators readable with their original ARNs, sources and tags, and the handler reason is "Resource of type 'AWS::Config::ConfigurationAggregator' with identifier '<name>' already exists." / AlreadyExists.
+6. Re-replay the four check ids in trace_ids to confirm the fix.
