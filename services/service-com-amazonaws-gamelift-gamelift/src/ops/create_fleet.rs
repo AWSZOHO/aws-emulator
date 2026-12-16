@@ -616,32 +616,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The fleet's event log opens with the create: "FLEET_CREATED -- A fleet resource
         // was successfully created with a status of NEW. Event messaging includes the fleet
-        // ID." Each location the fleet was created with — its home Region and every remote
-        // location alike — is a location created for the fleet, so each one is recorded as
-        // such, and the life-cycle changes those locations go through afterwards are recorded
-        // as they come due.
+        // ID." Each location the REQUEST asked the fleet to deploy to is then recorded as a
+        // location created for it, which is the entry `CreateFleetLocations` has a caller
+        // follow for a location it asked for ("you can track the status of each new location
+        // by monitoring location creation events using DescribeFleetEvents"). The fleet's
+        // home Region is a location the fleet HAS rather than one the request asked for, so
+        // it carries no creation entry of its own; the life-cycle changes every location goes
+        // through afterwards are recorded as they come due.
         state.record_fleet_event(
             &fleet_id,
             crate::state::EVENT_CODE_FLEET_CREATED,
             crate::state::fleet_created_message(&fleet_id, status),
             now,
         );
-        let created_locations: Vec<String> = state
-            .fleets
-            .get(&fleet_id)
-            .map(|stored| {
-                stored
-                    .locations
-                    .iter()
-                    .map(|location| location.location.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for location in created_locations {
+        let mut requested_locations: Vec<String> = Vec::new();
+        for configured in input.locations.iter().flatten() {
+            if !requested_locations.contains(&configured.location) {
+                requested_locations.push(configured.location.clone());
+            }
+        }
+        for location in requested_locations {
             state.record_fleet_event(
                 &fleet_id,
                 crate::state::EVENT_CODE_LOCATION_CREATED,
-                crate::state::location_created_message(&fleet_id, &location),
+                crate::state::location_created_message(&location),
                 now,
             );
         }

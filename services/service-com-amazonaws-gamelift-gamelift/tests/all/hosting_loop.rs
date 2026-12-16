@@ -2316,17 +2316,23 @@ async fn a_game_session_search_refuses_a_request_it_cannot_search_on() {
         "Invalid Filter Expression: playerCount >= 2. Error is Invalid operand playerCount",
         "case the refusal wording: got {body}"
     );
-    let (_, body) = gamelift
-        .call(
-            "SearchGameSessions",
-            &json!({"FleetId": &fleet_id, "SortExpression": "playerCount ASC"}),
-        )
-        .await;
-    assert_eq!(
-        error_message(&body),
-        "Invalid Sort Expression: playerCount ASC. Error is Invalid operand playerCount",
-        "case the sort refusal wording: got {body}"
-    );
+    // A sort expression the service cannot read is refused in its own member's one sentence:
+    // the fixed lead-in and then the text the request sent, with nothing after it. Written out
+    // here rather than read from the code that produces it, so the sentence is pinned.
+    for sort_expression in ["playerCount ASC", "playerSessionCount SIDEWAYS"] {
+        let (status, body) = gamelift
+            .call(
+                "SearchGameSessions",
+                &json!({"FleetId": &fleet_id, "SortExpression": sort_expression}),
+            )
+            .await;
+        let wanted = format!("Invalid Sort Expression given: {sort_expression}");
+        assert_eq!(
+            (status, error_message(&body).as_str()),
+            (400, wanted.as_str()),
+            "case {sort_expression:?}: expected HTTP 400 {wanted:?}, got {status} with {body}"
+        );
+    }
 }
 
 /// An alias names the fleet to search, and a fleet the store does not hold runs no session,

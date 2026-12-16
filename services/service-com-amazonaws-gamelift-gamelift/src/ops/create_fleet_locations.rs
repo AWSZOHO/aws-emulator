@@ -308,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.record_fleet_event(
                 &reported_fleet_id,
                 crate::state::EVENT_CODE_LOCATION_CREATED,
-                crate::state::location_created_message(&reported_fleet_id, &location),
+                crate::state::location_created_message(&location),
                 now,
             );
         }

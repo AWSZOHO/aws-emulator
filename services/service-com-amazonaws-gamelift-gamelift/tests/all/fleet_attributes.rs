@@ -1982,7 +1982,7 @@ fn event_times(entries: &[Value]) -> Vec<f64> {
 
 /// Every entry carries the members the model gives an `Event`, reports the fleet it is
 /// about, counts the one occurrence it records and carries an id no other entry of the log
-/// carries; and the log reads oldest first.
+/// carries; and the log reads NEWEST first, each entry at its own instant.
 fn assert_event_log_shape(label: &str, fleet_id: &str, entries: &[Value]) {
     let mut ids: Vec<&str> = Vec::new();
     for entry in entries {
@@ -2024,14 +2024,17 @@ fn assert_event_log_shape(label: &str, fleet_id: &str, entries: &[Value]) {
             "case {label:?}: an entry carries an EventCode, got {entry}"
         );
     }
+    // The log reads newest first, and two changes are two entries: no two of them report the
+    // one instant, so a client that orders the entries on EventTime recovers this order.
     let times = event_times(entries);
-    let mut ordered = times.clone();
-    ordered.sort_by(f64::total_cmp);
-    assert_eq!(
-        times, ordered,
-        "case {label:?}: the log reads oldest first, got {:?}",
-        codes_and_messages(entries)
-    );
+    for pair in times.windows(2) {
+        assert!(
+            pair[0] > pair[1],
+            "case {label:?}: the log reads newest first, each entry at its own instant, got \
+             {times:?} for {:?}",
+            codes_and_messages(entries)
+        );
+    }
 }
 
 /// Look at `fleet_id`'s event log until it holds an entry carrying `code` whose message
@@ -2074,10 +2077,10 @@ fn add_locations_request(fleet_id: &str, locations: &[&str]) -> Value {
     })
 }
 
-/// Every location a fleet GAINS is recorded in that fleet's event log — one entry naming
-/// that location, beside the entry the fleet's own creation wrote — and nothing is recorded
-/// for a location the fleet already deploys to, since nothing changed. Reading the log
-/// records nothing either, so two reads of one log agree.
+/// Every location a fleet is asked for is recorded in that fleet's event log — one entry
+/// naming that location, beside the entry the fleet's own creation wrote — and nothing is
+/// recorded for a location the fleet already deploys to, since nothing changed. Reading the
+/// log records nothing either, so two reads of one log agree.
 ///
 /// The rows differ along what the rule generalises over: how many locations one
 /// `CreateFleetLocations` call names, over how many calls, and whether a call re-names a
@@ -2131,17 +2134,16 @@ async fn the_event_log_records_each_location_added_to_a_fleet() {
             create_fleet(&gamelift, anywhere_fleet("event-log", &[CREATED_WITH])).await;
 
         // "FLEET_CREATED -- A fleet resource was successfully created […] Event messaging
-        // includes the fleet ID", and each location the create recorded — the fleet's home
-        // Region and the one remote location it was given — carries its own entry, since each
-        // is a location created for the fleet.
+        // includes the fleet ID", and the one location the create was ASKED for carries its
+        // own entry — the fleet's home Region is a location the fleet has rather than one the
+        // request named, so it carries none. The newest entry reads first.
         let created = whole_event_log(&gamelift, &fleet_id).await;
         assert_event_log_shape(label, &fleet_id, &created);
         assert_eq!(
             event_codes(&created),
             vec![
-                "FLEET_CREATED".to_string(),
                 "LOCATION_CREATED".to_string(),
-                "LOCATION_CREATED".to_string()
+                "FLEET_CREATED".to_string()
             ],
             "case {label:?}: the create opens the fleet's log, got {:?}",
             codes_and_messages(&created)
@@ -2152,15 +2154,19 @@ async fn the_event_log_records_each_location_added_to_a_fleet() {
             "case {label:?}: the FLEET_CREATED entry names the fleet, got {:?}",
             codes_and_messages(&created)
         );
-        for location in [REGION, CREATED_WITH] {
-            assert_eq!(
-                entries_naming(&created, "LOCATION_CREATED", location),
-                1,
-                "case {label:?}: location {location} of the create carries its own entry, got \
-                 {:?}",
-                codes_and_messages(&created)
-            );
-        }
+        assert_eq!(
+            entries_naming(&created, "LOCATION_CREATED", CREATED_WITH),
+            1,
+            "case {label:?}: location {CREATED_WITH} of the create carries its own entry, got \
+             {:?}",
+            codes_and_messages(&created)
+        );
+        assert_eq!(
+            entries_naming(&created, "LOCATION_CREATED", REGION),
+            0,
+            "case {label:?}: the fleet's home Region is no location the request named, got {:?}",
+            codes_and_messages(&created)
+        );
 
         for locations in case.calls {
             gamelift
@@ -2173,14 +2179,17 @@ async fn the_event_log_records_each_location_added_to_a_fleet() {
 
         let entries = whole_event_log(&gamelift, &fleet_id).await;
         assert_event_log_shape(label, &fleet_id, &entries);
-        // One entry per location the fleet gained, and not one more: the log is the create's
-        // entries followed by one for each added location.
-        let mut expected = vec![
+        // One entry per location the fleet gained, and not one more: newest first, that is an
+        // entry for each added location, then the create's own two.
+        let mut expected: Vec<String> = case
+            .gained
+            .iter()
+            .map(|_| "LOCATION_CREATED".to_string())
+            .collect();
+        expected.extend([
+            "LOCATION_CREATED".to_string(),
             "FLEET_CREATED".to_string(),
-            "LOCATION_CREATED".to_string(),
-            "LOCATION_CREATED".to_string(),
-        ];
-        expected.extend(case.gained.iter().map(|_| "LOCATION_CREATED".to_string()));
+        ]);
         assert_eq!(
             event_codes(&entries),
             expected,
@@ -2201,6 +2210,108 @@ async fn the_event_log_records_each_location_added_to_a_fleet() {
         assert_eq!(
             again, entries,
             "case {label:?}: a read must not change the log"
+        );
+    }
+}
+
+/// The two entries a create writes carry the service's own FIXED sentences, with only their
+/// variable parts read off the request and the stored fleet: the fleet entry names the fleet
+/// and the status it was created in, and a location entry names the location the request
+/// asked for and the status a location is created in — the fleet's home Region, which the
+/// request did not name, carries none.
+///
+/// The rows differ along what the rule generalises over: the compute type, and so the status
+/// the fleet is created in; how many locations the request names; and whether those are
+/// custom sites or Amazon Web Services Regions. Each sentence is written out here rather than
+/// read from the code that composes it, so the words themselves are pinned.
+#[tokio::test]
+async fn the_event_log_words_each_creation_entry_in_the_services_own_sentences() {
+    struct Case {
+        label: &'static str,
+        request: Value,
+        /// The status the fleet is created in, which the fleet's own entry reports.
+        status: &'static str,
+        /// The locations the request named, in the order it named them.
+        locations: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            label: "Anywhere, one custom location",
+            request: anywhere_fleet("event-words-one", &["custom-words-a"]),
+            status: "ACTIVE",
+            locations: &["custom-words-a"],
+        },
+        Case {
+            label: "Anywhere, three custom locations",
+            request: anywhere_fleet(
+                "event-words-three",
+                &["custom-words-x", "custom-words-y", "custom-words-z"],
+            ),
+            status: "ACTIVE",
+            locations: &["custom-words-x", "custom-words-y", "custom-words-z"],
+        },
+        Case {
+            label: "managed EC2, no location named",
+            request: ec2_fleet("event-words-ec2"),
+            status: "NEW",
+            locations: &[],
+        },
+        Case {
+            label: "managed EC2, two Regions named",
+            request: json!({
+                "Name": "event-words-ec2-regions",
+                "BuildId": "build-demo",
+                "EC2InstanceType": "c5.large",
+                "ComputeType": "EC2",
+                "Locations": [{"Location": "us-east-1"}, {"Location": "eu-west-1"}],
+            }),
+            status: "NEW",
+            locations: &["us-east-1", "eu-west-1"],
+        },
+    ];
+
+    for case in &cases {
+        let label = case.label;
+        let gamelift = GameLift::new();
+        let fleet_id = create_fleet(&gamelift, case.request.clone()).await;
+        let entries = whole_event_log(&gamelift, &fleet_id).await;
+        assert_event_log_shape(label, &fleet_id, &entries);
+
+        // Newest first, so the create's entries read as the locations it was asked for in
+        // reverse, and then the fleet's own entry. A fleet created in a transient status
+        // gains further entries as the clock completes its bring-up, so the create's
+        // sentences are the TAIL of the log however long it has grown by the time it is read.
+        let mut expected: Vec<(String, String)> = case
+            .locations
+            .iter()
+            .rev()
+            .map(|location| {
+                (
+                    "LOCATION_CREATED".to_string(),
+                    format!("Location {location} has been created with status as NEW"),
+                )
+            })
+            .collect();
+        expected.push((
+            "FLEET_CREATED".to_string(),
+            format!(
+                "Fleet {fleet_id} has been created with state {}.",
+                case.status
+            ),
+        ));
+        let recorded = codes_and_messages(&entries);
+        let opening = recorded.len().saturating_sub(expected.len());
+        assert_eq!(
+            &recorded[opening..],
+            expected.as_slice(),
+            "case {label:?}: expected the create to open the log with {expected:?}, got \
+             {recorded:?}"
+        );
+        assert_eq!(
+            entries_naming(&entries, "LOCATION_CREATED", REGION),
+            0,
+            "case {label:?}: the fleet's home Region {REGION} is no location the request \
+             named, so it carries no creation entry, got {recorded:?}"
         );
     }
 }
@@ -2318,9 +2429,9 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
 
     let whole = whole_event_log(&gamelift, &fleet_id).await;
     assert_event_log_shape(label, &fleet_id, &whole);
-    // The create's entry for the fleet, one per location it recorded (its home Region and
-    // the three it was given), then one per location the add gave it.
-    let created_entries = 1 + 1 + CREATED_WITH.len();
+    // The create's entry for the fleet and one per location it was asked for, then one per
+    // location the add gave it.
+    let created_entries = 1 + CREATED_WITH.len();
     let expected_count = created_entries + ADDED.len();
     assert_eq!(
         whole.len(),
@@ -2337,8 +2448,8 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
     let other_log = whole_event_log(&gamelift, &other_fleet_id).await;
     assert_eq!(
         other_log.len(),
-        3,
-        "case {label:?}: the other fleet's log holds its own create and its two locations, got \
+        2,
+        "case {label:?}: the other fleet's log holds its own create and its one location, got \
          {:?}",
         codes_and_messages(&other_log)
     );
@@ -2386,19 +2497,17 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
     );
 
     // The time range bounds the set on the instant each event occurred, as the service
-    // REPORTS that instant: "Format is a number expressed in Unix time as milliseconds",
-    // so calls that run within one millisecond of each other put their entries at the same
-    // reported instant. The rows below therefore bound at the log's own earliest and latest
-    // reported instants (an absent bound reaching back to the create and on to the
-    // present), with room either side where a row needs a range that misses the log
-    // entirely; the rows AFTER them split the log strictly, at an instant the clock owes.
+    // REPORTS that instant: "Format is a number expressed in Unix time as milliseconds". The
+    // log reads newest first, so its latest reported instant is the first entry's and its
+    // earliest the last entry's; the rows below bound at those two (an absent bound reaching
+    // back to the create and on to the present), with room either side where a row needs a
+    // range that misses the log entirely.
     let times = event_times(&whole);
-    let first = times.first().copied().unwrap_or_default();
-    let last = times.last().copied().unwrap_or_default();
+    let newest = times.first().copied().unwrap_or_default();
+    let oldest = times.last().copied().unwrap_or_default();
     assert!(
-        last >= first,
-        "case {label:?}: the log reads oldest first, so its instants do not decrease: got \
-         {times:?}"
+        newest > oldest,
+        "case {label:?}: the log reads newest first, so its instants decrease: got {times:?}"
     );
     struct Bounds {
         label: &'static str,
@@ -2408,33 +2517,40 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
     let rows = [
         Bounds {
             label: "a range around the whole log",
-            request: json!({"StartTime": first - 60.0, "EndTime": last + 60.0}),
+            request: json!({"StartTime": oldest - 60.0, "EndTime": newest + 60.0}),
             expected: expected_count,
         },
         Bounds {
             label: "no start time, so entries up to the end time",
-            request: json!({"EndTime": last}),
+            request: json!({"EndTime": newest}),
             expected: expected_count,
         },
         Bounds {
             label: "no end time, so entries from the start time on",
-            request: json!({"StartTime": first}),
+            request: json!({"StartTime": oldest}),
             expected: expected_count,
         },
         Bounds {
             label: "a range that ends before the log begins",
-            request: json!({"EndTime": first - 60.0}),
+            request: json!({"EndTime": oldest - 60.0}),
             expected: 0,
         },
         Bounds {
             label: "a range that begins after the log ends",
-            request: json!({"StartTime": last + 60.0}),
+            request: json!({"StartTime": newest + 60.0}),
             expected: 0,
         },
         Bounds {
             label: "a range that ends before it begins",
-            request: json!({"StartTime": last + 60.0, "EndTime": first - 60.0}),
+            request: json!({"StartTime": newest + 60.0, "EndTime": oldest - 60.0}),
             expected: 0,
+        },
+        // Two entries of one log never share an instant, so a range bounded at the log's
+        // latest instant alone selects exactly the entry it stamps.
+        Bounds {
+            label: "a range beginning at the log's own latest instant",
+            request: json!({"StartTime": newest}),
+            expected: 1,
         },
     ];
     for row in &rows {
@@ -2452,12 +2568,10 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
         assert_event_log_shape(row_label, &fleet_id, &entries);
     }
 
-    // And the range SPLITS the log where its entries fall at different instants. Two calls
-    // can land in the same millisecond — the precision this service reports an instant at —
-    // so the instant the rows below split at is one the CLOCK owes rather than one two calls
-    // happened to differ by: deleting a location records the shutdown it starts, and then
-    // the deletion the clock completes a span later. Waiting for that entry waits for the
-    // CONDITION, not for a span.
+    // And the range SPLITS the log at the instant the CLOCK owed an entry: deleting a
+    // location records the shutdown it starts, and then the deletion the clock completes a
+    // span later. Waiting for that entry waits for the CONDITION, not for a span. The log
+    // reads newest first, so the entry the clock added is the one it opens with.
     gamelift
         .ok(
             "DeleteFleetLocations",
@@ -2472,9 +2586,9 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
         ADDED[0],
     )
     .await;
-    let boundary = event_times(&activated).last().copied().unwrap_or_default();
+    let boundary = event_times(&activated).first().copied().unwrap_or_default();
     assert_eq!(
-        activated.last().map(|entry| entry["EventCode"].clone()),
+        activated.first().map(|entry| entry["EventCode"].clone()),
         Some(json!("LOCATION_STATE_DELETED")),
         "case {label:?}: the entry the clock added is the log's latest, got {:?}",
         codes_and_messages(&activated)

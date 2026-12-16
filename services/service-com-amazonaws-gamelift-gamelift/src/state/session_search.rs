@@ -85,24 +85,14 @@ pub const SEARCH_OPERANDS: [&str; 7] = [
     OPERAND_HAS_AVAILABLE_PLAYER_SESSIONS,
 ];
 
-/// Which of the two search expressions a refusal is about, as the service names it in that
-/// refusal.
+/// Which of the two search expressions a refusal is about: each is refused in its own
+/// sentence (see [`invalid_search_expression`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchExpressionMember {
     /// `SearchGameSessionsInput$FilterExpression`.
     Filter,
     /// `SearchGameSessionsInput$SortExpression`.
     Sort,
-}
-
-impl SearchExpressionMember {
-    /// How the service names this expression in the refusal of it.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Filter => "Filter",
-            Self::Sort => "Sort",
-        }
-    }
 }
 
 /// The orders a sort expression is written with ("Valid sort orders are ASC (ascending) and
@@ -113,30 +103,41 @@ const SORT_ORDER_DESCENDING: &str = "DESC";
 
 /// What the service answers for text that is no search criterion over the game session
 /// attributes: which of the two expressions it could not read, the text the request spelled
-/// it with, and the part of that text it could not read — `Invalid Filter Expression:
-/// <expression>. Error is <fault>`.
+/// it with, and — for the FILTER expression — the part of that text it could not read.
 ///
-/// The sentence and its trailer are the service's own: an expression it cannot read is
-/// answered `Invalid <member> Expression: <expression>`, and what it could not read about that
-/// text follows after the fixed words `. Error is `, as `Invalid <what> <token>` — the fault
-/// and then the one token of the expression at fault, which is what a caller needs to fix it.
-/// The operand clause (`Invalid operand <operand>`) is the one of those the service is seen to
-/// answer with; the value, comparator and order clauses are this module's reading of the same
-/// form for the other faults the two members document. Every variable part is taken from the
-/// request's own text.
+/// The two members are refused in their own words, and this is the one place either sentence
+/// is composed:
 ///
-/// `reason`, when there is one, names the ONE token of the expression that is no search
-/// criterion and ends the sentence with it; text whose structure the service could not read at
-/// all names no such token, and the refusal is then the expression alone.
+/// * a filter expression is answered `Invalid Filter Expression: <expression>`, and what the
+///   service could not read about that text follows after the fixed words `. Error is `, as
+///   `Invalid <what> <token>` — the fault and then the one token of the expression at fault,
+///   which is what a caller needs to fix it. The operand clause (`Invalid operand <operand>`)
+///   is the one of those the service is seen to answer with; the value and comparator clauses
+///   are this module's reading of the same form for the other faults the member documents.
+/// * a sort expression is answered `Invalid Sort Expression given: <expression>` and nothing
+///   more: the sentence ends at the text the request sent, whatever about it the service
+///   could not read, so `reason` is not carried for that member.
+///
+/// Every variable part is taken from the request's own text.
+///
+/// `reason`, where the member carries one, names the ONE token of the expression that is no
+/// search criterion and ends the sentence with it; text whose structure the service could not
+/// read at all names no such token, and the refusal is then the expression alone.
 fn invalid_search_expression(
     member: SearchExpressionMember,
     expression: &str,
     reason: Option<String>,
 ) -> SearchExpressionRefusal {
-    let member = member.name();
-    SearchExpressionRefusal::of(match reason {
-        Some(reason) => format!("Invalid {member} Expression: {expression}. Error is {reason}"),
-        None => format!("Invalid {member} Expression: {expression}"),
+    SearchExpressionRefusal::of(match (member, reason) {
+        (SearchExpressionMember::Sort, _) => {
+            format!("Invalid Sort Expression given: {expression}")
+        }
+        (SearchExpressionMember::Filter, Some(reason)) => {
+            format!("Invalid Filter Expression: {expression}. Error is {reason}")
+        }
+        (SearchExpressionMember::Filter, None) => {
+            format!("Invalid Filter Expression: {expression}")
+        }
     })
 }
 
@@ -541,14 +542,9 @@ impl SessionSort {
             None => false,
             Some(order) if order.eq_ignore_ascii_case(SORT_ORDER_ASCENDING) => false,
             Some(order) if order.eq_ignore_ascii_case(SORT_ORDER_DESCENDING) => true,
-            // An order that is neither of the two documented ones.
-            Some(order) => {
-                return Err(invalid_search_expression(
-                    SearchExpressionMember::Sort,
-                    expression,
-                    Some(format!("Invalid order {order}")),
-                ))
-            }
+            // An order that is neither of the two documented ones: no part of a sort
+            // expression is named on its own, so this is the member's one refusal.
+            Some(_) => return Err(malformed()),
         };
         Ok(Self {
             attribute: Attribute::of(SearchExpressionMember::Sort, expression, operand)?,
@@ -1030,55 +1026,71 @@ mod tests {
         }
     }
 
-    /// A sort expression over an attribute no session carries, or with an order that is
-    /// neither of the two documented ones, is refused the same way — under its own member's
-    /// name.
+    /// Text the service cannot read as a sort over a game session attribute is refused in the
+    /// ONE sentence its member is refused with: the fixed lead-in, then the expression the
+    /// request sent, and nothing after it — whatever about the text was unreadable. Written
+    /// out here rather than read from the code that composes it, so the words themselves are
+    /// pinned.
+    ///
+    /// One row per element the refusal varies over: which fault the text carries (an order
+    /// that is neither documented one, an operand that names no game session attribute, more
+    /// words than a sort expression has, no operand at all), where in the text that fault
+    /// sits, and the characters the request spelled it with.
     #[test]
-    fn a_sort_expression_that_names_no_attribute_or_order_is_refused() {
-        let sort = SearchExpressionMember::Sort;
-        let cases: [(&str, String); 4] = [
+    fn a_refused_sort_expression_is_the_expression_alone_under_the_fixed_lead_in() {
+        let cases: [(&str, &str); 7] = [
+            (
+                "creationTimeMillis UP",
+                "Invalid Sort Expression given: creationTimeMillis UP",
+            ),
+            // An order that merely begins like a documented one is still no order.
+            (
+                "gameSessionName ASCENDING",
+                "Invalid Sort Expression given: gameSessionName ASCENDING",
+            ),
+            (
+                "playerSessionCount SIDEWAYS",
+                "Invalid Sort Expression given: playerSessionCount SIDEWAYS",
+            ),
+            // An operand that names no game session attribute: the sentence still ends at the
+            // expression, and names no token of it.
             (
                 "playerCount ASC",
-                unknown_operand_message(sort, "playerCount ASC", "playerCount"),
+                "Invalid Sort Expression given: playerCount ASC",
             ),
             (
                 "gameSessionProperties ASC",
-                unknown_operand_message(sort, "gameSessionProperties ASC", OPERAND_PROPERTIES),
+                "Invalid Sort Expression given: gameSessionProperties ASC",
             ),
-            (
-                "creationTimeMillis UP",
-                invalid_search_expression(
-                    sort,
-                    "creationTimeMillis UP",
-                    Some("Invalid order UP".to_string()),
-                )
-                .message()
-                .to_string(),
-            ),
+            // Text that is no sort expression at all: more words than one, and none.
             (
                 "creationTimeMillis ASC extra",
-                invalid(sort, "creationTimeMillis ASC extra")
-                    .message()
-                    .to_string(),
+                "Invalid Sort Expression given: creationTimeMillis ASC extra",
             ),
+            (" ", "Invalid Sort Expression given:  "),
         ];
         for (expression, expected) in cases {
             let refusal = SessionSort::parse(expression)
                 .err()
                 .unwrap_or_else(|| panic!("case {expression:?}: expected a refusal, got a sort"));
-            assert!(
-                refusal
-                    .message()
-                    .starts_with(&format!("Invalid Sort Expression: {expression}")),
-                "case {expression:?}: expected the refusal to name the member and the \
-                 expression it refused, got {:?}",
-                refusal.message()
-            );
             assert_eq!(
                 refusal.message(),
                 expected,
                 "case {expression:?}: expected {expected:?}, got {:?}",
                 refusal.message()
+            );
+        }
+
+        // And the two orders the member documents are read whichever case they are written
+        // in, so none of them is refused: "Valid sort orders are ASC (ascending) and DESC
+        // (descending)", with an expression that names none sorting ascending.
+        for order in ["ASC", "asc", "DESC", "desc", ""] {
+            let expression = format!("playerSessionCount {order}");
+            let sort = SessionSort::parse(&expression);
+            assert!(
+                sort.is_ok(),
+                "case {expression:?}: expected a sort, got {:?}",
+                sort.err().map(|refusal| refusal.message().to_string())
             );
         }
     }

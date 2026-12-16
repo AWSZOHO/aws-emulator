@@ -18,9 +18,10 @@
 //! because they are written wherever a fleet's status is written: the stored fleet is the
 //! one definition of what a fleet event is about.
 
-use std::time::SystemTime;
+use std::cmp::Reverse;
+use std::time::{Duration, SystemTime};
 
-use super::{mint_uuid, to_date_time, ComAmazonawsGameliftGameliftState};
+use super::{mint_uuid, reported_instant, to_date_time, ComAmazonawsGameliftGameliftState};
 use crate::ops::types::Event;
 
 /// `EventCode` values this slice writes. Each is the value Amazon GameLift Servers' own
@@ -127,8 +128,12 @@ impl FleetEventRecord {
 
 /// What a `FLEET_CREATED` entry says: the doc has "event messaging include[] the fleet ID",
 /// and the status the fleet was created with is what the code records about it.
+///
+/// The sentence itself is the service's own fixed text — `Fleet <id> has been created with
+/// state <status>.` — with the fleet's identifier and the status it was created with read off
+/// the stored fleet.
 pub fn fleet_created_message(fleet_id: &str, status: &str) -> String {
-    format!("Fleet {fleet_id} was created with a status of {status}.")
+    format!("Fleet {fleet_id} has been created with state {status}.")
 }
 
 /// What a `FLEET_STATE_ACTIVE` entry says — that code's own doc sentence ("The fleet's
@@ -155,10 +160,16 @@ pub fn fleet_protection_policy_message(fleet_id: &str, from: &str, to: &str) -> 
     )
 }
 
-/// What a `LOCATION_CREATED` entry says, naming the location created and the fleet it was
-/// created for.
-pub fn location_created_message(fleet_id: &str, location: &str) -> String {
-    format!("Location {location} was created for fleet {fleet_id}.")
+/// What a `LOCATION_CREATED` entry says: the service's own fixed text — `Location <name> has
+/// been created with status as NEW` — naming the location the request asked for and the
+/// life-cycle status a location is created in.
+///
+/// The status is part of the fixed text because it is the status every created location
+/// starts in: `CreateFleetOutput$LocationStates` — "For new fleets, the status of all
+/// locations is set to NEW." The entry is about the LOCATION, so it names no fleet, and the
+/// sentence carries no closing period.
+pub fn location_created_message(location: &str) -> String {
+    format!("Location {location} has been created with status as NEW")
 }
 
 /// What a `LOCATION_STATE_ACTIVE` entry says: the location's first instance has been
@@ -184,11 +195,20 @@ pub fn location_deleted_message(fleet_id: &str, location: &str) -> String {
     format!("Location {location} was deleted from fleet {fleet_id}.")
 }
 
+/// The smallest gap this service keeps between two entries of ONE fleet's log.
+///
+/// One millisecond, the precision every `Timestamp` member of this service documents (see
+/// [`super::to_date_time`]), so two entries of one log never REPORT the same instant: the
+/// changes a log records happened one after another, and a client that orders them on
+/// `EventTime` has to be able to tell them apart.
+const FLEET_EVENT_GAP: Duration = Duration::from_millis(1);
+
 impl ComAmazonawsGameliftGameliftState {
     /// Append one entry to `fleet_id`'s event log, recording a change made at `at`.
     ///
-    /// Every entry is minted here, so each carries an id unique in this store and the log
-    /// of one fleet stays within [`MAX_FLEET_EVENTS_PER_FLEET`] entries.
+    /// Every entry is minted here, so each carries an id unique in this store, each is
+    /// stamped at an instant no other entry of that fleet's log carries, and the log of one
+    /// fleet stays within [`MAX_FLEET_EVENTS_PER_FLEET`] entries.
     pub fn record_fleet_event(
         &mut self,
         fleet_id: &str,
@@ -197,13 +217,14 @@ impl ComAmazonawsGameliftGameliftState {
         at: SystemTime,
     ) {
         let event_id = mint_uuid(&mut self.minted_ids, "fleet-event");
+        let event_time = self.next_fleet_event_time(fleet_id, at);
         self.fleet_events.push(FleetEventRecord {
             event_id,
             fleet_id: fleet_id.to_string(),
             resource_id: fleet_id.to_string(),
             event_code: event_code.to_string(),
             message,
-            event_time: at,
+            event_time,
         });
         let held = self
             .fleet_events
@@ -225,18 +246,45 @@ impl ComAmazonawsGameliftGameliftState {
         });
     }
 
-    /// The entries of `fleet_id`'s event log, oldest first.
+    /// The instant one more entry of `fleet_id`'s log is stamped at, for a change made at
+    /// `at`.
+    ///
+    /// Taken at the precision this service REPORTS an instant at, and never at or before the
+    /// instant of the entry already stamped latest in that fleet's log: two changes made
+    /// within one millisecond of each other are still two changes, and the log reports them
+    /// in the order they were made (see [`FLEET_EVENT_GAP`]).
+    fn next_fleet_event_time(&self, fleet_id: &str, at: SystemTime) -> SystemTime {
+        let at = reported_instant(at);
+        match self
+            .fleet_events
+            .iter()
+            .filter(|entry| entry.fleet_id == fleet_id)
+            .map(|entry| entry.event_time)
+            .max()
+        {
+            Some(latest) if latest >= at => latest + FLEET_EVENT_GAP,
+            _ => at,
+        }
+    }
+
+    /// The entries of `fleet_id`'s event log, NEWEST first.
+    ///
+    /// The log is read to find out what has happened to a fleet LATELY — it is the
+    /// troubleshooting surface for fleet and location bring-up — so the entry a caller reads
+    /// first is the most recent one, and a page of it is the most recent entries.
     ///
     /// Sorted on the instant each change was MADE, so an entry for a change the clock owed —
     /// appended when a later call noticed it came due — still reads in the order the changes
-    /// happened; entries sharing one instant keep the order they were appended in.
-    pub fn fleet_events_in_order(&self, fleet_id: &str) -> Vec<&FleetEventRecord> {
+    /// happened rather than in the order something noticed them. No two entries of one log
+    /// share an instant ([`FLEET_EVENT_GAP`]), so the order is total.
+    pub fn fleet_events_newest_first(&self, fleet_id: &str) -> Vec<&FleetEventRecord> {
         let mut entries: Vec<&FleetEventRecord> = self
             .fleet_events
             .iter()
             .filter(|entry| entry.fleet_id == fleet_id)
+            .rev()
             .collect();
-        entries.sort_by_key(|entry| entry.event_time);
+        entries.sort_by_key(|entry| Reverse(entry.event_time));
         entries
     }
 

@@ -226,12 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let end_time = bound(input.end_time, "EndTime")?;
 
         // "If successful, a collection of event log entries matching the request are
-        // returned", read off the stored log in the order the events occurred, so a walk
-        // over several pages reports each entry once and in the same order every time. The
-        // range is applied to the instant each entry is REPORTED at, which is the instant a
-        // caller reads off an earlier page and asks the next request for.
+        // returned", read off the stored log NEWEST entry first — the log is how a caller
+        // follows what has happened to a fleet lately, so the first entry of the first page
+        // is the most recent change — and in that one order, so a walk over several pages
+        // reports each entry once and in the same order every time. The range is applied to
+        // the instant each entry is REPORTED at, which is the instant a caller reads off an
+        // earlier page and asks the next request for.
         let events: Vec<Event> = state
-            .fleet_events_in_order(&fleet_id)
+            .fleet_events_newest_first(&fleet_id)
             .into_iter()
             .filter(|entry| {
                 let at = crate::state::reported_instant(entry.event_time);
