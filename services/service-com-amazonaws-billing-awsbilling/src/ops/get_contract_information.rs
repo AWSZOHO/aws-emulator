@@ -136,17 +136,6 @@ fn arn_not_found(contract_arn: &str) -> GetContractInformationError {
     .into()
 }
 
-/// A stored list as an optional modeled list: absent when nothing is recorded,
-/// which is what the model says about a contract that carries no restriction —
-/// "an empty or absent value indicates that no restrictions apply".
-fn optional_list<Entry>(entries: Vec<Entry>) -> Option<Vec<Entry>> {
-    if entries.is_empty() {
-        None
-    } else {
-        Some(entries)
-    }
-}
-
 /// One stored contract as the modeled `PrivatePricingAddendum` the wire carries.
 ///
 /// Every member is a fact of the record: its ARN, the two inclusive ends of its
@@ -175,7 +164,10 @@ fn private_pricing_addendum(
                 legal_entity_name: name.clone(),
             })
             .collect(),
-        contract_restrictions: optional_list(contract.contract_restrictions.clone()),
+        // "An empty or absent value indicates that no restrictions apply", so a
+        // contract carrying none reports the member as absent — the one reading
+        // of an unrecorded list every projection of this crate shares.
+        contract_restrictions: crate::state::optional_list(contract.contract_restrictions.clone()),
     }
 }
 

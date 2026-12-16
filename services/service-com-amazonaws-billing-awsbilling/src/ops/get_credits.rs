@@ -296,13 +296,15 @@ fn credit_data(credit: &crate::state::Credit) -> CreditData {
         initial_amount: amount(&credit.initial_amount),
         remaining_amount: amount(&credit.remaining_amount),
         estimated_amount: credit.estimated_amount.as_ref().map(amount),
-        applicable_product_names: optional_list(&credit.applicable_product_names),
+        applicable_product_names: crate::state::optional_list(
+            credit.applicable_product_names.clone(),
+        ),
         description: credit.description.clone(),
         start_date: crate::state::timestamp(credit.start_date),
         end_date: credit.end_date.map(crate::state::timestamp),
         exhaust_date: credit.exhaust_date.map(crate::state::timestamp),
         application_type: credit.application_type.clone(),
-        shareable_accounts: optional_list(&credit.shareable_accounts),
+        shareable_accounts: crate::state::optional_list(credit.shareable_accounts.clone()),
         account_has_credit_sharing_enabled: credit.account_has_credit_sharing_enabled,
         credit_console_visibility: credit.credit_console_visibility.clone(),
         credit_sharing_type: credit.credit_sharing_type.clone(),
@@ -315,7 +317,9 @@ fn credit_data(credit: &crate::state::Credit) -> CreditData {
             .clone()
             .filter(|_| shared_by_cost_category_rule),
         credit_status: credit.credit_status.clone(),
-        purchase_type_applications: optional_list(&credit.purchase_type_applications),
+        purchase_type_applications: crate::state::optional_list(
+            credit.purchase_type_applications.clone(),
+        ),
     }
 }
 
@@ -324,15 +328,6 @@ fn amount(stored: &crate::state::CreditAmount) -> Amount {
     Amount {
         currency_code: stored.currency_code.clone(),
         currency_amount: stored.currency_amount.clone(),
-    }
-}
-
-/// A stored list as an optional modeled list: absent when nothing is recorded.
-fn optional_list(values: &[String]) -> Option<Vec<String>> {
-    if values.is_empty() {
-        None
-    } else {
-        Some(values.to_vec())
     }
 }
 

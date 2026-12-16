@@ -268,17 +268,6 @@ fn amount(currency_code: &str, minor: i64) -> Amount {
     }
 }
 
-/// A stored list as an optional modeled list: absent when nothing is recorded,
-/// which is what the model's optional `investmentRestrictions` and
-/// `investmentMultipliers` members say about an investment that carries none.
-fn optional_list<Entry>(entries: Vec<Entry>) -> Option<Vec<Entry>> {
-    if entries.is_empty() {
-        None
-    } else {
-        Some(entries)
-    }
-}
-
 /// The investments of `investments` this walk has yet to report: the ones the
 /// summary lists AFTER the investment the previous page ended on, in the order
 /// the contract lists them.
@@ -329,7 +318,11 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
                     start_date_inclusive: crate::state::timestamp(terms.attestation_window_start),
                     end_date_inclusive: crate::state::timestamp(terms.attestation_window_end),
                 },
-                investment_restrictions: optional_list(
+                // The model leaves `investmentRestrictions` and
+                // `investmentMultipliers` optional, so an investment carrying
+                // none reports neither member — the one reading of an
+                // unrecorded list every projection of this crate shares.
+                investment_restrictions: crate::state::optional_list(
                     terms
                         .restriction_caps_minor
                         .iter()
@@ -338,7 +331,7 @@ fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
                         })
                         .collect(),
                 ),
-                investment_multipliers: optional_list(
+                investment_multipliers: crate::state::optional_list(
                     terms
                         .multipliers
                         .iter()

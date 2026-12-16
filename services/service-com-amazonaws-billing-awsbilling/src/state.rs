@@ -220,6 +220,12 @@ mod page_size;
 
 pub use page_size::*;
 
+/// What a stored list projects to on an optional modelled member, which every
+/// read of this service that holds a list beside a record reports it by.
+mod list_projection;
+
+pub use list_projection::*;
+
 /// The admission rule every `clientToken` record store of this service follows,
 /// and the write that keeps a record under one.
 mod token_records;

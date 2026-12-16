@@ -292,18 +292,6 @@ fn amount(currency_code: &str, minor: i64) -> Amount {
     }
 }
 
-/// A stored list as an optional modeled list: absent when nothing is recorded,
-/// which is what the model's optional `rejectionReasons` member says about an
-/// attestation nothing has rejected ("this value is present only when
-/// `attestationStatus` is `REJECTED`").
-fn optional_list<Entry>(entries: Vec<Entry>) -> Option<Vec<Entry>> {
-    if entries.is_empty() {
-        None
-    } else {
-        Some(entries)
-    }
-}
-
 /// One stored attestation as the modeled `InvestmentAttestation` the wire
 /// carries, paired with the id this walk resumes after once it has reported it.
 ///
@@ -338,7 +326,7 @@ fn reported(
             // "The monetary value attested", in the currency the attested
             // investment is denominated in.
             attested_value: Some(amount(&stored.currency_code, stored.attested_value_minor)),
-            investment_distributions: optional_list(
+            investment_distributions: crate::state::optional_list(
                 stored
                     .distributions
                     .iter()
@@ -351,7 +339,11 @@ fn reported(
                     })
                     .collect(),
             ),
-            rejection_reasons: optional_list(stored.rejection_reasons.clone()),
+            // "This value is present only when `attestationStatus` is
+            // `REJECTED`": an attestation nothing has rejected records no
+            // reason, and an unrecorded list is an absent member — the one
+            // reading every projection of this crate shares.
+            rejection_reasons: crate::state::optional_list(stored.rejection_reasons.clone()),
             // "You can cancel an attestation only while it is still pending":
             // the record's own status decides it, so the flag moves with the
             // status rather than being stored beside it.
