@@ -23,9 +23,9 @@
 //!   being validated and a request whose validation failed — and the same id becomes
 //!   acceptable once its validation falls due, so the refusal is about the status and
 //!   not about the id;
-//! * a connection that is not waiting for a decision cannot be accepted, over every
-//!   status an accepted connection goes on to hold, and the refused call leaves the
-//!   record exactly where it was.
+//! * a connection the acceptance is already in force on is reported rather than
+//!   decided again, over every status an accepted connection goes on to hold, and the
+//!   repeated call leaves the record exactly where it was.
 
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ use super::cross_cluster_connections::{
     reported, ACCOUNT, REGION,
 };
 use super::domain_lifecycle::{
-    error_code, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::inbound_connections::describe_inbound;
 
@@ -488,7 +488,7 @@ async fn an_id_addressing_no_inbound_connection_is_refused_as_missing() {
 }
 
 #[tokio::test]
-async fn a_connection_not_waiting_for_a_decision_cannot_be_accepted() {
+async fn an_acceptance_already_in_force_is_reported_rather_than_decided_again() {
     let emulator = Emulator::new();
     created_domain(&emulator, "twice-source").await;
     created_domain(&emulator, "twice-destination").await;
@@ -503,7 +503,13 @@ async fn a_connection_not_waiting_for_a_decision_cannot_be_accepted() {
         }),
     )
     .await;
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Nothing but the clock brings the request to the point of being decided, so the
+    // case waits for that status rather than for a stretch of time.
+    poll_until("accepted twice", || async {
+        inbound_status(&emulator, "accepted twice", &id).await.as_deref()
+            == Some(CONNECTION_STATUS_PENDING_ACCEPTANCE)
+    })
+    .await;
 
     let first = accept(&emulator, &id).await;
     assert_eq!(
@@ -512,8 +518,10 @@ async fn a_connection_not_waiting_for_a_decision_cannot_be_accepted() {
         first.status, first.body
     );
 
-    // Every status an accepted connection goes on to hold is one it cannot be accepted
-    // from: straight after the decision, and once the connection is in place.
+    // Every status an accepted connection goes on to hold carries the SAME decision, so
+    // asking for that decision again asks for an outcome already in force: it is
+    // answered with the connection as the decision left it, taken straight after the
+    // decision and once the connection is in place.
     let stages = [
         ("straight after the decision", false),
         ("once the connection is in place", true),
@@ -526,41 +534,40 @@ async fn a_connection_not_waiting_for_a_decision_cannot_be_accepted() {
 
         let answer = accept(&emulator, &id).await;
         assert_eq!(
-            answer.status, 409,
-            "case {case}: expected 409, got {} with {:?}",
+            answer.status, 200,
+            "case {case}: an acceptance already in force is reported, got {} with {:?}",
             answer.status, answer.body
         );
+        let accepted = &answer.body["Connection"];
         assert_eq!(
-            error_code(&answer),
-            "DisabledOperationException",
-            "case {case}: expected DisabledOperationException, got {:?}",
+            accepted["ConnectionId"],
+            json!(id),
+            "case {case}: expected the answer to carry the connection {id:?}, got {:?}",
             answer.body
         );
-        // The refusal names the status the connection is actually in. Which step of the
-        // lifecycle that is depends on the clock, so every status the record could hold
-        // by then is allowed — and none of them is the one acceptance needs.
-        let allowed: Vec<String> = ACCEPTED_CHAIN
-            .iter()
-            .map(|status| {
-                format!("Connection {id} is in {status} state, not {CONNECTION_STATUS_PENDING_ACCEPTANCE}")
-            })
-            .collect();
-        let message = error_message(&answer);
+        // The answer reports where the connection is, which is one of the statuses the
+        // acceptance leads through — never the request waiting to be decided again.
+        let reported_status = status_code(accepted, case);
         assert!(
-            allowed.contains(&message),
-            "case {case}: expected the refusal to name the status the connection is in, one of \
-             {allowed:?}, got {message:?}"
+            ACCEPTED_CHAIN.contains(&reported_status.as_str()),
+            "case {case}: expected one of {ACCEPTED_CHAIN:?}, got {reported_status:?}"
+        );
+        assert!(
+            accepted["ConnectionStatus"]["Message"].is_null(),
+            "case {case}: the service has nothing to add to the status, so the answer carries no \
+             Message, got {:?}",
+            accepted["ConnectionStatus"]["Message"]
         );
 
-        // A refused decision is not a decision: the record is where the clock left it,
-        // never back at the start of the accepted lifecycle.
+        // A decision already taken is not taken a second time: the record is where the
+        // clock left it, never back at the start of the accepted lifecycle.
         let after = outbound_status(&emulator, case, &id).await;
         let was = ACCEPTED_CHAIN.iter().position(|step| *step == before);
         let is = ACCEPTED_CHAIN.iter().position(|step| *step == after);
         assert!(
             is >= was,
-            "case {case}: a refused accept never moves the connection back, it was {before:?} and \
-             is {after:?}"
+            "case {case}: a repeated acceptance never moves the connection back, it was \
+             {before:?} and is {after:?}"
         );
     }
 }

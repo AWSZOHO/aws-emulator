@@ -10,8 +10,10 @@
 //! through: being provisioned, then active.
 //!
 //! An id that addresses no connection the destination owner has a view of is the
-//! modelled missing-resource refusal, and a connection that is not waiting for a
-//! decision is not one this call can decide.
+//! modelled missing-resource refusal. A connection this acceptance is ALREADY in
+//! force on is reported as that decision left it rather than decided again, and one
+//! decided the other way, or on its way out of the store, is not one this call can
+//! decide at all.
 //!
 //! ## Shape of an operation
 //!
@@ -77,8 +79,9 @@
 use super::types::*;
 
 use crate::state::{
-    connection_decision_unavailable, connection_not_found, OwedStatus, CONNECTION_STATUS_APPROVED,
-    CONNECTION_STATUS_PENDING_ACCEPTANCE, CONNECTION_STATUS_PROVISIONING, PROVISIONING,
+    connection_decision_unavailable, connection_not_found, inbound_decision_in_force,
+    InboundDecision, OwedStatus, CONNECTION_STATUS_APPROVED, CONNECTION_STATUS_PENDING_ACCEPTANCE,
+    CONNECTION_STATUS_PROVISIONING, PROVISIONING,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -177,12 +180,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Acceptance is available only while the request WAITS for the destination
-        // owner's decision: a connection already accepted, being put in place, in use,
-        // rejected or on its way out is past the point of deciding, and answering such
-        // a call from its current record would report a decision this call did not
-        // take. Decided from the status the INBOUND view reports, which is the view
-        // this caller has of the connection.
+        // Deciding is available while the request WAITS for the destination owner's
+        // decision — and a request this same decision has ALREADY been taken on is not
+        // a connection that cannot take one: the acceptance is in force, so the call is
+        // answered with the connection as that acceptance left it rather than refused
+        // for asking for the outcome already in place. A connection decided the other
+        // way, or on its way out of the store, carries no acceptance, so deciding it is
+        // the modelled refusal. Decided from the status the INBOUND view reports, which
+        // is the view this caller has of the connection.
+        if inbound_decision_in_force(connection.inbound_status(), InboundDecision::Accepted) {
+            return Ok(AcceptInboundConnectionOutput {
+                connection: Some(connection.to_inbound()),
+            });
+        }
         if connection.inbound_status() != CONNECTION_STATUS_PENDING_ACCEPTANCE {
             let status = connection.inbound_status().to_string();
             return Err(

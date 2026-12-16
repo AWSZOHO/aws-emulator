@@ -209,14 +209,12 @@ impl Connection {
             connection_id: Some(self.connection_id.clone()),
             connection_status: Some(InboundConnectionStatus {
                 status_code: Some(self.inbound_status().to_string()),
-                // "Information about the connection": what the status has to say
-                // beyond its code where there is anything, and the text that says
-                // there is not where there is none — from the point the service has
-                // taken the connection in hand ([`inbound_status_message`]).
-                message: inbound_status_message(
-                    self.inbound_status(),
-                    self.status_message.as_deref(),
-                ),
+                // "Information about the connection": carried only where the status
+                // has something to say the code does not, exactly as the source
+                // owner's view carries it ([`Connection::to_outbound`]). Where there
+                // is nothing to say the member is absent, never a rendering of its
+                // own absence.
+                message: self.status_message.clone(),
             }),
             connection_mode: Some(self.connection_mode.clone()),
         }
@@ -241,33 +239,44 @@ pub fn connection_successor(status: &str) -> Option<&'static str> {
     }
 }
 
-/// The statuses in which a cross-cluster connection WAITS on its destination domain's
-/// owner: the request is there to be decided, or the decision to take it has been made
-/// and the service has not begun putting the connection in place.
-///
-/// Nothing has been said about such a connection beyond where it is, so its status
-/// carries no message; from the point the service takes it in hand — provisioning it,
-/// carrying a refusal out, taking it down — every report of it carries one
-/// ([`inbound_status_message`]).
-const INBOUND_STATUSES_AWAITING_THE_OWNER: [&str; 2] = [
-    CONNECTION_STATUS_PENDING_ACCEPTANCE,
+/// The statuses a connection whose destination owner ACCEPTED the request holds: the
+/// decision taken, the connection being put in place, and the connection in place.
+const INBOUND_STATUSES_ACCEPTED: [&str; 3] = [
     CONNECTION_STATUS_APPROVED,
+    CONNECTION_STATUS_PROVISIONING,
+    CONNECTION_STATUS_ACTIVE,
 ];
 
-/// `InboundConnectionStatus$Message` for a connection at `status`, with `detail` what
-/// its status has to say beyond its code, if anything.
+/// The statuses a connection whose destination owner REFUSED the request holds: the
+/// refusal being carried out, and the refused request at rest.
+const INBOUND_STATUSES_REFUSED: [&str; 2] =
+    [CONNECTION_STATUS_REJECTING, CONNECTION_STATUS_REJECTED];
+
+/// Whether the connection at `status` already carries the decision that put a request
+/// into `decided` — so asking for that decision again asks for an outcome the
+/// connection is already in.
 ///
-/// A connection the service has taken in hand always reports a message, so a client
-/// reading one unconditionally finds it: the detail where there is any, and
-/// [`CONNECTION_STATUS_NO_DETAIL`] where the status code says it all. One that waits
-/// on its destination owner reports none at all
-/// ([`INBOUND_STATUSES_AWAITING_THE_OWNER`]).
-pub fn inbound_status_message(status: &str, detail: Option<&str>) -> Option<String> {
-    match detail {
-        Some(detail) => Some(detail.to_string()),
-        None if INBOUND_STATUSES_AWAITING_THE_OWNER.contains(&status) => None,
-        None => Some(CONNECTION_STATUS_NO_DETAIL.to_string()),
+/// A destination owner's decision about a connection request is taken once: the
+/// statuses that follow it are the service carrying it out and the connection resting
+/// as that decision left it, all of them the decision still in force. Asking for the
+/// decision the connection already carries is therefore the same decision rather than
+/// a decision on a connection that cannot take one, while a connection decided the
+/// OTHER way, or on its way out of the store, carries no such decision of `decided`.
+pub fn inbound_decision_in_force(status: &str, decided: InboundDecision) -> bool {
+    match decided {
+        InboundDecision::Accepted => INBOUND_STATUSES_ACCEPTED.contains(&status),
+        InboundDecision::Refused => INBOUND_STATUSES_REFUSED.contains(&status),
     }
+}
+
+/// The two decisions a destination domain owner can take about a cross-cluster
+/// connection request: `AcceptInboundConnection`'s and `RejectInboundConnection`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboundDecision {
+    /// The request was accepted, so the service puts the connection in place.
+    Accepted,
+    /// The request was refused, so the service carries the refusal out.
+    Refused,
 }
 
 /// The connection properties a connection created in `connection_mode` HOLDS, given

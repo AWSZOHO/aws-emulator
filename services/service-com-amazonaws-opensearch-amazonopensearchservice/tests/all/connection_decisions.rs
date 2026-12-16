@@ -18,9 +18,12 @@
 //!   and comes to rest in — over a table of connections differing in connection mode,
 //!   in connection properties and in how fully the source reference names its account
 //!   and Region;
-//! * a request that is not waiting for a decision cannot be rejected, and an id that
-//!   addresses no connection the destination owner has a view of is the modelled
-//!   missing-resource refusal that names the id;
+//! * a request that is not waiting for a decision cannot be decided the OTHER way, and
+//!   an id that addresses no connection the destination owner has a view of is the
+//!   modelled missing-resource refusal that names the id;
+//! * a request the refusal is ALREADY in force on is reported rather than decided
+//!   again, over every status a refused request holds, and the repeated call leaves the
+//!   record exactly where it was;
 //! * a delete puts the one record into its deleting status whichever owner asks for
 //!   it and the clock then brings it to rest in its deleted status, where its id goes
 //!   on addressing it — over a table spanning both delete operations and every status
@@ -48,7 +51,7 @@ use super::cross_cluster_connections::{
     domain_info, reported, ACCOUNT, REGION,
 };
 use super::domain_lifecycle::{
-    error_code, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::inbound_connections::describe_inbound;
 
@@ -342,8 +345,15 @@ async fn rejecting_a_pending_request_moves_the_one_record_both_views_report() {
         created.push(created_connection(&emulator, row.case, body).await);
     }
 
-    // Nothing but the clock brings a validated request to the point of being decided.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Nothing but the clock brings a validated request to the point of being decided,
+    // so each case waits for that status rather than for a stretch of time.
+    for (row, id) in table.iter().zip(created.iter()) {
+        poll_until(row.case, || async {
+            inbound_status(&emulator, row.case, id).await.as_deref()
+                == Some(CONNECTION_STATUS_PENDING_ACCEPTANCE)
+        })
+        .await;
+    }
 
     for (row, id) in table.iter().zip(created.iter()) {
         let case = row.case;
@@ -397,9 +407,10 @@ async fn rejecting_a_pending_request_moves_the_one_record_both_views_report() {
         );
     }
 
-    // A refusal is a decision, not a removal: the record of it stays reported, and
-    // the decision cannot be taken again.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // A refusal is a decision, not a removal: the record of it stays reported, the
+    // refusal it carries is reported again to a caller that asks for it, and the other
+    // decision cannot be taken on it at all. The loop above already waited for each
+    // record to come to rest at its refused status, which is where it stays.
     for (row, id) in table.iter().zip(created.iter()) {
         let case = row.case;
         assert_eq!(
@@ -407,33 +418,131 @@ async fn rejecting_a_pending_request_moves_the_one_record_both_views_report() {
             Some(CONNECTION_STATUS_REJECTED),
             "case {case}: a refused request stays reported at rest"
         );
-        for (operation, answer) in [
-            ("RejectInboundConnection", reject(&emulator, id).await),
-            ("AcceptInboundConnection", accept(&emulator, id).await),
-        ] {
-            assert_eq!(
-                answer.status, 409,
-                "case {case}: expected {operation} on a refused request to answer 409, got {} \
-                 with {:?}",
-                answer.status, answer.body
-            );
-            assert_eq!(
-                error_code(&answer),
-                "DisabledOperationException",
-                "case {case}: expected {operation} to answer DisabledOperationException, got {:?}",
-                answer.body
-            );
-            assert_eq!(
-                error_message(&answer),
-                format!(
-                    "Connection {id} is in {CONNECTION_STATUS_REJECTED} state, not \
-                     {CONNECTION_STATUS_PENDING_ACCEPTANCE}"
-                ),
-                "case {case}: expected {operation} to name the status the connection is in, got \
-                 {:?}",
-                answer.body
-            );
+
+        // The refusal this caller asks for is the one already in force, so the answer
+        // is the refused connection rather than a refusal of the call.
+        let again = reject(&emulator, id).await;
+        assert_eq!(
+            again.status, 200,
+            "case {case}: expected a repeat RejectInboundConnection to answer 200, got {} with \
+             {:?}",
+            again.status, again.body
+        );
+        assert_eq!(
+            status_code(&again.body["Connection"], case),
+            CONNECTION_STATUS_REJECTED,
+            "case {case}: expected the repeat refusal to report the connection at \
+             {CONNECTION_STATUS_REJECTED}, got {:?}",
+            again.body
+        );
+        assert_eq!(
+            inbound_status(&emulator, case, id).await.as_deref(),
+            Some(CONNECTION_STATUS_REJECTED),
+            "case {case}: a decision already taken is not taken again, so the record stays at rest"
+        );
+
+        // Accepting it is the OTHER decision, which a refused request cannot take.
+        let answer = accept(&emulator, id).await;
+        assert_eq!(
+            answer.status, 409,
+            "case {case}: expected AcceptInboundConnection on a refused request to answer 409, \
+             got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            error_code(&answer),
+            "DisabledOperationException",
+            "case {case}: expected AcceptInboundConnection to answer DisabledOperationException, \
+             got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            error_message(&answer),
+            format!(
+                "Connection {id} is in {CONNECTION_STATUS_REJECTED} state, not \
+                 {CONNECTION_STATUS_PENDING_ACCEPTANCE}"
+            ),
+            "case {case}: expected AcceptInboundConnection to name the status the connection is \
+             in, got {:?}",
+            answer.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_already_in_force_is_reported_rather_than_decided_again() {
+    let emulator = Emulator::new();
+    created_domain(&emulator, "twice-source").await;
+    created_domain(&emulator, "twice-destination").await;
+
+    let id = pending_connection(
+        &emulator,
+        "refused twice",
+        "reject-twice",
+        "twice-source",
+        "twice-destination",
+    )
+    .await;
+    let first = reject(&emulator, &id).await;
+    assert_eq!(
+        first.status, 200,
+        "case the first refusal: expected 200, got {} with {:?}",
+        first.status, first.body
+    );
+
+    // Every status a refused request holds carries the SAME decision, so asking for
+    // that decision again asks for an outcome already in force: it is answered with the
+    // connection as the refusal left it, taken while the refusal is being carried out
+    // and once the refused request is at rest.
+    let stages = [
+        ("while the refusal is being carried out", false),
+        ("once the refused request is at rest", true),
+    ];
+    for (case, at_rest) in stages {
+        if at_rest {
+            walks_to_rejected(&emulator, case, &id).await;
         }
+        let before = inbound_status(&emulator, case, &id).await;
+
+        let again = reject(&emulator, &id).await;
+        assert_eq!(
+            again.status, 200,
+            "case {case}: a refusal already in force is reported, got {} with {:?}",
+            again.status, again.body
+        );
+        let refused = &again.body["Connection"];
+        assert_eq!(
+            refused["ConnectionId"],
+            json!(id),
+            "case {case}: expected the answer to carry the connection {id:?}, got {:?}",
+            again.body
+        );
+        let reported_status = status_code(refused, case);
+        assert!(
+            REJECTED_CHAIN.contains(&reported_status.as_str()),
+            "case {case}: expected one of {REJECTED_CHAIN:?}, got {reported_status:?}"
+        );
+        assert!(
+            refused["ConnectionStatus"]["Message"].is_null(),
+            "case {case}: the service has nothing to add to the status, so the answer carries no \
+             Message, got {:?}",
+            refused["ConnectionStatus"]["Message"]
+        );
+
+        // A decision already taken is not taken a second time: the record is where the
+        // clock left it, never back at the start of the refused lifecycle.
+        let after = inbound_status(&emulator, case, &id).await;
+        let was = before
+            .as_deref()
+            .and_then(|status| REJECTED_CHAIN.iter().position(|step| *step == status));
+        let is = after
+            .as_deref()
+            .and_then(|status| REJECTED_CHAIN.iter().position(|step| *step == status));
+        assert!(
+            is >= was,
+            "case {case}: a repeated refusal never moves the connection back, it was {before:?} \
+             and is {after:?}"
+        );
     }
 }
 
@@ -696,12 +805,35 @@ async fn a_delete_brings_the_one_record_both_views_report_to_rest() {
             again.body
         );
 
-        // A decision about a connection that is gone is not available: the refusal
-        // names the status the destination owner's view is actually in.
-        for (operation, answer) in [
-            ("AcceptInboundConnection", accept(&emulator, &id).await),
-            ("RejectInboundConnection", reject(&emulator, &id).await),
-        ] {
+        // A decision about a connection that is GONE is not available: the refusal
+        // names the status the destination owner's view is actually in. Where that view
+        // rests on the refusal it took itself, the refusal is still in force, so asking
+        // for it reports the refused connection and only the other decision is refused.
+        let refused_decisions: Vec<&str> = if row.inbound_at_rest == CONNECTION_STATUS_REJECTED {
+            let again = reject(&emulator, &id).await;
+            assert_eq!(
+                again.status, 200,
+                "case {case}: expected RejectInboundConnection on a view resting at \
+                 {CONNECTION_STATUS_REJECTED} to answer 200, got {} with {:?}",
+                again.status, again.body
+            );
+            assert_eq!(
+                status_code(&again.body["Connection"], case),
+                CONNECTION_STATUS_REJECTED,
+                "case {case}: expected the repeat refusal to report the connection at \
+                 {CONNECTION_STATUS_REJECTED}, got {:?}",
+                again.body
+            );
+            vec!["AcceptInboundConnection"]
+        } else {
+            vec!["AcceptInboundConnection", "RejectInboundConnection"]
+        };
+        for operation in refused_decisions {
+            let answer = if operation == "AcceptInboundConnection" {
+                accept(&emulator, &id).await
+            } else {
+                reject(&emulator, &id).await
+            };
             assert_eq!(
                 answer.status, 409,
                 "case {case}: expected {operation} on a deleted connection to answer 409, got {} \
