@@ -75,7 +75,7 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
         // the call that would put a resource back cannot make it, which is what leaves the
         // stack in `UPDATE_ROLLBACK_FAILED` below.
         let role = service_role::ServiceRole::of(engine, owed.role_arn.as_deref());
-        let reverted = service_role::acting_as(
+        let mut reverted = service_role::acting_as(
             role,
             provisioning::reconcile(
                 ctx,
@@ -97,6 +97,9 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
             ),
         )
         .await;
+        // ...and a resource whose change no call of its owning service can make is one this
+        // rollback cannot put back either, which is the failure reported here.
+        fail_unappliable_reverts(&outstanding.unappliable_change, &mut reverted);
         let mut store = state.lock();
         let Some(stack) = store.resolve_mut(&owed.region, &owed.stack_id) else {
             continue;
@@ -145,6 +148,62 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
             );
         }
     }
+}
+
+/// Fail the ROLLBACK of every resource whose declared change no call of the owning service can
+/// make.
+///
+/// Nothing was changed anywhere for such a resource: the service that owns it publishes no call
+/// that could apply the property the declaration stated differently, which is why its update
+/// failed ([`provisioning::Materialised::unappliable_change`]). Putting that property back is
+/// the SAME change in the other direction, and there is no call for that either — so the
+/// rollback of that resource cannot be carried out, which is what leaves the stack in
+/// `UPDATE_ROLLBACK_FAILED`, the state `ContinueUpdateRollback` resumes from, rather than
+/// reporting a rollback nothing performed as complete. A resumption of that rollback asks the
+/// same question again, and is answered the same way, until the resources it cannot put back
+/// are the ones it is told to skip.
+///
+/// The resource's own event carries the refusal its provider answered with, the same report its
+/// failed update carried ([`provisioning::Materialised::unappliable_change`] holds it). The
+/// stack's own reason names the resources it could not put back, as the summary of resources a
+/// failed operation reports ([`resource_failure_summary`]) — unless the walk already failed on
+/// something else, whose reason is the one the rollback is already reporting.
+pub fn fail_unappliable_reverts(
+    unappliable: &::std::collections::BTreeMap<String, String>,
+    reverted: &mut provisioning::Materialised,
+) {
+    let unrevertable: Vec<provisioning::ResourceTransition> = reverted
+        .resources
+        .iter()
+        .filter_map(|resource| {
+            let reason = unappliable.get(&resource.logical_id)?;
+            Some(provisioning::ResourceTransition {
+                logical_id: resource.logical_id.clone(),
+                resource_type: resource.resource_type.clone(),
+                physical_resource_id: physical_resource_id(resource),
+                status: resource_status::UPDATE_ROLLBACK_FAILED.to_string(),
+                reason: Some(reason.clone()),
+                // Nothing was configured, so there is no stage of a provisioning to report
+                // ([`detailed_status`]).
+                detailed_status: None,
+                resource_properties: resource.properties_blob(),
+                // A transition of the resource, not a Hook invocation against it.
+                hook: None,
+            })
+        })
+        .collect();
+    if unrevertable.is_empty() {
+        return;
+    }
+    reverted.failure.get_or_insert_with(|| {
+        resource_failure_summary(
+            failed_action::UPDATE,
+            unrevertable
+                .iter()
+                .map(|transition| transition.logical_id.as_str()),
+        )
+    });
+    reverted.transitions.extend(unrevertable);
 }
 
 impl StoredStack {
@@ -209,4 +268,8 @@ pub struct OwedRollback {
     /// rollback therefore declares the previous configuration of again whatever the records
     /// say ([`provisioning::Materialised::part_changed`] records why a record is not enough).
     pub part_changed: ::std::collections::BTreeSet<String>,
+    /// The resources whose declared change the OWNING SERVICE cannot make at all, by the
+    /// refusal its provider answered with: this rollback cannot carry such a change out either
+    /// ([`provisioning::Materialised::unappliable_change`] records why).
+    pub unappliable_change: ::std::collections::BTreeMap<String, String>,
 }

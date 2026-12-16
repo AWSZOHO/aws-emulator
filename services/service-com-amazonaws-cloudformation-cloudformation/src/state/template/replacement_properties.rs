@@ -30,6 +30,14 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
         // instead of overwriting it") — so a replacement that keeps the location cannot create
         // the new record while the old one is there.
         || resource_type == APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG
+        // A METRIC FILTER is the case where both resources existing at once would be wrong
+        // rather than refused: a metric filter PUBLISHES a metric from the events of its group
+        // that match it, so for the window in which the filter it replaces is still on the
+        // group both of them would match the same events and publish the same transformation
+        // twice. CloudFormation therefore takes the filter it replaces off the group before
+        // putting the one that replaces it on, so no datapoint is ever counted by two filters
+        // of one logical resource.
+        || resource_type == crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER
 }
 
 /// The properties of this type a resource cannot take a NEW VALUE for while it goes on

@@ -1171,328 +1171,6 @@ impl StackProvenance {
     }
 }
 
-/// One transition a stack operation made ONE of its resources go through, as
-/// CloudFormation records a `StackEvent` for it.
-///
-/// A stack operation is not one transition but a walk over the template's resources, and
-/// CloudFormation records the walk: an `*_IN_PROGRESS` event when it starts acting on a
-/// resource, a second one that says the create was initiated in the service that owns it,
-/// and a `*_COMPLETE` or `*_FAILED` event when that service has answered.
-/// That is what names the resource a deployment failed on, and what carries the owning
-/// service's own refusal ([`Self::reason`]) — neither of which the STACK's own events can
-/// say, since they describe the operation as a whole.
-///
-/// WHEN each of those happened is not recorded here. The calls below run in-process, one
-/// after another, so the wall clock while they return says nothing about the walk: the
-/// instant a resource was scheduled and the instant it finished follow from the dependency
-/// graph and from the signals a wait condition waited for, which is
-/// [`super::timeline`]'s to compute.
-///
-/// Collected here rather than written straight to the store because the calls that make a
-/// resource exist run with the store UNLOCKED: the operation that drove them records them
-/// on the stack ([`super::StoredStack::schedule_resource_events`]) when it takes the lock
-/// again.
-#[derive(Debug, Clone)]
-pub struct ResourceTransition {
-    /// `StackEvent$LogicalResourceId`: the name the template gives the resource.
-    pub logical_id: String,
-    /// `StackEvent$ResourceType`.
-    pub resource_type: String,
-    /// `StackEvent$PhysicalResourceId`, which a resource nothing has created yet — and one
-    /// whose create was refused — does not have.
-    pub physical_resource_id: Option<String>,
-    /// `StackEvent$ResourceStatus`, from the model's `ResourceStatus` enum
-    /// ([`super::resource_status`]).
-    pub status: String,
-    /// `StackEvent$ResourceStatusReason`: "Success/failure message associated with the
-    /// resource" — the owning service's refusal for a failed transition, and nothing for
-    /// one that succeeded.
-    pub reason: Option<String>,
-    /// `StackEvent$DetailedStatus`: the stage of the resource's provisioning this transition
-    /// reports finishing, for the one transition that reports one
-    /// ([`super::detailed_status`]).
-    pub detailed_status: Option<&'static str>,
-    /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
-    /// resource" — the properties document the template declares for it, which is what the
-    /// deployment asked the owning service for.
-    pub resource_properties: Option<String>,
-    /// The HOOK INVOCATION this record reports, for an event that reports one rather than a
-    /// transition of the resource ([`hooks::HookInvocation`]): a Hook is invoked AGAINST a
-    /// resource, so both records of each invocation are recorded on that resource's event
-    /// stream, carrying the resource's in-progress status and the Hook members.
-    ///
-    /// `None` for every event that reports what the deployment itself did to the resource.
-    pub hook: Option<hooks::HookInvocation>,
-}
-
-impl ResourceTransition {
-    /// The transition a resource is STARTING: `*_IN_PROGRESS`, reporting the identifier the
-    /// resource has at that point — the one it already carries for a change to, or the
-    /// removal of, a resource that exists.
-    ///
-    /// The walk opens a transition this way only for a resource that IS there: a create's own
-    /// opening transition names no instance yet ([`Self::creating`]).
-    fn starting(resource: &StoredResource, status: &str) -> Self {
-        Self {
-            logical_id: resource.logical_id.clone(),
-            resource_type: resource.resource_type.clone(),
-            physical_resource_id: super::physical_resource_id(resource),
-            status: status.to_string(),
-            reason: None,
-            detailed_status: None,
-            resource_properties: resource.properties_blob(),
-            hook: None,
-        }
-    }
-
-    /// The transition that OPENS a resource's create before anything exists: `status` is
-    /// `CREATE_IN_PROGRESS` for a resource the stack does not have, and the UPDATE's own
-    /// in-progress status for one this deployment REPLACES ([`Replacing`]), with that
-    /// replacement's `reason` beside it.
-    ///
-    /// `StackEvent$PhysicalResourceId` is "the name or unique identifier associated with
-    /// the physical instance of the resource", and there is no such instance yet, so this
-    /// event names an EMPTY one — the member is reported, and what it reports is that
-    /// nothing has been created under it so far.
-    fn creating(resource: &StoredResource, status: &str, reason: Option<&'static str>) -> Self {
-        Self {
-            physical_resource_id: Some(String::new()),
-            reason: reason.map(ToString::to_string),
-            ..Self::starting(resource, status)
-        }
-    }
-
-    /// The transition that OPENS the update of a resource whose replacement has to DELETE the
-    /// physical resource the stack has before creating the one that replaces it
-    /// ([`super::template::replacement_deletes_first`]).
-    ///
-    /// `StackEvent$PhysicalResourceId` is "the name or unique identifier associated with the
-    /// physical instance of the resource", and the instance this transition is about is the one
-    /// the logical resource still carries: nothing has been created yet, and what happens next
-    /// is that THIS instance is taken down. The records of the create that follows name the
-    /// instance that replaces it.
-    fn opening_on(resource: &StoredResource, replaced: &StoredResource, status: &str) -> Self {
-        Self {
-            physical_resource_id: super::physical_resource_id(replaced),
-            ..Self::starting(resource, status)
-        }
-    }
-
-    /// The transition that reports the create of a resource was INITIATED: the second
-    /// in-progress event CloudFormation records for it, once the request to create it
-    /// has gone to the service that owns it, naming the identifier it is being created
-    /// under. `status` is the one the opening transition carried.
-    fn initiated(resource: &StoredResource, status: &str) -> Self {
-        Self {
-            reason: Some(super::RESOURCE_CREATION_INITIATED.to_string()),
-            ..Self::finished(resource, status, None)
-        }
-    }
-
-    /// The transition that reports the resource CONFIGURED: the in-progress event
-    /// CloudFormation records once the configuration the deployment asked for is with the
-    /// service that owns the resource and what is left is the resource becoming consistent
-    /// there ([`super::RESOURCE_EVENTUAL_CONSISTENCY_CHECK`]).
-    ///
-    /// This is the record that carries `DetailedStatus`
-    /// [`super::detailed_status::CONFIGURATION_COMPLETE`] — the one transition of a
-    /// provisioning that reports a detailed status at all. `status` is the one the
-    /// transition's earlier records carried.
-    fn configured(resource: &StoredResource, status: &str) -> Self {
-        Self {
-            reason: Some(super::RESOURCE_EVENTUAL_CONSISTENCY_CHECK.to_string()),
-            detailed_status: Some(super::detailed_status::CONFIGURATION_COMPLETE),
-            ..Self::finished(resource, status, None)
-        }
-    }
-
-    /// Record every transition a resource whose create the owning service ACCEPTED owes, in
-    /// the order the walk makes them: the create was initiated there ([`Self::initiated`]),
-    /// and — for a type whose create leaves the resource becoming consistent in that service
-    /// ([`super::detailed_status::reports_configuration_applied`]) — the configuration it was
-    /// initiated with is applied ([`Self::configured`]). A type the owning service holds
-    /// usable as soon as it answers has no consistency stage, so its provisioning records the
-    /// initiation and then its terminal transition, and nothing between them.
-    ///
-    /// Appended one at a time, holding no pair of them in the caller's frame: the walk that
-    /// calls this is one async state machine over every resource of a template, and what it
-    /// keeps live across the calls it makes is what takes a deployment of a wide template
-    /// past the thread's stack.
-    fn record_initiated_and_configured(
-        transitions: &mut Vec<Self>,
-        resource: &StoredResource,
-        status: &str,
-    ) {
-        transitions.push(Self::initiated(resource, status));
-        if super::detailed_status::reports_configuration_applied(&resource.resource_type) {
-            transitions.push(Self::configured(resource, status));
-        }
-    }
-
-    /// Record every TERMINAL transition a resource this walk created owes: the status its
-    /// create reached, and — where the create's records are not the logical resource's last
-    /// word ([`Reporting::closing`]) — the status its own operation closes on.
-    ///
-    /// Appended one at a time for the reason [`Self::record_initiated_and_configured`]
-    /// records.
-    fn record_completed(
-        transitions: &mut Vec<Self>,
-        resource: &StoredResource,
-        reporting: Reporting,
-    ) {
-        transitions.push(Self::finished(resource, reporting.completed, None));
-        if let Some(closing) = reporting.closing {
-            transitions.push(Self::finished(resource, closing, None));
-        }
-    }
-
-    /// The transition a resource FINISHED: the status it reached, the identifier it carries
-    /// now, and the reason a failure came with.
-    fn finished(resource: &StoredResource, status: &str, reason: Option<String>) -> Self {
-        Self {
-            logical_id: resource.logical_id.clone(),
-            resource_type: resource.resource_type.clone(),
-            physical_resource_id: super::physical_resource_id(resource),
-            status: status.to_string(),
-            reason,
-            detailed_status: None,
-            resource_properties: resource.properties_blob(),
-            hook: None,
-        }
-    }
-
-    /// The transition a resource failed: as [`Self::finished`], with no identifier — the
-    /// event names the physical INSTANCE of the resource, and a create that failed made none.
-    ///
-    /// The RECORD is the other reading, and the other member: a resource CloudFormation issued
-    /// a create for goes on reporting the identifier it issued that create under
-    /// ([`super::physical_resource_id`]), which is the handle a client auditing the failed
-    /// deployment has.
-    fn failed(resource: &StoredResource, status: &str, reason: String) -> Self {
-        Self {
-            physical_resource_id: None,
-            ..Self::finished(resource, status, Some(reason))
-        }
-    }
-
-    /// The same transition, carrying the sentence CloudFormation words for what it is DOING
-    /// — as distinct from a refusal, which is the reason a failed transition carries.
-    ///
-    /// `StackEvent$ResourceStatusReason` is "Success/failure message associated with the
-    /// resource", and the events that report a resource being put back carry such a message
-    /// on both halves of the pair ([`failed_resource`]).
-    fn because(mut self, reason: &str) -> Self {
-        self.reason = Some(reason.to_string());
-        self
-    }
-
-    /// The same transition, reporting the properties the deployment ASKED the owning service
-    /// for rather than the ones the resource carries now.
-    ///
-    /// `StackEvent$ResourceProperties` is "BLOB of the properties used to create the
-    /// resource": what each event reports is the declaration THIS transition applied. For a
-    /// resource the stack already has, the record carries the configuration really in force
-    /// until the owning service has taken the new one ([`carry_forward`]) — so a transition of
-    /// a change in flight, and the failed transition of a change that service refused, would
-    /// otherwise report the document the deployment was replacing instead of the one it
-    /// submitted, and a client reading the event stream of a failed update could not see what
-    /// was asked for. The revert of such a change reports the configuration IT applies, which
-    /// is the one in force, so nothing there goes through here.
-    fn applying(mut self, properties: &::serde_json::Value) -> Self {
-        self.resource_properties = super::template::event_properties_blob(properties);
-        self
-    }
-}
-
-/// The statuses one resource's transitions are reported under in the walk that CREATES it,
-/// the verb its failure is summarised with, and the reason its opening transition carries.
-///
-/// A resource the stack does not have is CREATED, and its events are the `CREATE_*` ones. A
-/// resource the stack HAS, under an identity this deployment no longer asks for, is being
-/// REPLACED: CloudFormation creates the new physical resource as part of the update that
-/// asked for it, so the events are that UPDATE's own and the one that opens them says why
-/// the resource is being created at all ([`super::RESOURCE_REPLACEMENT_IN_PROGRESS`]) — which
-/// is what tells a client polling the stack that the resource it had was replaced rather than
-/// created for the first time. The old physical resource's removal is reported separately,
-/// when the update's cleanup takes it down.
-///
-/// A replacement whose owning service cannot hold both resources at once is reported
-/// differently, because what it DOES is different: it deletes the resource the stack has
-/// before it creates the one that replaces it
-/// ([`super::template::replacement_deletes_first`]), so its records are the logical
-/// resource's UPDATE opening on the instance it still has, the delete pair of that instance
-/// ([`take_down_replaced_resource`]), the CREATE pair of the instance that replaces it, and
-/// then the UPDATE this resource closes on ([`Self::closing`]). There is no window in which
-/// both exist, and the events are what say so.
-#[derive(Debug, Clone, Copy)]
-struct Reporting {
-    /// The status the resource's LEADING transition carries — the one that reports the
-    /// deployment has reached this resource, before anything is asked of the owning service.
-    opening: &'static str,
-    /// The status the resource's initiated transition carries.
-    in_progress: &'static str,
-    /// The status it reaches once the owning service has created it.
-    completed: &'static str,
-    /// The status it reaches when nothing created it.
-    failed: &'static str,
-    /// The verb the stack-level summary names this resource's failure under
-    /// ([`super::resource_failure_summary`]).
-    action: &'static str,
-    /// The reason the opening transition carries, which only a replacement has.
-    opening_reason: Option<&'static str>,
-    /// The status the LOGICAL resource's own operation closes on where the create's terminal
-    /// record is not the last one it owes: a replacement reported as the CREATE of the
-    /// instance that replaces the deleted one still closes on the UPDATE that asked for it.
-    /// `None` for a walk whose create's own terminal status is the resource's last word.
-    closing: Option<&'static str>,
-}
-
-impl Reporting {
-    /// How a resource of the creating walk is reported: `replacing` is whether the stack
-    /// already has this logical resource under an identity this declaration no longer asks
-    /// for, `deletes_first` whether that replacement has to take the resource it has down
-    /// before creating the one that replaces it, and `express` the deployment mode a create's
-    /// verb depends on ([`super::create_action`]).
-    fn of(replacing: bool, deletes_first: bool, express: bool) -> Self {
-        if deletes_first {
-            return Self {
-                opening: super::resource_status::UPDATE_IN_PROGRESS,
-                // What this walk does to the resource that replaces the deleted one is CREATE
-                // it, which is what its own records report; the announcement a
-                // create-before-delete replacement opens with is the delete's own reason
-                // here instead ([`super::RESOURCE_REPLACEMENT_DELETES_FIRST`]).
-                in_progress: super::resource_status::CREATE_IN_PROGRESS,
-                completed: super::resource_status::CREATE_COMPLETE,
-                failed: super::resource_status::UPDATE_FAILED,
-                action: super::failed_action::UPDATE,
-                opening_reason: None,
-                closing: Some(super::resource_status::UPDATE_COMPLETE),
-            };
-        }
-        if replacing {
-            Self {
-                opening: super::resource_status::UPDATE_IN_PROGRESS,
-                in_progress: super::resource_status::UPDATE_IN_PROGRESS,
-                completed: super::resource_status::UPDATE_COMPLETE,
-                failed: super::resource_status::UPDATE_FAILED,
-                action: super::failed_action::UPDATE,
-                opening_reason: Some(super::RESOURCE_REPLACEMENT_IN_PROGRESS),
-                closing: None,
-            }
-        } else {
-            Self {
-                opening: super::resource_status::CREATE_IN_PROGRESS,
-                in_progress: super::resource_status::CREATE_IN_PROGRESS,
-                completed: super::resource_status::CREATE_COMPLETE,
-                failed: super::resource_status::CREATE_FAILED,
-                action: super::create_action(express),
-                opening_reason: None,
-                closing: None,
-            }
-        }
-    }
-}
-
 /// What deploying a stack's template left its resources as.
 #[derive(Debug, Clone, Default)]
 pub struct Materialised {
@@ -1548,6 +1226,20 @@ pub struct Materialised {
     /// CloudFormation itself refused — cannot be part-changed and is not here: there is
     /// nothing in any service to put back for it.
     pub part_changed: BTreeSet<String>,
+    /// The resources whose declared change the OWNING SERVICE cannot make at all, by the
+    /// refusal its provider answered with ([`CREATE_ONLY_PROPERTY`]).
+    ///
+    /// Nothing anywhere was changed for such a resource — the property it states differently is
+    /// one that service fixes when the resource is created, and it publishes no call that
+    /// states it for a resource that exists — so there is nothing to put back, and nothing a
+    /// rollback could put back either: the REVERT is the same change in the other direction,
+    /// which has no call any more than the change itself had. The rollback of such a resource
+    /// therefore cannot be carried out
+    /// ([`super::outstanding_revert::fail_unappliable_reverts`] reports it as the failure it
+    /// is), which is what leaves the stack in `UPDATE_ROLLBACK_FAILED` — the state
+    /// `ContinueUpdateRollback` resumes from — rather than reporting a rollback nothing
+    /// performed as complete.
+    pub unappliable_change: ::std::collections::BTreeMap<String, String>,
     /// The physical resources this deployment SUPERSEDED and did NOT take down: the old half
     /// of a replacement whose new physical resource is not in force yet, because the
     /// operation is held at a resource-signal wait of that resource's own
@@ -3003,6 +2695,9 @@ pub async fn reconcile(
                         &mut resource,
                         existing,
                         &mut outcome,
+                        // The owning service was asked for this change, so the revert is asked
+                        // of it too.
+                        None,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -3032,6 +2727,9 @@ pub async fn reconcile(
                         &mut resource,
                         existing,
                         &mut outcome,
+                        // The owning service was asked for this change, so the revert is asked
+                        // of it too.
+                        None,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -3220,6 +2918,9 @@ pub async fn reconcile(
                                     &mut resource,
                                     existing,
                                     &mut outcome,
+                                    // The owning service was asked for this change, so the
+                                    // revert is asked of it too.
+                                    None,
                                 ))
                                 .await;
                                 outcome.resources.push(resource);
@@ -3286,20 +2987,43 @@ pub async fn reconcile(
                             &mut resource,
                             existing,
                             &mut outcome,
+                            None,
                         ))
                         .await;
                         outcome.resources.push(resource);
                         continue;
                     }
                     Err(refusal) => {
-                        // The owning service was asked to apply the change and refused. A
-                        // change reaches it as several calls, so what it has carried out of
-                        // this one is its own to say: the resource may be PART-CHANGED, and
-                        // the rollback of this deployment declares its previous
-                        // configuration again there rather than reading the record and
+                        // A change the provider itself refused because the OWNING SERVICE
+                        // cannot make it at all ([`CREATE_ONLY_PROPERTY`]) changed nothing
+                        // anywhere, and has no call in the other direction either: the rollback
+                        // of this resource is the one that cannot be carried out, carrying the
+                        // refusal its own event reports ([`Materialised::unappliable_change`]).
+                        //
+                        // Every other refusal is the owning service's answer to a change it WAS
+                        // asked for. A change reaches it as several calls, so what it has
+                        // carried out of this one is its own to say: the resource may be
+                        // PART-CHANGED, and the rollback of this deployment declares its
+                        // previous configuration again there rather than reading the record and
                         // concluding there is nothing to put back
                         // ([`Materialised::part_changed`]).
-                        outcome.part_changed.insert(resource.logical_id.clone());
+                        let unappliable = refusal.code == CREATE_ONLY_PROPERTY;
+                        if unappliable {
+                            // Composed here, where the refusal is: the rollback's own event
+                            // carries the same provider report as this one, under the token of
+                            // the resource request IT is ([`handler_failure_reason`] mints one
+                            // per call).
+                            outcome.unappliable_change.insert(
+                                resource.logical_id.clone(),
+                                handler_failure_reason(
+                                    owner_for(&resource.resource_type),
+                                    &refusal,
+                                    &resource.physical_resource_id,
+                                ),
+                            );
+                        } else {
+                            outcome.part_changed.insert(resource.logical_id.clone());
+                        }
                         failed.push((
                             resource.logical_id.clone(),
                             super::failed_action::UPDATE,
@@ -3316,6 +3040,16 @@ pub async fn reconcile(
                             )
                             .applying(&declared_properties),
                         );
+                        // ...and where no call can make the change back, this resource's own
+                        // revert is reported failed rather than attempted, carrying the same
+                        // provider report under a token of its own.
+                        let unrevertable = unappliable.then(|| {
+                            handler_failure_reason(
+                                owner_for(&resource.resource_type),
+                                &refusal,
+                                &resource.physical_resource_id,
+                            )
+                        });
                         Box::pin(roll_back_failed_resource(
                             ctx,
                             region,
@@ -3323,6 +3057,7 @@ pub async fn reconcile(
                             &mut resource,
                             existing,
                             &mut outcome,
+                            unrevertable,
                         ))
                         .await;
                         outcome.resources.push(resource);
@@ -3436,6 +3171,9 @@ pub async fn reconcile(
                         &mut resource,
                         existing,
                         &mut outcome,
+                        // The owning service was asked for this change, so the revert is asked
+                        // of it too.
+                        None,
                     ))
                     .await;
                     outcome.resources.push(resource);
@@ -3451,10 +3189,20 @@ pub async fn reconcile(
         // for a value the resource that exists cannot take, and what the deployment does is
         // create a new physical resource for it. That is reported as the UPDATE's own
         // transitions rather than as a first create ([`Reporting`]).
+        //
+        // A deployment that PUTS BACK what a failed operation changed
+        // ([`StackProvenance::putting_back`]) reads the same question of the LOGICAL resource
+        // instead: the stack had that resource before the operation it is reverting, so what
+        // this walk does to it is that resource's own update whether or not the instance the
+        // failed operation left still exists. A replacement that DELETED the resource it
+        // replaces and then failed to create the one replacing it is exactly that case — the
+        // logical resource is left with no instance at all — and the revert that re-creates it
+        // reports the update it is, with the create nested inside it, rather than the first
+        // create of a resource the stack never had.
         let superseded = previous
             .iter()
             .find(|existing| {
-                already_deployed(existing)
+                (already_deployed(existing) || stack.putting_back)
                     && existing.logical_id == resource.logical_id
                     && existing.resource_type == resource.resource_type
             })
@@ -3581,11 +3329,12 @@ pub async fn reconcile(
         });
         if let Some(reason) = collision {
             failed.push((resource.logical_id.clone(), reporting.action));
-            outcome.transitions.push(ResourceTransition::failed(
+            ResourceTransition::record_failed(
+                &mut outcome.transitions,
                 &resource,
-                reporting.failed,
+                reporting,
                 reason,
-            ));
+            );
             // The name belongs to the resource that already holds it, and nothing was created
             // under it for THIS one.
             forget_uncreated_identity(&mut resource, reporting);
@@ -3605,11 +3354,12 @@ pub async fn reconcile(
             // and the resource fails with the rule as its reason.
             if let Some(reason) = custom_resource::service_timeout_refusal(&deployed_properties) {
                 failed.push((resource.logical_id.clone(), reporting.action));
-                outcome.transitions.push(ResourceTransition::failed(
+                ResourceTransition::record_failed(
+                    &mut outcome.transitions,
                     &resource,
-                    reporting.failed,
+                    reporting,
                     reason.to_string(),
-                ));
+                );
                 forget_uncreated_identity(&mut resource, reporting);
                 outcome.resources.push(resource);
                 continue;
@@ -3667,11 +3417,12 @@ pub async fn reconcile(
                 // does on a refused create.
                 Err(refusal) => {
                     failed.push((resource.logical_id.clone(), reporting.action));
-                    outcome.transitions.push(ResourceTransition::failed(
+                    ResourceTransition::record_failed(
+                        &mut outcome.transitions,
                         &resource,
-                        reporting.failed,
+                        reporting,
                         handler_failure_reason(None, &refusal, &resource.physical_resource_id),
-                    ));
+                    );
                     forget_uncreated_identity(&mut resource, reporting);
                     outcome.resources.push(resource);
                     continue;
@@ -3701,11 +3452,12 @@ pub async fn reconcile(
         .await
         {
             failed.push((resource.logical_id.clone(), reporting.action));
-            outcome.transitions.push(ResourceTransition::failed(
+            ResourceTransition::record_failed(
+                &mut outcome.transitions,
                 &resource,
-                reporting.failed,
+                reporting,
                 reason,
-            ));
+            );
             forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
@@ -3719,11 +3471,12 @@ pub async fn reconcile(
         if let Some(reason) = super::stack_tags::declared_resource_tag_refusal(&deployed_properties)
         {
             failed.push((resource.logical_id.clone(), reporting.action));
-            outcome.transitions.push(ResourceTransition::failed(
+            ResourceTransition::record_failed(
+                &mut outcome.transitions,
                 &resource,
-                reporting.failed,
+                reporting,
                 reason.to_string(),
-            ));
+            );
             forget_uncreated_identity(&mut resource, reporting);
             outcome.resources.push(resource);
             continue;
@@ -3928,9 +3681,12 @@ pub async fn reconcile(
                 let reason = already_managed_reason(&resource, stack, &refusal).unwrap_or_else(
                     || handler_failure_reason(owner, &refusal, &resource.physical_resource_id),
                 );
-                outcome
-                    .transitions
-                    .push(ResourceTransition::failed(&resource, reporting.failed, reason));
+                ResourceTransition::record_failed(
+                    &mut outcome.transitions,
+                    &resource,
+                    reporting,
+                    reason,
+                );
                 // The create was ISSUED, so the identifier CloudFormation issued it under
                 // stays on the record; what the refusal takes away is one the create's own
                 // answer would have had to establish ([`forget_unassigned_identity`]).
@@ -4190,6 +3946,18 @@ pub async fn reconcile(
     outcome.stabilising.extend(deleted.removing);
     outcome
 }
+
+/// The error code a provider mints for a declared change the OWNING SERVICE cannot make AT ALL:
+/// a property that service fixes when the resource is created — "the value of `logGroupClass`
+/// can't be changed after a log group is created" is one — for which it publishes no call that
+/// states it on a resource that already exists.
+///
+/// It is no code any service answers, because nothing was asked of one: the provider refused the
+/// change itself. What it says is that the change has no call in EITHER direction, which is what
+/// makes the rollback of such an update fail as well
+/// ([`Materialised::unappliable_change`]) — as against a refusal the owning service answered,
+/// which says only that this one attempt was refused.
+pub const CREATE_ONLY_PROPERTY: &str = "CreateOnlyProperty";
 
 /// Record what an owning service already created: the resource exists there with the
 /// identity and the configuration it was created with, so the new record carries both
@@ -4717,6 +4485,12 @@ async fn take_down_replaced_resource(
     );
     let owner = owner_for(&replaced.resource_type);
     let taken_down = match owner {
+        // A record that stands for no resource in the owning service has nothing to take down
+        // ([`records_a_resource`], the one rule every teardown judges a record by): a
+        // replacement whose own create was REFUSED leaves exactly such a record behind, and the
+        // revert that replaces it in turn asks that service for nothing — the removal is
+        // already in the state the delete asks for.
+        Some(_) if !records_a_resource(replaced) => Ok(()),
         // Boxed for the reason every other provider call of this walk is boxed.
         Some(provisioner) => Box::pin(super::service_role::on_resource(
             super::service_role::target_of(replaced),
@@ -4947,6 +4721,8 @@ mod teardown_walk;
 /// for the reason the teardown walk's is: this one stays inside the length the build holds
 /// every file to.
 mod reported_identity;
+mod resource_transitions;
+pub use resource_transitions::*;
 use reported_identity::*;
 use teardown_walk::{DELETE_ATTEMPTS, delete_pass, replacement_policies_as_declared};
 pub use teardown_walk::unwind;

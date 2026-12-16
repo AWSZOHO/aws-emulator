@@ -163,26 +163,40 @@ pub(super) async fn settle(
                 failed.push((pending.logical_id.clone(), pending.reporting.action));
                 let reason =
                     provider_failure_reason(owner, &pending.physical_resource_id, failure);
-                let finished = ResourceTransition::finished(
-                    &outcome.resources[at],
-                    pending.reporting.failed,
-                    Some(reason),
-                );
-                outcome.transitions.push(finished);
+                record_not_stabilised(outcome, at, pending.reporting, reason);
                 unpublished.remove(&pending.logical_id);
             }
             Err(refusal) => {
                 failed.push((pending.logical_id.clone(), pending.reporting.action));
                 let reason =
                     handler_failure_reason(owner, &refusal, &pending.physical_resource_id);
-                let finished = ResourceTransition::finished(
-                    &outcome.resources[at],
-                    pending.reporting.failed,
-                    Some(reason),
-                );
-                outcome.transitions.push(finished);
+                record_not_stabilised(outcome, at, pending.reporting, reason);
                 unpublished.remove(&pending.logical_id);
             }
         }
     }
+}
+
+/// Record the failure of a resource whose create the owning service ACCEPTED and then did not
+/// bring up: the CREATE's own failed status where this walk had a resource to take down before
+/// that create ([`Reporting::create_failed`]), and then the status the logical resource's own
+/// operation closes on.
+///
+/// Both keep the identifier the create was issued under
+/// ([`ResourceTransition::finished`]): the resource exists in that service, so the record of
+/// what became of it names the instance it exists as.
+fn record_not_stabilised(
+    outcome: &mut Materialised,
+    at: usize,
+    reporting: Reporting,
+    reason: String,
+) {
+    if let Some(create_failed) = reporting.create_failed {
+        let record =
+            ResourceTransition::finished(&outcome.resources[at], create_failed, Some(reason.clone()));
+        outcome.transitions.push(record);
+    }
+    let record =
+        ResourceTransition::finished(&outcome.resources[at], reporting.failed, Some(reason));
+    outcome.transitions.push(record);
 }

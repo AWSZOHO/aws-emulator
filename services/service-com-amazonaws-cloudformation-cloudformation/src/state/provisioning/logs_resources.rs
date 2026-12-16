@@ -30,16 +30,23 @@
 //!
 //! ## The properties
 //!
-//! `AWS::Logs::LogGroup`'s properties are three members of `CreateLogGroup` under the same
-//! names up to case (`KmsKeyId`, `LogGroupClass`, `Tags`, beside the `LogGroupName` the
-//! group is created under) plus three settings that owning service applies through a CALL OF
-//! ITS OWN on the group that now exists, each of which is made here so the group ends up
-//! configured as the declaration asks:
+//! `AWS::Logs::LogGroup`'s properties are four members of `CreateLogGroup` under the same
+//! names up to case (`DeletionProtectionEnabled`, `KmsKeyId`, `LogGroupClass`, `Tags`, beside
+//! the `LogGroupName` the group is created under) plus three settings that owning service
+//! applies through a CALL OF ITS OWN on the group that now exists, each of which is made here
+//! so the group ends up configured as the declaration asks:
 //!
 //! * `RetentionInDays` is `PutRetentionPolicy` ("Sets the retention of the specified log
 //!   group");
 //! * `DataProtectionPolicy` is `PutDataProtectionPolicy`;
 //! * `FieldIndexPolicies` is `PutIndexPolicy`, one call per policy the list carries.
+//!
+//! The group's `DeletionProtectionEnabled` travels with the create and is turned on and off on
+//! the group that exists with `PutLogGroupDeletionProtection` ("enables or disables deletion
+//! protection for the specified log group"), so a stack can flip it without replacing the
+//! group — and while it is ON, that service refuses the group's removal, which is what leaves
+//! a stack that declared the protection unable to delete the group it owns
+//! ([`refused_removal`] words that refusal as the provider raises it).
 //!
 //! `AWS::Logs::LogStream`'s two properties are `CreateLogStream`'s own members, and
 //! `AWS::Logs::MetricFilter`'s are `PutMetricFilter`'s — that one call being documented
@@ -145,18 +152,31 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
 /// the group's own name property.
 const LOG_GROUP_NAME: &str = "LogGroupName";
 
-/// The properties `AWS::Logs::LogGroup` publishes. Every one is applied: the three
+/// The property stating the class a group is created under, which is `CreateLogGroup`'s own
+/// `logGroupClass` member and fixed from the moment that call answers
+/// ([`class_cannot_change`]).
+const LOG_GROUP_CLASS: &str = "LogGroupClass";
+
+/// The properties `AWS::Logs::LogGroup` publishes. Every one is applied: the four
 /// `CreateLogGroup` carries, and the three the owning service applies with a call of its own
 /// ([`group_settings`]).
 const LOG_GROUP_PROPERTIES: &[&str] = &[
     "DataProtectionPolicy",
+    DELETION_PROTECTION_ENABLED,
     "FieldIndexPolicies",
     "KmsKeyId",
-    "LogGroupClass",
+    LOG_GROUP_CLASS,
     "LogGroupName",
     "RetentionInDays",
     "Tags",
 ];
+
+/// The property that keeps the group from being destroyed: `CreateLogGroup`'s own
+/// `deletionProtectionEnabled` — "when enabled on a log group, deletion protection blocks all
+/// deletion operations until it is explicitly disabled" — which `PutLogGroupDeletionProtection`
+/// ("enables or disables deletion protection for the specified log group") is what changes on
+/// the group that exists.
+const DELETION_PROTECTION_ENABLED: &str = "DeletionProtectionEnabled";
 
 /// Every property `AWS::Logs::LogStream` publishes: the group that holds the stream, and the
 /// stream's own name.
@@ -323,10 +343,23 @@ async fn create_log_group(
     let name = resource.physical_resource_id.clone();
     let mut request = Map::new();
     request.insert("logGroupName".to_string(), Value::String(name.clone()));
-    for (property, member) in [("KmsKeyId", "kmsKeyId"), ("LogGroupClass", "logGroupClass")] {
+    for (property, member) in [("KmsKeyId", "kmsKeyId"), (LOG_GROUP_CLASS, "logGroupClass")] {
         if let Some(value) = declared_text(&resource.properties, property) {
             request.insert(member.to_string(), Value::String(value));
         }
+    }
+    // ...and the group is created WITH its deletion protection, which is the create's own
+    // member: "use this parameter to enable deletion protection for the new log group", whose
+    // default is a group created without it, so a declaration that states none sends none.
+    if let Some(protected) = resource
+        .properties
+        .get(DELETION_PROTECTION_ENABLED)
+        .and_then(declared_flag)
+    {
+        request.insert(
+            "deletionProtectionEnabled".to_string(),
+            Value::Bool(protected),
+        );
     }
     // The group carries the tags its declaration asks for plus the ones CloudFormation gives
     // the resource, as `CreateLogGroup`'s own `tags` map — less the keys in AWS's reserved
@@ -662,9 +695,13 @@ pub(super) fn removal() -> Removal {
 /// `KmsKeyId` is the key the group's data is encrypted with, which that service changes with
 /// `AssociateKmsKey`/`DisassociateKmsKey`.
 ///
-/// `Ok(None)` is a change no call can make: a log group's `LogGroupClass` is fixed when the
-/// group is created, and a stream's own NAME is its identity, so such a deployment reports
-/// the change as not applied rather than as a success that dropped the caller's change.
+/// A log group's `LogGroupClass` is REFUSED: "the value of `logGroupClass` can't be changed
+/// after a log group is created", and no call of that service states it for a group that
+/// exists, so a deployment that asks for one fails the resource and its ROLLBACK with it
+/// ([`class_cannot_change`]) rather than reporting a success that dropped the caller's change.
+///
+/// `Ok(None)` is a change no call can make on a resource whose identity is what the declaration
+/// moves: a stream's own NAME, which the deployment replaces the resource for instead.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -675,12 +712,10 @@ pub(super) async fn update(
     match kind {
         Kind::LogGroup => {
             refuse_unapplied_properties(declared, &resource.resource_type, LOG_GROUP_PROPERTIES)?;
-            // The class a group was created under cannot be changed on the group that
-            // exists: `CreateLogGroup` is the one call that states it.
-            if declared_text(declared, "LogGroupClass")
-                != declared_text(&resource.properties, "LogGroupClass")
+            if declared_text(declared, LOG_GROUP_CLASS)
+                != declared_text(&resource.properties, LOG_GROUP_CLASS)
             {
-                return Ok(None);
+                return Err(class_cannot_change());
             }
             let name = resource.physical_resource_id.clone();
             update_log_group(ctx, region, &name, &resource.properties, declared).await?;
@@ -727,6 +762,39 @@ pub(super) async fn update(
             .await
             .map(Some),
     }
+}
+
+/// The refusal of a declaration that states a log group's CLASS differently from the one the
+/// group was created under.
+///
+/// "The value of `logGroupClass` can't be changed after a log group is created"
+/// (`CreateLogGroup$logGroupClass`): that create is the one call of the owning service that
+/// states the class at all, so there is no call to make for the change — nor for the change
+/// BACK, which is what fails the rollback of such a deployment as well
+/// ([`super::CREATE_ONLY_PROPERTY`] is the code that says so).
+///
+/// The provider refused the REQUEST itself rather than passing on an answer of that service, so
+/// what it reports is its own exception for exactly that, stating the TYPE IT MANAGES
+/// ([`refused_removal`] is the same wording for the removal this provider refuses) — nothing
+/// here comes from any one deployment.
+fn class_cannot_change() -> Refusal {
+    provider_refusal(Kind::LogGroup, super::CREATE_ONLY_PROPERTY)
+}
+
+/// The refusal the provider of `kind` raises for a request IT refuses, under `code`.
+///
+/// A provider written against the resource-provider plugin re-raises such a request as that
+/// plugin's invalid-request exception, stating what IT was doing — which, where no answer of the
+/// owning service is being passed on, is the type it manages and nothing else
+/// ([`super::invalid_request_exception`] with no sentence behind it).
+fn provider_refusal(kind: Kind, code: &str) -> Refusal {
+    super::invalid_request_exception(
+        type_name(kind),
+        Refusal {
+            code: code.to_string(),
+            message: String::new(),
+        },
+    )
 }
 
 /// Whether a declaration states a DIFFERENT log group from the one the record's resource
@@ -856,6 +924,30 @@ async fn update_log_group(
             call_logs(ctx, region, Kind::LogGroup, "PutIndexPolicy", &request).await?;
         }
     }
+    // Deletion protection is turned on and off on the group that exists, through the call that
+    // service publishes for exactly that: "enables or disables deletion protection for the
+    // specified log group". A declaration that no longer states it asks for the default a group
+    // is created with, which is protection disabled.
+    let protected = |properties: &Value| {
+        properties
+            .get(DELETION_PROTECTION_ENABLED)
+            .and_then(declared_flag)
+            .unwrap_or(false)
+    };
+    if protected(after) != protected(before) {
+        let request = serde_json::json!({
+            "logGroupIdentifier": name,
+            "deletionProtectionEnabled": protected(after),
+        });
+        call_logs(
+            ctx,
+            region,
+            Kind::LogGroup,
+            "PutLogGroupDeletionProtection",
+            &request,
+        )
+        .await?;
+    }
     let key_before = declared_text(before, "KmsKeyId");
     let key_after = declared_text(after, "KmsKeyId");
     if key_after != key_before {
@@ -927,7 +1019,30 @@ pub(super) async fn delete(
     match call_logs(ctx, region, kind, operation, &request).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == NOT_FOUND => Ok(()),
-        Err(refusal) => Err(refusal),
+        Err(refusal) => Err(refused_removal(kind, refusal)),
+    }
+}
+
+/// The refusal of a REMOVAL as the provider of `kind` reports it.
+///
+/// A log group's provider re-raises a refusal of the delete REQUEST as the resource-provider
+/// plugin's invalid-request exception stating the TYPE IT MANAGES and nothing else
+/// ([`super::invalid_request_exception`] with no sentence of the owning service behind it):
+/// what a client is told is that the request to remove a resource of this type was not a valid
+/// one, which is the whole of what that provider's delete path says. The group a deployment
+/// cannot remove while deletion protection is on is exactly that case — "deletion protection
+/// blocks all deletion operations until it is explicitly disabled", and that service refuses
+/// the call as a parameter it cannot act on.
+///
+/// Every other kind reports the removal's refusal the way its other refusals are reported
+/// ([`provider_exception`]), and so does a refusal of any class other than that one
+/// exception's, which is a refusal the wording does not belong to.
+fn refused_removal(kind: Kind, refusal: Refusal) -> Refusal {
+    match kind {
+        Kind::LogGroup => provider_refusal(kind, &refusal.code),
+        Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
+            refusal
+        }
     }
 }
 
@@ -989,7 +1104,8 @@ pub(super) async fn actual_configuration(
             for (property, member) in [
                 ("LogGroupName", "logGroupName"),
                 ("KmsKeyId", "kmsKeyId"),
-                ("LogGroupClass", "logGroupClass"),
+                (LOG_GROUP_CLASS, "logGroupClass"),
+                (DELETION_PROTECTION_ENABLED, "deletionProtectionEnabled"),
                 ("RetentionInDays", "retentionInDays"),
             ] {
                 if let Some(value) = group.get(member) {

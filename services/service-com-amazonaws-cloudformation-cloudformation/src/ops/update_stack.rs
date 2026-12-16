@@ -1617,6 +1617,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this rollback declares the previous configuration of again whatever the
             // records say ([`crate::state::provisioning::Materialised::part_changed`]).
             part_changed: materialised.part_changed.clone(),
+            // ...and the resources whose change NO CALL of their owning service can make,
+            // whose rollback cannot be carried out either
+            // ([`crate::state::provisioning::Materialised::unappliable_change`]).
+            unappliable_change: materialised.unappliable_change.clone(),
         };
         {
             let mut store = state.lock();

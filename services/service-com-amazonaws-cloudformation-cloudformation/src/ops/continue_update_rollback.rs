@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store lock is taken for the write and RELEASED at the end of this block: the
         // calls that put the resources back run after it, and each of those reaches another
         // service's own handler.
-        let (stack_id, region, declared, against, provenance, role_arn, policies) = {
+        let (stack_id, region, declared, against, unappliable, provenance, role_arn, policies) = {
             let mut store = state.lock();
             store.settle(now);
 
@@ -353,11 +353,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .collect()
                 })
                 .unwrap_or_default();
+            // ...and the resources whose change NO CALL of their owning service can make, which
+            // a resumption cannot put back either unless it is told to skip them
+            // ([`crate::state::OwedRollback::unappliable_change`]).
+            let unappliable: ::std::collections::BTreeMap<String, String> = outstanding
+                .as_ref()
+                .map(|rollback| {
+                    rollback
+                        .unappliable_change
+                        .iter()
+                        .filter(|(logical_id, _)| !skipped.contains(*logical_id))
+                        .map(|(logical_id, reason)| (logical_id.clone(), reason.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
             (
                 stack.stack_id.clone(),
                 stack.region.clone(),
                 declared,
                 against,
+                unappliable,
                 crate::state::provisioning::StackProvenance {
                     reapplied: part_changed,
                     // ...and this deployment PUTS BACK the configuration the stack's
@@ -380,7 +395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that service is still holding, so a change the failed rollback could not put back
         // is asked for again and nothing the rollback is not resuming is created or deleted.
         let role = crate::state::service_role::ServiceRole::of(&*self.engine, role_arn.as_deref());
-        let reverted = crate::state::service_role::acting_as(
+        let mut reverted = crate::state::service_role::acting_as(
             role,
             crate::state::provisioning::reconcile(
                 ctx,
@@ -395,6 +410,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         )
         .await;
+
+        // A resource whose change no call of its owning service can make is one this resumption
+        // cannot put back either, exactly as the rollback it resumes could not.
+        crate::state::fail_unappliable_reverts(&unappliable, &mut reverted);
 
         let mut store = state.lock();
         if let Some(stack) = store.resolve_mut(&request_region, &stack_id) {

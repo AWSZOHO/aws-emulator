@@ -745,6 +745,9 @@ impl StoredStack {
             // declared again over and above what the records say
             // ([`OwedRollback::part_changed`]).
             part_changed: BTreeSet::new(),
+            // ...and nothing is known about a change the owning service cannot make either
+            // ([`OwedRollback::unappliable_change`]).
+            unappliable_change: ::std::collections::BTreeMap::new(),
         });
         // The failed operation's own deployment is ABANDONED, as it is for a rollback the
         // failure itself owed ([`Self::begin_update_rollback`]): the stack keeps the

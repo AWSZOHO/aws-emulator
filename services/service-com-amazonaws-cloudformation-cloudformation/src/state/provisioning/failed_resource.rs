@@ -45,6 +45,13 @@ const ROLLBACK_SUCCEEDED: &str = "Rollback succeeded for the failed resources.";
 /// properties are the configuration being put back. The record is left stating that
 /// configuration, and a service that would not take it leaves the resource in the failed
 /// rollback status with its own refusal, never a revert nothing carried out.
+///
+/// `unappliable` is the provider's report where the change this deployment could not carry
+/// through is one the owning service cannot make AT ALL
+/// ([`Materialised::unappliable_change`]): putting the property back is the same change in the
+/// other direction, so there is no call to make and the revert is reported failed rather than
+/// attempted. `None` for every other failure, which is put back through the owning service's
+/// own update API.
 pub(super) async fn roll_back_failed_resource(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -52,6 +59,7 @@ pub(super) async fn roll_back_failed_resource(
     resource: &mut StoredResource,
     in_force: &StoredResource,
     outcome: &mut Materialised,
+    unappliable: Option<String>,
 ) {
     match stack.failed_resource_revert {
         FailedResourceRevert::None => return,
@@ -61,6 +69,14 @@ pub(super) async fn roll_back_failed_resource(
         ResourceTransition::starting(resource, resource_status::UPDATE_ROLLBACK_IN_PROGRESS)
             .because(ROLLING_BACK_THE_FAILED_RESOURCE),
     );
+    if let Some(reason) = unappliable {
+        outcome.transitions.push(ResourceTransition::finished(
+            resource,
+            resource_status::UPDATE_ROLLBACK_FAILED,
+            Some(reason),
+        ));
+        return;
+    }
     let restored = in_force.properties.clone();
     let owner = owner_for(&resource.resource_type);
     let put_back = match owner {
