@@ -11,7 +11,9 @@
 //! * which words a missing prompt is refused in follows what the instance knows of the
 //!   identifier: one it held until a delete retired it NAMES that prompt (`Prompt not found:
 //!   <PromptId>`), and one it never held is the service's fixed sentence (`Resource not
-//!   found`), which quotes nothing the request carried;
+//!   found`), which quotes nothing the request carried — a reading that is the ADDRESSED
+//!   instance's, so another instance of the account, which never held that prompt, states the
+//!   fixed sentence for the very same identifier;
 //! * a prompt `Name` the instance already holds is the modelled 409 carrying `A prompt with
 //!   name: <Name> already exists in Amazon Connect`, with the name as the request spelled it;
 //! * the `LastModifiedTime` of a prompt and of its summary is of the form the API expresses —
@@ -260,6 +262,105 @@ async fn a_deleted_prompt_is_gone_from_every_read_and_is_reported_by_name() {
         emptied.is_empty(),
         "once every prompt is deleted the listing carries no summaries, got {emptied:?}"
     );
+}
+
+/// Which operation of this plane ADDRESSES a prompt: the read of the record, the delete, and
+/// the read of the download address. The naming rule is the plane's, so it holds for each of
+/// them alike.
+#[derive(Debug, Clone, Copy)]
+enum Addressing {
+    Read,
+    Delete,
+    Download,
+}
+
+impl Addressing {
+    /// Ask this operation for `prompt_id` of `instance_id`.
+    async fn ask(self, connect: &Connect, instance_id: &str, prompt_id: &str) -> Answer {
+        match self {
+            Self::Read => read_prompt(connect, instance_id, prompt_id).await,
+            Self::Delete => drop_prompt(connect, instance_id, prompt_id).await,
+            Self::Download => connect.get_prompt_file(instance_id, prompt_id).await,
+        }
+    }
+}
+
+/// RULE: which prompt a missing-prompt refusal NAMES follows the instance the request
+/// addressed and the `PromptId` that request carried — the instance that held the prompt until
+/// a delete retired it names it (`Prompt not found: <PromptId>`), and another instance of the
+/// same account, which never held it, states the service's fixed sentence for that very same
+/// identifier.
+///
+/// The rows differ along what the rule generalises over: which instance the request addresses
+/// (the one that held the prompt, one that never did), which operation of the plane addresses
+/// it (the read, the delete, the download address), and how many prompts the holder still holds
+/// while it is asked (several, down to none).
+#[tokio::test]
+async fn a_retired_prompt_is_named_only_by_the_instance_that_held_it() {
+    let connect = Connect::new();
+    let (holder, _arn) = connect
+        .create_instance(connect_managed("prompt-holder"))
+        .await;
+    let (bystander, _arn) = connect
+        .create_instance(connect_managed("prompt-bystander"))
+        .await;
+
+    // The prompts the holder is given, and one of the bystander's own, which no refusal below
+    // may disturb.
+    let mut held: Vec<String> = Vec::new();
+    for (index, name) in ["opening", "hold-music", "closing"].iter().enumerate() {
+        held.push(created_prompt(&connect, &holder, name, &format!("audio/{index}.wav")).await);
+    }
+    let bystanders_own =
+        created_prompt(&connect, &bystander, "opening", "audio/bystander.wav").await;
+
+    while let Some(prompt_id) = held.pop() {
+        let dropped = drop_prompt(&connect, &holder, &prompt_id).await;
+        assert_eq!(
+            dropped.status, 200,
+            "the delete of {prompt_id} is served, got {} {}",
+            dropped.status, dropped.body
+        );
+        let remaining = held.len();
+
+        for addressing in [Addressing::Read, Addressing::Delete, Addressing::Download] {
+            assert_not_found(
+                &format!(
+                    "{addressing:?} of the retired prompt, asked of the instance that held it \
+                     with {remaining} prompt(s) left"
+                ),
+                &addressing.ask(&connect, &holder, &prompt_id).await,
+                &prompt_not_found(&prompt_id),
+            );
+            assert_not_found(
+                &format!(
+                    "{addressing:?} of that same identifier, asked of an instance that never \
+                     held it"
+                ),
+                &addressing.ask(&connect, &bystander, &prompt_id).await,
+                RESOURCE_NOT_FOUND,
+            );
+        }
+
+        // None of those refusals touched a prompt that IS there — the holder's remaining ones,
+        // or the bystander's own.
+        for still_held in &held {
+            let read = read_prompt(&connect, &holder, still_held).await;
+            assert_eq!(
+                read.body["Prompt"]["PromptId"].as_str(),
+                Some(still_held.as_str()),
+                "the prompt {still_held} the holder still holds reads back, got {}",
+                read.body
+            );
+        }
+        let read = read_prompt(&connect, &bystander, &bystanders_own).await;
+        assert_eq!(
+            read.body["Prompt"]["PromptId"].as_str(),
+            Some(bystanders_own.as_str()),
+            "the bystander's own prompt reads back, got {}",
+            read.body
+        );
+    }
 }
 
 /// RULE: an identifier the instance NEVER held is the service's fixed not-found sentence,
