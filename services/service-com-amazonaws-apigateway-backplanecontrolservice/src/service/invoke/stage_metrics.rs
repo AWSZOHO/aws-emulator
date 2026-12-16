@@ -177,6 +177,16 @@ impl Observed {
     pub(super) fn integration_answered_in(&mut self, elapsed: Duration) {
         self.integration_latency = Some(elapsed);
     }
+
+    /// How long the method's integration took to answer the call, and `None` for a request no
+    /// integration answered.
+    ///
+    /// Read by the stage's ACCESS LOG as well ([`super::stage_logs`]): the record's
+    /// integration-latency variables report the very span this series observes, so what one
+    /// request's record states and what its datapoint holds cannot disagree.
+    pub(super) fn integration_latency(&self) -> Option<Duration> {
+        self.integration_latency
+    }
 }
 
 /// Publish what the stage has just answered into every series the request belongs to.

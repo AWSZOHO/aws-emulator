@@ -516,6 +516,7 @@ fn planned<Eng: Send + Sync + 'static>(
             .map(|(member, value)| (member.clone(), value.clone())),
     );
     answered_context(&mut context, response, latency);
+    integration_context(&mut context, recorded.observed.integration_latency());
 
     let access = stage
         .access_log_settings
@@ -610,6 +611,38 @@ fn answered_context(
             ::serde_json::Value::String(message.clone()).to_string(),
         );
         context.insert("error.message".to_string(), message);
+    }
+}
+
+/// The `$context` member paths that report HOW LONG the method's integration took to answer
+/// the call the gateway relayed to it, in milliseconds: the variable AWS publishes it as, and
+/// the member path under the integration's own namespace that reports the same measurement to
+/// an access log. Both name one span, so they are bound together and never separately.
+const INTEGRATION_LATENCY_MEMBERS: [&str; 2] = ["integrationLatency", "integration.latency"];
+
+/// The `$context` values of this request's own INTEGRATION DISPATCH, added beside the values
+/// of the call and of the answer.
+///
+/// `answered_in` is the span the serving measured around performing the method's integration
+/// ([`super::stage_metrics::Observed`]) — the very span the stage publishes as its
+/// integration-latency series and states in its execution log — reported here in the whole
+/// milliseconds it ran in ([`crate::state::measured_millis`]), the unit these members are
+/// published in. WHAT answered decides nothing: what is measured is the dispatch, so an
+/// integration that reached no backend at all is measured like one that called a function.
+///
+/// A request NO integration answered has no such span and therefore no value for either
+/// member: a request refused before the integration was performed, and one the stage's cache
+/// answered without performing it. A format naming one then renders the one-character
+/// placeholder a field with no value is written as
+/// ([`::service_common::api_gateway_access_logs::UNRESOLVED_VALUE`]), which is what keeps a
+/// line for a request that never reached an integration distinguishable from one that did.
+fn integration_context(context: &mut BTreeMap<String, String>, answered_in: Option<Duration>) {
+    let Some(answered_in) = answered_in else {
+        return;
+    };
+    let reported = crate::state::measured_millis(answered_in).to_string();
+    for member in INTEGRATION_LATENCY_MEMBERS {
+        context.insert(member.to_string(), reported.clone());
     }
 }
 
@@ -981,6 +1014,75 @@ fn header_map(req: &RtRequest) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: an access-log record states the measured span of this request's own integration
+    /// dispatch, in the whole milliseconds it ran in, under every member that reports it — and
+    /// states the placeholder, under each of them, for a request no integration answered.
+    #[test]
+    fn the_integration_latency_members_state_the_measured_dispatch_in_milliseconds() {
+        // A format naming both members, so one rendering shows what each of them carries.
+        let format = INTEGRATION_LATENCY_MEMBERS
+            .iter()
+            .map(|member| format!("$context.{member}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let placeholder = ::service_common::api_gateway_access_logs::UNRESOLVED_VALUE;
+        // The rows differ along the span the dispatch took — none at all, shorter than the
+        // unit it is reported in, exact multiples of it, and a span of seconds — and along
+        // whether an integration answered the call at all, which is the one case the
+        // placeholder is kept for.
+        let cases: [(&str, Option<Duration>, &str); 6] = [
+            (
+                "an integration that answered at once",
+                Some(Duration::ZERO),
+                "0",
+            ),
+            (
+                "an integration that answered inside a millisecond",
+                Some(Duration::from_micros(400)),
+                "1",
+            ),
+            (
+                "an integration that took a millisecond and a half",
+                Some(Duration::from_micros(1_500)),
+                "2",
+            ),
+            (
+                "an integration that took a while",
+                Some(Duration::from_millis(250)),
+                "250",
+            ),
+            (
+                "an integration that took seconds",
+                Some(Duration::from_secs(3)),
+                "3000",
+            ),
+            ("a request no integration answered", None, placeholder),
+        ];
+        for (case, answered_in, expected) in cases {
+            let mut context: BTreeMap<String, String> = BTreeMap::new();
+            integration_context(&mut context, answered_in);
+            let rendered = ::service_common::api_gateway_access_logs::rendered(&format, &context);
+            let expected_line = INTEGRATION_LATENCY_MEMBERS
+                .iter()
+                .map(|_| expected)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                rendered, expected_line,
+                "case {case:?}: expected the record to state {expected_line:?}, got {rendered:?}"
+            );
+            for member in INTEGRATION_LATENCY_MEMBERS {
+                let stated = context.get(member).cloned();
+                let expected_value = answered_in.map(|_| expected.to_string());
+                assert_eq!(
+                    stated, expected_value,
+                    "case {case:?}: expected the member {member:?} to carry \
+                     {expected_value:?}, got {stated:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_execution_group_is_the_one_api_gateway_publishes_for_the_stage() {
