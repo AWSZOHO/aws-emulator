@@ -68,18 +68,42 @@
 //! those
 //! violations as the modelled `ValidationException`. The rules enforced are therefore
 //! exactly the model's, and the words are the framework's own constraint envelope
-//! (`N validation error(s) detected: <clause>`) with the two enumerated sets this
-//! service does not spell the model's way replaced by its own
-//! (`crate::state::service_violation`). A request the model accepts is delegated,
-//! untouched, to the generated operation in the routing table, so each handler, its
-//! state and its 501 are exactly as before.
+//! (`N validation error(s) detected: <clause>`) with what this service does not spell
+//! the model's way replaced by its own (`crate::state::service_violation`: the two
+//! enumerated sets, and the expression a `@pattern` requirement quotes). A request the
+//! model accepts is delegated, untouched, to the generated operation in the routing
+//! table, so each handler, its state and its 501 are exactly as before.
 //!
-//! One half of a clause is this service's rather than the framework's: a COLLECTION
-//! member that broke its `@length` is stated as the collection the request carried
-//! (`[<element>, …]`, `{<key>=<value>, …}`), which the walk has no rendering for and
-//! summarises as `<n> items` / `<n> entries` — text no caller sent. The shared walk
-//! collects that rendering beside each violation, so the clause states what was sent
-//! ([`refusal_message_quoting_collections`]).
+//! Two halves of a clause are this service's rather than the framework's, and both are
+//! about a COLLECTION member ([`refusal_message_quoting_collections`]):
+//!
+//! - a collection that broke its own `@length` is stated as the collection the request
+//!   carried (`[<element>, …]`, `{<key>=<value>, …}`), which the walk has no rendering
+//!   for and summarises as `<n> items` / `<n> entries` — text no caller sent. The
+//!   shared walk collects that rendering beside each violation, so the clause states
+//!   what was sent;
+//! - a constraint one of a list's ELEMENTS broke is stated once at the LIST member,
+//!   quoting that list and nesting every requirement the element shape declares
+//!   (`Member must satisfy constraint: [ … ]`), where the framework states the one
+//!   constraint that failed at a synthetic `<list>.<position>.member` path. That
+//!   grouping is the tree's shared one
+//!   (`service_common::validation_message::aws_validation_refusal_over_elements_quoting`),
+//!   which reads the element's whole declared set off the operation's own input schema —
+//!   the refusal carries only the constraints that failed.
+//!
+//! One more half of a clause is restored from that same re-read: a long value, which the
+//! framework's walk ELIDES into the clause at a ceiling of its own (a prefix plus
+//! `... [<n> bytes]`), while an AWS clause quotes the value the request carried however
+//! long it was.
+//!
+//! ## Why this file answers a query value it cannot read
+//!
+//! A value bound to the query string that cannot be CONVERTED to the modelled type of
+//! its member never becomes a value at all: it fails in the deserialization layer,
+//! ahead of every constraint, and is not a modelled validation error. The framework
+//! renders it in the same `ValidationException` envelope as a constraint refusal — and
+//! without the modelled `Message` — so [`query_coercion`] answers it ahead of the
+//! constraint walk, in the protocol's own error. See that module.
 //!
 //! One refusal is deliberately NOT answered that way: a `ResourceArn` that is not an
 //! ARN at all, which this API answers with the error code `BadRequestException`.
@@ -106,7 +130,8 @@ use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use service_common::no_content_responses::without_content;
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
-    quoting_an_empty_submitted_collection, quoting_the_submitted_collection,
+    aws_validation_refusal_over_elements_quoting, quoting_an_empty_submitted_collection,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused,
@@ -115,6 +140,8 @@ use smithy_server_runtime::{
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+pub mod query_coercion;
 
 /// The wire error code (`__type` / `x-amzn-errortype`) of this service's
 /// input-validation refusal: the shape the model lists as a common error of every
@@ -487,26 +514,55 @@ fn refusal_message(violations: &[Violation]) -> Option<String> {
 }
 
 /// [`refusal_message`] for the path that re-read the request: the same envelope over
-/// the same violations, with the value half of a COLLECTION member's `@length` clause
-/// stated as the collection the request carried.
+/// the same violations, with every half of a clause that only the REQUEST can answer
+/// stated the way this service states it.
 ///
-/// The framework's validating walk has no text rendering for a list or a map, so it
-/// stores its own summary of one — `<n> items`, `<n> entries` — where the clause
-/// quotes a value, and a summary is text no caller ever sent. The echo collected
-/// beside each violation is the collection itself, so the clause states that
-/// ([`quoting_the_submitted_collection`]); a clause about a scalar, and a collection
-/// the echo walk could not render, keep the framework's own text.
-fn refusal_message_quoting_collections(refusing: &[(Violation, SubmittedEcho)]) -> Option<String> {
+/// The value half, for a value the framework's walk has no text for or more text than it
+/// carries:
+///
+/// - a COLLECTION, which the walk summarises as `<n> items` / `<n> entries` where the
+///   clause quotes a value — text no caller ever sent. The echo collected beside each
+///   violation is the collection itself, so the clause states that
+///   ([`quoting_the_submitted_collection`]);
+/// - a long STRING, which the walk elides into the clause at a ceiling of its own (a
+///   prefix plus `... [<n> bytes]`), where an AWS clause quotes the value the request
+///   carried however long it was ([`quoting_the_whole_submitted_value`]).
+///
+/// A clause about a short scalar, and a value the echo walk could not render, keep the
+/// framework's own text either way.
+///
+/// The other half is WHERE a constraint broken by a list's ELEMENTS is stated: at the
+/// LIST member, quoting the list the request carried (`lists`, keyed by that member
+/// path) and nesting every requirement the element shape declares, rather than at the
+/// `<list>.<position>.member` path the walk reports it on. That grouping, and the
+/// reading of the element's whole set off `input_schema` — the refusal carries only the
+/// constraints that FAILED — are the tree's shared ones
+/// ([`aws_validation_refusal_over_elements_quoting`]), which also quotes each `@pattern`
+/// the way this service publishes one ([`crate::state::published_pattern`]). Only the
+/// error code that entry point pairs with the message is unused here: this path answers
+/// in the modelled shape rather than in the framework's refusal envelope.
+fn refusal_message_quoting_collections(
+    refusing: &[(Violation, SubmittedEcho)],
+    lists: &HashMap<String, String>,
+    input_schema: &'static Schema,
+) -> Option<String> {
     let stated: Vec<Violation> = refusing
         .iter()
         .map(|(violation, echo)| {
-            quoting_the_submitted_collection(
+            let stated = quoting_the_submitted_collection(
                 crate::state::service_violation(violation),
                 echo.clone(),
-            )
+            );
+            quoting_the_whole_submitted_value(stated, echo)
         })
         .collect();
-    envelope(&stated)
+    aws_validation_refusal_over_elements_quoting(
+        &Refusal::Invalid(stated),
+        &[input_schema],
+        crate::state::published_pattern,
+        |collection| lists.get(collection).cloned(),
+    )
+    .map(|refused| refused.message)
 }
 
 /// One modelled operation, wrapped so the refusal that precedes its handler — a
@@ -541,6 +597,20 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
         Box::pin(async move {
             let started = std::time::Instant::now();
             let protocol = svc.definition().protocol();
+            // AHEAD of the constraint walk, because that is the order the two layers
+            // run in: a query value that cannot be converted to its member's modelled
+            // type never becomes a value, so there is no value for a constraint to be
+            // judged against. See [`query_coercion`].
+            if let Some(sentence) = query_coercion::refusal_for(Op::INPUT_SCHEMA, req) {
+                record_refusal(
+                    ctx,
+                    Op::NAME,
+                    started.elapsed(),
+                    query_coercion::SERIALIZATION_EXCEPTION_STATUS,
+                    query_coercion::SERIALIZATION_EXCEPTION,
+                );
+                return query_coercion::serialization_exception(&sentence);
+            }
             if let Some(exception) = modelled_refusal::<Op>(protocol, req) {
                 // Serialized through the service's own protocol, exactly as a
                 // handler-returned `ValidationException` is: the same body member
@@ -554,7 +624,13 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
                     VALIDATION_EXCEPTION_STATUS,
                 ) {
                     Ok(response) => {
-                        record_refusal(ctx, Op::NAME, started.elapsed());
+                        record_refusal(
+                            ctx,
+                            Op::NAME,
+                            started.elapsed(),
+                            VALIDATION_EXCEPTION_STATUS,
+                            VALIDATION_EXCEPTION,
+                        );
                         return response;
                     }
                     // A modelled error that will not serialize leaves the request to
@@ -604,10 +680,10 @@ fn modelled_refusal<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<crate::ops::types::ValidationException> {
-    // The lists collected beside the violations state a constraint broken by a list's
-    // ELEMENTS at the list member, which this service does not do: the framework's own
-    // per-element clause is what its recordings show.
-    let (refusing, _lists) =
+    // The lists collected beside the violations are what a clause about a constraint
+    // broken by a list's ELEMENTS quotes: that clause is stated at the LIST member, so
+    // its value is the whole list, which no violation carries.
+    let (refusing, lists) =
         service_common::validation::refusing_violations_with_mapped_echoes_over::<Op>(
             protocol,
             req,
@@ -625,7 +701,7 @@ fn modelled_refusal<Op: Operation>(
         // likewise left to the generated operation.
         return None;
     }
-    refusal_message_quoting_collections(&refusing).map(validation_exception)
+    refusal_message_quoting_collections(&refusing, &lists, Op::INPUT_SCHEMA).map(validation_exception)
 }
 
 /// This service's modelled refusal carrying `message` — the one place the boundary's
@@ -636,11 +712,18 @@ fn validation_exception(message: String) -> crate::ops::types::ValidationExcepti
 
 /// Record a refusal answered above as the operation row the framework sequence would
 /// have recorded, so a refused request is not a hole in the telemetry series: the
-/// same classification (from the status and error shape this refusal carries), the
-/// same folded handle (this service's signing name and the operation's own name),
-/// and the same already sanitized request metadata. Everything is gated on a client
-/// collecting, exactly as the framework gates it.
-fn record_refusal(ctx: &OperationContext<'_>, operation: &'static str, latency: std::time::Duration) {
+/// same classification (from the status and error shape this refusal carries, which
+/// the caller names — the two refusals this wrapper answers are not the same error
+/// class), the same folded handle (this service's signing name and the operation's own
+/// name), and the same already sanitized request metadata. Everything is gated on a
+/// client collecting, exactly as the framework gates it.
+fn record_refusal(
+    ctx: &OperationContext<'_>,
+    operation: &'static str,
+    latency: std::time::Duration,
+    status: u16,
+    code: &str,
+) {
     if !emulator_telemetry::recording_active() {
         return;
     }
@@ -649,10 +732,7 @@ fn record_refusal(ctx: &OperationContext<'_>, operation: &'static str, latency: 
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,
-        Some(emulator_telemetry::OperationFailure::classify(
-            VALIDATION_EXCEPTION_STATUS,
-            VALIDATION_EXCEPTION,
-        )),
+        Some(emulator_telemetry::OperationFailure::classify(status, code)),
         smithy_server_runtime::RequestTelemetry::from_headers(&ctx.parts().headers).into_metadata(),
     );
 }

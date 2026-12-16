@@ -1099,6 +1099,10 @@ pub mod quoted_refusals;
 /// An `@httpQuery`-bound timestamp read in every form the wire names an instant in, which
 /// the generated schema narrows to one and the framework therefore refuses.
 pub mod query_timestamps;
+/// Whether a value bound to the query string can become the modelled type of its member,
+/// and the sentence a service states when it cannot — the refusal that happens AHEAD of
+/// every constraint, which the framework renders in its own validation envelope instead.
+pub mod query_value_coercion;
 /// The ONE refusal every AWS Query front door answers an `Action`/`Version` pair it cannot
 /// resolve with: `400` `InvalidAction`, naming the action it could not find and the API
 /// version it looked for it in.

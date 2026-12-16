@@ -402,14 +402,44 @@ pub const RESOURCE_ARN_PATH: &str = "resourceArn";
 pub const SERVICE_STREAM_URL_STATUSES: &[&str] =
     &["EXPIRED", "ACTIVE", "LIMIT_REACHED", "REVOKED"];
 
+/// The regular expression a `@pattern` requirement of this service QUOTES, read off the
+/// expression the model declares.
+///
+/// The CHECK always runs the model's pattern as written; only this rendering differs, and
+/// in two ways, both of them properties of how the expression is PUBLISHED:
+///
+/// * the `^`…`$` pair the model wraps the whole expression in is dropped. That drop is the
+///   tree's one implementation of it
+///   ([`service_common::validation::unanchored`](::service_common::validation::unanchored)),
+///   called rather than restated, so this service cannot disagree with another about which
+///   pair goes.
+/// * a CONTROL character inside the expression is stated as one SPACE. A published
+///   expression is one line of text and a control character has no printable spelling, so a
+///   message a client logs or displays carries a space where the model's text carries, for
+///   instance, the line feed inside `Identifier`'s and `Arn`'s ARN character class.
+///
+/// IDEMPOTENT, which is what lets both refusal paths reach it through
+/// [`service_violation`] while the element-set reading of the same expression asks for it
+/// directly: an expression already quoted this way carries no outer pair to drop and no
+/// control character to replace.
+#[must_use]
+pub fn published_pattern(regex: &str) -> String {
+    ::service_common::validation::unanchored(regex)
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect()
+}
+
 /// One constraint violation as THIS service states it.
 ///
 /// The framework's constraint walk produces the violation from the model, and for
 /// every rule this service enforces exactly as the model declares it that is also
-/// what the service says. The two enumerated sets it does NOT spell the model's way
-/// are replaced here, in the one place both refusal paths (the pre-handler check in
-/// `crate::service` and its `override_refusal` fallback) reach:
+/// what the service says. What it does NOT spell the model's way is replaced here, in
+/// the one place both refusal paths (the pre-handler check in `crate::service` and its
+/// `override_refusal` fallback) reach:
 ///
+/// * a `@pattern`, whose expression is quoted as the service PUBLISHES it
+///   ([`published_pattern`]);
 /// * `StreamClass`, whose accepted set is NARROWER than the model's enum
 ///   ([`SERVICE_STREAM_CLASSES`]);
 /// * `StreamUrlStatus`, whose set is the model's but whose ORDER is the service's
@@ -417,6 +447,14 @@ pub const SERVICE_STREAM_URL_STATUSES: &[&str] =
 pub fn service_violation(
     violation: &::aws_smithy_schema_server::Violation,
 ) -> ::aws_smithy_schema_server::Violation {
+    if let ::aws_smithy_schema_server::ViolationKind::Pattern(pattern) = &violation.kind {
+        return ::aws_smithy_schema_server::Violation {
+            path: violation.path.clone(),
+            kind: ::aws_smithy_schema_server::ViolationKind::Pattern(published_pattern(pattern)),
+            value: violation.value.clone(),
+            sensitive: violation.sensitive,
+        };
+    }
     let ::aws_smithy_schema_server::ViolationKind::EnumValue(allowed) = &violation.kind else {
         return violation.clone();
     };
