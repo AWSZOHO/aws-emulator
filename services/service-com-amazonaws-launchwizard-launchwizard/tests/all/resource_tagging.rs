@@ -11,8 +11,8 @@
 //!    service is refused the modelled `ValidationException` (400), carrying the ARN's
 //!    own message, before anything is looked up;
 //! 2. then the resource — a parseable ARN that names no deployment is refused the
-//!    modelled `ResourceNotFoundException` (404) WHATEVER tags or tag keys the request
-//!    carries;
+//!    tagging layer's own not-found (404, `state::TAGGING_NOT_FOUND_CODE`) WHATEVER tags
+//!    or tag keys the request carries;
 //! 3. only for a resource that exists is the tag set itself judged against the model
 //!    (`ValidationException`, 400, carrying the set's own message) and written.
 //!
@@ -30,6 +30,8 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_launchwizard_launchwizard::state;
+
 use crate::deployment_lifecycle::{create, ACCOUNT};
 use crate::harness::{Harness, REGION};
 
@@ -45,12 +47,13 @@ const INVALID_ARN_CODE: &str = "ValidationException";
 /// See [`INVALID_ARN_CODE`].
 const INVALID_ARN_MESSAGE: &str = "Invalid input resource arn";
 
-/// The modelled error a parseable ARN that names no deployment is refused through, and
-/// the fixed message of a deployment lookup that resolves nothing
-/// (`state::DEPLOYMENT_NOT_FOUND_MESSAGE`, the message the deployment reads carry too).
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// The error a parseable ARN that names no deployment is refused through, and the fixed
+/// message it carries: the tagging layer's own not-found, which the sibling
+/// `tagging_layer_not_found` suite is about. Read off the service crate so these rows and
+/// the handlers cannot drift apart.
+const NOT_FOUND_CODE: &str = state::TAGGING_NOT_FOUND_CODE;
 /// See [`NOT_FOUND_CODE`].
-const NOT_FOUND_MESSAGE: &str = "The specified deployment does not exist.";
+const NOT_FOUND_MESSAGE: &str = state::TAGGING_NOT_FOUND_MESSAGE;
 
 /// Require the refusal `body` to carry exactly `expected`, so the two 400s a tagging
 /// call can answer — the ARN's and the tag set's — are told apart by what they say.
@@ -106,8 +109,6 @@ fn the_tag_rules_the_handlers_enforce_are_the_models() {
     // ceiling a stored tag set keeps (`state::MAX_TAGS_PER_RESOURCE`). This pins every
     // restatement to the model, so a model refresh that moved a bound fails here
     // instead of leaving the emulator judging by a stale one.
-    use service_com_amazonaws_launchwizard_launchwizard::state;
-
     let model = model();
     let tag_key = shape_traits(&model, "TagKey");
     assert_eq!(

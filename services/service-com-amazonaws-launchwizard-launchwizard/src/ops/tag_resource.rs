@@ -196,17 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    service still reports through `GetDeployment` exists, whatever status it
         //    has reached.
         let Some(deployment) = store.deployments.get_mut(&deployment_id) else {
-            // The resource a tagging ARN names is a deployment, so a parseable ARN that
-            // resolves no record answers exactly what every other deployment lookup in
-            // this service answers: the modelled `ResourceNotFoundException` (HTTP 404)
-            // with the fixed, identifier-free message of that kind of resource (see
-            // `state::DEPLOYMENT_NOT_FOUND_MESSAGE`).
-            return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::DEPLOYMENT_NOT_FOUND_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            // A parseable ARN that resolves no record is a resource the TAGGING layer
+            // cannot find, and that layer answers with its own not-found rather than with
+            // the error a resource read of this service answers: HTTP 404 under the code
+            // and fixed message `state::tagging_resource_not_found` carries. The modelled
+            // `ResourceNotFoundException` stays what the deployment reads answer.
+            return Err(crate::state::tagging_resource_not_found());
         };
 
         // 4. Only now what step 2 found about the map the caller sent.
