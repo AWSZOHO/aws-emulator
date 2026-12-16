@@ -858,3 +858,120 @@ async fn a_next_token_this_service_did_not_issue_is_refused_in_one_fixed_sentenc
     );
 }
 
+/// What Amazon Personalize answers a well-formed `recipeArn` that names none of the
+/// recipes it publishes: a recipe is a SERVICE-published catalog entry rather than an
+/// account resource, so the value is refused as UNSUPPORTED (and the caller pointed at the
+/// published catalog) instead of as a resource that is missing.
+///
+/// `{arn}` is the sentence's one variable part — the `recipeArn` the request carried,
+/// copied verbatim; everything else, the documentation URL included, is the class's fixed
+/// text. Written out here rather than read from `crate::state` for the reason above: a
+/// test that asserted the handler's own helper would pass whatever that helper said.
+fn unsupported_recipe_message(arn: &str) -> String {
+    format!(
+        "This recipe with ARN {arn} is unsupported. Please use the supported recipes listed at \
+         https://docs.aws.amazon.com/personalize/latest/dg/working-with-predefined-recipes.html"
+    )
+}
+
+/// The operations that resolve a `recipeArn` against the published catalog, and so can
+/// answer the unsupported class for one. Source: this crate's `OPERATIONS.md`
+/// (`DescribeRecipe` reads one; `CreateSolution` references one, and is exercised
+/// separately below because it names a `name` and a `datasetGroupArn` as well).
+const RECIPE_LOOKUPS: &[(&str, &str)] = &[("DescribeRecipe", "recipeArn")];
+
+#[tokio::test]
+async fn a_recipe_arn_naming_no_published_recipe_is_refused_as_unsupported() {
+    let emulator = Emulator::new();
+
+    // The rows span the forms a well-formed Personalize ARN that names no published recipe
+    // takes (the modelled `Arn` pattern is checked before a handler runs, so each row
+    // reaches the catalog lookup): a withdrawn recipe, a version of a published recipe that
+    // does not exist, a domain use case under another name, a name with every permitted
+    // character class, a long name, an account-scoped recipe ARN and another partition's.
+    let rows: &[(&str, String)] = &[
+        (
+            "a recipe the catalog does not publish",
+            "arn:aws:personalize:::recipe/aws-hrnn".to_string(),
+        ),
+        (
+            "a version of a published recipe that does not exist",
+            "arn:aws:personalize:::recipe/aws-user-personalization-v9".to_string(),
+        ),
+        (
+            "a domain use case under another name",
+            "arn:aws:personalize:::recipe/aws-ecomm-most-viewed".to_string(),
+        ),
+        (
+            "a name with dashes, digits and underscores",
+            "arn:aws:personalize:::recipe/Unsupported-9_recipe".to_string(),
+        ),
+        (
+            "a long recipe name",
+            format!("arn:aws:personalize:::recipe/{}", "r".repeat(63)),
+        ),
+        (
+            "an account-scoped recipe ARN",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:recipe/aws-sims"),
+        ),
+        (
+            "another partition's recipe ARN",
+            "arn:aws-cn:personalize:::recipe/aws-sims".to_string(),
+        ),
+    ];
+
+    for (case, arn) in rows {
+        let expected = unsupported_recipe_message(arn);
+        for (operation, member) in RECIPE_LOOKUPS {
+            assert_refused(
+                &emulator,
+                operation,
+                member,
+                arn,
+                (400, "InvalidInputException", &expected),
+                case,
+            )
+            .await;
+        }
+    }
+
+    // `CreateSolution` resolves a `recipeArn` too, and words one the catalog does not
+    // publish exactly as a describe of it does — so the sentence belongs to the VALUE and
+    // not to the operation. The dataset group it names exists, so the recipe is the only
+    // thing left to refuse.
+    let case = "CreateSolution naming a recipe the catalog does not publish";
+    let group = create_active_group(&emulator, "unsupported-recipe-wording", case).await;
+    let unsupported = "arn:aws:personalize:::recipe/aws-hrnn";
+    let (status, body) = emulator
+        .call(
+            "CreateSolution",
+            serde_json::json!({
+                "name": "solution-of-an-unsupported-recipe",
+                "datasetGroupArn": group,
+                "recipeArn": unsupported,
+            }),
+        )
+        .await;
+    let expected = unsupported_recipe_message(unsupported);
+    assert_eq!(
+        (
+            status,
+            error_code(&body).contains("InvalidInputException"),
+            error_message(&body)
+        ),
+        (400, true, expected.as_str()),
+        "case {case:?}: expected the unsupported-recipe sentence, got {status} {body:?}"
+    );
+
+    // The control: an ARN the catalog DOES publish still resolves, so the refusal above is
+    // about the value naming no published recipe and not about recipe ARNs at large.
+    let (status, body) = emulator
+        .call_with_arn("DescribeRecipe", "recipeArn", RECIPE)
+        .await;
+    assert_eq!(
+        (status, body["recipe"]["recipeArn"].as_str()),
+        (200, Some(RECIPE)),
+        "case \"a published recipe\": expected the catalog entry, got {status} {body:?}"
+    );
+}
+

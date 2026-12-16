@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::pipeline::{invalid_recipe_arn_message, recipe, recipe_of};
+        use crate::state::pipeline::{recipe, recipe_of, unsupported_recipe_message};
 
         // The recipes are the SERVICE's catalog, so this read resolves nothing out of the
         // per-account store: the engine stays bound because it is this operation's
@@ -154,11 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ARN names a recipe of the published catalog or no recipe at all — refused
         // the way every operation resolving a `recipeArn` refuses one, so a describe and a
-        // `CreateSolution` word an unknown recipe the same.
+        // `CreateSolution` word an unsupported recipe the same.
         let Some(entry) = recipe(&input.recipe_arn) else {
             return Err(DescribeRecipeErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(invalid_recipe_arn_message(&input.recipe_arn)),
+                    message: Some(unsupported_recipe_message(&input.recipe_arn)),
                 },
             )
             .into());

@@ -301,8 +301,8 @@ pub fn dataset_arn(region: &str, dataset_group_name: &str, dataset_type: &str) -
 /// deletes or merely references the resource.
 ///
 /// Only the resources an ACCOUNT holds are here. A recipe is published by the service
-/// rather than created by a caller, so an ARN naming no recipe is an invalid parameter
-/// value ([`pipeline::invalid_recipe_arn_message`]) and not a missing resource.
+/// rather than created by a caller, so an ARN naming no recipe is an unsupported parameter
+/// value ([`pipeline::unsupported_recipe_message`]) and not a missing resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingResource {
     Schema,

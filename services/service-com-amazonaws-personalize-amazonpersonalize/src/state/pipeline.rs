@@ -347,12 +347,15 @@ pub fn recipe(arn: &str) -> Option<&'static RecipeEntry> {
 /// A recipe is not a resource an account creates — Amazon Personalize publishes a FIXED
 /// catalog of them — so an ARN that names no published recipe is refused through the
 /// INVALID-INPUT channel (`InvalidInputException`, 400: "Provide a valid value for the
-/// field or parameter"), not through the not-found one, exactly as this control plane
-/// refuses the other reference it cannot resolve while telling the caller WHICH kind of
-/// reference it was: the sentence is this service's "the given <kind> does not exist:
-/// <arn>" wording with the kind this one resolves.
-pub fn invalid_recipe_arn_message(arn: &str) -> String {
-    format!("The given recipe does not exist: {arn}")
+/// field or parameter") and not through the not-found one: nothing is missing from the
+/// account, the value simply names no recipe the service supports. The sentence therefore
+/// says UNSUPPORTED rather than absent, and points at the published catalog, which is the
+/// only place an ARN that resolves can come from.
+pub fn unsupported_recipe_message(arn: &str) -> String {
+    format!(
+        "This recipe with ARN {arn} is unsupported. Please use the supported recipes listed at \
+         https://docs.aws.amazon.com/personalize/latest/dg/working-with-predefined-recipes.html"
+    )
 }
 
 /// The recipes a listing reports for `domain`, in ARN order.

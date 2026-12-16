@@ -2251,8 +2251,12 @@ fn expected_recipe_arns(domain: Option<&str>) -> Vec<String> {
 
 /// The refusal every operation resolving a `recipeArn` answers for an ARN naming no
 /// published recipe, as the crate words it in one place.
+///
+/// The SENTENCE itself is pinned independently in `refusal_wording.rs`, which writes it
+/// out rather than reading the crate's helper; this suite only asserts that every
+/// resolution of a `recipeArn` answers the same one.
 fn unpublished_recipe_message(arn: &str) -> String {
-    service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::invalid_recipe_arn_message(
+    service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::unsupported_recipe_message(
         arn,
     )
 }

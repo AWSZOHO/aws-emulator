@@ -150,8 +150,8 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::pipeline::{
-    already_exists_message, auto_ml_recipe, due_after, invalid_recipe_arn_message,
-    limit_reached_message, recipe, SolutionRecord, AUTO_ML_RECIPE_TYPE,
+    already_exists_message, auto_ml_recipe, due_after, limit_reached_message, recipe,
+    unsupported_recipe_message, SolutionRecord, AUTO_ML_RECIPE_TYPE,
 };
 use crate::state::{resource_not_found_message, MissingResource, MAX_SOLUTIONS};
 
@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // invalid value for `recipeArn` — a recipe is not a resource an account
                 // creates — and is refused the way every resolution of one is.
                 if recipe(named).is_none() {
-                    return Err(invalid_input(invalid_recipe_arn_message(named)));
+                    return Err(invalid_input(unsupported_recipe_message(named)));
                 }
                 (named.clone(), false)
             }
