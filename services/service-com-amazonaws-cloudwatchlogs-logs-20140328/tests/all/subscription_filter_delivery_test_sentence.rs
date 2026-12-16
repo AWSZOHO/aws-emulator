@@ -40,13 +40,18 @@ use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 
 /// The refusal `PutSubscriptionFilter` models for a parameter specified incorrectly, which is what
 /// it refuses a configuration whose test message could not be delivered with.
-const INVALID_PARAMETER: &str = "InvalidParameterException";
+///
+/// `pub(crate)` from here down for the wordings this rule's refusals are built from: the suite
+/// about the probe an UPDATE of a stored filter makes
+/// (`crate::subscription_filter_probe_on_an_update`) reads the same answers, so this target holds
+/// one spelling of them and the two suites cannot drift apart.
+pub(crate) const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The action a write to a data stream is authorized under. Source: `PutDestination$roleArn` —
 /// "the Amazon Kinesis PutRecord operation on the destination stream" — which is the call
 /// `PutSubscriptionFilter$roleArn` grants "permissions to deliver ingested log events to the
 /// destination stream".
-const DELIVERY_ACTION: &str = "kinesis:PutRecord";
+pub(crate) const DELIVERY_ACTION: &str = "kinesis:PutRecord";
 
 /// The kind of stream a Kinesis `destinationArn` names: the one variable part of the fixed
 /// sentence.
@@ -57,7 +62,7 @@ const KIND: &str = "Kinesis";
 const SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
 
 /// The principal a delivery role trusts, as a client writing one for this service spells it.
-const SERVICE_PRINCIPAL: &str = "logs.amazonaws.com";
+pub(crate) const SERVICE_PRINCIPAL: &str = "logs.amazonaws.com";
 
 /// The filter name every put here configures.
 const FILTER: &str = "delivery-test-filter";
@@ -77,14 +82,14 @@ const FIXED_SENTENCE: &str = "Could not deliver test message to specified Kinesi
                               the given Kinesis stream is in ACTIVE state.";
 
 /// The reason clause closing the authorization answer for a write a statement said no to.
-const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+pub(crate) const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
 
 /// That clause for a write the DESTINATION's own policy said no to.
 const RESOURCE_DENY: &str = "with an explicit deny in a resource-based policy";
 
 /// The reason clause closing it for a write no readable identity-based document allows — IAM's
 /// default deny, which names the action nothing granted.
-fn no_identity_policy_allows() -> String {
+pub(crate) fn no_identity_policy_allows() -> String {
     format!("because no identity-based policy allows the {DELIVERY_ACTION} action")
 }
 
@@ -92,7 +97,7 @@ fn no_identity_policy_allows() -> String {
 /// undeliverable sentence for the kind of stream, then that service's authorization answer — the
 /// session the write was made as, the action it authorizes the write under, the destination the
 /// request named, and which document withheld it.
-fn authorization_message(role: &str, stream: &str, reason: &str) -> String {
+pub(crate) fn authorization_message(role: &str, stream: &str, reason: &str) -> String {
     format!(
         "Could not deliver test message to specified {KIND} stream. User: arn:aws:sts::{}:\
          assumed-role/{role}/{SESSION} is not authorized to perform: {DELIVERY_ACTION} on \
@@ -103,7 +108,7 @@ fn authorization_message(role: &str, stream: &str, reason: &str) -> String {
 }
 
 /// The ARN of the delivery role `role` of this account. An IAM ARN carries no Region.
-fn role_arn(role: &str) -> String {
+pub(crate) fn role_arn(role: &str) -> String {
     format!("arn:aws:iam::{}:role/{role}", engine::emulator_account_id())
 }
 
