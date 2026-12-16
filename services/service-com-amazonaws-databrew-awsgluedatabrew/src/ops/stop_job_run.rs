@@ -15,7 +15,10 @@
 //! (model: `StopJobRunResponse$RunId` against the operation's `RunId` `httpLabel`), so an
 //! id the job holds no run under is answered too: there is nothing to move, nothing is
 //! recorded for it, and the job keeps exactly the runs it had. The modelled
-//! `ResourceNotFoundException` is what a job this account does not hold is answered with.
+//! `ResourceNotFoundException` is what a job this account does not hold is answered with,
+//! and the identifier that refusal names is the `RunId` the stop was asked for, since the
+//! stop resolves the run id ahead of the job name
+//! ([`crate::state::job_miss_identifier_stated_by`]).
 //!
 //! ## Shape of an operation
 //!
@@ -160,17 +163,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The JOB has to resolve: a job this account does not hold has no run of its own
-        // to stop, and the refusal names the identifier that failed to resolve — worded in
-        // the form THIS site states a job miss in (`crate::state::SITE_NOT_FOUND_FORMS`),
-        // which is the definite-article predicate the run-addressing operations use rather
-        // than the bare-kind sentence a plain job lookup states.
+        // to stop. The refusal is worded in the form THIS site states a job miss in (the
+        // definite-article predicate the run-addressing operations use rather than the
+        // bare-kind sentence a plain job lookup states), and its one variable part is the
+        // identifier this site resolves FIRST — for a stop, the run id it was asked to stop
+        // (`crate::state::job_miss_identifier_stated_by`), not the job name.
         if !store.jobs.contains_key(&input.name) {
             return Err(StopJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::not_found_message_stated_by(
                         Self::NAME,
                         "Job",
-                        &input.name,
+                        crate::state::job_miss_identifier_stated_by(
+                            Self::NAME,
+                            &input.name,
+                            &input.run_id,
+                        ),
                     )),
                 },
             )

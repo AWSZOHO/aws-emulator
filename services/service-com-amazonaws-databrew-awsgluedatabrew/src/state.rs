@@ -218,6 +218,42 @@ pub fn not_found_message_stated_by(operation: &str, kind: &str, identifier: &str
     stated_not_found(form, kind, identifier)
 }
 
+/// The run-addressing sites that resolve the request's RUN ID ahead of its job name, so
+/// the identifier their job-miss refusal reports is the run id rather than the job name
+/// ([`job_miss_identifier_stated_by`]).
+///
+/// The run STOP is recorded naming the run id it was asked to stop even when the job the
+/// request addressed is one this account holds nothing under; the run READ and the run
+/// LISTING are recorded naming the job name. A site off this list therefore reports the job
+/// name, and an operation added at a job's run collection states what the recording for it
+/// shows without a case of its own.
+const SITES_RESOLVING_THE_RUN_ID_FIRST: [&str; 1] = ["StopJobRun"];
+
+/// The identifier a site that addresses a job's RUNS names when the JOB does not resolve:
+/// the path label whose lookup that site performs FIRST.
+///
+/// A run has no identity of its own — it is addressed by its job's name AND the run id
+/// (model: `DescribeJobRun`/`StopJobRun` bind both `Name` and `RunId` as required path
+/// labels) — so a refusal names the identifier whose resolution failed, which is the one the
+/// site resolved first and not necessarily the one that names the kind the sentence is
+/// worded about. The order is a property of the SITE
+/// ([`SITES_RESOLVING_THE_RUN_ID_FIRST`]): the stop resolves the run id first, and the read
+/// and the listing resolve the job.
+///
+/// `operation` is the modelled operation name the refusal is stated by; `name` and `run_id`
+/// are the two path labels the request carried.
+pub fn job_miss_identifier_stated_by<'a>(
+    operation: &str,
+    name: &'a str,
+    run_id: &'a str,
+) -> &'a str {
+    if SITES_RESOLVING_THE_RUN_ID_FIRST.contains(&operation) {
+        run_id
+    } else {
+        name
+    }
+}
+
 /// The message a lookup that addressed a (recipe, VERSION) pair answers its
 /// `ResourceNotFoundException` with: the recipe name the request carried and the
 /// version identifier that was looked up, which is a different sentence from the
@@ -244,8 +280,8 @@ pub fn recipe_version_not_found_message(name: &str, version: &str) -> String {
 ///
 /// This is the sentence for a run of a job that EXISTS. A lookup whose JOB does not exist
 /// never gets as far as the pair: it is refused about the job, in the form that site words a
-/// job miss in ([`not_found_message_stated_by`]), because the first identifier that failed
-/// to resolve is the job's name.
+/// job miss in ([`not_found_message_stated_by`]), naming the identifier that site resolved
+/// first ([`job_miss_identifier_stated_by`]).
 pub fn job_run_not_found_message(job_name: &str, run_id: &str) -> String {
     format!("Job Run with job name: {job_name} and runId: {run_id} was not found.")
 }

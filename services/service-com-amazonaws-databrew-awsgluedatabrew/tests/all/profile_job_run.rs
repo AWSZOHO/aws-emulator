@@ -1066,9 +1066,10 @@ async fn stopping_a_run_stops_one_in_flight_and_leaves_a_finished_one_alone() {
         "case \"a job nothing created\": expected 404, got {} {:?}",
         absent_job.status, absent_job.body
     );
-    assert!(
-        absent_job.error_message().contains("no-such-job"),
-        "case \"a job nothing created\": the refusal must name the job asked for, got {:?}",
+    assert_eq!(
+        absent_job.error_message(),
+        format!("The job {finished} wasn't found"),
+        "case \"a job nothing created\": the refusal must name the run id asked for, got {:?}",
         absent_job.error_message()
     );
 }

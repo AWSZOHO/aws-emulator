@@ -1,37 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a `ResourceNotFoundException` message is worded by the SITE that
-//! states it — the operation together with the kind of resource it addressed — so a refusal
-//! takes its kind's own sentence only where the site is not recorded wording it
-//! differently. The operations the model binds under a job's RUN collection
-//! (`DescribeJobRun` and `StopJobRun` on `Name` + `RunId`, and `ListJobRuns` on `Name`)
-//! state a missing JOB with the definite article and the kind in LOWER case, where every
-//! lookup of the job itself states the capitalised bare kind; the stop's sentence carries
-//! no terminating period while the read's and the listing's do. The
-//! only VARIABLE part of either sentence is the identifier the request looked the job up
-//! by, taken from the `Name` path label.
+//! THE RULE UNDER TEST: a `ResourceNotFoundException` message names the identifier whose
+//! resolution FAILED at the site stating it — the one that site resolves first — worded in
+//! the sentence that site words such a refusal in. The operations the model binds under a
+//! job's RUN collection (`DescribeJobRun` and `StopJobRun` on `Name` + `RunId`, and
+//! `ListJobRuns` on `Name`) state a missing JOB with the definite article and the kind in
+//! LOWER case, where every lookup of the job itself states the capitalised bare kind; the
+//! stop's sentence carries no terminating period while the read's and the listing's do. The
+//! run STOP resolves the `RunId` path label ahead of the job name, so the only VARIABLE
+//! part of its sentence is that run id — not the `Name` the request carried — while the run
+//! READ and the run LISTING name the job name they failed to resolve.
 //!
-//! The table spans what the rule generalises over: the form of the job name the refusal
-//! names (the modelled `JobName` bounds — `len 1..240` — a plain name and a name carrying
-//! a space) crossed with the form of the run id the stop addressed (the `db_` shape this
-//! service mints, a shape it mints nothing of, and the modelled `JobRunId` bounds,
-//! `len 1..255`), because neither the run id nor the length of the name may change which
-//! sentence a job miss is stated in. The neighbours that must NOT be reworded are asserted
-//! beside it: the run READ's own sentence, the (job, run) PAIR sentence of a run an existing
-//! job never minted, and the bare-kind sentence every job-only lookup states.
+//! The table spans what the rule generalises over: the form of the run id the stop's
+//! sentence names (the `db_` shape this service mints, a shape it mints nothing of, and the
+//! modelled `JobRunId` bounds — `len 1..255`) crossed with the form of the job name the
+//! request carried (the modelled `JobName` bounds — `len 1..240` — a plain name and a name
+//! carrying a space), because neither the job name nor the length of the run id may change
+//! which identifier the stop reports or which sentence it is stated in. The neighbours that
+//! must NOT be reworded are asserted beside it: the run READ's own sentence about the job
+//! name, the (job, run) PAIR sentence of a run an existing job never minted, and the
+//! bare-kind sentence every job-only lookup states.
 
 use serde_json::json;
 
 use crate::databrew_harness::{label, Emulator, Reply, ROLE_ARN};
 
-/// The sentence a run-addressing operation words a missing JOB with, in the stop's
-/// period-less form: the definite article, the kind in lower case, the identifier the
-/// request carried and the predicate.
-fn stop_missing_job_message(job: &str) -> String {
-    format!("The job {job} wasn't found")
+/// The sentence the run STOP words a missing JOB with, in its period-less form: the
+/// definite article, the kind in lower case, the identifier the stop failed to resolve —
+/// the run id the request addressed — and the predicate.
+fn stop_missing_job_message(run_id: &str) -> String {
+    format!("The job {run_id} wasn't found")
 }
 
-/// The same sentence as the run READ states it — the one form that ends in a period.
+/// The sentence the run READ states for the same missing job — the one form that ends in a
+/// period, naming the job name that read resolves first.
 fn described_missing_job_message(job: &str) -> String {
     format!("The job {job} wasn't found.")
 }
@@ -78,22 +80,18 @@ async fn stop(emulator: &Emulator, job: &str, run_id: &str) -> Reply {
     emulator
         .call(
             "POST",
-            &format!(
-                "/jobs/{}/jobRun/{}/stopJobRun",
-                label(job),
-                label(run_id)
-            ),
+            &format!("/jobs/{}/jobRun/{}/stopJobRun", label(job), label(run_id)),
             None,
         )
         .await
 }
 
 /// A stop addressed at a job this account holds nothing under is refused 404
-/// `ResourceNotFoundException` whose message states the job in the run-addressing
-/// definite-article form, with no terminating period — whatever the name's form and
-/// whatever run id was asked for.
+/// `ResourceNotFoundException` whose message states the RUN ID the stop was asked for, in
+/// the run-addressing definite-article form with no terminating period — whatever the run
+/// id's form and whatever job name the request carried.
 #[tokio::test]
-async fn a_stop_of_a_missing_job_states_the_job_in_the_article_form() {
+async fn a_stop_of_a_missing_job_states_the_run_id_in_the_article_form() {
     let emulator = Emulator::new();
 
     for (name_form, job) in job_name_forms() {
@@ -107,20 +105,67 @@ async fn a_stop_of_a_missing_job_states_the_job_in_the_article_form() {
                 refused.status,
                 refused.body
             );
-            let expected = stop_missing_job_message(&job);
+            let expected = stop_missing_job_message(&run_id);
             assert_eq!(
                 refused.error_message(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {:?}",
                 refused.error_message()
             );
+            // The job name is NOT what the stop reports: the sentence that would name it is
+            // a different string from the one answered.
+            assert_ne!(
+                refused.error_message(),
+                stop_missing_job_message(&job),
+                "case {case:?}: the stop must name the run id it failed to resolve, not the \
+                 job name, got {:?}",
+                refused.error_message()
+            );
         }
     }
 }
 
-/// The site decides the wording and nothing else does: the run READ states its own
-/// sentence for the same missing job, a run of an EXISTING job states the pair sentence,
-/// and the job-only lookups keep the bare-kind sentence their kind is worded with.
+/// The reported identifier is a function of the REQUEST's run id: two stops of one missing
+/// job differing only in the run id answer two different messages, while two stops carrying
+/// one run id against two different missing jobs answer the same one.
+#[tokio::test]
+async fn the_stop_sentence_tracks_the_run_id_and_not_the_job_name() {
+    let emulator = Emulator::new();
+
+    let absent = "no-such-job";
+    let other_absent = "another-absent-job";
+    let first_run = "db_000000000000000000000001";
+    let second_run = "db_000000000000000000000002";
+
+    let first = stop(&emulator, absent, first_run).await;
+    let second = stop(&emulator, absent, second_run).await;
+    assert_eq!(
+        (first.error_message(), second.error_message()),
+        (
+            stop_missing_job_message(first_run),
+            stop_missing_job_message(second_run)
+        ),
+        "case \"one job, two run ids\": each stop names the run id it was asked for, got \
+         {:?} and {:?}",
+        first.error_message(),
+        second.error_message()
+    );
+
+    let elsewhere = stop(&emulator, other_absent, first_run).await;
+    assert_eq!(
+        elsewhere.error_message(),
+        first.error_message(),
+        "case \"two jobs, one run id\": the job name is no part of the stop's sentence, got \
+         {:?} and {:?}",
+        elsewhere.error_message(),
+        first.error_message()
+    );
+}
+
+/// The site decides the wording and the identifier, and nothing else does: the run READ
+/// states its own sentence about the job name for the same missing job, a run of an
+/// EXISTING job states the pair sentence, and the job-only lookups keep the bare-kind
+/// sentence their kind is worded with.
 #[tokio::test]
 async fn the_neighbouring_sites_keep_their_own_sentences() {
     let emulator = Emulator::new();
@@ -128,7 +173,8 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
     let absent = "no-such-job";
     let run_id = "db_000000000000000000000001";
 
-    // The run READ of the same missing job: the article sentence, ending in a period.
+    // The run READ of the same missing job: the article sentence about the JOB NAME, ending
+    // in a period.
     let described = emulator
         .call("GET", &format!("/jobs/{absent}/jobRun/{run_id}"), None)
         .await;
@@ -151,24 +197,21 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
         listed.error_message()
     );
 
-    // The two run-addressing sentences differ only in that period, so the stop's is a
-    // prefix of the read's and not the same string.
+    // The stop states its own form about its own identifier, so the read's sentence is not
+    // its sentence.
     let stopped = stop(&emulator, absent, run_id).await;
+    assert_eq!(
+        stopped.error_message(),
+        stop_missing_job_message(run_id),
+        "case \"StopJobRun of a missing job\": expected the run id in the period-less form, \
+         got {:?}",
+        stopped.error_message()
+    );
     assert_ne!(
         stopped.error_message(),
         described.error_message(),
         "case \"the two run sites\": each states its own recorded form, got {:?} twice",
         stopped.error_message()
-    );
-
-    // The message is a function of the REQUEST: another missing job is named in the stop's
-    // sentence too.
-    let other = stop(&emulator, "another-absent-job", run_id).await;
-    assert_eq!(
-        other.error_message(),
-        stop_missing_job_message("another-absent-job"),
-        "case \"another missing job\": the stop must name the job asked for, got {:?}",
-        other.error_message()
     );
 
     // A job that DOES exist: the run half is what did not resolve, and the pair sentence
@@ -208,7 +251,7 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
     );
 
     // An operation bound at the job itself addresses no run, so it states the sentence
-    // the job kind's own lookups state.
+    // the job kind's own lookups state, about the job name.
     for (case, method, uri) in [
         ("DescribeJob", "GET", format!("/jobs/{absent}")),
         ("StartJobRun", "POST", format!("/jobs/{absent}/startJobRun")),
