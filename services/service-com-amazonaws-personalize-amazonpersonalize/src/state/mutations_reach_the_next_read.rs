@@ -850,3 +850,242 @@ async fn updating_a_solution_that_does_not_exist_is_refused_as_absent() {
         "case {case:?}: expected {expected:?}, got {answered:?}"
     );
 }
+
+/// One row of the standing-properties table: the automatic-training setting the create
+/// named, the one the update named, and the setting the solution stands at once the update
+/// has been applied.
+struct StandingRow {
+    case: &'static str,
+    created_with: Option<bool>,
+    updated_with: Option<bool>,
+    standing: Option<bool>,
+}
+
+/// RULE: the summary of a solution's latest update reports that solution's properties as
+/// the solution stands once the update is applied — a property the update did not name is
+/// reported with the value the solution already carried, never dropped — so the summary
+/// never disagrees with the solution it belongs to.
+#[tokio::test]
+async fn the_latest_update_summarises_the_solution_as_it_stands_after_the_update() {
+    let rows: &[StandingRow] = &[
+        StandingRow {
+            case: "automatic training the create turned off and the update left alone",
+            created_with: Some(false),
+            updated_with: None,
+            standing: Some(false),
+        },
+        StandingRow {
+            case: "automatic training the create turned on and the update left alone",
+            created_with: Some(true),
+            updated_with: None,
+            standing: Some(true),
+        },
+        StandingRow {
+            case: "automatic training the update turned on",
+            created_with: Some(false),
+            updated_with: Some(true),
+            standing: Some(true),
+        },
+        StandingRow {
+            case: "automatic training the update turned off",
+            created_with: Some(true),
+            updated_with: Some(false),
+            standing: Some(false),
+        },
+        StandingRow {
+            case: "a solution neither call named a setting for",
+            created_with: None,
+            updated_with: None,
+            standing: None,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let group = create_group(&emulator, &format!("standing-dsg-{index}"), case).await;
+
+        let mut create = json!({
+            "name": format!("standing-solution-{index}"),
+            "datasetGroupArn": group,
+            "recipeArn": RECIPE,
+        });
+        if let Some(created_with) = row.created_with {
+            create["performAutoTraining"] = json!(created_with);
+        }
+        let solution = ok(&emulator, "CreateSolution", create, case).await["solutionArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a solutionArn"))
+            .to_string();
+
+        // Every row submits a configuration change, so the update is accepted whether or
+        // not it names the automatic-training setting.
+        let mut update = json!({
+            "solutionArn": solution,
+            "solutionUpdateConfig": {"eventsConfig": events_config("click", 0.5)},
+        });
+        if let Some(updated_with) = row.updated_with {
+            update["performAutoTraining"] = json!(updated_with);
+        }
+        ok(&emulator, "UpdateSolution", update, case).await;
+
+        let body = ok(
+            &emulator,
+            "DescribeSolution",
+            json!({ "solutionArn": solution }),
+            case,
+        )
+        .await;
+        let reported = &body["solution"];
+        let expected = row.standing.map_or(Value::Null, Value::from);
+        let answered = reported["latestSolutionUpdate"]["performAutoTraining"].clone();
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected the update summary to report performAutoTraining \
+             {expected:?}, got {answered:?} in {body:?}"
+        );
+        // The summary is a view of the SAME solution, so the two readings agree.
+        assert_eq!(
+            answered, reported["performAutoTraining"],
+            "case {case:?}: expected the summary to agree with the solution's own \
+             performAutoTraining, got {body:?}"
+        );
+    }
+}
+
+/// The most event parameters one `eventsConfig` may carry. Source:
+/// `smithy_query(query="shape", shape="EventParametersList")` — `@length` 0..10 ("You can
+/// specify up to 10 event parameters", `SolutionUpdateConfig$eventsConfig`).
+const MAX_EVENT_PARAMETERS: usize = 10;
+
+/// An `eventsConfig` carrying `count` event parameters, each with its own event type and
+/// values.
+///
+/// The values are kept inside what the model admits: `weight` has `@range` 0..1 and is
+/// written as an exact binary fraction so it survives the wire unchanged
+/// (`smithy_query(query="shape", shape="EventParameters")`).
+fn events_config_of(count: usize) -> Value {
+    let parameters: Vec<Value> = (0..count)
+        .map(|index| {
+            json!({
+                "eventType": format!("event-{index}"),
+                "eventValueThreshold": index as f64 + 0.5,
+                "weight": (index as f64 + 1.0) / 16.0,
+            })
+        })
+        .collect();
+    json!({ "eventParametersList": parameters })
+}
+
+/// RULE: an accepted `UpdateSolution` applies the configuration it submits to the stored
+/// solution entry for entry, so the next `DescribeSolution` reports that whole submission
+/// both as the solution's own `solutionConfig` member and in the summary of the update —
+/// whatever the list it carries holds, up to the length the model admits.
+#[tokio::test]
+async fn an_updated_solution_reports_every_event_parameter_the_update_submitted() {
+    for count in [0usize, 1, 3, MAX_EVENT_PARAMETERS] {
+        let case = format!("an events config of {count} event parameter(s)");
+        let case = case.as_str();
+        let emulator = Emulator::new();
+        let group = create_group(&emulator, &format!("events-dsg-{count}"), case).await;
+        let solution = create_solution(
+            &emulator,
+            &group,
+            &format!("events-solution-{count}"),
+            None,
+            case,
+        )
+        .await;
+
+        let submitted = events_config_of(count);
+        ok(
+            &emulator,
+            "UpdateSolution",
+            json!({
+                "solutionArn": solution,
+                "solutionUpdateConfig": {"eventsConfig": submitted},
+            }),
+            case,
+        )
+        .await;
+
+        let body = ok(
+            &emulator,
+            "DescribeSolution",
+            json!({ "solutionArn": solution }),
+            case,
+        )
+        .await;
+        let reported = &body["solution"];
+        assert_eq!(
+            reported["solutionConfig"]["eventsConfig"], submitted,
+            "case {case:?}: expected solutionConfig.eventsConfig to be {submitted:?}, got \
+             {body:?}"
+        );
+        assert_eq!(
+            reported["latestSolutionUpdate"]["solutionUpdateConfig"]["eventsConfig"], submitted,
+            "case {case:?}: expected the update summary to carry {submitted:?}, got {body:?}"
+        );
+        assert_eq!(
+            reported["latestSolutionUpdate"]["status"].as_str(),
+            Some(STATUS_ACTIVE),
+            "case {case:?}: expected the update to report {STATUS_ACTIVE:?}, got {body:?}"
+        );
+    }
+}
+
+/// RULE: an update carrying more event parameters than the model admits is refused at the
+/// boundary, and a refused update changes nothing — the solution goes on reporting the
+/// configuration it already had and summarises no update.
+#[tokio::test]
+async fn an_update_past_the_event_parameter_bound_is_refused_and_changes_nothing() {
+    let case = "one event parameter past the bound";
+    let emulator = Emulator::new();
+    let group = create_group(&emulator, "events-bound-dsg", case).await;
+    let created_with = events_config_of(1);
+    let solution = create_solution(
+        &emulator,
+        &group,
+        "events-bound-solution",
+        Some(json!({ "eventsConfig": created_with })),
+        case,
+    )
+    .await;
+
+    let (status, body) = emulator
+        .call(
+            "UpdateSolution",
+            json!({
+                "solutionArn": solution,
+                "solutionUpdateConfig": {"eventsConfig": events_config_of(MAX_EVENT_PARAMETERS + 1)},
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the update to be refused with HTTP 400, got {status} {body:?}"
+    );
+    let code = error_code(&body);
+    assert!(
+        code.contains("ValidationException"),
+        "case {case:?}: expected a ValidationException, got {code:?} in {body:?}"
+    );
+
+    let body = ok(
+        &emulator,
+        "DescribeSolution",
+        json!({ "solutionArn": solution }),
+        case,
+    )
+    .await;
+    let reported = &body["solution"];
+    assert_eq!(
+        reported["solutionConfig"]["eventsConfig"], created_with,
+        "case {case:?}: expected the refused update to leave {created_with:?} in place, got \
+         {body:?}"
+    );
+    assert!(
+        reported["latestSolutionUpdate"].is_null(),
+        "case {case:?}: expected a refused update to summarise nothing, got {body:?}"
+    );
+}

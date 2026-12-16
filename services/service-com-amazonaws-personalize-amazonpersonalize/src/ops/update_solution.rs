@@ -226,8 +226,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after it reports the update ACTIVE, carrying the configuration as submitted.
         solution.latest_update = Some(crate::state::pipeline::SolutionUpdateRecord {
             solution_update_config: submitted,
-            perform_auto_training: input.perform_auto_training,
-            perform_incremental_update: input.perform_incremental_update,
+            // "Whether the solution automatically creates solution versions" and whether
+            // incremental training updates are performed
+            // (`smithy_query(query="shape", shape="SolutionUpdateSummary")`) are the
+            // SOLUTION's own properties as they stand once this update is applied, not an
+            // echo of the request: an update that did not name one summarises the setting
+            // the solution already carried, so a reader polling the update sees what the
+            // solution will train by.
+            perform_auto_training: solution.perform_auto_training,
+            perform_incremental_update: solution.perform_incremental_update,
             creation_date_time: now,
             last_updated_date_time: now,
             active_at: crate::state::active_at(now),

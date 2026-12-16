@@ -596,10 +596,11 @@ pub struct SolutionUpdateRecord {
     /// them (`UpdateSolution$solutionUpdateConfig`), or an empty one for an update that
     /// submitted none.
     pub solution_update_config: SolutionUpdateConfig,
-    /// "Whether the solution automatically creates solution versions", as this update
-    /// asked for it, or `None` for an update that did not ask.
+    /// "Whether the solution automatically creates solution versions", as the solution
+    /// stands once this update is applied: the value the update asked for, or the one the
+    /// solution already carried when the update asked for none.
     pub perform_auto_training: Option<bool>,
-    /// Whether incremental training updates are performed, as this update asked for it.
+    /// Whether incremental training updates are performed, read the same way.
     pub perform_incremental_update: Option<bool>,
     pub creation_date_time: SystemTime,
     pub last_updated_date_time: SystemTime,
