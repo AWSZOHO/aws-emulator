@@ -8,15 +8,16 @@
 //! the API PLANE serving the operation words such a refusal in, so the page-token
 //! refusal is a property of the LISTING and not one sentence for the whole service. The
 //! Kubernetes access-entry plane names the MEMBER at fault and what is wrong with it —
-//! the form it refuses an access entry's `username` with too — while the
-//! cluster-management plane answers Amazon EKS's own page-token sentence, which names a
+//! the form it refuses an access entry's `username` with too — the capability API states
+//! the fault alone, lower-cased and unpunctuated, while the cluster-management plane
+//! answers Amazon EKS's own page-token sentence, which names a
 //! member no caller has to correct and covers a token it cannot read and one whose
 //! position is gone alike. The class is the same either way (HTTP 400
 //! `InvalidParameterException`), each sentence is entirely fixed text that echoes
-//! nothing of the request, and the two sentences are NOT interchangeable: one listing of
+//! nothing of the request, and the sentences are NOT interchangeable: one listing of
 //! each plane, handed the very same token, answers the sentence of its own plane.
 //!
-//! The rows span both planes' listings — including ones the issue this rule was written
+//! The rows span every plane's listings — including ones the issue this rule was written
 //! for did not cite — and, for each, how the token misses: a value that is not even
 //! hexadecimal, hexadecimal bytes nothing minted, the empty token, and a well-formed
 //! token another listing really minted.
@@ -26,7 +27,8 @@
 //! binary's crate root, so it is reached through `crate::refusal_contract`.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_policy_arn, ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE, INVALID_NEXT_TOKEN_MESSAGE,
+    access_policy_arn, ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE,
+    CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, INVALID_NEXT_TOKEN_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -47,6 +49,8 @@ const MALFORMED_PARAMETER_STATUS: u16 = 400;
 enum Plane {
     /// The Kubernetes access-entry APIs.
     AccessEntry,
+    /// The managed-capability API.
+    Capability,
     /// Everything else: the cluster and its managed resources.
     ClusterManagement,
 }
@@ -56,6 +60,7 @@ impl Plane {
     fn sentence(self) -> &'static str {
         match self {
             Self::AccessEntry => ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE,
+            Self::Capability => CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE,
             Self::ClusterManagement => INVALID_NEXT_TOKEN_MESSAGE,
         }
     }
@@ -85,6 +90,11 @@ fn listings(policies_path: &str) -> Vec<Listing> {
             operation: "ListAccessPolicies",
             path: "/access-policies".to_string(),
             plane: Plane::AccessEntry,
+        },
+        Listing {
+            operation: "ListCapabilities",
+            path: format!("/clusters/{CLUSTER}/capabilities"),
+            plane: Plane::Capability,
         },
         Listing {
             operation: "ListClusters",
@@ -219,29 +229,46 @@ async fn a_page_token_no_listing_minted_is_refused_in_its_own_planes_sentence() 
     }
 }
 
-/// The two sentences are not interchangeable: ONE token, handed to a listing of each
+/// The sentences are not interchangeable: ONE token, handed to a listing of each
 /// plane, earns the sentence of that plane — the access-entry plane naming the member at
-/// fault and what is wrong with it, the cluster-management plane Amazon EKS's own
-/// page-token sentence.
+/// fault and what is wrong with it, the capability API stating the fault alone, the
+/// cluster-management plane Amazon EKS's own page-token sentence.
 #[tokio::test]
-async fn the_two_planes_answer_the_same_token_in_different_sentences() {
+async fn every_plane_answers_the_same_token_in_its_own_sentence() {
     let router = emulator();
     let policies_path = standing_resources(&router).await;
     const TOKEN: &str = "deadbeefdeadbeefdeadbeef";
 
     let from_access_entry = listed(&router, &policies_path, TOKEN).await;
+    let from_capability = listed(&router, &format!("/clusters/{CLUSTER}/capabilities"), TOKEN).await;
     let from_cluster_plane = listed(&router, "/clusters", TOKEN).await;
-    let (access_entry, cluster_plane) = (from_access_entry.message(), from_cluster_plane.message());
-    assert_ne!(
-        access_entry, cluster_plane,
-        "case one token, two planes: expected each plane's own sentence, got {access_entry:?} \
-         from both"
+    let (access_entry, capability, cluster_plane) = (
+        from_access_entry.message(),
+        from_capability.message(),
+        from_cluster_plane.message(),
     );
+    for (left, right) in [
+        (&access_entry, &capability),
+        (&access_entry, &cluster_plane),
+        (&capability, &cluster_plane),
+    ] {
+        assert_ne!(
+            left, right,
+            "case one token, three planes: expected each plane's own sentence, got {left:?} \
+             from two of them"
+        );
+    }
     // The access-entry plane's form: the member at fault, then what is wrong with it.
     assert_eq!(
         access_entry.strip_prefix("The specified nextToken is invalid: "),
         Some("unrecognized format."),
         "case the access-entry plane: expected the member and the fault, got {access_entry:?}"
+    );
+    // The capability API's: the fault alone, lower-cased and unpunctuated.
+    assert_eq!(
+        capability, "invalid nextToken",
+        "case the capability plane: expected the capability API's page-token sentence, got \
+         {capability:?}"
     );
     // And the cluster-management plane's: one sentence covering a token it cannot read
     // and one whose position is gone, naming no reason the caller has to act on.

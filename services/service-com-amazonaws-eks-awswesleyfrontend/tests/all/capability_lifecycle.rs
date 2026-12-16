@@ -14,8 +14,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    cluster_not_found_message, CLUSTER_ACTIVATION_DELAY, MAX_CAPABILITIES_PER_CLUSTER,
-    RESOURCE_NOT_FOUND_MESSAGE,
+    cluster_not_found_message, CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE,
+    CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, CLUSTER_ACTIVATION_DELAY,
+    MAX_CAPABILITIES_PER_CLUSTER, RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1084,102 +1085,306 @@ async fn paging_at_any_size_yields_every_capability_exactly_once() {
         );
     }
 
-    // A token this service did not mint is a bad parameter, not an empty page.
+    // A token this service did not mint is a bad parameter, not an empty page — and
+    // the sentence is the one the CAPABILITY API words such a refusal in, whatever
+    // way the token misses.
     for (case, token) in [
         ("not hex", "zzzz"),
         ("hex but too short", "00"),
         ("hex with a bad provenance tag", "00000000617267"),
+        ("the empty token", ""),
+        ("32 hex digits nothing minted", "0123456789abcdef0123456789abcdef"),
     ] {
         let answer = list_capabilities(&router, "paged", &format!("nextToken={token}")).await;
         assert_eq!(
-            (answer.status, code(&answer)),
-            (400, "InvalidParameterException".to_string()),
-            "case {case:?} ({token:?}): expected a refused token, got {answer:?}"
+            (answer.status, code(&answer), answer.message()),
+            (
+                400,
+                "InvalidParameterException".to_string(),
+                CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE.to_string()
+            ),
+            "case {case:?} ({token:?}): expected a refused token in the capability API's \
+             own sentence, got {answer:?}"
+        );
+        assert!(
+            token.is_empty() || !answer.message().contains(token),
+            "case {case:?} ({token:?}): the refusal echoes nothing of the request, got {:?}",
+            answer.message()
         );
     }
 }
 
 // ---------------------------------------------------------------------------
-// RULE: `clientRequestToken` is `@idempotencyToken` — a retry carrying the token of
-// the call that created the capability is answered with that capability; any other
-// request for a name already taken conflicts.
+// RULE: `clientRequestToken` is `@idempotencyToken`, and the capability API keys the
+// token to the BODY of the create it accepted rather than to the capability that
+// create produced: a second `CreateCapability` carrying a token the cluster already
+// recorded is refused 400 `InvalidParameterException` with the body-mismatch
+// sentence — a byte-identical resend included, so a replay is never absorbed — while
+// a name already taken under ANOTHER token is still the 409 conflict, and a token no
+// accepted create recorded is no replay at all.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn a_retry_with_the_same_idempotency_token_is_absorbed() {
-    // Rows differ along the relationship between the two requests' tokens: equal,
-    // different, present-then-absent, absent-then-present, absent on both, and blank
-    // on both (a blank token identifies nothing, so it is not a retry marker).
-    /// One row: the case name, its cluster, the first call's token, the second
-    /// call's token, and the status the second call must answer with.
-    type Case = (
-        &'static str,
-        &'static str,
-        Option<&'static str>,
-        Option<&'static str>,
-        u16,
-    );
-    let cases: Vec<Case> = vec![
-        ("the same token twice", "idem-1", Some("token-a"), Some("token-a"), 200),
-        ("two different tokens", "idem-2", Some("token-a"), Some("token-b"), 409),
-        ("a token, then none", "idem-3", Some("token-a"), None, 409),
-        ("none, then a token", "idem-4", None, Some("token-a"), 409),
-        ("no token on either call", "idem-5", None, None, 409),
-        ("a blank token on both calls", "idem-6", Some("   "), Some("   "), 409),
-    ];
+/// One row of the table: the case name, its own cluster, the two calls' tokens, which
+/// capability the second call asks for, and the HTTP status and error code (the empty
+/// string for a served call) the second call must answer with.
+struct TokenCase {
+    case: &'static str,
+    cluster: &'static str,
+    first_token: Option<&'static str>,
+    second_token: Option<&'static str>,
+    /// `None` resends the first call's body byte for byte; `Some((name, type))` asks
+    /// for a different capability of the same cluster.
+    second_capability: Option<(&'static str, &'static str)>,
+    expected: (u16, &'static str),
+}
 
+/// The rows differ along what the rule generalises over: the relationship between the
+/// two calls' tokens (equal, equal but for letter case — the model calls the token
+/// "case-sensitive" — different, present-then-absent, absent-then-present, absent on
+/// both, blank on both), and whether the second call resends the first body or asks
+/// for another capability of the cluster entirely.
+fn token_cases() -> Vec<TokenCase> {
+    vec![
+        TokenCase {
+            case: "the same token, a byte-identical body",
+            cluster: "token-identical",
+            first_token: Some("token-a"),
+            second_token: Some("token-a"),
+            second_capability: None,
+            expected: (400, "InvalidParameterException"),
+        },
+        TokenCase {
+            case: "the same token, another capability of the cluster",
+            cluster: "token-other-body",
+            first_token: Some("token-a"),
+            second_token: Some("token-a"),
+            second_capability: Some(("second-capability", "ARGOCD")),
+            expected: (400, "InvalidParameterException"),
+        },
+        TokenCase {
+            case: "a token differing only in letter case is another token",
+            cluster: "token-letter-case",
+            first_token: Some("token-a"),
+            second_token: Some("TOKEN-A"),
+            second_capability: Some(("second-capability", "ARGOCD")),
+            expected: (200, ""),
+        },
+        TokenCase {
+            case: "two different tokens for the name already taken",
+            cluster: "token-different",
+            first_token: Some("token-a"),
+            second_token: Some("token-b"),
+            second_capability: None,
+            expected: (409, "ResourceInUseException"),
+        },
+        TokenCase {
+            case: "a token, then none",
+            cluster: "token-then-none",
+            first_token: Some("token-a"),
+            second_token: None,
+            second_capability: None,
+            expected: (409, "ResourceInUseException"),
+        },
+        TokenCase {
+            case: "none, then a token",
+            cluster: "none-then-token",
+            first_token: None,
+            second_token: Some("token-a"),
+            second_capability: None,
+            expected: (409, "ResourceInUseException"),
+        },
+        TokenCase {
+            case: "no token on either call",
+            cluster: "token-neither",
+            first_token: None,
+            second_token: None,
+            second_capability: None,
+            expected: (409, "ResourceInUseException"),
+        },
+        TokenCase {
+            case: "a blank token on both calls, for the name already taken",
+            cluster: "token-blank",
+            first_token: Some("   "),
+            second_token: Some("   "),
+            second_capability: None,
+            expected: (409, "ResourceInUseException"),
+        },
+        TokenCase {
+            case: "a blank token identifies no earlier create",
+            cluster: "token-blank-free",
+            first_token: Some("   "),
+            second_token: Some("   "),
+            second_capability: Some(("second-capability", "ARGOCD")),
+            expected: (200, ""),
+        },
+        TokenCase {
+            case: "a token nothing recorded, for a free name",
+            cluster: "token-fresh",
+            first_token: Some("token-a"),
+            second_token: Some("token-fresh"),
+            second_capability: Some(("second-capability", "ARGOCD")),
+            expected: (200, ""),
+        },
+    ]
+}
+
+/// The capability every row's first call creates.
+const REPLAYED_CAPABILITY: (&str, &str) = ("replayed", "KRO");
+
+#[tokio::test]
+async fn a_create_under_a_recorded_client_token_is_refused_as_a_body_mismatch() {
     let router = emulator();
-    let clusters: Vec<&str> = cases.iter().map(|(_, cluster, ..)| *cluster).collect();
+    let cases = token_cases();
+    let clusters: Vec<&str> = cases.iter().map(|row| row.cluster).collect();
     active_clusters(&router, &clusters).await;
 
-    for (case, cluster, first_token, second_token, expected_status) in &cases {
-        let request = |token: Option<&str>| {
-            let mut body = minimal_request("idempotent", "ARGOCD");
+    for row in &cases {
+        let TokenCase {
+            case,
+            cluster,
+            first_token,
+            second_token,
+            second_capability,
+            expected,
+        } = row;
+        let request = |token: Option<&str>, capability: (&str, &str)| {
+            let mut body = minimal_request(capability.0, capability.1);
             if let Some(token) = token {
                 body["clientRequestToken"] = serde_json::json!(token);
             }
             body
         };
 
-        let first = create_capability(&router, cluster, &request(*first_token)).await;
+        let first = create_capability(
+            &router,
+            cluster,
+            &request(*first_token, REPLAYED_CAPABILITY),
+        )
+        .await;
         assert_eq!(
             first.status, 200,
             "case {case:?}: the first create succeeds, got {first:?}"
         );
-        let second = create_capability(&router, cluster, &request(*second_token)).await;
+        let asked_for = second_capability.unwrap_or(REPLAYED_CAPABILITY);
+        let second = create_capability(&router, cluster, &request(*second_token, asked_for)).await;
         assert_eq!(
-            second.status, *expected_status,
-            "case {case:?}: expected HTTP {expected_status} from the second create, \
-             got {second:?}"
+            (second.status, code(&second)),
+            (expected.0, expected.1.to_string()),
+            "case {case:?}: expected HTTP {} {:?} from the second create, got {second:?}",
+            expected.0,
+            expected.1
         );
-        if *expected_status == 200 {
+
+        if expected.0 == 400 {
+            // The whole sentence is fixed text: it says what the service compared and
+            // found unequal, and echoes neither the token nor the names the request
+            // carried.
+            let reported = second.message();
             assert_eq!(
+                reported, CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE,
+                "case {case:?}: expected the body-mismatch sentence, got {reported:?}"
+            );
+            for echoed in [
+                second_token.unwrap_or_default(),
+                asked_for.0,
+                cluster,
+            ] {
+                assert!(
+                    echoed.trim().is_empty() || !reported.contains(echoed),
+                    "case {case:?}: the refusal must echo nothing of the request, got \
+                     {reported:?}"
+                );
+            }
+        }
+        if expected.0 == 200 {
+            assert_ne!(
                 capability(&second)["arn"],
                 capability(&first)["arn"],
-                "case {case:?}: an absorbed retry answers with the capability the \
-                 first call created, got {:?}",
+                "case {case:?}: a served create mints its own capability, got {:?}",
                 capability(&second)["arn"]
             );
+        }
+
+        // Whatever the second call answered, the first call's capability is intact:
+        // the cluster holds it with that call's arn and createdAt, and nothing but a
+        // SERVED second create added a capability beside it.
+        let described = describe_capability(&router, cluster, REPLAYED_CAPABILITY.0).await;
+        for member in ["arn", "createdAt"] {
             assert_eq!(
-                capability(&second)["createdAt"],
-                capability(&first)["createdAt"],
-                "case {case:?}: an absorbed retry does not re-create the capability, \
-                 got {:?}",
-                capability(&second)["createdAt"]
-            );
-        } else {
-            assert_eq!(
-                code(&second),
-                "ResourceInUseException",
-                "case {case:?}: expected ResourceInUseException, got {second:?}"
+                capability(&described)[member],
+                capability(&first)[member],
+                "case {case:?}: the refusal left {member} alone; got {:?}",
+                capability(&described)[member]
             );
         }
-        // Either way the cluster holds exactly one capability.
+        let mut expected_names = vec![REPLAYED_CAPABILITY.0.to_string()];
+        if expected.0 == 200 {
+            expected_names.push(asked_for.0.to_string());
+        }
+        expected_names.sort();
         let listed = listed_names(&list_capabilities(&router, cluster, "").await);
         assert_eq!(
-            listed,
-            vec!["idempotent".to_string()],
-            "case {case:?}: exactly one capability is stored, got {listed:?}"
+            listed, expected_names,
+            "case {case:?}: expected the cluster to hold {expected_names:?}, got {listed:?}"
         );
     }
 }
+
+/// The refusal is INERT: a create refused as a body mismatch leaves the capability the
+/// accepted create wrote exactly as it was — same arn, same `createdAt` — and leaves
+/// the move the clock owes it, so it still settles `ACTIVE`.
+#[tokio::test]
+async fn a_refused_token_replay_leaves_the_capability_and_its_settle_path_alone() {
+    let router = emulator();
+    active_clusters(&router, &["token-inert"]).await;
+
+    let mut body = minimal_request(REPLAYED_CAPABILITY.0, REPLAYED_CAPABILITY.1);
+    body["clientRequestToken"] = serde_json::json!("a6f0a4f3-1d9f-4f2e-9b53-2f1a0c5d7e81");
+    let created = create_capability(&router, "token-inert", &body).await;
+    assert_eq!(
+        created.status, 200,
+        "case the accepted create: expected 200, got {created:?}"
+    );
+
+    let replay = create_capability(&router, "token-inert", &body).await;
+    assert_eq!(
+        (replay.status, code(&replay), replay.message()),
+        (
+            400,
+            "InvalidParameterException".to_string(),
+            CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE.to_string()
+        ),
+        "case the identical replay: expected the body-mismatch refusal, got {replay:?}"
+    );
+
+    let listed = list_capabilities(&router, "token-inert", "").await;
+    assert_eq!(
+        listed_names(&listed),
+        vec![REPLAYED_CAPABILITY.0.to_string()],
+        "case after the refusal: the cluster holds exactly the created capability, got \
+         {listed:?}"
+    );
+    assert_eq!(
+        listed.body["capabilities"][0]["arn"],
+        capability(&created)["arn"],
+        "case after the refusal: the listing reports the accepted create's arn, got {:?}",
+        listed.body["capabilities"][0]["arn"]
+    );
+
+    let settled = read_until(
+        "the refused replay",
+        "the capability to reach ACTIVE",
+        || describe_capability(&router, "token-inert", REPLAYED_CAPABILITY.0),
+        |answer| capability(answer)["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
+    for member in ["arn", "createdAt"] {
+        assert_eq!(
+            capability(&settled)[member],
+            capability(&created)[member],
+            "case the settled capability: expected the accepted create's {member}, got {:?}",
+            capability(&settled)[member]
+        );
+    }
+}
+

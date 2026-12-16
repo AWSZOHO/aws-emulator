@@ -12,7 +12,10 @@
 //! left — it names the capability to resume AFTER, so it stays valid across creates and
 //! deletes, and a token this listing did not mint (including one another listing issued,
 //! which is what the [`crate::state::CAPABILITIES_LISTING`] token scope rules out) is an
-//! `InvalidParameterException` rather than an empty page.
+//! `InvalidParameterException` rather than an empty page, worded in the sentence the
+//! CAPABILITY API states such a refusal in
+//! ([`crate::state::CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE`]) rather than in the
+//! cluster-management plane's own.
 //!
 //! An unknown `clusterName` is a `ResourceNotFoundException` — the same 404
 //! `DescribeCapability` and `DeleteCapability` give, kept as ONE rule across the resource
@@ -67,7 +70,9 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{self, CAPABILITIES_LISTING, DEFAULT_LIST_PAGE_SIZE};
+use crate::state::{
+    self, CAPABILITIES_LISTING, CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, DEFAULT_LIST_PAGE_SIZE,
+};
 use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -211,12 +216,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A `nextToken` names the capability to resume AFTER. One this service did not
-        // issue is a bad parameter, not an empty page.
+        // issue is a bad parameter, not an empty page — and the sentence it is refused
+        // with is the one the CAPABILITY API words such a refusal in
+        // ([`CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE`]), not the cluster-management
+        // plane's ([`state::INVALID_NEXT_TOKEN_MESSAGE`]): the wording belongs to the
+        // API plane serving the listing.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 state::decode_scoped_page_token(CAPABILITIES_LISTING, token).ok_or_else(|| {
-                    invalid_parameter(state::INVALID_NEXT_TOKEN_MESSAGE.to_string())
+                    invalid_parameter(CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE.to_string())
                 })?,
             ),
         };

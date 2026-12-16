@@ -115,6 +115,35 @@ pub fn capability_type_limit_message(capability_type: &str) -> String {
     format!("Capability of type {capability_type} exceeded limit for cluster")
 }
 
+/// The sentence `CreateCapability` refuses a create whose `clientRequestToken` the
+/// cluster already recorded with.
+///
+/// `clientRequestToken` is `@idempotencyToken`, and the model says only that much
+/// about it ("A unique, case-sensitive identifier that you provide to ensure the
+/// idempotency of the request", `CreateCapability$clientRequestToken`). What the
+/// capability API does with the token is bind it to the BODY of the create it
+/// accepted and compare a later create carrying that token against it, so a second
+/// create under a token this cluster already holds is reported as a mismatch of the
+/// body rather than answered with the capability the first call produced — including
+/// a byte-identical resend, which this API does not absorb.
+///
+/// FIXED TEXT in its entirety: the sentence states what the service compared and
+/// found unequal, and echoes neither the token, nor the capability, nor the cluster
+/// (the comparison is of bodies, so no member of either body is named).
+pub const CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE: &str =
+    "request body mismatch for client token";
+
+/// The sentence a listing of the CAPABILITY API refuses a `nextToken` it did not
+/// issue with.
+///
+/// The wording of a page-token refusal belongs to the API plane that serves the
+/// listing, not to the service: the cluster-management plane words its own
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`]) and the Kubernetes access-entry plane a third
+/// ([`ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE`]). The capability API states the
+/// fault alone, lower-cased and unpunctuated — entirely fixed text, naming neither
+/// the listing nor the token the request carried.
+pub const CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE: &str = "invalid nextToken";
+
 /// The identifier Amazon EKS puts in the last segment of a capability's ARN, in
 /// the `8-4-4-4-12` hex form it publishes there ([`derive_uuid_from_seed`], the
 /// one derivation for this service's UUID-shaped identifiers).

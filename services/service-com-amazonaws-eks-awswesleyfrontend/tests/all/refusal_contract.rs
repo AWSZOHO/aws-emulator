@@ -91,7 +91,8 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
     describe_update_not_found_message, ACCESS_ENTRY_ALREADY_IN_USE,
     ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE, ACTIVE_CERTIFICATE_AUTHORITY_UNDELETABLE,
     ADDON_SERVICE_ACCOUNT_ROLE_ARN_REFUSAL, ADDON_VERSION_NOT_SUPPORTED_MESSAGE,
-    CLUSTER_NOT_ACTIVE_FOR_UPDATE, INVALID_NEXT_TOKEN_MESSAGE,
+    CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE, CLUSTER_NOT_ACTIVE_FOR_UPDATE,
+    INVALID_NEXT_TOKEN_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -582,7 +583,8 @@ async fn assert_protected_against_deletion(
 // InvalidParameterException, never the state-dependent InvalidRequestException —
 // on every paginated listing this service serves, worded in the sentence the API
 // PLANE serving that listing states such a refusal in: the cluster-management
-// listings in Amazon EKS's page-token sentence, and the Kubernetes access-entry
+// listings in Amazon EKS's page-token sentence, the capability API in the fault
+// alone, and the Kubernetes access-entry
 // listings in the "The specified <member> is invalid: <reason>" form that plane
 // words a bad request member with.
 // ---------------------------------------------------------------------------
@@ -602,6 +604,10 @@ const CLUSTER_PLANE_SENTENCE: &str = "nextToken is not valid or expired.";
 /// The sentence the Kubernetes ACCESS-ENTRY listings refuse it with: the member at
 /// fault and what is wrong with it, the form that plane words a bad request member in.
 const ACCESS_ENTRY_PLANE_SENTENCE: &str = "The specified nextToken is invalid: unrecognized format.";
+
+/// The sentence the managed-CAPABILITY listing refuses it with: the fault alone,
+/// lower-cased and unpunctuated, naming neither the listing nor the token.
+const CAPABILITY_PLANE_SENTENCE: &str = "invalid nextToken";
 
 #[tokio::test]
 async fn a_page_token_no_listing_minted_is_a_malformed_parameter_on_every_listing() {
@@ -753,7 +759,7 @@ async fn a_page_token_no_listing_minted_is_a_malformed_parameter_on_every_listin
             "ListCapabilities",
             format!("/clusters/{CLUSTER}/capabilities"),
             Transport::Query,
-            CLUSTER_PLANE_SENTENCE,
+            CAPABILITY_PLANE_SENTENCE,
         ),
         (
             "ListCertificateAuthorities",
@@ -863,10 +869,19 @@ async fn a_page_token_no_listing_minted_is_a_malformed_parameter_on_every_listin
     }
 
     assert_eq!(
-        (INVALID_NEXT_TOKEN_MESSAGE, ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE),
-        (CLUSTER_PLANE_SENTENCE, ACCESS_ENTRY_PLANE_SENTENCE),
+        (
+            INVALID_NEXT_TOKEN_MESSAGE,
+            ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE,
+            CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE
+        ),
+        (
+            CLUSTER_PLANE_SENTENCE,
+            ACCESS_ENTRY_PLANE_SENTENCE,
+            CAPABILITY_PLANE_SENTENCE
+        ),
         "each plane's listings must word this refusal with that plane's own sentence, got \
-         {INVALID_NEXT_TOKEN_MESSAGE:?} and {ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE:?}"
+         {INVALID_NEXT_TOKEN_MESSAGE:?}, {ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE:?} and \
+         {CAPABILITY_INVALID_NEXT_TOKEN_MESSAGE:?}"
     );
 }
 

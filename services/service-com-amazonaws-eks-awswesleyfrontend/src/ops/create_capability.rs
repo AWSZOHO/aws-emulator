@@ -29,9 +29,13 @@
 //!   and the one documented default is materialised: an `ACK` capability reports
 //!   `ack.enableCrossNamespace` as `false` when the request named neither the value nor
 //!   an `ack` configuration at all;
-//! * `clientRequestToken` is `@idempotencyToken`, so a retry carrying the token of the
-//!   call that created the capability is answered with that capability instead of a
-//!   conflict.
+//! * `clientRequestToken` is `@idempotencyToken`, and this API binds the token to the
+//!   BODY of the create it accepted: a second create carrying a token the cluster
+//!   already recorded is reported as a mismatch of that body
+//!   (`InvalidParameterException`, [`crate::state::CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE`]),
+//!   so a resend is never absorbed and never answered with the stored capability — and
+//!   the refusal is inert: it leaves the capability, its ARN and its settle path
+//!   untouched.
 //!
 //! ORDER: `clusterName` is this operation's `@httpLabel`, so the cluster it names is
 //! resolved BEFORE any member of the body is judged and before `roleArn` is resolved
@@ -143,10 +147,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    self, CapabilityRecord, CAPABILITY_ACTIVATION_DELAY, CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE,
-    CAPABILITY_ROLE_PRINCIPALS, CAPABILITY_STATUS_CREATING, CAPABILITY_TYPE_ACK,
-    CAPABILITY_TYPE_ARGOCD, CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN,
-    INVALID_CAPABILITY_NAME_MESSAGE,
+    self, CapabilityRecord, CAPABILITY_ACTIVATION_DELAY, CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE,
+    CAPABILITY_CONFIGURATION_MISMATCH_MESSAGE, CAPABILITY_ROLE_PRINCIPALS,
+    CAPABILITY_STATUS_CREATING, CAPABILITY_TYPE_ACK, CAPABILITY_TYPE_ARGOCD,
+    CLUSTER_STATUSES_A_CAPABILITY_IS_MANAGED_IN, INVALID_CAPABILITY_NAME_MESSAGE,
 };
 use std::time::SystemTime;
 
@@ -470,22 +474,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.cluster_name.clone(),
             input.capability_name.clone(),
         );
-        if let Some(existing) = guard.capabilities.get(&key) {
-            // `clientRequestToken` is `@idempotencyToken`: an SDK generates it once per
-            // call and RESENDS the same value when it retries, so a retry of the call
-            // that created this capability is absorbed and answered with that
-            // capability. A blank token identifies nothing, so it never matches.
-            let replayed_token = input
-                .client_request_token
-                .as_deref()
-                .filter(|token| !token.trim().is_empty());
-            if replayed_token.is_some_and(|token| {
-                existing.client_request_token.as_deref() == Some(token)
-            }) {
-                return Ok(CreateCapabilityOutput {
-                    capability: Some(existing.to_capability()),
-                });
-            }
+        // `clientRequestToken` is `@idempotencyToken`, but what this API keys to the
+        // token is the BODY of the create it accepted, not the capability that create
+        // produced: a second create under a token this cluster already recorded is
+        // compared against that body and reported as a mismatch of it
+        // ([`CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE`]), whatever the resend carries —
+        // so a retry is refused rather than absorbed, and a caller cannot read a
+        // capability off a replayed create. The comparison is made among the
+        // capabilities of the cluster the path names, because the cluster is part of
+        // the body the token was bound to. A blank token identifies no earlier create,
+        // so it names none. The refusal is inert: nothing below it has run yet, so the
+        // stored capability keeps its ARN, its `createdAt` and the move the clock owes
+        // it.
+        let replayed_token = input
+            .client_request_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty());
+        if replayed_token.is_some_and(|token| {
+            guard
+                .capabilities_of(&region, &input.cluster_name)
+                .any(|record| record.client_request_token.as_deref() == Some(token))
+        }) {
+            return Err(invalid_parameter(
+                CAPABILITY_CLIENT_TOKEN_MISMATCH_MESSAGE.to_string(),
+            ));
+        }
+
+        if guard.capabilities.contains_key(&key) {
             return Err(in_use(format!(
                 "Capability already exists with name: {} in cluster: {}",
                 input.capability_name, input.cluster_name
