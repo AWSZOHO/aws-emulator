@@ -1366,7 +1366,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `GET /traffic-distribution/{Id} -> 200`
 - **Input:** `Id` (string, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z-]+-[0-9]{1}:[0-9]{1,20}:traffic-distribution-group/)?[a-f0-9]{8}-[a-f0-9]{4 …, @httpLabel, required)
-- **Output:** `TelephonyConfig` (TelephonyConfig), `Id` (string, pattern ^[a-zA-Z0-9_-]+$), `Arn` (string, pattern ^arn:([a-zA-Z0-9-]+):connect:[a-z]+-[a-z-]+-[0-9]+:[0-9]+:traffic-distribution-group/[a-zA-Z0-9_-]+$), `SignInConfig` (SignInConfig), `AgentConfig` (AgentConfig), `LastFailoverTime` (timestamp)
+- **Output:** `TelephonyConfig` (TelephonyConfig), `Id` (string, pattern ^[a-zA-Z0-9_-]+$), `Arn` (string, pattern ^arn:([a-zA-Z0-9-]+):connect:[a-z]+-[a-z-]+-[0-9]+:[0-9]+:traffic-distribution-group/[a-zA-Z0-9_-]+$), `SignInConfig` (SignInConfig), `AgentConfig` (AgentConfig), `ChannelsConfig` (ChannelsConfig), `LastFailoverTime` (timestamp)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServiceException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
 ## ImportPhoneNumber
@@ -2853,7 +2853,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateTrafficDistribution
 
 - **Route:** `PUT /traffic-distribution/{Id} -> 200`
-- **Input:** `Id` (string, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z-]+-[0-9]{1}:[0-9]{1,20}:traffic-distribution-group/)?[a-f0-9]{8}-[a-f0-9]{4 …, @httpLabel, required), `TelephonyConfig` (TelephonyConfig), `SignInConfig` (SignInConfig), `AgentConfig` (AgentConfig)
+- **Input:** `Id` (string, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z-]+-[0-9]{1}:[0-9]{1,20}:traffic-distribution-group/)?[a-f0-9]{8}-[a-f0-9]{4 …, @httpLabel, required), `TelephonyConfig` (TelephonyConfig), `SignInConfig` (SignInConfig), `AgentConfig` (AgentConfig), `ChannelsConfig` (ChannelsConfig)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServiceException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceConflictException (HTTP 409)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 

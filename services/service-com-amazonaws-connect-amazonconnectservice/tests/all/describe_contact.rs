@@ -748,3 +748,124 @@ async fn a_request_that_resolves_no_contact_is_refused_in_this_service_s_own_wor
         );
     }
 }
+
+/// RULE: an operation that classifies its path labels itself answers those labels only with
+/// the error shapes its own model declares for it — the request-boundary constraint walk
+/// never answers for them — so whatever a label's form or length, the reply names one of
+/// this operation's modelled error shapes and never the framework's own constraint
+/// envelope.
+///
+/// Why this stands beside the table above rather than inside it. The table pins the
+/// SENTENCES; this pins which error shapes may answer at all, read OUT of the snapshot at
+/// run time. The withholding that makes the rule hold is a property of the shape the
+/// boundary reads this request as, and the generated copy of that shape is re-rendered from
+/// the model by every model update that touches any shape this operation reaches — which
+/// drops the withholding and puts an envelope this operation models nowhere in front of the
+/// handler. The withholding therefore lives in a hand-written module
+/// (`src/ops/types_local/mod.rs` -> `src/ops/types/contact_read_boundary.rs`), and a refresh
+/// that undoes it fails here with the envelope it answered.
+///
+/// The rows differ along the FORM and LENGTH of each label independently: labels carrying no
+/// identifier at all, each label at its own modelled maximum and past it, and labels inside
+/// the bound that look nothing like a minted identifier.
+#[tokio::test]
+async fn the_contact_read_answers_its_labels_only_with_the_errors_it_models() {
+    let model = super::instance_read_boundary::snapshot();
+    let admissible = super::instance_read_boundary::declared_errors(&model, "DescribeContact");
+    // Both bounds come off the model rather than from the copies above
+    // (`smithy_query(query="operation",operation="DescribeContact")`).
+    let instance_max = super::instance_read_boundary::declared_length_maximum(&model, "InstanceId");
+    let contact_max = super::instance_read_boundary::declared_length_maximum(&model, "ContactId");
+    assert_eq!(
+        (instance_max, contact_max),
+        (INSTANCE_ID_MAX_LENGTH, CONTACT_ID_MAX_LENGTH),
+        "the suite's copies of the modelled bounds are the model's own"
+    );
+
+    let connect = Connect::new();
+    let (instance_id, _, flow_id) = live_instance(&connect, "contact-boundary").await;
+    let contact_id = started_contact_id(
+        &connect
+            .start_chat_contact(start_body(&instance_id, &flow_id, &json!({})))
+            .await,
+    );
+
+    // (case, the InstanceId label as the request carries it, the ContactId label).
+    let rows: Vec<(&str, String, String)> = vec![
+        ("one space for the instance", "%20".to_string(), contact_id.clone()),
+        ("one space for the contact", instance_id.clone(), "%20".to_string()),
+        (
+            "a tab for each label",
+            "%09".to_string(),
+            "%09".to_string(),
+        ),
+        (
+            "each label at its own modelled maximum",
+            "i".repeat(instance_max),
+            "c".repeat(contact_max),
+        ),
+        (
+            "each label one past its own modelled maximum",
+            "i".repeat(instance_max + 1),
+            "c".repeat(contact_max + 1),
+        ),
+        (
+            "the instance label far past its modelled maximum",
+            "i".repeat(instance_max * 7),
+            contact_id.clone(),
+        ),
+        (
+            "the contact label far past its modelled maximum",
+            instance_id.clone(),
+            "c".repeat(contact_max * 7),
+        ),
+        (
+            "a word for each label",
+            "billing".to_string(),
+            "yesterday".to_string(),
+        ),
+        (
+            "the minted form, holding nothing",
+            ABSENT_ID.to_string(),
+            OTHER_ABSENT_ID.to_string(),
+        ),
+        (
+            "an escaped character inside both bounds",
+            "a%2Fb".to_string(),
+            "c%2Fd".to_string(),
+        ),
+    ];
+
+    for (case, instance_label, contact_label) in rows {
+        let answer = connect
+            .describe_contact(&instance_label, &contact_label)
+            .await;
+        assert!(
+            admissible.contains(&answer.error_code),
+            "case {case:?}: expected one of the modelled error shapes {admissible:?}, got {:?} \
+             ({} {})",
+            answer.error_code,
+            answer.status,
+            answer.body
+        );
+        // Each of those shapes is modelled at 400, 404, 429 or 500
+        // (`smithy_query(query="operation",operation="DescribeContact")`), so no row is
+        // answered as a success or as an unmodelled status.
+        assert!(
+            [400, 404, 429, 500].contains(&answer.status),
+            "case {case:?}: expected the status one of this operation's modelled errors \
+             carries, got {} {}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // The round trip the withholding must not disturb: the labels that do resolve are still
+    // served, and report the contact they name.
+    let read = contact_of(&connect, "the live contact", &instance_id, &contact_id).await;
+    assert_eq!(
+        read["Id"].as_str(),
+        Some(contact_id.as_str()),
+        "case \"the live contact\": expected the started identifier, got {read}"
+    );
+}

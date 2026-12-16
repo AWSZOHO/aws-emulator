@@ -1672,28 +1672,11 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.connect#ContactFlow",
-    model = "smithy-model/local-additions.json"
-)]
-#[derive(Debug, Clone, Default)]
-pub struct ContactFlow {
-    pub arn: Option<String>,
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub r#type: Option<String>,
-    pub state: Option<String>,
-    pub status: Option<String>,
-    pub description: Option<String>,
-    pub content: Option<String>,
-    pub is_default: Option<String>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-    pub flow_content_sha256: Option<String>,
-    pub version: Option<i64>,
-    pub version_description: Option<String>,
-    pub last_modified_time: Option<::aws_smithy_types::DateTime>,
-    pub last_modified_region: Option<String>,
-}
+// `ContactFlow` is NOT rendered here: a flow read answers with one member the snapshot
+// does not declare, so the type is generated from this crate's overlay model in
+// `crate::service::types_local::contact_flow_wire` (see `smithy-model/LOCAL-ADDITIONS.md`).
+// Re-exported so `use super::types::*` resolves it exactly as it resolves a rendered shape.
+pub use crate::service::types_local::contact_flow_wire::ContactFlow;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlowModule")]
 #[derive(Debug, Clone, Default)]
@@ -2056,6 +2039,19 @@ pub struct SignInDistribution {
 #[derive(Debug, Clone, Default)]
 pub struct AgentConfig {
     pub distributions: Vec<Distribution>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#ChannelsConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct ChannelsConfig {
+    pub distributions: Vec<ChannelsDistribution>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#ChannelsDistribution")]
+#[derive(Debug, Clone, Default)]
+pub struct ChannelsDistribution {
+    pub region: String,
+    pub enabled: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#PrimaryAttributeValueFilter")]

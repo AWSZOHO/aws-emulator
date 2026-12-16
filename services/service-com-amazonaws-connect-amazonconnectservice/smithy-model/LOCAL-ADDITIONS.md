@@ -23,9 +23,14 @@ by `services/service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend` and by
   flows the service provisions from the flows a caller created has something to read it from.
 - **What the snapshot declares**: nothing — the published `ContactFlow` structure has no such
   member, so the generated wire type cannot carry it and the member is dropped on the way out.
-- **Where it is declared**: `src/ops/types/shared_types.rs`, the module holding the shared
-  `ContactFlow` type, which names `local-additions.json` for that one shape. The overlay
-  restates `ContactFlow` against the snapshot's own members and targets, with `IsDefault`
+- **Where it is declared**: `src/ops/types/contact_flow_wire.rs`, which holds the ONE
+  `ContactFlow` type of this crate and names `local-additions.json` as the model it is
+  generated from. The module is DECLARED from `src/ops/types_local/mod.rs` (reached as
+  `crate::service::types_local`), not from the `@generated` `types/mod.rs`, which a model
+  update rewrites listing only the modules the generator rendered; the generated
+  `shared_types.rs` re-exports the type, so every module rendered against the snapshot
+  resolves `ContactFlow` through `types/mod.rs` as before. The overlay restates
+  `ContactFlow` against the snapshot's own members and targets, with `IsDefault`
   added last and targeting the snapshot's own unconstrained `String` — the type the recorded
   value has. Every other member, every length bound, pattern and enum is the snapshot's own,
   so that one member is the only thing this declaration decides for itself.
@@ -39,7 +44,12 @@ by `services/service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend` and by
 
 `tests/all/contact_flow_and_queue_mutations.rs` pins the member on the wire — that a read of
 each provisioned default flow, of each sample and of a caller-created flow reports the value
-the stored flow carries.
+the stored flow carries. `tests/all/contact_flow_overlay.rs` pins the arrangement itself:
+that a flow read reports only the members this declaration carries, and that the overlay
+still restates the snapshot — every restated shape is compared declaration for declaration,
+and `ContactFlow` must differ from the snapshot's by exactly `IsDefault`. A refreshed
+snapshot that adds a member, declares `IsDefault` itself, or changes a target, value set or
+constraint fails there rather than silently narrowing what a flow read reports.
 
 ## Retiring the overlay
 
@@ -50,6 +60,18 @@ of keeping it, and it is why the overlay holds no more than that one shape and t
 targets.
 
 The overlay exists for the one member, so retire it once the published model declares
-`ContactFlow$IsDefault`: drop the `model = …` argument from the declaration, delete
-`local-additions.json`, and delete this file. Run the suite above afterwards, because it
-decides what a flow read reports.
+`ContactFlow$IsDefault`: delete `src/ops/types/contact_flow_wire.rs` with its `mod` line in
+`src/ops/types_local/mod.rs`, leave the declaration the generator renders into
+`shared_types.rs` in place of that file's re-export, delete `local-additions.json`, and
+delete this file. Run the suites above afterwards, because they decide what a flow read
+reports.
+
+## After a model refresh
+
+The module's `mod` line is out of the generator's reach, so the crate keeps building through
+it. What a refresh does rewrite is `src/ops/types/shared_types.rs`, into which the generator
+renders a `ContactFlow` of its own — which the compiler rejects, because that module loads
+the snapshot alone and the snapshot declares no `IsDefault`. Drop the rendered declaration
+and leave the re-export of the local one in its place, then restate in
+`local-additions.json` whatever members the refreshed snapshot added, which is what the
+overlay test above asks for.

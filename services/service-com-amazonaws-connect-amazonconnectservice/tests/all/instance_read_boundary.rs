@@ -33,7 +33,7 @@ use super::harness::{connect_managed, Connect};
 /// The published model snapshot this crate is generated from, embedded at compile time so
 /// the admissible error shapes and the label bound below are the model's rather than a copy
 /// of them.
-const SNAPSHOT: &str = include_str!(concat!(
+pub(crate) const SNAPSHOT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/com-amazonaws-connect-amazonconnectservice.json"
 ));
@@ -42,14 +42,14 @@ const SNAPSHOT: &str = include_str!(concat!(
 const NAMESPACE: &str = "com.amazonaws.connect";
 
 /// The parsed snapshot.
-fn snapshot() -> Value {
+pub(crate) fn snapshot() -> Value {
     serde_json::from_str(SNAPSHOT).expect("the model snapshot parses")
 }
 
 /// The SHORT names of the error shapes the snapshot declares for `operation` — the names
 /// `x-amzn-errortype` carries. An answer naming anything else is an envelope this operation
 /// does not model.
-fn declared_errors(model: &Value, operation: &str) -> Vec<String> {
+pub(crate) fn declared_errors(model: &Value, operation: &str) -> Vec<String> {
     let shape_id = format!("{NAMESPACE}#{operation}");
     let declared = model["shapes"][shape_id.as_str()]["errors"]
         .as_array()
@@ -73,7 +73,7 @@ fn declared_errors(model: &Value, operation: &str) -> Vec<String> {
 }
 
 /// The `@length` maximum the snapshot declares for the shape `shape`, as a count.
-fn declared_length_maximum(model: &Value, shape: &str) -> usize {
+pub(crate) fn declared_length_maximum(model: &Value, shape: &str) -> usize {
     let shape_id = format!("{NAMESPACE}#{shape}");
     let maximum = model["shapes"][shape_id.as_str()]["traits"]["smithy.api#length"]["max"]
         .as_u64()

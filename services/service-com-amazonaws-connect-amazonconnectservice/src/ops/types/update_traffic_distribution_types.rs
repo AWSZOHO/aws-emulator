@@ -18,6 +18,7 @@ pub struct UpdateTrafficDistributionInput {
     pub telephony_config: Option<TelephonyConfig>,
     pub sign_in_config: Option<SignInConfig>,
     pub agent_config: Option<AgentConfig>,
+    pub channels_config: Option<ChannelsConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#UpdateTrafficDistributionResponse")]

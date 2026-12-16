@@ -154,12 +154,17 @@ impl<Eng> DescribeContact<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for DescribeContact<Eng>
 {
-    type Input = DescribeContactInput;
+    type Input = crate::service::types_local::BoundaryDescribeContactInput;
     type Output = DescribeContactOutput;
     type Error = DescribeContactError;
 
     const NAME: &'static str = "DescribeContact";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_CONTACT_INPUT_SCHEMA;
+    /// The input schema of the request as the BOUNDARY reads it: the modelled shape with
+    /// both path labels' modelled `@length` withheld from the constraint walk, so each
+    /// label reaches the handler below, which is the layer that words this plane's
+    /// refusals. See `crate::service::types_local::contact_read_boundary`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_DESCRIBE_CONTACT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_CONTACT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -171,6 +176,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which contact is reported follows the request's path labels and this service's
         // own state, so nothing about the request's metadata is read.
         let _ = ctx;
+        // The modelled input every rule below speaks: the boundary shape differs from it
+        // in two members' constraint traits alone.
+        let input = input.into_modelled();
         let now = ::std::time::SystemTime::now();
 
         // Both path labels are checked BEFORE any state is resolved, for the reason
@@ -178,8 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // never have minted names no contact that could exist, whatever the store holds,
         // so it is answered as the client-input fault it is rather than as a resource that
         // happens to be missing. The constraints come off the request boundary for this
-        // (`skip_validation` in `super::types::describe_contact_types`) so the refusal is
-        // this operation's own modelled error rather than the framework's.
+        // (`skip_validation` in `crate::service::types_local::contact_read_boundary`, a
+        // hand-written module a model update does not rewrite) so the refusal is this
+        // operation's own modelled error rather than the framework's.
         if !crate::state::is_resource_id(&input.instance_id) {
             return Err(invalid_parameter("InstanceId"));
         }
