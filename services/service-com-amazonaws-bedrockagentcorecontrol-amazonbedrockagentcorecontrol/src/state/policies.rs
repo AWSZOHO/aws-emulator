@@ -21,7 +21,7 @@ use crate::ops::types::{
     DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyEngineSummaryOutput, GetPolicyOutput,
     GetPolicySummaryOutput, Policy,
     PolicyDefinition, PolicyEngine, PolicyInformationProviderConfiguration,
-    PolicyInformationProviderCredentialProvider, ResourceNotFoundException,
+    PolicyInformationProviderCredentialProvider, PolicySummary, ResourceNotFoundException,
     UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription,
     UpdatedPolicyInformationProviderConfiguration, ValidationException,
 };
@@ -1119,6 +1119,31 @@ impl PolicyRecord {
             policy_arn: created.policy_arn,
             status: created.status,
             enforcement_mode: created.enforcement_mode,
+        }
+    }
+
+    /// This policy as the `PolicySummary` a summary listing of its engine's
+    /// policies reports — "an array of policy summary objects … Each summary
+    /// contains resource identifiers, status, and timestamps without
+    /// customer-encrypted content" (`smithy_query doc
+    /// shape=ListPolicySummariesResponse member=policies`).
+    ///
+    /// `PolicySummary` declares the same members `GetPolicySummaryResponse` does
+    /// (`smithy_query shape=PolicySummary`), so a summary listing's rows are
+    /// rendered from the one stored record through [`Self::summary_output`]: a
+    /// row that reported a member differently from the summary read of the same
+    /// policy would be a difference no stored state justifies.
+    pub fn summary_entry(&self, now: SystemTime) -> PolicySummary {
+        let summary = self.summary_output(now);
+        PolicySummary {
+            policy_id: summary.policy_id,
+            name: summary.name,
+            policy_engine_id: summary.policy_engine_id,
+            created_at: summary.created_at,
+            updated_at: summary.updated_at,
+            policy_arn: summary.policy_arn,
+            status: summary.status,
+            enforcement_mode: summary.enforcement_mode,
         }
     }
 
