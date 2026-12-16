@@ -164,8 +164,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The identifier of the serverless cache snapshot to be exported to
-        // S3." A snapshot name "is stored as a lowercase string", so the lookup
-        // folds the request's case the same way the store does.
+        // S3." A name that identifies no snapshot the service could ever have
+        // stored — a blank one, or one outside the identifier form — is refused
+        // as the bad parameter value it is BEFORE it is used as a lookup key
+        // (`crate::service::identifier_length_rules`). A snapshot name "is
+        // stored as a lowercase string", so the lookup folds the request's case
+        // the same way the store does.
+        if let Some(message) =
+            crate::service::identifier_length_rules::source_serverless_cache_snapshot_refusal(
+                &input.serverless_cache_snapshot_name,
+            )
+        {
+            return Err(invalid_value(message));
+        }
         let stored_name = input.serverless_cache_snapshot_name.to_ascii_lowercase();
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();

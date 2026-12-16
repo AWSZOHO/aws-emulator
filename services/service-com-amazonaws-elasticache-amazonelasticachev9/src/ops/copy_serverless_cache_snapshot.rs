@@ -178,6 +178,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record's key are the lowercased forms.
         let source_name = input.source_serverless_cache_snapshot_name.to_ascii_lowercase();
         let target_name = input.target_serverless_cache_snapshot_name.to_ascii_lowercase();
+        // The members are judged in the order the input shape declares them, so
+        // the SOURCE comes first: a name that identifies no snapshot the service
+        // could ever have stored is refused as the bad parameter value it is
+        // rather than resolved — the same rule, in the same sentences, the
+        // export of a snapshot states for the name it reads one by
+        // (`crate::service::identifier_length_rules`).
+        if let Some(message) =
+            crate::service::identifier_length_rules::source_serverless_cache_snapshot_refusal(
+                &input.source_serverless_cache_snapshot_name,
+            )
+        {
+            return Err(invalid_value(message));
+        }
         // "Must be between 1 and 255 characters": the member carries no
         // modelled `@length` or `@pattern`, so that bound and the character set
         // this service's snapshot names carry are enforced here

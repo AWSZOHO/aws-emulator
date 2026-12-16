@@ -99,11 +99,39 @@ struct NotTogether {
 /// ACTION belongs to a resource as well as to an update, and that operation's own rule about
 /// these members is the opposite one ([`SERVED_TOGETHER`]) — what it answers for the pair is not
 /// recorded, so it keeps serving it.
-const NOT_TOGETHER: &[NotTogether] = &[NotTogether {
-    operation: "DescribeServiceUpdates",
-    members: ("ServiceUpdateName", "ServiceUpdateStatus"),
-    message: "Service update name and service update status cannot both be provided.",
-}];
+///
+/// The second and third rules are the same fact about a PAGINATED report: the member that names
+/// ONE resource selects a single record, while the pagination token resumes a LISTING at the
+/// record it was minted for (`smithy_query(query="operation",
+/// operation="DescribeCacheParameterGroups,DescribeUserGroups")`: both are
+/// `@paginated(inputToken: Marker)` and both declare
+/// `InvalidParameterCombinationException`). A request carrying both asks for two different
+/// answers, so the service refuses the pair — whatever the token HOLDS, which is why it is
+/// decided here, ahead of the handler that decodes the token, rather than as a token this
+/// service did not mint.
+///
+/// Each operation words that refusal in its OWN prose, so a rule is stated for the operations
+/// whose sentence this service knows. The other paginated reports of this API take an id and a
+/// `Marker` too and are deliberately absent, exactly as `DescribeUpdateActions` is above: what
+/// they answer for the pair is not recorded, and a refusal worded for them here would be this
+/// service's invention rather than the sentence they state.
+const NOT_TOGETHER: &[NotTogether] = &[
+    NotTogether {
+        operation: "DescribeServiceUpdates",
+        members: ("ServiceUpdateName", "ServiceUpdateStatus"),
+        message: "Service update name and service update status cannot both be provided.",
+    },
+    NotTogether {
+        operation: "DescribeCacheParameterGroups",
+        members: ("CacheParameterGroupName", "Marker"),
+        message: "CacheParameterGroupName and Marker cannot both be provided.",
+    },
+    NotTogether {
+        operation: "DescribeUserGroups",
+        members: ("UserGroupId", "Marker"),
+        message: "UserGroup id can't be specified at the same time as Marker.",
+    },
+];
 
 /// This service's refusal for a request that carries one of [`SERVED_TOGETHER`]'s members
 /// without the parameter it is only served with, or both of a [`NOT_TOGETHER`] pair, and `None`

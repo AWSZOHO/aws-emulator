@@ -99,6 +99,57 @@ pub fn user_id_lookup_refusal(user_id: &str) -> Option<String> {
         .then(|| "The parameter UserId must be provided and must not be blank.".to_string())
 }
 
+/// How this service names the serverless cache snapshot a call READS in the refusals a name
+/// that cannot identify one earns: the snapshot as the SOURCE of the call, in prose.
+///
+/// The subject is the same on the export, whose member is `ServerlessCacheSnapshotName`, and
+/// on the copy, whose member is `SourceServerlessCacheSnapshotName`: both name the stored
+/// snapshot the call takes its data from, and the service states the rule over that role
+/// rather than over either member's own wire name.
+const SOURCE_SERVERLESS_CACHE_SNAPSHOT_SUBJECT: &str = "Source serverless snapshot name";
+
+/// The LONGEST such a name may be: `ServerlessCacheSnapshotName` documents "must be between 1
+/// and 255 characters", the 255-character ceiling every name of this service shares and the
+/// one a stored snapshot name is measured against
+/// ([`crate::state::is_valid_snapshot_name`]).
+pub const MAX_SERVERLESS_CACHE_SNAPSHOT_NAME_LEN: usize = 255;
+
+/// Why the name a call gives for the serverless cache snapshot it READS cannot name one, or
+/// `None` when it can.
+///
+/// `ExportServerlessCacheSnapshot$ServerlessCacheSnapshotName` and
+/// `CopyServerlessCacheSnapshot$SourceServerlessCacheSnapshotName` are both `@required`
+/// Strings identifying the stored snapshot the call takes its data from
+/// (`smithy_query(query="operation",
+/// operation="ExportServerlessCacheSnapshot,CopyServerlessCacheSnapshot")`), and neither
+/// carries a modelled `@length` or `@pattern` — so what such a value may be is stated here,
+/// and stated BEFORE the name reaches a lookup: a value no snapshot could ever have been
+/// stored under identifies nothing, and answering it with a not-found would send a caller
+/// looking for a snapshot it never named.
+///
+/// Two rules, in the order the service answers them:
+///
+/// * a value that holds no character at all once its surrounding space is taken off is blank
+///   — the request carried the parameter and named nothing with it;
+/// * anything else has to satisfy the FORM every identifier of this service shares
+///   ([`crate::state::identifier_refusal`]), up to the ceiling above.
+///
+/// Both sentences name the snapshot as the SOURCE of the call
+/// ([`SOURCE_SERVERLESS_CACHE_SNAPSHOT_SUBJECT`]) and interpolate nothing from the request;
+/// stated once so the export and the copy cannot drift apart about either.
+pub fn source_serverless_cache_snapshot_refusal(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return Some(format!(
+            "{SOURCE_SERVERLESS_CACHE_SNAPSHOT_SUBJECT} must not be blank."
+        ));
+    }
+    crate::state::identifier_refusal(
+        SOURCE_SERVERLESS_CACHE_SNAPSHOT_SUBJECT,
+        name,
+        MAX_SERVERLESS_CACHE_SNAPSHOT_NAME_LEN,
+    )
+}
+
 /// Why `user_group_id` cannot name a user group, or `None` when it can.
 ///
 /// Stated once so the create that STORES a group id, the modify and the delete that resolve
