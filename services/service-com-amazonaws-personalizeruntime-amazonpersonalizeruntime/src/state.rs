@@ -1492,3 +1492,149 @@ pub fn issued_recommendation_ids<Eng: Send + Sync + 'static>(
         guard.recommendations_issued,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dialect every requirement this crate states as a constraint violation carries
+    /// ([`Denied::constraint`]) — which the sentence for a list past its maximum is
+    /// deliberately not, so a row asserts it is absent rather than only that the expected
+    /// sentence is present.
+    const CONSTRAINT_DIALECT: &str = "failed to satisfy constraint";
+
+    /// The member path the ranking operation addresses its list of items to rerank by
+    /// (`GetPersonalizedRankingRequest$inputList`).
+    const INPUT_LIST: &str = "inputList";
+
+    /// RULE: a list member carrying more entries than the maximum a handler measured it
+    /// against is refused in this plane's own sentence, whose fixed text is
+    /// `Length of '` … `' cannot be greater than ` and whose only variable parts are the
+    /// member path, as the API addresses it, and the maximum that applied.
+    #[test]
+    fn a_list_past_its_maximum_names_the_member_and_the_maximum_and_states_no_value() {
+        // The rows span what the rule generalises over — the member path and the maximum —
+        // including maxima no documented bound of this crate carries, so neither half can be
+        // a constant of one request.
+        let rows: [(&str, &str, usize); 6] = [
+            ("the documented maximum", INPUT_LIST, MAX_NUM_RESULTS),
+            (
+                "the lower maximum a metadata request gets",
+                INPUT_LIST,
+                MAX_NUM_RESULTS_WITH_METADATA,
+            ),
+            ("a maximum of one entry", INPUT_LIST, 1),
+            ("a maximum of no entry at all", INPUT_LIST, 0),
+            ("another member path", "itemList", 25),
+            ("a nested member path", "promotions.1.member.name", 7),
+        ];
+
+        for (case, member, max) in rows {
+            let message = list_past_max(member, max).message().to_string();
+            assert_eq!(
+                message,
+                format!("Length of '{member}' cannot be greater than {max}"),
+                "case {case}: expected the plane's own list sentence, got {message:?}"
+            );
+            assert!(
+                !message.contains(CONSTRAINT_DIALECT),
+                "case {case}: this class is not stated as a constraint violation, got \
+                 {message:?}"
+            );
+        }
+    }
+
+    /// One request form the bound is read off: the case it stands for, the
+    /// `metadataColumns` map the request sent, and the maximum that map fixes.
+    type MetadataRow = (&'static str, Option<HashMap<String, Vec<String>>>, usize);
+
+    /// RULE: the maximum that sentence names is the one the SAME REQUEST fixes — "If you are
+    /// including metadata in recommendations, the maximum is 50. Otherwise, the maximum is
+    /// 500." — read off the `metadataColumns` map the request sent, and never taken from a
+    /// column list this crate refuses.
+    #[test]
+    fn the_maximum_the_list_sentence_names_is_the_one_the_request_fixes() {
+        /// A `metadataColumns` map carrying `columns` under `key`.
+        fn map(key: &str, columns: &[&str]) -> HashMap<String, Vec<String>> {
+            HashMap::from([(
+                key.to_string(),
+                columns.iter().map(|column| column.to_string()).collect(),
+            )])
+        }
+
+        let at_the_cap: Vec<String> =
+            (0..MAX_METADATA_COLUMNS).map(|i| format!("C{i}")).collect();
+        let at_the_cap: Vec<&str> = at_the_cap.iter().map(String::as_str).collect();
+        let past_the_cap: Vec<String> = (0..MAX_METADATA_COLUMNS + 1)
+            .map(|i| format!("C{i}"))
+            .collect();
+        let past_the_cap: Vec<&str> = past_the_cap.iter().map(String::as_str).collect();
+
+        // The rows span the forms a request can ask for metadata in: none at all, a map that
+        // names no column of the Items dataset (an empty list, another dataset type), one
+        // that names some, and one past the column cap — which asks for metadata and so is
+        // refused rather than lowering any bound.
+        let rows: [MetadataRow; 6] = [
+            ("no metadataColumns member at all", None, MAX_NUM_RESULTS),
+            (
+                "an empty metadataColumns map",
+                Some(HashMap::new()),
+                MAX_NUM_RESULTS,
+            ),
+            (
+                "an ITEMS key naming no column",
+                Some(map(METADATA_DATASET_ITEMS, &[])),
+                MAX_NUM_RESULTS,
+            ),
+            (
+                "a key naming another dataset type",
+                Some(map("INTERACTIONS", &["GENRE"])),
+                MAX_NUM_RESULTS,
+            ),
+            (
+                "an ITEMS key naming one column",
+                Some(map(METADATA_DATASET_ITEMS, &["GENRE"])),
+                MAX_NUM_RESULTS_WITH_METADATA,
+            ),
+            (
+                "an ITEMS key at the column cap",
+                Some(map(METADATA_DATASET_ITEMS, &at_the_cap)),
+                MAX_NUM_RESULTS_WITH_METADATA,
+            ),
+        ];
+
+        for (case, metadata_columns, expected) in rows {
+            let max = metadata_bounded_max(metadata_columns.as_ref()).unwrap_or_else(|denied| {
+                panic!(
+                    "case {case}: expected the maximum {expected}, got the refusal {:?}",
+                    denied.message()
+                )
+            });
+            assert_eq!(
+                max, expected,
+                "case {case}: expected the maximum {expected}, got {max}"
+            );
+            let message = list_past_max(INPUT_LIST, max).message().to_string();
+            assert_eq!(
+                message,
+                format!("Length of '{INPUT_LIST}' cannot be greater than {expected}"),
+                "case {case}: expected the sentence to name the maximum that applied, got \
+                 {message:?}"
+            );
+        }
+
+        // A column list past the cap is what makes the request one that includes metadata, so
+        // the lower maximum is never read off it: the request is refused for the cap instead.
+        let refusal = metadata_bounded_max(Some(&map(METADATA_DATASET_ITEMS, &past_the_cap)))
+            .expect_err("case a column list past the cap: expected the cap refusal");
+        assert_eq!(
+            refusal.message(),
+            format!(
+                "Value at '{METADATA_COLUMNS_PATH}' failed to satisfy constraint: at most \
+                 {MAX_METADATA_COLUMNS} columns can be provided"
+            ),
+            "case a column list past the cap: expected the column cap's own clause, got {:?}",
+            refusal.message()
+        );
+    }
+}
