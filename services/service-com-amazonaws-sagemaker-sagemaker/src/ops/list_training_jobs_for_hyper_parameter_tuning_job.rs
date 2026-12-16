@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTrainingJobsForHyperParameterTuningJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTrainingJobsForHyperParameterTuningJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports one summary per training job the named tuning job LAUNCHED, read
+//! off those training jobs' own stored records after materialising whatever their clocks
+//! already owed, then filtered, sorted and paged as the request asks. This is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTrainingJobsForHyperParameterTuningJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! # What this listing reports, and where each member comes from
+//!
+//! The subject of this call is the TRAINING JOBS, not the tuning job's summary of them:
+//! every job a tuning job launches here is a record in this service's own training-job
+//! slice, carrying that tuning job's ARN ([`crate::state::TrainingJob::tuning_job_arn`]),
+//! which is exactly the set this listing walks. So the status, the times and the failure
+//! reason are the ones `DescribeTrainingJob` and `ListTrainingJobs` report for the same
+//! job at the same instant, and a caller polling a tuning job's children sees them while
+//! the tuning job is still running — the same jobs the training-job listing already
+//! reports.
+//!
+//! The members that belong to the SEARCH rather than to the training job — the definition
+//! the child was launched from, the hyperparameter values the search gave it and the
+//! objective metric it was evaluated by — are the ones the tuning job's own run recorded
+//! for that child ([`crate::state::TuningRunResult::children`]).
+//!
+//! The objective metric is reported only once the child's own work is over and ended in
+//! `Completed`: `ObjectiveStatus` is `Pending` while "the training job is in progress and
+//! evaluation of its final objective metric is pending", and `Failed` for a job that
+//! "failed or did not emit an objective metric" — neither of which carries a metric value.
 //!
 //! ## Shape of an operation
 //!
@@ -141,6 +157,46 @@ impl<Eng> ListTrainingJobsForHyperParameterTuningJob<Eng> {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of training jobs
+/// to return. The default value is 10."), applied when the caller sends none. An explicit
+/// `MaxResults` is still capped by [`crate::state::MAX_PAGE_SIZE`].
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// `SortBy`'s documented default for THIS operation ("The field to sort results by. The
+/// default is Name.") — named apart from [`crate::state::DEFAULT_SORT_BY`], which is the
+/// `CreationTime` default most of this service's listings document, so the two cannot be
+/// conflated.
+const DOCUMENTED_DEFAULT_SORT_BY: &str = SORT_BY_NAME;
+
+/// `SortOrder`'s documented default for THIS operation ("The sort order for results. The
+/// default is Ascending.").
+const DOCUMENTED_DEFAULT_SORT_ORDER: &str = crate::state::ORDER_ASCENDING;
+
+/// `TrainingJobSortByOptions`' member that orders by the training job's name, spelled once so
+/// the default above and the comparison below carry no bare literal. The accepted set itself
+/// is the generated [`TRAINING_JOB_SORT_BY_OPTIONS_VALUES`], so a refusal stays in step with
+/// the model rather than with a transcription of it.
+const SORT_BY_NAME: &str = "Name";
+
+/// See [`SORT_BY_NAME`]: the member that orders by when the job was created.
+const SORT_BY_CREATION_TIME: &str = "CreationTime";
+
+/// See [`SORT_BY_NAME`]: the member that orders by the job's status.
+const SORT_BY_STATUS: &str = "Status";
+
+/// See [`SORT_BY_NAME`]: the member that orders by the value of the objective metric the
+/// search evaluated for the job, and so lists only the jobs that returned one.
+const SORT_BY_FINAL_OBJECTIVE_METRIC_VALUE: &str = "FinalObjectiveMetricValue";
+
+/// `ObjectiveStatus`'s member for a child whose evaluation has not happened yet: "the training
+/// job is in progress and evaluation of its final objective metric is pending".
+///
+/// The two terminal members are the tuning run's own
+/// ([`crate::state::TUNING_OBJECTIVE_STATUS_SUCCEEDED`],
+/// [`crate::state::TUNING_OBJECTIVE_STATUS_FAILED`]); this one belongs to a child the run has
+/// not finished with, which no recorded summary ever carries.
+const OBJECTIVE_STATUS_PENDING: &str = "Pending";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListTrainingJobsForHyperParameterTuningJob<Eng>
 {
@@ -158,18 +214,223 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTrainingJobsForHyperParameterTuningJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTrainingJobsForHyperParameterTuningJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTrainingJobsForHyperParameterTuningJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy`, `SortOrder` and `StatusEquals` each name exactly one member of their
+        // modelled enum, so a value that is neither — including a member the model may add
+        // later — is REFUSED rather than silently ordered by another key or quietly matching
+        // nothing and reporting an empty page as "no such training jobs". The messages list
+        // the generated value sets, so they cannot drift from the enums.
+        let sort_by = input.sort_by.as_deref().unwrap_or(DOCUMENTED_DEFAULT_SORT_BY);
+        if !TRAINING_JOB_SORT_BY_OPTIONS_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                TRAINING_JOB_SORT_BY_OPTIONS_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(DOCUMENTED_DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+        if let Some(status) = input.status_equals.as_deref() {
+            if !TRAINING_JOB_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    TRAINING_JOB_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        // ONE reading of the clock for this whole read, so every child's transition is
+        // decided against the same instant.
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // The name is not case sensitive, so the lookup folds it the way the create did.
+        let Some(job) = store.tuning_jobs.get(&crate::state::entity_key(
+            &input.hyper_parameter_tuning_job_name,
+        )) else {
+            // Never a 200 with an empty list: a caller cannot tell that from a tuning job
+            // that launched nothing. The fact is stated the way every other operation that
+            // resolves a tuning job by name states it.
+            return Err(
+                ListTrainingJobsForHyperParameterTuningJobErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::tuning_job_not_found(
+                            &input.hyper_parameter_tuning_job_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        let tuning_name = job.name.clone();
+        let tuning_arn = job.arn.clone();
+        // What the SEARCH recorded for each child it launched, by the child's own name: the
+        // definition it came from, the values the search gave it and the objective metric it
+        // was evaluated by. Read off the job's own run rather than rebuilt here, so this
+        // listing and `BestTrainingJob` report one search alike.
+        let searched: ::std::collections::HashMap<String, HyperParameterTrainingJobSummary> = job
+            .run
+            .as_ref()
+            .map(|run| {
+                run.children
+                    .iter()
+                    .map(|child| (child.training_job_name.clone(), child.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // The one write a reporting call makes: every move out of a non-terminal status the
+        // children's own clocks already owed. Each was due at its stored instant whether or
+        // not anybody listed them, so this listing reports the status a `DescribeTrainingJob`
+        // at the same instant reports — which is what makes `StatusEquals` and a `Status`
+        // sort agree with the reader instead of selecting on a status the job has left.
+        let mut settled: Vec<String> = Vec::new();
+        let mut summaries: Vec<HyperParameterTrainingJobSummary> = Vec::new();
+        for child in store.training_jobs.values_mut() {
+            if child.tuning_job_arn.as_deref() != Some(tuning_arn.as_str()) {
+                continue;
+            }
+            if child.settle_status(now) {
+                settled.push(child.arn.clone());
+            }
+            let searched = searched.get(&child.name);
+            // The objective metric is the one the search evaluated for a child whose own work
+            // is OVER and ended in `Completed`; a child still running has its evaluation
+            // pending, and one that failed or was stopped evaluated none at all.
+            let evaluated = (child.status == crate::state::TRAINING_STATUS_COMPLETED)
+                .then_some(searched)
+                .flatten();
+            let objective_status = if child.is_terminal() {
+                evaluated
+                    .and_then(|child| child.objective_status.clone())
+                    .unwrap_or_else(|| crate::state::TUNING_OBJECTIVE_STATUS_FAILED.to_string())
+            } else {
+                OBJECTIVE_STATUS_PENDING.to_string()
+            };
+            summaries.push(HyperParameterTrainingJobSummary {
+                training_job_definition_name: searched
+                    .and_then(|child| child.training_job_definition_name.clone()),
+                training_job_name: child.name.clone(),
+                training_job_arn: child.arn.clone(),
+                tuning_job_name: Some(tuning_name.clone()),
+                creation_time: crate::state::timestamp(child.creation_time),
+                training_start_time: child.training_start_time.map(crate::state::timestamp),
+                training_end_time: child.training_end_time.map(crate::state::timestamp),
+                training_job_status: child.status.clone(),
+                tuned_hyper_parameters: searched
+                    .map(|child| child.tuned_hyper_parameters.clone())
+                    .unwrap_or_default(),
+                failure_reason: child.failure_reason.clone(),
+                final_hyper_parameter_tuning_job_objective_metric: evaluated.and_then(|child| {
+                    child
+                        .final_hyper_parameter_tuning_job_objective_metric
+                        .clone()
+                }),
+                objective_status: Some(objective_status),
+            });
+        }
+        drop(store);
+
+        // "A filter that returns only training jobs with the specified status": it selects
+        // the result set this call pages over, before `MaxResults` cuts a page out of it.
+        if let Some(wanted) = input.status_equals.as_deref() {
+            summaries.retain(|summary| summary.training_job_status == wanted);
+        }
+        // "If the value of this field is FinalObjectiveMetricValue, any training jobs that
+        // did not return an objective metric are not listed."
+        if sort_by == SORT_BY_FINAL_OBJECTIVE_METRIC_VALUE {
+            summaries.retain(|summary| {
+                summary
+                    .final_hyper_parameter_tuning_job_objective_metric
+                    .is_some()
+            });
+        }
+
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `TrainingJobName`
+        // ascending in both directions, so two children sharing a sort key keep one order
+        // whichever way the page is sorted — and a `NextToken` resolved against a freshly
+        // computed result set lands on the same boundary.
+        summaries.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_CREATION_TIME => crate::state::timestamp_key(left.creation_time)
+                    .cmp(&crate::state::timestamp_key(right.creation_time)),
+                // AWS documents no order within the status field, so the stored status
+                // string compares lexicographically.
+                SORT_BY_STATUS => left.training_job_status.cmp(&right.training_job_status),
+                SORT_BY_FINAL_OBJECTIVE_METRIC_VALUE => {
+                    objective_value(left).total_cmp(&objective_value(right))
+                }
+                _ => left.training_job_name.cmp(&right.training_job_name),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.training_job_name.cmp(&right.training_job_name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| {
+                        summaries
+                            .iter()
+                            .position(|summary| summary.training_job_name == name)
+                    })
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // An absent `MaxResults` takes this operation's documented default of 10; an explicit
+        // one is capped by the service's own ceiling, so no single call can serialise every
+        // child. The token below is emitted whenever anything is left, so a paginating client
+        // walks the full result set exactly once either way.
+        let start = start.min(summaries.len());
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(summaries.len());
+        let next_token = match summaries.get(start..end).and_then(<[_]>::last) {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < summaries.len() => {
+                Some(crate::state::encode_page_token(&last.training_job_name))
+            }
+            _ => None,
+        };
+        let training_job_summaries = summaries.drain(start..end).collect();
+
+        for arn in &settled {
+            // A transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(ListTrainingJobsForHyperParameterTuningJobOutput {
+            training_job_summaries,
+            next_token,
+        })
     }
+}
+
+/// The objective value a child is ORDERED by under `FinalObjectiveMetricValue`. Only children
+/// that returned an objective metric are listed under that key, so every value compared here
+/// is one the search evaluated.
+fn objective_value(summary: &HyperParameterTrainingJobSummary) -> f32 {
+    summary
+        .final_hyper_parameter_tuning_job_objective_metric
+        .as_ref()
+        .map_or(f32::NAN, |metric| metric.value)
 }
