@@ -84,7 +84,7 @@ use super::{
     batch_is_due, service_state, ComAmazonawsLambdaAwsgirapiserviceState,
     EVENT_SOURCE_MAPPING_STATE_ENABLED, LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED,
     LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED, LAST_PROCESSING_RESULT_NO_RECORDS,
-    LAST_PROCESSING_RESULT_OK, POLL_INTERVAL, STATE_ACTIVE,
+    LAST_PROCESSING_RESULT_OK, STATE_ACTIVE,
 };
 
 /// The `eventSource` the event a RabbitMQ mapping hands its function carries.
@@ -264,8 +264,22 @@ pub fn drive_mq_pollers_of<Eng: Send + Sync + 'static>(
     }
 }
 
-/// The poll loop of ONE mapping: a pass of its own, [`POLL_INTERVAL`] later another, until it
-/// stops wanting to be polled.
+/// How long this reader waits between two passes over ONE mapping's broker queue.
+///
+/// Shorter than the interval the readers of an external source take
+/// ([`super::POLL_INTERVAL`]), because the source of this one is INSIDE this emulator: a pass
+/// reads the broker's own bookkeeping over the shared engine
+/// ([`mq::state::BrokerDataPlane`]) rather than calling another service, so a pass costs
+/// almost nothing and nothing is gained by holding the mapping's reading of its last pass
+/// back. That matters to a client rather than to the poller: the record of a pass is the only
+/// signal a mapping gives about reaching its source
+/// ([`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]), so a client that declares or removes
+/// the queue on the broker and READS the mapping straight afterwards has to be answered the
+/// pass that was already due rather than the one before it.
+const BROKER_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The poll loop of ONE mapping: a pass of its own, [`BROKER_POLL_INTERVAL`] later another,
+/// until it stops wanting to be polled.
 async fn poll_one_mapping<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     mut claim: PollerClaim,
@@ -276,7 +290,7 @@ async fn poll_one_mapping<Eng: Send + Sync + 'static>(
     loop {
         // Every wake-up waits, which is what hands the runtime back between passes. No lock
         // is held across it.
-        ::tokio::time::sleep(POLL_INTERVAL).await;
+        ::tokio::time::sleep(BROKER_POLL_INTERVAL).await;
         // Whether this mapping still wants polling, and the claim's release, happen in ONE
         // critical section, so either this poller keeps the mapping or the call that re-arms
         // the pollers finds the claim free and starts one of its own.

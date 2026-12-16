@@ -13,7 +13,8 @@
 //!
 //! Six crates have to agree for that to hold — CloudFormation drives the deployment, Secrets
 //! Manager holds the credential the broker's user and the mapping authenticate with, Amazon MQ
-//! owns the broker, its management API and its queues, IAM owns the consumer's role, AWS Lambda
+//! owns the broker, its management API and its queues, IAM owns the consumer's role and the
+//! published policy that role attaches for the grant the poller's reads need, AWS Lambda
 //! owns the function and the mapping's poller, and CloudWatch Logs holds what the handler's run
 //! wrote — so this is the only target that can ask it, and it asks it the way a client does:
 //! every identifier comes out of the stack's own outputs, the queue is declared and fed over the
@@ -66,6 +67,12 @@ const FUNCTION_NAME: &str = "rmq-lifecycle-consumer";
 /// declaration for when the stack deploys it.
 const USERNAME: &str = "admin";
 const QUEUE: &str = "testQueue";
+
+/// The AWS-managed execution-role policy published for a Lambda function whose event source
+/// is an Amazon MQ broker, which the consumer's role attaches by the ARN AWS publishes it
+/// under — the grant AWS's own documentation of that source tells a deployment to carry.
+const MQ_EXECUTION_POLICY: &str =
+    "arn:aws:iam::aws:policy/service-role/AWSLambdaAMQExecutionRole";
 
 /// How many characters the generated password is asked for, and the characters the generation
 /// must leave out: an Amazon MQ user's password "must not contain commas, colons, or equal
@@ -345,26 +352,14 @@ fn template() -> String {
                             "Action": "sts:AssumeRole",
                         }],
                     },
-                    // What AWS Lambda requires of a mapping onto an Amazon MQ broker: the
-                    // poller reads the broker before it can connect at all, and reads the
-                    // secret the mapping authenticates with.
-                    "Policies": [{
-                        "PolicyName": "consume-the-broker",
-                        "PolicyDocument": {
-                            "Version": "2012-10-17",
-                            "Statement": [{
-                                "Effect": "Allow",
-                                "Action": [
-                                    "mq:DescribeBroker",
-                                    "secretsmanager:GetSecretValue",
-                                    "logs:CreateLogGroup",
-                                    "logs:CreateLogStream",
-                                    "logs:PutLogEvents",
-                                ],
-                                "Resource": "*",
-                            }],
-                        },
-                    }],
+                    // What AWS Lambda requires of a mapping onto an Amazon MQ broker, as the
+                    // role AWS's own documentation of that source prescribes carries it: the
+                    // execution-role policy AWS publishes for an Amazon MQ event source,
+                    // attached by the ARN it is published under, which grants the broker read
+                    // the poller makes before it can connect at all, the read of the secret
+                    // the mapping authenticates with, and the log writes the function's own
+                    // output needs.
+                    "ManagedPolicyArns": [MQ_EXECUTION_POLICY],
                 },
             },
             FUNCTION: {

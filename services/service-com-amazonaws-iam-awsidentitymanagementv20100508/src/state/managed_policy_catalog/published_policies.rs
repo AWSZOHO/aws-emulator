@@ -3678,6 +3678,23 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iot:AddThingToThingGroup","iot:AttachPolicy","iot:CreateThing","iot:DescribeThing","iot:ListThingGroupsForThing","iot:UpdateThing"],"Resource":"*"}]}"#),
     },
+    // The execution-role policy published for a Lambda function whose event source is an
+    // Amazon MQ broker (ActiveMQ or RabbitMQ): the broker read Lambda makes to find the
+    // endpoints it would connect to, the read of the secret the mapping authenticates with,
+    // the interface calls it makes to reach the broker inside its VPC, and the log writes
+    // every execution role carries. It is the Amazon MQ member of the same per-event-source
+    // family as `AWSLambdaDynamoDBExecutionRole`, `AWSLambdaKinesisExecutionRole`,
+    // `AWSLambdaMSKExecutionRole` and `AWSLambdaSQSQueueExecutionRole` below.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AWSLambdaAMQExecutionRole",
+        policy_id: "ANPAVKPTVSZGKJDPVNHLC",
+        default_version_id: "v2",
+        published: "2020-11-05T18:29:55Z",
+        revised: "2021-02-19T20:22:35Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["mq:DescribeBroker","secretsmanager:GetSecretValue","ec2:CreateNetworkInterface","ec2:DeleteNetworkInterface","ec2:DescribeNetworkInterfaces","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeVpcs","logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],"Resource":"*"}]}"#),
+    },
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AWSLambdaBasicDurableExecutionRolePolicy",
