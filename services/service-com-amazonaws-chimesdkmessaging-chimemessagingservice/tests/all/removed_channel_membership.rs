@@ -27,8 +27,10 @@
 // `channel_membership.rs`'s `Emulator` and `channel_messaging.rs`'s `@httpLabel` encoder
 // rather than copying either.
 use crate::channel_membership::{
-    listed_members, Emulator, APP_INSTANCE, BOT, CREATOR, INSUFFICIENT_ACCESS, MEMBER, OUTSIDER,
+    listed_members, Emulator, Reply, APP_INSTANCE, BOT, CREATOR, INSUFFICIENT_ACCESS, MEMBER,
+    OUTSIDER,
 };
+use crate::channel_messaging::encode;
 
 /// One row: the channel the membership lives on, whose membership of which `Type` is
 /// removed, who removes it and who reads it back afterwards.
@@ -194,34 +196,7 @@ async fn a_removed_membership_is_refused_as_access_by_every_caller_that_may_read
         let after = emulator
             .describe_membership(case.reader, &channel, &case.leaver)
             .await;
-        assert_eq!(
-            after.status, 403,
-            "case {label:?}: expected status 403, got {} {:?}",
-            after.status, after.body
-        );
-        assert_eq!(
-            after.error_type, "ForbiddenException",
-            "case {label:?}: expected x-amzn-errortype \"ForbiddenException\", got {:?}",
-            after.error_type
-        );
-        assert_eq!(
-            after.error_code(),
-            "ForbiddenException",
-            "case {label:?}: expected __type \"ForbiddenException\", got {:?}",
-            after.body
-        );
-        assert_eq!(
-            after.body["Code"].as_str(),
-            Some("Forbidden"),
-            "case {label:?}: expected Code \"Forbidden\", got {:?}",
-            after.body["Code"]
-        );
-        assert_eq!(
-            after.error_message(),
-            INSUFFICIENT_ACCESS,
-            "case {label:?}: expected Message {INSUFFICIENT_ACCESS:?}, got {:?}",
-            after.body
-        );
+        assert_access_refusal(label, &after);
 
         // The other half of the rule: the memberships the channel still holds are still
         // served to the same reader, so the 403 above is a decision made from the store.
@@ -236,5 +211,157 @@ async fn a_removed_membership_is_refused_as_access_by_every_caller_that_may_read
                 held.status, held.body
             );
         }
+    }
+}
+
+/// Assert that `reply` is this service's access refusal, whole: the status, the
+/// `x-amzn-errortype` header, the restJson1 `__type` discriminator, `Code` and the fixed
+/// sentence — the four things the wire contract pins for a refusal.
+fn assert_access_refusal(label: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 403,
+        "case {label:?}: expected status 403, got {} {:?}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error_type, "ForbiddenException",
+        "case {label:?}: expected x-amzn-errortype \"ForbiddenException\", got {:?}",
+        reply.error_type
+    );
+    assert_eq!(
+        reply.error_code(),
+        "ForbiddenException",
+        "case {label:?}: expected __type \"ForbiddenException\", got {:?}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body["Code"].as_str(),
+        Some("Forbidden"),
+        "case {label:?}: expected Code \"Forbidden\", got {:?}",
+        reply.body["Code"]
+    );
+    assert_eq!(
+        reply.error_message(),
+        INSUFFICIENT_ACCESS,
+        "case {label:?}: expected Message {INSUFFICIENT_ACCESS:?}, got {:?}",
+        reply.body
+    );
+}
+
+/// The same rule read along the two axes the table above does not span: WHICH caller asks
+/// after the removal — a caller holding no role at all on the channel it may still read, and
+/// the removed identity asking about its own gone membership — and WHICH operation asks,
+/// since every operation addressed at a membership the channel does not hold owes the same
+/// refusal, not only `DescribeChannelMembership`. The last step is the rule's other
+/// direction: re-adding the very same member serves the read again, so the refusal tracks
+/// the store rather than the path or the identity.
+#[tokio::test]
+async fn a_removed_membership_is_refused_to_every_asker_and_served_again_once_re_added() {
+    let emulator = Emulator::new();
+
+    // Both `ChannelMembershipType` values, on a PUBLIC channel so a caller with no role on
+    // it may still read the channel and therefore reach the membership branch.
+    for (kind, label) in [("DEFAULT", "readded-default"), ("HIDDEN", "readded-hidden")] {
+        let channel = emulator
+            .channel(label, &format!("{label}-token"), "RESTRICTED", "PUBLIC")
+            .await;
+        let added = emulator.add_member(CREATOR, &channel, MEMBER, kind).await;
+        assert_eq!(
+            added.status, 201,
+            "case {label:?}: seeding the membership must answer 201, got {} {:?}",
+            added.status, added.body
+        );
+        let before = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
+        assert_eq!(
+            before.status, 200,
+            "case {label:?}: the held membership must answer 200, got {} {:?}",
+            before.status, before.body
+        );
+
+        let removed = emulator.remove_member(CREATOR, &channel, MEMBER).await;
+        assert_eq!(
+            removed.status, 204,
+            "case {label:?}: DeleteChannelMembership must answer 204, got {} {:?}",
+            removed.status, removed.body
+        );
+
+        // Whoever asks about the gone membership — the creator-moderator, an identity with
+        // NO role on the PUBLIC channel, and the removed member itself — gets one refusal.
+        for reader in [CREATOR, OUTSIDER, MEMBER, BOT] {
+            let reply = emulator.describe_membership(reader, &channel, MEMBER).await;
+            assert_access_refusal(&format!("{label}, read back by {reader}"), &reply);
+        }
+
+        // And whichever operation addresses it: the removal repeated, the membership's
+        // preferences, and the channel read BY that membership.
+        let repeated = emulator.remove_member(CREATOR, &channel, MEMBER).await;
+        assert_access_refusal(&format!("{label}, DeleteChannelMembership repeated"), &repeated);
+        let preferences = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!(
+                    "/channels/{}/memberships/{}/preferences",
+                    encode(&channel),
+                    encode(MEMBER)
+                ),
+                None,
+            )
+            .await;
+        assert_access_refusal(
+            &format!("{label}, GetChannelMembershipPreferences"),
+            &preferences,
+        );
+        let for_user = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!(
+                    "/channels/{}?scope=app-instance-user-membership&app-instance-user-arn={}",
+                    encode(&channel),
+                    encode(MEMBER)
+                ),
+                None,
+            )
+            .await;
+        assert_access_refusal(
+            &format!("{label}, DescribeChannelMembershipForAppInstanceUser"),
+            &for_user,
+        );
+
+        // Re-added, the same read is served again, with the type it was re-added at, and the
+        // roster lists it once more.
+        let readded = emulator.add_member(CREATOR, &channel, MEMBER, kind).await;
+        assert_eq!(
+            readded.status, 201,
+            "case {label:?}: re-adding the member must answer 201, got {} {:?}",
+            readded.status, readded.body
+        );
+        let after = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
+        assert_eq!(
+            after.status, 200,
+            "case {label:?}: the re-added membership must answer 200, got {} {:?}",
+            after.status, after.body
+        );
+        assert_eq!(
+            after.body["ChannelMembership"]["Member"]["Arn"].as_str(),
+            Some(MEMBER),
+            "case {label:?}: expected the re-added membership of {MEMBER:?}, got {:?}",
+            after.body
+        );
+        assert_eq!(
+            after.body["ChannelMembership"]["Type"].as_str(),
+            Some(kind),
+            "case {label:?}: expected membership Type {kind:?}, got {:?}",
+            after.body["ChannelMembership"]
+        );
+        let roster = emulator
+            .list_memberships(CREATOR, &channel, (kind == "HIDDEN").then_some("HIDDEN"))
+            .await;
+        assert!(
+            listed_members(&roster).contains(&MEMBER.to_string()),
+            "case {label:?}: the roster must list the re-added member, got {:?}",
+            listed_members(&roster)
+        );
     }
 }
