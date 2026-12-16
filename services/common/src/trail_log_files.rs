@@ -66,6 +66,21 @@ pub const DELIVERY_CANNED_ACL: &str = "bucket-owner-full-control";
 /// tells two files of the same minute apart.
 const UNIQUE_FIELD_LEN: usize = 16;
 
+/// How many of those characters ORDER two files of the same minute: the low digits of a count
+/// of this process's deliveries, which is what puts the file delivered second after the file
+/// delivered first.
+const UNIQUE_FIELD_ORDINAL_LEN: usize = 4;
+
+/// The mask of the ordinal those characters hold, so a count past the width wraps inside the
+/// field rather than widening it.
+const UNIQUE_FIELD_ORDINAL_MASK: u64 = (1 << (4 * UNIQUE_FIELD_ORDINAL_LEN as u32)) - 1;
+
+/// How many log files this process has delivered, which is what orders two files of one minute.
+///
+/// A plain counter and nothing about any request: it says only which of two deliveries this
+/// process made first.
+static DELIVERED_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The objects this process is writing RIGHT NOW to deliver a trail's log files, each as the
 /// `(bucket, key)` pair the write addresses.
 ///
@@ -79,8 +94,9 @@ const UNIQUE_FIELD_LEN: usize = 16;
 /// A pair is entered before the write is made and removed when the write's own guard is
 /// dropped ([`Delivering`]) — on every path out of it, a cancelled delivery included — so the
 /// set holds exactly the deliveries in flight and is bounded by how many of them this process
-/// is making at once. A key carries a field drawn fresh per file ([`unique_field`]), so no
-/// pair can answer for a write a client made.
+/// is making at once. A key carries a field that is distinct per file ([`unique_field`]) and an
+/// entry lives only for the write it is about, so a pair can answer for a write a client made
+/// only while that very object is being delivered.
 static DELIVERING_NOW: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 /// The set, with a poisoned lock recovered from rather than unwrapped: nothing but the two
@@ -264,21 +280,40 @@ pub fn log_file_key(
     )
 }
 
-/// The unique field one log file's name ends with: [`UNIQUE_FIELD_LEN`] characters drawn
-/// fresh, so two files delivered in the same minute to the same trail are two objects and
-/// not one overwriting the other.
+/// The unique field one log file's name ends with: [`UNIQUE_FIELD_LEN`] characters that are
+/// distinct per file, so two files delivered in the same minute to the same trail are two
+/// objects and not one overwriting the other — and that INCREASE with the order the files were
+/// delivered in, so the names of one minute's files sort the way that minute's deliveries
+/// happened.
 ///
-/// Drawn from the same maintained generator the log's own event ids come from, never derived
-/// from the request or from the records: the field identifies the FILE and nothing about its
-/// contents.
+/// The ordering is part of what the name is for. A consumer reads a trail's log files by
+/// walking its prefix, and Amazon S3 lists keys in one order only — lexicographic — so a reader
+/// that resumes after the last key it read, or takes the greatest key as the newest file, reads
+/// the files of one minute in the order their names sort in. Everything ahead of this field is
+/// equal for two files of the same minute (the prefix, the day and the minute), so this field
+/// alone decides that order: drawn at random, a file delivered second can sort ahead of one
+/// already read and never be reached. A trail on AWS spaces its files over minutes, where the
+/// MINUTE in the name orders them; the emulator serves in milliseconds what AWS takes minutes
+/// over, so the same reading order has to come from this field.
+///
+/// So the field is the ordinal of this process's deliveries ([`DELIVERED_FILES`], as
+/// [`UNIQUE_FIELD_ORDINAL_LEN`] hexadecimal digits) followed by the characters drawn fresh from
+/// the same maintained generator the log's own event ids come from: the ordinal orders the
+/// files, and the drawn part keeps the name of a file that is being delivered unguessable —
+/// which is what the write in flight is recognised by ([`DELIVERING_NOW`]). Neither part is
+/// derived from the request or from the records: the field identifies the FILE and says nothing
+/// about its contents.
 #[must_use]
 pub fn unique_field() -> String {
-    ::uuid::Uuid::new_v4()
+    let ordinal = DELIVERED_FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        & UNIQUE_FIELD_ORDINAL_MASK;
+    let drawn: String = ::uuid::Uuid::new_v4()
         .simple()
         .to_string()
         .chars()
-        .take(UNIQUE_FIELD_LEN)
-        .collect()
+        .take(UNIQUE_FIELD_LEN - UNIQUE_FIELD_ORDINAL_LEN)
+        .collect();
+    format!("{ordinal:0width$x}{drawn}", width = UNIQUE_FIELD_ORDINAL_LEN)
 }
 
 #[cfg(test)]
@@ -420,5 +455,39 @@ mod tests {
             first, second,
             "case two fields: expected distinct fields, got {first:?} twice"
         );
+    }
+
+    /// RULE: the names of the log files of ONE minute sort in the order those files were
+    /// delivered, which is the order a consumer walking the trail's prefix reads them in — so
+    /// every field drawn after another sorts after it, and the whole KEY of a later file of the
+    /// same minute sorts after the whole key of an earlier one.
+    ///
+    /// The rows span what the rule generalises over: how many files one minute holds, and
+    /// whether the fields are compared on their own or inside the key they are part of.
+    #[test]
+    fn the_files_of_one_minute_sort_in_the_order_they_were_delivered() {
+        for count in [2_usize, 3, 64] {
+            let drawn: Vec<String> = (0..count).map(|_| unique_field()).collect();
+            let keys: Vec<String> = drawn
+                .iter()
+                .map(|unique| log_file_key(None, "000000000000", "us-east-1", at(), unique))
+                .collect();
+            for (case, series) in [("the fields", &drawn), ("the keys", &keys)] {
+                let mut sorted = series.clone();
+                sorted.sort();
+                assert_eq!(
+                    &sorted, series,
+                    "case {case:?} of {count} files: expected them already in delivery order, \
+                     got {series:?}"
+                );
+                sorted.dedup();
+                assert_eq!(
+                    sorted.len(),
+                    count,
+                    "case {case:?} of {count} files: expected {count} distinct values, got \
+                     {series:?}"
+                );
+            }
+        }
     }
 }
