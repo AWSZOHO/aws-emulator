@@ -3,10 +3,13 @@
 //! End-to-end tests for two identity rules of this service.
 //!
 //! 1. Every id Route 53 Resolver mints is its resource kind's prefix followed by
-//!    exactly [`MINTED_ID_HEX_DIGITS`] lower-case hex digits — the width the
-//!    model itself states for the one AWS id it constrains, the Outpost id inside
-//!    `OutpostArn`'s pattern (`op-[a-f0-9]{17}`) — so a client that validates
-//!    AWS's id shape, or builds an ARN from it, accepts what this emulator mints.
+//!    the lower-case hex digits AWS mints for THAT kind: a Resolver id carries
+//!    [`MINTED_ID_HEX_DIGITS`] of them — the width the model itself states for
+//!    the one AWS id it constrains, the Outpost id inside `OutpostArn`'s pattern
+//!    (`op-[a-f0-9]{17}`) — and a DNS Firewall id carries
+//!    [`FIREWALL_ID_HEX_DIGITS`], the width of the ids DNS Firewall publishes its
+//!    own managed domain lists under. So a client that validates AWS's id shape,
+//!    or builds an ARN from it, accepts what this emulator mints.
 //!
 //! 2. A member the model documents as the ID of a resource is not satisfied by
 //!    an Amazon Resource Name naming that resource: an ARN is no ID, so it is
@@ -23,7 +26,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    DNSSEC_STATUS_DISABLED, MINTED_ID_HEX_DIGITS,
+    DNSSEC_STATUS_DISABLED, FIREWALL_ID_HEX_DIGITS, MINTED_ID_HEX_DIGITS,
 };
 
 use super::harness::{
@@ -39,17 +42,16 @@ use super::resolver_rule_deletion::{associate, forward_rule, outbound_endpoint};
 /// of the value.
 const INVALID_RESOURCE_ID: &str = "The ID of the resource is invalid.";
 
-/// Assert `id` is `prefix` followed by exactly [`MINTED_ID_HEX_DIGITS`]
-/// lower-case hex digits, and that it still satisfies `ResourceId`'s modelled
-/// length (1..64).
-fn assert_minted_id(case: &str, id: &str, prefix: &str) {
+/// Assert `id` is `prefix` followed by exactly `digits` lower-case hex digits,
+/// and that it still satisfies `ResourceId`'s modelled length (1..64).
+fn assert_minted_id(case: &str, id: &str, prefix: &str, digits: usize) {
     let hex = id.strip_prefix(prefix).unwrap_or_else(|| {
         panic!("case {case:?}: an id of this kind is minted as {prefix}<hex>, got {id:?}")
     });
     assert_eq!(
         hex.len(),
-        MINTED_ID_HEX_DIGITS,
-        "case {case:?}: the id must carry {MINTED_ID_HEX_DIGITS} hex digits after {prefix:?}, \
+        digits,
+        "case {case:?}: the id must carry {digits} hex digits after {prefix:?}, \
          got {id:?} with {} of them",
         hex.len()
     );
@@ -95,15 +97,16 @@ async fn inbound_endpoint(router: &Emulator, creator: &str) -> String {
     )
 }
 
-/// Every resource this service mints an id for carries the one id shape, whatever
-/// kind it is.
+/// Every resource this service mints an id for carries the id shape AWS mints
+/// for its own KIND: the kind's prefix and the kind's hex width.
 ///
 /// The table spans what the rule generalises over — the resource KIND, and so the
-/// prefix and the operation that mints the id: both endpoint directions, an
-/// endpoint's own network interfaces, a Resolver rule, a rule-to-VPC
-/// association, a query logging configuration and its VPC association, and the
-/// two DNS Firewall resources a create mints. Each id is also asserted to be
-/// unique across the kinds, so one counter minting them all cannot collide.
+/// prefix, the width and the operation that mints the id: both endpoint
+/// directions, an endpoint's own network interfaces, a Resolver rule, a
+/// rule-to-VPC association, a query logging configuration and its VPC
+/// association, and the DNS Firewall resources a create and an associate mint.
+/// Each id is also asserted to be unique across the kinds, so one counter
+/// minting them all cannot collide.
 #[tokio::test]
 async fn every_minted_id_carries_the_services_id_shape() {
     let router = emulator();
@@ -202,16 +205,48 @@ async fn every_minted_id_carries_the_services_id_shape() {
         "the endpoint answers on the addresses it was created with, got {addresses}"
     );
 
-    let mut minted: Vec<(&str, String)> = vec![
-        ("an outbound Resolver endpoint", outbound.clone()),
-        ("an inbound Resolver endpoint", inbound),
-        ("a Resolver rule", rule),
-        ("a rule-to-VPC association", rule_association),
-        ("a query logging configuration", config),
-        ("a query logging association", config_association),
-        ("a DNS Firewall domain list", domain_list),
-        ("a DNS Firewall rule group", rule_group),
-        ("a rule-group-to-VPC association", firewall_association),
+    // Each kind with the width AWS mints its ids at: a DNS Firewall id is as
+    // wide as the ids the service publishes its own managed domain lists under
+    // (`rslvr-fdl-fe17696f22a445f6` and its siblings), every other id of this
+    // service as wide as a Resolver endpoint's.
+    let mut minted: Vec<(&str, String, usize)> = vec![
+        (
+            "an outbound Resolver endpoint",
+            outbound.clone(),
+            MINTED_ID_HEX_DIGITS,
+        ),
+        ("an inbound Resolver endpoint", inbound, MINTED_ID_HEX_DIGITS),
+        ("a Resolver rule", rule, MINTED_ID_HEX_DIGITS),
+        (
+            "a rule-to-VPC association",
+            rule_association,
+            MINTED_ID_HEX_DIGITS,
+        ),
+        (
+            "a query logging configuration",
+            config,
+            MINTED_ID_HEX_DIGITS,
+        ),
+        (
+            "a query logging association",
+            config_association,
+            MINTED_ID_HEX_DIGITS,
+        ),
+        (
+            "a DNS Firewall domain list",
+            domain_list,
+            FIREWALL_ID_HEX_DIGITS,
+        ),
+        (
+            "a DNS Firewall rule group",
+            rule_group,
+            FIREWALL_ID_HEX_DIGITS,
+        ),
+        (
+            "a rule-group-to-VPC association",
+            firewall_association,
+            FIREWALL_ID_HEX_DIGITS,
+        ),
     ];
     for (index, ip_id) in ip_ids.iter().enumerate() {
         minted.push((
@@ -221,23 +256,24 @@ async fn every_minted_id_carries_the_services_id_shape() {
                 "a second endpoint network interface"
             },
             ip_id.clone(),
+            MINTED_ID_HEX_DIGITS,
         ));
     }
 
     // The prefix each kind is minted under, from the id this service reports for
     // it; the assertion is on the digits that follow it.
-    for (case, id) in &minted {
+    for (case, id, digits) in &minted {
         let prefix = {
             let boundary = id
                 .rfind('-')
                 .unwrap_or_else(|| panic!("case {case:?}: an id is <kind>-<hex>, got {id:?}"));
             id[..=boundary].to_string()
         };
-        assert_minted_id(case, id, &prefix);
+        assert_minted_id(case, id, &prefix, *digits);
     }
 
-    for (case, id) in &minted {
-        let clashes = minted.iter().filter(|(_, other)| other == id).count();
+    for (case, id, _) in &minted {
+        let clashes = minted.iter().filter(|(_, other, _)| other == id).count();
         assert_eq!(
             clashes, 1,
             "case {case:?}: every minted id is its own, but {id:?} is reported for {clashes} \

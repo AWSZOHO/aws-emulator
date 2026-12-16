@@ -112,12 +112,13 @@ fn assert_states_its_step(case: &str, reported: &Value) {
         sentence_for(&status),
         "case {case:?}: an endpoint in {status:?} must state that step, got {reported}"
     );
-    // The steps Resolver reaches by CREATING the endpoint's network interfaces
-    // are the ones it states under a trace; every other step states fixed text
+    // The steps Resolver reaches by PROVISIONING the endpoint's network
+    // interfaces — putting them in place and taking them down with the endpoint
+    // — are the ones it states under a trace; every other step states fixed text
     // alone.
     let traced = trace_clause(&message);
     match status.as_str() {
-        "CREATING" => {
+        "CREATING" | "DELETING" => {
             let (trace, _) = traced.unwrap_or_else(|| {
                 panic!("case {case:?}: a provisioning step states its trace, got {message:?}")
             });

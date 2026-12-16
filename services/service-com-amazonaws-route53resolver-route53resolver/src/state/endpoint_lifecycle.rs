@@ -48,21 +48,26 @@ pub const ENDPOINT_DIRECTION_INBOUND_DELEGATION: &str = "INBOUND_DELEGATION";
 /// never held beside it, so a response cannot describe one step with another
 /// step's sentence.
 ///
-/// The step the CREATE reaches is stated under the trace clause of the request
-/// that started that work, as a Resolver rule's step sentence is
-/// ([`rule_status_message`]); `trace_root` is that request's trace id, carried on
-/// the record so every later projection of an endpoint still being created
-/// states the step the same way. Every other step states fixed text alone. Every
-/// sentence fits `StatusMessage` (length 0..255).
+/// The step a PROVISIONING call leaves the endpoint in is stated under the trace
+/// clause of that work, as a Resolver rule's step sentence is
+/// ([`rule_status_message`]); `trace_root` is the trace id the record carries for
+/// it, so every projection of an endpoint whose provisioning is still in flight
+/// states the step the same way. The steps where the endpoint merely CHANGES
+/// (`UPDATING`) and the settled step state fixed text alone, as the recorded
+/// responses for those steps do. Every sentence fits `StatusMessage`
+/// (length 0..255).
 pub fn endpoint_status_message(status: &str, trace_root: &str) -> Option<String> {
     match status {
         ENDPOINT_STATUS_CREATING => Some(rule_status_message(
             ENDPOINT_STATUS_MESSAGE_CREATING,
             trace_root,
         )),
+        ENDPOINT_STATUS_DELETING => Some(rule_status_message(
+            ENDPOINT_STATUS_MESSAGE_DELETING,
+            trace_root,
+        )),
         ENDPOINT_STATUS_OPERATIONAL => Some(ENDPOINT_STATUS_MESSAGE_OPERATIONAL.to_string()),
         ENDPOINT_STATUS_UPDATING => Some(ENDPOINT_STATUS_MESSAGE_UPDATING.to_string()),
-        ENDPOINT_STATUS_DELETING => Some(ENDPOINT_STATUS_MESSAGE_DELETING.to_string()),
         _ => None,
     }
 }

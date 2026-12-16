@@ -144,7 +144,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteResolverEndpointErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {
@@ -155,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        let Some(record) = store.resolver_endpoints.remove(&input.resolver_endpoint_id) else {
+        let Some(mut record) = store.resolver_endpoints.remove(&input.resolver_endpoint_id) else {
             // Nothing is stored under that id — including a second delete of the
             // same endpoint, which the first one already removed.
             return Err(DeleteResolverEndpointErrorModeled::ResourceNotFoundException(
@@ -174,6 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that held them carried this endpoint's queries, so they leave the
         // account's Amazon EC2 inventory rather than outliving the endpoint.
         crate::state::release_endpoint_addresses(&*self.engine, &record.ip_addresses);
+
+        // Taking the endpoint down is the provisioning work THIS request
+        // started, so the step the answer reports is stated under this request's
+        // own trace (`crate::state::endpoint_status_message`), exactly as the
+        // create's step is stated under the create's.
+        record.trace_root = crate::state::request_trace_root(&ctx.parts().headers);
 
         let mut endpoint = record.to_endpoint_in_status(
             ::std::time::Instant::now(),

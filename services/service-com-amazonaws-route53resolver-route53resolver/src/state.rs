@@ -4196,40 +4196,74 @@ fn scramble(seq: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// How many lowercase hex digits every id this service mints carries after its
-/// `<kind>-` prefix.
+/// How many lowercase hex digits a RESOLVER id this service mints carries after
+/// its `<kind>-` prefix: an endpoint's, a network interface's, a rule's, a
+/// configuration's.
 ///
-/// The ONE width, so no two resource kinds mint ids a client reads differently.
 /// The models put no pattern on `ResourceId`, but they do state this width for
 /// the one AWS id they constrain — the Outpost id inside `OutpostArn`'s pattern,
 /// `op-[a-f0-9]{17}`
 /// (`smithy_query(query="operation",operation="CreateResolverEndpoint")`) — and
-/// it is the width the recorded Resolver ids carry, so an id minted here is one a
-/// client that validates AWS's id shape accepts. Every result still fits
+/// it is the width the recorded Resolver endpoint ids carry, so an id minted here
+/// is one a client that validates AWS's id shape accepts. Every result still fits
 /// `ResourceId` (length 1..64).
 pub const MINTED_ID_HEX_DIGITS: usize = 17;
 
-/// The hex digits of an id minted from the id sequence:
-/// [`MINTED_ID_HEX_DIGITS`] of them, a pure function of the counter.
+/// How many lowercase hex digits a DNS FIREWALL id this service mints carries
+/// after its `<kind>-` prefix: a domain list's, a rule group's, a rule group
+/// association's, an advanced rule's threat-protection id, a VPC's firewall
+/// configuration id.
 ///
-/// That many digits is 68 bits, more than one counter value spread over
+/// The width is per resource KIND, because the width AWS mints at is per kind:
+/// DNS Firewall publishes its own managed domain lists under ids of this width
+/// (`rslvr-fdl-fe17696f22a445f6` and its three siblings,
+/// [`MANAGED_FIREWALL_DOMAIN_LISTS`]), so every id of that slice is minted as
+/// wide as the ones the service itself publishes, rather than as wide as a
+/// Resolver endpoint id ([`MINTED_ID_HEX_DIGITS`]). Every result fits
+/// `ResourceId` (length 1..64).
+pub const FIREWALL_ID_HEX_DIGITS: usize = 16;
+
+/// The hex digits of an id minted from the id sequence: `digits` of them (at
+/// most 17), a pure function of the counter.
+///
+/// Seventeen digits is 68 bits, more than one counter value spread over
 /// [`scramble`] carries, so the leading digit comes from a SECOND pass over the
-/// first. `scramble` is a bijection on `u64`, so two counter values that differ
-/// still give two ids.
-fn minted_id_hex(seq: u64) -> String {
+/// first, and a narrower width is the low digits of the same value. `scramble`
+/// is a bijection on `u64`, so two counter values that differ still give two
+/// ids at every width down to 16.
+fn minted_id_hex_of_width(seq: u64, digits: usize) -> String {
     let low = scramble(seq);
     let lead = scramble(low) >> (u64::BITS - 4);
-    format!("{lead:x}{low:016x}")
+    let mut hex = format!("{lead:x}{low:016x}");
+    hex.drain(..hex.len().saturating_sub(digits));
+    hex
+}
+
+/// The hex digits of a Resolver id minted from the id sequence:
+/// [`MINTED_ID_HEX_DIGITS`] of them.
+fn minted_id_hex(seq: u64) -> String {
+    minted_id_hex_of_width(seq, MINTED_ID_HEX_DIGITS)
+}
+
+/// The hex digits of a DNS Firewall id minted from the id sequence:
+/// [`FIREWALL_ID_HEX_DIGITS`] of them.
+fn firewall_id_hex(seq: u64) -> String {
+    minted_id_hex_of_width(seq, FIREWALL_ID_HEX_DIGITS)
 }
 
 /// The hex digits of an id DERIVED from the identity of the resource it belongs
-/// to, rather than taken from the id sequence: the leading
-/// [`MINTED_ID_HEX_DIGITS`] digits of `hasher`'s digest, so a derived id is the
-/// same width as a minted one.
-pub(crate) fn derived_id_hex(hasher: Sha256) -> String {
+/// to, rather than taken from the id sequence: the leading `digits` digits of
+/// `hasher`'s digest, so a derived id is the same width as a minted id of its
+/// own resource kind.
+pub(crate) fn derived_id_hex_of_width(hasher: Sha256, digits: usize) -> String {
     let mut hex = hex::encode(hasher.finalize());
-    hex.truncate(MINTED_ID_HEX_DIGITS);
+    hex.truncate(digits);
     hex
+}
+
+/// The hex digits of a derived RESOLVER id; see [`derived_id_hex_of_width`].
+pub(crate) fn derived_id_hex(hasher: Sha256) -> String {
+    derived_id_hex_of_width(hasher, MINTED_ID_HEX_DIGITS)
 }
 
 /// Mint the `Id` of a Resolver endpoint from the id sequence.
@@ -4275,24 +4309,25 @@ pub fn mint_rule_association_id(seq: u64) -> String {
 }
 
 /// Mint the `Id` of a firewall domain list from the id sequence. AWS names a
-/// DNS Firewall domain list `rslvr-fdl-<hex>`. Every result fits `ResourceId`
-/// (length 1..64).
+/// DNS Firewall domain list `rslvr-fdl-<hex>`, [`FIREWALL_ID_HEX_DIGITS`] wide.
+/// Every result fits `ResourceId` (length 1..64).
 pub fn mint_firewall_domain_list_id(seq: u64) -> String {
-    format!("rslvr-fdl-{}", minted_id_hex(seq))
+    format!("rslvr-fdl-{}", firewall_id_hex(seq))
 }
 
 /// Mint the `Id` of a firewall rule group from the id sequence. AWS names a DNS
-/// Firewall rule group `rslvr-frg-<hex>`. Every result fits `ResourceId`
-/// (length 1..64).
+/// Firewall rule group `rslvr-frg-<hex>`, [`FIREWALL_ID_HEX_DIGITS`] wide. Every
+/// result fits `ResourceId` (length 1..64).
 pub fn mint_firewall_rule_group_id(seq: u64) -> String {
-    format!("rslvr-frg-{}", minted_id_hex(seq))
+    format!("rslvr-frg-{}", firewall_id_hex(seq))
 }
 
 /// Mint the `Id` of a rule-group-to-VPC association from the id sequence. AWS
-/// names a DNS Firewall rule group association `rslvr-frgassoc-<hex>`. Every
-/// result fits `ResourceId` (length 1..64).
+/// names a DNS Firewall rule group association `rslvr-frgassoc-<hex>`,
+/// [`FIREWALL_ID_HEX_DIGITS`] wide. Every result fits `ResourceId`
+/// (length 1..64).
 pub fn mint_firewall_rule_group_association_id(seq: u64) -> String {
-    format!("rslvr-frgassoc-{}", minted_id_hex(seq))
+    format!("rslvr-frgassoc-{}", firewall_id_hex(seq))
 }
 
 /// Mint the `FirewallThreatProtectionId` of a DNS Firewall Advanced rule from
@@ -4303,9 +4338,9 @@ pub fn mint_firewall_rule_group_association_id(seq: u64) -> String {
 /// with this resource's own infix — the same reasoning as
 /// [`mint_outpost_resolver_id`]: an id is recognisable as this resource's and
 /// collides with no other, since every infix is distinct and the counter is
-/// shared.
+/// shared. It is a DNS Firewall id, so it is [`FIREWALL_ID_HEX_DIGITS`] wide.
 pub fn mint_firewall_threat_protection_id(seq: u64) -> String {
-    format!("rslvr-ftp-{}", minted_id_hex(seq))
+    format!("rslvr-ftp-{}", firewall_id_hex(seq))
 }
 
 /// The `Id` of a VPC's DNS Firewall configuration. AWS names one
@@ -4320,7 +4355,10 @@ pub fn firewall_config_id(resource_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"route53resolver/firewall-config/v1");
     feed_field(&mut hasher, resource_id.as_bytes());
-    format!("rslvr-fc-{}", derived_id_hex(hasher))
+    format!(
+        "rslvr-fc-{}",
+        derived_id_hex_of_width(hasher, FIREWALL_ID_HEX_DIGITS)
+    )
 }
 
 /// The `Id` of a VPC's Resolver behavior configuration. AWS names one
