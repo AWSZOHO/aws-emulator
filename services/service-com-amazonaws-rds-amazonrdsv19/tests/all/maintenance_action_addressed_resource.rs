@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which form a `ResourceIdentifier` takes, and that it does NOT move the answer
+//! Which form a `ResourceIdentifier` takes, and which part of that form moves the answer
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
-//! RULE: the operation judges its `ResourceIdentifier` as a parameter VALUE rather than resolving
-//! it as a resource, so a value this store holds no resource for is refused with the Query API's
-//! `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: ` followed by that
-//! value, whole — whether it is an ARN of this service naming one of the resource types that carry
-//! pending maintenance actions (`db` for a DB instance, `cluster` for a DB cluster), an ARN of any
-//! other type or vendor, or no ARN at all. The operation's modelled `ResourceNotFoundFault`
-//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404 with awsQueryError code `ResourceNotFoundFault`, "The specified resource ID was
-//! not found") is not what a miss on this member is reported with.
+//! RULE: what moves the answer is WHICH RESOURCE the value addresses, and nothing else. An ARN of
+//! this service whose resource type is `cluster` addresses a DB cluster, so a value of that form
+//! naming no cluster of this store is answered with the operation's modelled
+//! `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") over the cluster identifier
+//! the ARN carries. Every other value this store holds no resource for — a `db` ARN for a DB
+//! instance, an ARN of any other type or vendor, or no ARN at all — is judged as a parameter
+//! VALUE: the Query API's `InvalidParameterValue` at HTTP 400 and the fixed text
+//! `Unknown resource: ` followed by that value, whole. Neither the Region, nor the account, nor
+//! the partition the ARN names moves either answer.
 //!
 //! What the table varies is the FORM of the value: each row takes one absent resource identifier
 //! and asks for it under BOTH maintained resource types — and, for each, in several partitions,
 //! Regions and accounts — then asks for the SAME identifier in the forms that address no
 //! maintained resource at all (a resource type that carries none, another vendor's ARN, the bare
-//! identifier). So one identifier is asked for in every form and the answer does not move. The
-//! rows span both resource kinds, an identifier at each end of the length the member admits, and a
-//! store that holds a resource of each kind, which the controls at the end resolve through.
+//! identifier). So one identifier is asked for in every form and only the addressed resource moves
+//! the answer. The rows span both resource kinds, an identifier at each end of the length the
+//! member admits, and a store that holds a resource of each kind, which the controls at the end
+//! resolve through.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -29,9 +32,10 @@ use crate::db_instances::{call, emulator, expect_error, expect_ok, text, wait_fo
 /// service mints belongs to.
 const ACCOUNT: &str = "000000000000";
 
-/// The one answer, written out here rather than read off the crate under test, beside the code
-/// the operation's modelled not-found fault renders with, which no row may answer with.
+/// Each answer, written out here rather than read off the crate under test: the code the
+/// operation's modelled not-found fault renders with, and the parameter-value code and sentence.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
 
@@ -68,9 +72,8 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// Assert the answer for an ARN of a MAINTAINED resource type that names nothing: the same
-/// parameter refusal, echoing the whole ARN rather than the `identifier` inside it, and never the
-/// modelled not-found fault.
+/// Assert the answer for a DB INSTANCE ARN that names nothing: the parameter refusal, echoing the
+/// whole ARN rather than the `identifier` inside it, and never the modelled not-found fault.
 async fn expect_absent(router: &MultiServiceRouter, case: &str, resource: &str, identifier: &str) {
     let body = expect_error(
         case,
@@ -94,6 +97,28 @@ async fn expect_absent(router: &MultiServiceRouter, case: &str, resource: &str, 
         !body.contains(RESOURCE_NOT_FOUND_FAULT),
         "case {case:?}: expected the parameter refusal and not the modelled not-found fault, got \
          {body}"
+    );
+}
+
+/// Assert the answer for a DB CLUSTER ARN that names no cluster of this store: the modelled
+/// not-found fault, naming the cluster identifier the ARN addresses.
+async fn expect_cluster_absent(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource: &str,
+    identifier: &str,
+) {
+    let body = expect_error(
+        case,
+        apply(router, resource).await,
+        404,
+        RESOURCE_NOT_FOUND_FAULT,
+    );
+    let message = text(&body, "Message");
+    let expected = format!("{RESOURCE_NOT_FOUND}{identifier}");
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
     );
 }
 
@@ -124,10 +149,11 @@ fn longest_identifier() -> String {
     identifier
 }
 
-/// RULE: for one and the same absent resource identifier, every form of the value — the ARNs
-/// naming a maintained resource type included — is refused as the value it carried.
+/// RULE: for one and the same absent resource identifier, the answer follows the RESOURCE the
+/// value addresses — the cluster ARNs are the modelled not-found fault, every other form the
+/// value it carried.
 #[tokio::test]
-async fn no_resource_type_an_arn_names_moves_the_answer_it_earns() {
+async fn only_the_resource_an_arn_addresses_moves_the_answer_it_earns() {
     let router = emulator();
     expect_ok(
         "the instance the controls resolve against",
@@ -176,25 +202,16 @@ async fn no_resource_type_an_arn_names_moves_the_answer_it_earns() {
     ];
 
     for (case, identifier) in &rows {
-        // Every ARN naming a maintained resource type: this operation could have resolved it, and
-        // still judges the member as a value, so the sentence carries the whole ARN. The Region,
-        // the account and the partition do not move the answer either, so each is varied here.
+        // Every ARN naming a DB INSTANCE: the Region, the account and the partition do not move
+        // the answer, so each is varied here.
         for (form, resource) in [
             (
                 "as a DB instance of this Region and account",
                 rds_arn("aws", REGION, ACCOUNT, "db", identifier),
             ),
             (
-                "as a DB cluster of this Region and account",
-                rds_arn("aws", REGION, ACCOUNT, "cluster", identifier),
-            ),
-            (
                 "as a DB instance of another Region",
                 rds_arn("aws", "eu-west-1", ACCOUNT, "db", identifier),
-            ),
-            (
-                "as a DB cluster of another account",
-                rds_arn("aws", REGION, "210987654321", "cluster", identifier),
             ),
             (
                 "as a DB instance of the China partition",
@@ -203,6 +220,26 @@ async fn no_resource_type_an_arn_names_moves_the_answer_it_earns() {
         ] {
             let case = format!("{case}, {form}");
             expect_absent(&router, &case, &resource, identifier).await;
+        }
+
+        // And every ARN naming a DB CLUSTER: the same fields are varied, and each is the missing
+        // cluster the value addresses.
+        for (form, resource) in [
+            (
+                "as a DB cluster of this Region and account",
+                rds_arn("aws", REGION, ACCOUNT, "cluster", identifier),
+            ),
+            (
+                "as a DB cluster of another account",
+                rds_arn("aws", REGION, "210987654321", "cluster", identifier),
+            ),
+            (
+                "as a DB cluster of the China partition",
+                rds_arn("aws-cn", "cn-north-1", ACCOUNT, "cluster", identifier),
+            ),
+        ] {
+            let case = format!("{case}, {form}");
+            expect_cluster_absent(&router, &case, &resource, identifier).await;
         }
 
         // And every form that addresses no maintained resource: the endpoint resolves none of
@@ -224,22 +261,22 @@ async fn no_resource_type_an_arn_names_moves_the_answer_it_earns() {
     }
 
     // Each stored resource's identifier under the OTHER kind's resource type: the identifier of a
-    // resource this account DOES hold names nothing under the other type, and is refused as the
-    // value it carried just the same.
-    for (case, resource, identifier) in [
-        (
-            "the stored instance's identifier under the cluster resource type",
-            rds_arn("aws", REGION, ACCOUNT, "cluster", STORED_INSTANCE),
-            STORED_INSTANCE,
-        ),
-        (
-            "the stored cluster's identifier under the DB instance resource type",
-            rds_arn("aws", REGION, ACCOUNT, "db", STORED_CLUSTER),
-            STORED_CLUSTER,
-        ),
-    ] {
-        expect_absent(&router, case, &resource, identifier).await;
-    }
+    // resource this account DOES hold names nothing under the other type, and takes the answer
+    // that type's resource earns.
+    expect_cluster_absent(
+        &router,
+        "the stored instance's identifier under the cluster resource type",
+        &rds_arn("aws", REGION, ACCOUNT, "cluster", STORED_INSTANCE),
+        STORED_INSTANCE,
+    )
+    .await;
+    expect_absent(
+        &router,
+        "the stored cluster's identifier under the DB instance resource type",
+        &rds_arn("aws", REGION, ACCOUNT, "db", STORED_CLUSTER),
+        STORED_CLUSTER,
+    )
+    .await;
 
     // The controls: each stored resource's own ARN resolves and is answered with its
     // pending-action report, so the rows above are about the value and not about the call.

@@ -3781,7 +3781,27 @@ pub fn db_instance_arn(region: &str, identifier: &str) -> String {
 /// cluster, which is also what `DescribeDBClusters$DBClusterIdentifier` and the
 /// `db-cluster-id` filter accept in place of the identifier.
 pub fn db_cluster_arn(region: &str, identifier: &str) -> String {
-    emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("cluster:{identifier}"))
+    emulator_server::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{DB_CLUSTER_ARN_RESOURCE_TYPE}:{identifier}"),
+    )
+}
+
+/// The DB cluster identifier `value` ADDRESSES, when `value` is an ARN of this service whose
+/// resource type is the DB cluster's ([`DB_CLUSTER_ARN_RESOURCE_TYPE`]) and which carries an
+/// identifier after it.
+///
+/// `None` for everything else — an ARN of another vendor, of another resource type, one
+/// whose cluster field carries no identifier, and a value that is no ARN at all — so a
+/// caller that addresses a DB cluster is answered about a DB cluster, and a value that
+/// addresses none is answered as whatever it is instead. The ARN is read through this
+/// crate's one reader of its own resource ARNs ([`parse_rds_resource_arn`]), so which
+/// resource a value names is decided here exactly as every other member that takes an ARN
+/// decides it.
+pub fn addressed_db_cluster_identifier(value: &str) -> Option<&str> {
+    let arn = parse_rds_resource_arn(value)?;
+    (arn.resource_type == DB_CLUSTER_ARN_RESOURCE_TYPE).then_some(arn.identifier)
 }
 
 /// The resource `named` names: `named` itself, or the RESOURCE part of it when it is an

@@ -1403,10 +1403,11 @@ pub const DB_CLUSTER_ROLE_STATUS_ACTIVE: &str = "ACTIVE";
 /// the engine's admin user, which Amazon RDS refuses with one sentence of its own
 /// ([`INVALID_MASTER_USERNAME_MESSAGE`]) rather than with the member's constraint text.
 ///
-/// The reserved-word half is read over [`RESERVED_MASTER_USERNAMES`]: the accounts Amazon
-/// RDS keeps for ITSELF on the engines this front door serves. The engines' own SQL keyword
-/// lists are not enforced — that list is each engine's, which this service does not hold, and
-/// refusing a name no published list carries would refuse names AWS accepts.
+/// The reserved-word half is read over [`reserved_master_usernames`]: the accounts Amazon
+/// RDS keeps for ITSELF on the engines this front door serves, plus the service account the
+/// engine named in the request administers its own databases under. The engines' own SQL
+/// keyword lists are not enforced — that list is each engine's, which this service does not
+/// hold, and refusing a name no published list carries would refuse names AWS accepts.
 pub fn check_master_username(engine: &str, value: &str) -> Result<(), String> {
     let allowed = master_username_len(engine);
     let length = value.chars().count();
@@ -1421,13 +1422,38 @@ pub fn check_master_username(engine: &str, value: &str) -> Result<(), String> {
     {
         return Err(INVALID_MASTER_USERNAME_MESSAGE.to_string());
     }
-    if RESERVED_MASTER_USERNAMES
-        .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(value))
-    {
+    if is_reserved_master_username(engine, value) {
         return Err(master_username_is_reserved_message(value));
     }
     Ok(())
+}
+
+/// Whether `value` names an account the engine `engine` already holds
+/// ([`reserved_master_usernames`]), in any case: the engine holds the account whatever case
+/// a request spells it in, so every spelling of a reserved word is that reserved word.
+pub fn is_reserved_master_username(engine: &str, value: &str) -> bool {
+    reserved_master_usernames(engine)
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(value))
+}
+
+/// The master usernames the engine `engine` reserves.
+///
+/// `MasterUsername` states the constraint PER ENGINE — "Can't be a reserved word for the
+/// chosen database engine" — so what is reserved is read from the engine the account is
+/// being created on, exactly as its length bound is ([`master_username_len`]). Every engine
+/// of this front door reserves the accounts Amazon RDS keeps for itself
+/// ([`RESERVED_MASTER_USERNAMES`]); an engine that administers its databases under a service
+/// account of its OWN reserves that name as well, and its own catalogue is what states it —
+/// the DocumentDB engine's is
+/// [`::service_common::docdb_engine_catalog::RESERVED_MASTER_USERNAMES`], the same list the
+/// DocumentDB view of this one door reads, so the two views cannot disagree about which
+/// names that engine holds.
+pub fn reserved_master_usernames(engine: &str) -> &'static [&'static str] {
+    if engine.eq_ignore_ascii_case(::service_common::docdb_engine_catalog::ENGINE) {
+        return ::service_common::docdb_engine_catalog::RESERVED_MASTER_USERNAMES;
+    }
+    &RESERVED_MASTER_USERNAMES
 }
 
 /// How Amazon RDS refuses a `MasterUsername` that is not a valid admin user name for the
@@ -1467,6 +1493,9 @@ pub fn master_username_len(engine: &str) -> std::ops::RangeInclusive<usize> {
 /// The master usernames no request may take, whichever engine it names: the accounts Amazon
 /// RDS creates for ITSELF on the database it provisions, so the engine already has them and
 /// the account the request asks for cannot be one of them.
+///
+/// An engine that keeps a service account of its own beyond these reserves that one too,
+/// which is what [`reserved_master_usernames`] reads per engine.
 ///
 /// Source: the RDS-created accounts those engines run with — `rdsadmin`, the superuser RDS
 /// keeps on every engine, which this emulator's own engine data plane publishes as a

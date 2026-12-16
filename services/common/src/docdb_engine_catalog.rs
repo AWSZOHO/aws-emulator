@@ -30,6 +30,38 @@ pub const ENGINE_DESCRIPTION: &str = "Amazon DocumentDB (with MongoDB compatibil
 /// — and an option of an engine AWS licenses itself carries `na`.
 pub const LICENSE_MODEL: &str = "na";
 
+/// The master user names a cluster of THIS engine cannot be created with: the accounts the
+/// engine running it already administers it under.
+///
+/// Source: the third constraint `CreateDBClusterMessage$MasterUsername` states for this
+/// engine — "Cannot be a reserved word for the chosen database engine", beside the length
+/// bound and the character form the other two state. The member documents the constraint
+/// without enumerating the words, so what is reserved is what the engine already holds an
+/// account under: the service administrator Amazon DocumentDB operates every cluster it
+/// manages under, beside the accounts the Amazon RDS-managed engine family creates for
+/// itself on each database it provisions — the `rdsadmin` superuser and the replication and
+/// monitoring accounts named next to it, which the Amazon RDS view of this front door
+/// refuses a `MasterUsername` against on every engine. The whole set is stated here rather
+/// than per view because both views of the one door serve this engine and a name the engine
+/// holds is held whichever view a create arrives at.
+///
+/// Only names a well-formed `MasterUsername` could carry at all are listed: an account the
+/// engine names with a dot or an underscore-led internal identity is outside the character
+/// form the member publishes, so nothing is refused twice.
+pub const RESERVED_MASTER_USERNAMES: &[&str] =
+    &["rdsadmin", "rdsrepladmin", "rdstopmgr", "serviceadmin"];
+
+/// Whether `value` names one of [`RESERVED_MASTER_USERNAMES`], in any case.
+///
+/// The comparison folds case because the engine holds the account whatever case a request
+/// spells it in, so every spelling of a reserved word is that reserved word.
+#[must_use]
+pub fn is_reserved_master_username(value: &str) -> bool {
+    RESERVED_MASTER_USERNAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(value))
+}
+
 /// The engine version a cluster created without an `EngineVersion` runs: the release this
 /// catalog DESIGNATES as the engine's own default ([`VersionDefault::Engine`]), read off the
 /// rows below so the designation is stated once.

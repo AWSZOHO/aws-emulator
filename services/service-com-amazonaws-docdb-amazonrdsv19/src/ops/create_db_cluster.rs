@@ -286,6 +286,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(username) = &input.master_username {
             docdb::validate_master_username(username)
                 .map_err(crate::scaffolded::Scaffolded::validation)?;
+            // "Cannot be a reserved word for the chosen database engine": a name the engine
+            // already administers this cluster under cannot be the master user it is created
+            // with, so the create is refused with the Query API's code for a value its
+            // parameter does not accept and nothing is stored.
+            if let Some(refusal) = docdb::reserved_master_username_refusal(username) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    refusal,
+                ));
+            }
         }
         if let Some(password) = &input.master_user_password {
             docdb::validate_master_user_password(password)

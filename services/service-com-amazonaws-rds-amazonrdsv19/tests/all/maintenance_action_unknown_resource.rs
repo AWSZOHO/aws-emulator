@@ -4,12 +4,13 @@
 //! depends on nothing but the value: not on what the store holds, and not on how often it is
 //! asked.
 //!
-//! RULE: a value that resolves to no resource of this endpoint is refused as a PARAMETER VALUE —
-//! `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by that value, whole —
-//! whatever form the value takes, an ARN of this service naming a DB instance or a DB cluster of
-//! the request's own Region and account included. Either way it is an answer that creates nothing,
-//! and the SAME answer whether the account holds no resource at all or several. (The shapes the
-//! class covers are the sibling suite `all/maintenance_action_absent_resource.rs`.)
+//! RULE: a value that resolves to no resource of this endpoint and addresses no DB cluster is
+//! refused as a PARAMETER VALUE — `InvalidParameterValue` (HTTP 400) and `Unknown resource: `
+//! followed by that value, whole — whatever form the value takes, an ARN of this service naming a
+//! DB instance of the request's own Region and account included. Either way it is an answer that
+//! creates nothing, and the SAME answer whether the account holds no resource at all or several.
+//! (The shapes the class covers, and the not-found fault a value addressing a DB cluster earns
+//! instead, are the sibling suite `all/maintenance_action_absent_resource.rs`.)
 //!
 //! What this suite varies is everything AROUND the value: the store (empty, then holding
 //! instances and a cluster), the repetition (the same call again, and again), and whether a

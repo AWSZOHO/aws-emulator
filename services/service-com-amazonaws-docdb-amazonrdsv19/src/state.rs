@@ -1466,6 +1466,26 @@ pub fn validate_master_username(value: &str) -> Result<(), String> {
     ))
 }
 
+/// How a `MasterUsername` naming an account the engine already holds is refused, or `None`
+/// when the name is the caller's to take.
+///
+/// `MasterUsername`'s third documented constraint is that it "Cannot be a reserved word for
+/// the chosen database engine", and the words this engine reserves are the accounts it
+/// administers its own clusters under
+/// ([`::service_common::docdb_engine_catalog::RESERVED_MASTER_USERNAMES`], whose doc states
+/// the source). The list is the shared catalogue's rather than this crate's, because the
+/// Amazon RDS view of the same front door serves this engine too and answers the same
+/// refusal from it.
+///
+/// The sentence is the one AWS words this class with: the member, the username the request
+/// carried and why it cannot be used — the fixed text around the one value taken from the
+/// request.
+pub fn reserved_master_username_refusal(value: &str) -> Option<String> {
+    ::service_common::docdb_engine_catalog::is_reserved_master_username(value).then(|| {
+        format!("MasterUsername {value} cannot be used as it is a reserved word used by the engine")
+    })
+}
+
 /// Refuse a `MasterUserPassword` outside its documented rule; see
 /// [`MIN_MASTER_USER_PASSWORD_LEN`] and [`MASTER_USER_PASSWORD_FORBIDDEN`]. The value
 /// itself is never quoted back, and this service stores no form of it from which it could be

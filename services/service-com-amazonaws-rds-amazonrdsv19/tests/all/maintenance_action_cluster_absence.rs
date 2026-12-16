@@ -3,22 +3,21 @@
 //! How `ApplyPendingMaintenanceAction` reports a `ResourceIdentifier` that resolves to nothing,
 //! driven end to end over the awsQuery wire.
 //!
-//! RULE: `ResourceIdentifier` is judged as a parameter VALUE, so which resource TYPE the value
-//! names moves nothing.
+//! RULE: which resource the value ADDRESSES decides how a miss on it is reported.
 //!
-//! * A value that ADDRESSES ONE OF THE RESOURCES THAT CARRY PENDING MAINTENANCE ACTIONS — an ARN
-//!   of this service whose resource type is `cluster` or `db`
-//!   (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — but names a cluster or an instance
-//!   this service holds nothing under is refused like any other unresolvable value: the Query
-//!   API's `InvalidParameterValue` (HTTP 400) and the fixed text `Unknown resource: ` followed by
-//!   the whole ARN, never the resource IDENTIFIER inside it, and never the operation's modelled
-//!   `ResourceNotFoundFault` (`smithy_query(query="operation",
-//!   operation="ApplyPendingMaintenanceAction")` lists it at HTTP 404 with awsQuery code
-//!   `ResourceNotFoundFault`, "The specified resource ID was not found.").
-//! * EVERY OTHER value that names no resource of the account — an ARN of a resource type that
-//!   carries no maintenance action, another vendor's ARN, a value that is no ARN at all — earns
-//!   that same refusal: `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by the
-//!   value the member carried, WHOLE.
+//! * A value that ADDRESSES A DB CLUSTER — an ARN of this service whose resource type is
+//!   `cluster` (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — but names a cluster this
+//!   service holds nothing under is reported as the missing resource it addresses: the
+//!   operation's modelled `ResourceNotFoundFault`
+//!   (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
+//!   HTTP 404 with awsQuery code `ResourceNotFoundFault`, "The specified resource ID was not
+//!   found."), and the fixed text `Resource not found: ` followed by the cluster IDENTIFIER the
+//!   ARN carries, never the whole ARN.
+//! * EVERY OTHER value that names no resource of the account — a DB instance ARN nothing was
+//!   created for, an ARN of a resource type that carries no maintenance action, another vendor's
+//!   ARN, a value that is no ARN at all — is judged as a parameter VALUE instead:
+//!   `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by the value the member
+//!   carried, WHOLE.
 //!
 //! The rows span what the rule generalises over: the resource type the value names, and — for
 //! the cluster half — the ARN's region, account and partition, the identifier's length at the
@@ -34,17 +33,8 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_cluster_subject_operations::{cluster_arn, create_available_cluster};
-use crate::db_instances::{
-    call, emulator, expect_error, expect_ok, text, texts, wait_for_settle, REGION,
-};
-use crate::maintenance_action_absent_resource::{
-    apply, ACCOUNT, INVALID_PARAMETER_VALUE, UNKNOWN_RESOURCE,
-};
-
-/// The code the operation's modelled not-found fault renders with, written out here rather than
-/// read off the crate under test: no row may be answered with it, because a miss on this member is
-/// a parameter refusal.
-const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+use crate::db_instances::{call, emulator, expect_ok, text, texts, wait_for_settle, REGION};
+use crate::maintenance_action_absent_resource::{apply, assert_reported, Class, ACCOUNT};
 
 /// The cluster and the instance this suite stands up, so every row is answered about the value it
 /// carries rather than because the account holds nothing of that kind.
@@ -89,61 +79,71 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE, the cluster and instance half: a value addressing a DB cluster or a DB instance this
-/// service holds nothing under is the same parameter refusal, echoing the whole ARN.
+/// RULE, the cluster and instance half: a value addressing a DB CLUSTER this service holds nothing
+/// under is the modelled not-found fault naming the cluster the ARN addresses, while one
+/// addressing a DB INSTANCE is the parameter refusal echoing the whole ARN.
 #[tokio::test]
-async fn a_maintained_resource_arn_that_names_nothing_is_the_parameter_refusal() {
+async fn a_maintained_resource_arn_that_names_nothing_is_reported_by_what_it_addresses() {
     let router = emulator();
     seed(&router).await;
 
     let longest = identifier_of_length(MAX_IDENTIFIER_LEN);
     let past_the_bound = identifier_of_length(MAX_IDENTIFIER_LEN + 1);
-    // (case, the value the request carries, the cluster identifier the message must name)
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the value the request carries, the identifier the message must name, its class)
+    let rows: Vec<(&str, String, String, Class)> = vec![
         (
             "a cluster ARN for a cluster that was never created",
             cluster_arn("emu-maint-cluster-absent"),
             "emu-maint-cluster-absent".to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "a near-miss of the stored cluster",
             cluster_arn(&format!("{STORED_CLUSTER}-2")),
             format!("{STORED_CLUSTER}-2"),
+            Class::ClusterNotFound,
         ),
         (
             "the stored cluster's identifier differing only in case",
             cluster_arn(&STORED_CLUSTER.to_ascii_uppercase()),
             STORED_CLUSTER.to_ascii_uppercase(),
+            Class::ClusterNotFound,
         ),
         (
             "a one-character identifier",
             cluster_arn("c"),
             "c".to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "an identifier as long as the member admits",
             cluster_arn(&longest),
             longest.clone(),
+            Class::ClusterNotFound,
         ),
         (
             "an identifier one character past that bound",
             cluster_arn(&past_the_bound),
             past_the_bound.clone(),
+            Class::ClusterNotFound,
         ),
         (
             "the stored cluster's ARN in another region",
             foreign_cluster_arn("aws", "eu-west-1", ACCOUNT, STORED_CLUSTER),
             STORED_CLUSTER.to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "the stored cluster's ARN in another account",
             foreign_cluster_arn("aws", REGION, "210987654321", STORED_CLUSTER),
             STORED_CLUSTER.to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "a cluster ARN in the China partition",
             foreign_cluster_arn("aws-cn", "cn-north-1", ACCOUNT, "emu-maint-cluster-cn"),
             "emu-maint-cluster-cn".to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "a cluster ARN in a GovCloud partition",
@@ -154,57 +154,31 @@ async fn a_maintained_resource_arn_that_names_nothing_is_the_parameter_refusal()
                 "emu-maint-cluster-gov",
             ),
             "emu-maint-cluster-gov".to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "the stored DB instance's identifier under the cluster resource type",
             cluster_arn(STORED_INSTANCE),
             STORED_INSTANCE.to_string(),
+            Class::ClusterNotFound,
         ),
         (
             "a DB instance ARN for an instance that was never created",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-cluster-absent-db"),
             "emu-maint-cluster-absent-db".to_string(),
+            Class::ParameterValue,
         ),
         (
             "the stored cluster's identifier under the DB instance resource type",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
             STORED_CLUSTER.to_string(),
+            Class::ParameterValue,
         ),
     ];
 
-    for (case, resource, identifier) in &rows {
-        let body = expect_error(
-            case,
-            apply(&router, resource).await,
-            400,
-            INVALID_PARAMETER_VALUE,
-        );
-        let message = text(&body, "Message");
-        assert_eq!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{resource}"),
-            "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
-        );
-        // The second half of the rule: the value the caller has to correct is the whole ARN, so
-        // the sentence must not shrink to the resource identifier inside it.
-        assert_ne!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{identifier}"),
-            "case {case:?}: expected the whole value and not the identifier {identifier:?}, got \
-             {message:?}"
-        );
-        assert!(
-            !body.contains(RESOURCE_NOT_FOUND_FAULT),
-            "case {case:?}: expected the parameter refusal and not the modelled not-found fault, \
-             got {body}"
-        );
-        // The awsQuery envelope types a client error `Sender`, and names the one request it
-        // answers.
-        assert_eq!(
-            text(&body, "Type"),
-            "Sender",
-            "case {case:?}: expected a Sender fault, got {body}"
-        );
+    for (case, resource, identifier, class) in &rows {
+        let body = assert_reported(&router, case, resource, Some(identifier), *class).await;
+        // The awsQuery envelope names the one request it answers, whichever class answered.
         assert!(
             !text(&body, "RequestId").is_empty(),
             "case {case:?}: expected the error envelope to carry a RequestId, got {body}"
@@ -242,10 +216,10 @@ async fn a_maintained_resource_arn_that_names_nothing_is_the_parameter_refusal()
 }
 
 /// RULE, the other half: a value that addresses neither a DB cluster nor a DB instance is the
-/// same parameter refusal, echoing the value whole — so the refusal above follows from the value
-/// resolving to nothing and not from the resource type it names.
+/// parameter refusal, echoing the value whole — so the not-found fault above follows from the
+/// value ADDRESSING a cluster and not merely from its resolving to nothing.
 #[tokio::test]
-async fn a_value_that_addresses_no_maintained_resource_is_the_same_parameter_refusal() {
+async fn a_value_that_addresses_no_maintained_resource_is_the_parameter_refusal() {
     let router = emulator();
     seed(&router).await;
 
@@ -279,22 +253,6 @@ async fn a_value_that_addresses_no_maintained_resource_is_the_same_parameter_ref
     ];
 
     for (case, resource) in &rows {
-        let body = expect_error(
-            case,
-            apply(&router, resource).await,
-            400,
-            INVALID_PARAMETER_VALUE,
-        );
-        let message = text(&body, "Message");
-        assert_eq!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{resource}"),
-            "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
-        );
-        assert_eq!(
-            text(&body, "Type"),
-            "Sender",
-            "case {case:?}: expected a Sender fault, got {body}"
-        );
+        assert_reported(&router, case, resource, None, Class::ParameterValue).await;
     }
 }

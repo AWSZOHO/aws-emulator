@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That `ApplyPendingMaintenanceAction` judges its `ResourceIdentifier` as a PARAMETER VALUE,
+//! That `ApplyPendingMaintenanceAction` decides its answer from the `ResourceIdentifier` ALONE,
 //! driven end to end over the awsQuery wire.
 //!
 //! RULE: the operation reads `ResourceIdentifier` ("The RDS Amazon Resource Name (ARN) of the
 //! resource that the pending maintenance action applies to",
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
-//! member="ResourceIdentifier")`) as a value to validate rather than as a resource to resolve, so
-//! ONE answer covers every value that resolves to no resource of the endpoint the request reached:
-//! HTTP 400 with the Query API's `InvalidParameterValue` and the message `Unknown resource: `
-//! followed by the value the member carried, whole and in the caller's own spelling. The resource
-//! TYPE the value names moves nothing, and neither does its Region, account or partition: the
-//! operation's modelled `ResourceNotFoundFault`
+//! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
+//! holds, or about how often the call is repeated, moves the answer. WHICH resource the value
+//! addresses decides the class: a `cluster` ARN of this service addresses a DB cluster, so one
+//! naming a cluster this endpoint does not hold earns the operation's modelled
+//! `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is not the class a miss on this
-//! member belongs to.
+//! httpError 404, awsQueryError code `ResourceNotFoundFault`) with the message
+//! `Resource not found: ` followed by the cluster identifier the ARN carries, and every OTHER
+//! value that resolves to nothing — whatever its Region, account or partition — is judged as a
+//! parameter value: HTTP 400 with the Query API's `InvalidParameterValue` and the message
+//! `Unknown resource: ` followed by the value the member carried, whole and in the caller's own
+//! spelling.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded
@@ -34,12 +37,13 @@ use crate::db_instances::{
     call, emulator, expect_error, expect_ok, text, texts, wait_for_settle, REGION,
 };
 use crate::maintenance_action_absent_resource::{
-    apply, ACCOUNT, INVALID_PARAMETER_VALUE, UNKNOWN_RESOURCE,
+    apply, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND, RESOURCE_NOT_FOUND_FAULT,
+    UNKNOWN_RESOURCE,
 };
 
-/// The code the operation's modelled not-found fault renders with. No row may be answered with
-/// it: a `ResourceIdentifier` that resolves to nothing is a parameter refusal.
-const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+/// The ARN resource type that ADDRESSES a DB cluster, the one type whose misses this operation
+/// reports as the resource rather than as the value.
+const CLUSTER_RESOURCE_TYPE: &str = "cluster";
 
 /// The DB instance and the DB cluster this suite stands up, so every row is answered for the
 /// value it carries rather than because the account holds nothing at all.
@@ -65,7 +69,7 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
     "snapshot",
 ];
 
-/// Assert the one refusal for `resource`: the status, the code, the whole sentence, that the
+/// Assert the parameter refusal for `resource`: the status, the code, the whole sentence, that the
 /// sentence did not shrink to some field parsed out of the value, and that the modelled not-found
 /// fault is nowhere in the envelope.
 async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resource: &str) {
@@ -101,6 +105,47 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
     );
 }
 
+/// Assert the modelled not-found fault for a value ADDRESSING the DB cluster `identifier`: the
+/// status, the code and the sentence naming that cluster.
+async fn expect_cluster_not_found(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource: &str,
+    identifier: &str,
+) {
+    let body = expect_error(
+        case,
+        apply(router, resource).await,
+        404,
+        RESOURCE_NOT_FOUND_FAULT,
+    );
+    let message = text(&body, "Message");
+    let expected = format!("{RESOURCE_NOT_FOUND}{identifier}");
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+    assert_eq!(
+        text(&body, "Type"),
+        "Sender",
+        "case {case:?}: expected a Sender fault, got {body}"
+    );
+}
+
+/// Assert whichever answer `resource` earns: the not-found fault when it addresses the DB cluster
+/// `addressed`, else the parameter refusal.
+async fn expect_reported(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource: &str,
+    addressed: Option<&str>,
+) {
+    match addressed {
+        Some(identifier) => expect_cluster_not_found(router, case, resource, identifier).await,
+        None => expect_unknown_resource(router, case, resource).await,
+    }
+}
+
 /// Stand up one available DB cluster and one available DB instance.
 async fn seed(router: &MultiServiceRouter) {
     create_available_cluster(router, STORED_CLUSTER, "aurora-postgresql", &[]).await;
@@ -120,20 +165,23 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE: every value that resolves to nothing earns the one parameter refusal, whatever resource
-/// type its ARN names and whatever surrounds that type.
+/// RULE: every value that resolves to nothing earns the answer its own ADDRESSED resource earns,
+/// whatever resource type its ARN names and whatever surrounds that type.
 #[tokio::test]
-async fn every_unresolvable_resource_identifier_is_one_parameter_refusal() {
+async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone() {
     let router = emulator();
     seed(&router).await;
 
-    // One identifier, asked for under every resource type an RDS ARN can carry: the two this
-    // operation reports actions for and the ten that carry none are all the same refusal.
+    // One identifier, asked for under every resource type an RDS ARN can carry: the `cluster`
+    // type addresses a DB cluster and is the modelled not-found fault; the eleven others — the DB
+    // instance this operation also reports actions for among them — are the parameter refusal.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let case = format!("an ARN of resource type {resource_type} naming nothing");
         let resource =
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:emu-maint-value-absent");
-        expect_unknown_resource(&router, &case, &resource).await;
+        let addressed =
+            (resource_type == CLUSTER_RESOURCE_TYPE).then_some("emu-maint-value-absent");
+        expect_reported(&router, &case, &resource, addressed).await;
     }
 
     // The fields AROUND the resource type, over the two types this operation does report for:
@@ -144,68 +192,67 @@ async fn every_unresolvable_resource_identifier_is_one_parameter_refusal() {
     // identifier under the other type.
     let longest = format!("e{}", "m".repeat(62));
     let past_the_bound = format!("e{}", "m".repeat(63));
-    let mut rows: Vec<(String, String)> = Vec::new();
-    for resource_type in ["db", "cluster"] {
-        for (field, resource) in [
+    // (case, the value, the DB cluster identifier it addresses when its type is `cluster`)
+    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+    for resource_type in ["db", CLUSTER_RESOURCE_TYPE] {
+        for (field, identifier) in [
+            ("another Region", "emu-maint-value-absent".to_string()),
+            ("another account", "emu-maint-value-absent".to_string()),
+            ("the China partition", "emu-maint-value-cn".to_string()),
+            ("a GovCloud partition", "emu-maint-value-gov".to_string()),
+            ("a one-character identifier", "e".to_string()),
             (
-                "another Region".to_string(),
-                format!("arn:aws:rds:eu-west-1:{ACCOUNT}:{resource_type}:emu-maint-value-absent"),
+                "an identifier as long as the member admits",
+                longest.clone(),
             ),
             (
-                "another account".to_string(),
-                format!(
-                    "arn:aws:rds:{REGION}:210987654321:{resource_type}:emu-maint-value-absent"
-                ),
+                "an identifier one character past that bound",
+                past_the_bound.clone(),
             ),
             (
-                "the China partition".to_string(),
-                format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:{resource_type}:emu-maint-value-cn"),
+                "a near-miss of the stored instance",
+                format!("{STORED_INSTANCE}-2"),
+            ),
+            ("the stored cluster's identifier", STORED_CLUSTER.to_string()),
+            (
+                "the stored instance's identifier",
+                STORED_INSTANCE.to_string(),
             ),
             (
-                "a GovCloud partition".to_string(),
-                format!(
-                    "arn:aws-us-gov:rds:us-gov-west-1:{ACCOUNT}:{resource_type}:emu-maint-value-gov"
-                ),
-            ),
-            (
-                "a one-character identifier".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:e"),
-            ),
-            (
-                "an identifier as long as the member admits".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{longest}"),
-            ),
-            (
-                "an identifier one character past that bound".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{past_the_bound}"),
-            ),
-            (
-                "a near-miss of the stored instance".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{STORED_INSTANCE}-2"),
-            ),
-            (
-                "the stored cluster's identifier".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{STORED_CLUSTER}"),
-            ),
-            (
-                "the stored instance's identifier".to_string(),
-                format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{STORED_INSTANCE}"),
-            ),
-            (
-                "an upper-case spelling of the stored instance".to_string(),
-                format!(
-                    "arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{}",
-                    STORED_INSTANCE.to_ascii_uppercase()
-                ),
+                "an upper-case spelling of the stored instance",
+                STORED_INSTANCE.to_ascii_uppercase(),
             ),
         ] {
+            let resource = match field {
+                "another Region" => {
+                    format!("arn:aws:rds:eu-west-1:{ACCOUNT}:{resource_type}:{identifier}")
+                }
+                "another account" => {
+                    format!("arn:aws:rds:{REGION}:210987654321:{resource_type}:{identifier}")
+                }
+                "the China partition" => {
+                    format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:{resource_type}:{identifier}")
+                }
+                "a GovCloud partition" => format!(
+                    "arn:aws-us-gov:rds:us-gov-west-1:{ACCOUNT}:{resource_type}:{identifier}"
+                ),
+                _ => format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:{identifier}"),
+            };
             // The one pair that DOES resolve is the control at the end of this test, not a row.
             if resource == format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_INSTANCE}")
-                || resource == format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_CLUSTER}")
+                || resource
+                    == format!(
+                        "arn:aws:rds:{REGION}:{ACCOUNT}:{CLUSTER_RESOURCE_TYPE}:{STORED_CLUSTER}"
+                    )
             {
                 continue;
             }
-            rows.push((format!("a {resource_type} ARN with {field}"), resource));
+            let addressed = (resource_type == CLUSTER_RESOURCE_TYPE).then(|| identifier.clone());
+            rows.push((
+                format!("a {resource_type} ARN with {field}"),
+                resource,
+                addressed,
+            ));
         }
     }
     // And the forms that are no ARN of this service at all.
@@ -213,27 +260,37 @@ async fn every_unresolvable_resource_identifier_is_one_parameter_refusal() {
         (
             "another vendor's ARN".to_string(),
             format!("arn:aws:ec2:{REGION}:{ACCOUNT}:instance:i-0a1b2c3d4e5f60718"),
+            None,
         ),
         (
             "an ARN with no identifier after its resource type".to_string(),
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:"),
+            None,
+        ),
+        (
+            "a cluster ARN with no identifier after its resource type".to_string(),
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:{CLUSTER_RESOURCE_TYPE}:"),
+            None,
         ),
         (
             "the stored instance's bare identifier, which is no ARN".to_string(),
             STORED_INSTANCE.to_string(),
+            None,
         ),
         (
             "the stored cluster's bare identifier, which is no ARN".to_string(),
             STORED_CLUSTER.to_string(),
+            None,
         ),
         (
             "a value of no identifier shape at all".to_string(),
             "not-an-rds-resource?".to_string(),
+            None,
         ),
     ]);
 
-    for (case, resource) in &rows {
-        expect_unknown_resource(&router, case, resource).await;
+    for (case, resource, addressed) in &rows {
+        expect_reported(&router, case, resource, addressed.as_deref()).await;
     }
 
     // The controls: each stored resource's own ARN resolves and is answered with its own
