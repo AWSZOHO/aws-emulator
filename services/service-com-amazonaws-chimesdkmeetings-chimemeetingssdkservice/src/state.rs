@@ -670,6 +670,46 @@ impl StoredMeeting {
     pub fn capability_write_refusal(&self) -> Option<BadRequestException> {
         replica_capability_write_refusal(self.is_replica())
     }
+
+    /// Why THIS meeting refuses the capability set a request CARRIES, or `None` when it
+    /// admits it — this meeting's reading of [`requested_capability_refusal`], from the
+    /// meeting as stored.
+    ///
+    /// Every route that writes an attendee's capability set asks this of the meeting the
+    /// request names BEFORE it resolves which attendee of that meeting the request is
+    /// about: the documentation refuses every request that includes a forbidden value
+    /// ("all API requests that include …"), so the verdict follows from the set and the
+    /// meeting alone and cannot depend on what the store holds for the identity named.
+    pub fn requested_capability_refusal(
+        &self,
+        capabilities: &AttendeeCapabilities,
+    ) -> Option<BadRequestException> {
+        requested_capability_refusal(
+            capabilities,
+            self.is_replica(),
+            self.meeting.meeting_features.as_ref(),
+        )
+    }
+}
+
+/// Why a meeting that is a replica when `replica` and whose features are `features` refuses
+/// the capability set `capabilities` a request CARRIES, or `None` when it admits it.
+///
+/// The two halves of that verdict in their one order: whether the set may be written for
+/// this meeting's attendees at all ([`replica_capability_write_refusal`]), and then whether
+/// the meeting's features admit the value ([`capability_problem`]). Stated once so a create,
+/// a single-attendee update and a batch update cannot disagree about one set, and taken from
+/// the meeting rather than from the request that carries the set.
+///
+/// Reads neither the store nor any identity: the verdict follows from the set and the meeting
+/// alone, which is what lets every route reach it before it resolves anything.
+pub fn requested_capability_refusal(
+    capabilities: &AttendeeCapabilities,
+    replica: bool,
+    features: Option<&MeetingFeaturesConfiguration>,
+) -> Option<BadRequestException> {
+    replica_capability_write_refusal(replica)
+        .or_else(|| capability_problem(capabilities, features).map(bad_request))
 }
 
 /// Whether a meeting created with this `PrimaryMeetingId` is a REPLICA of another: the one

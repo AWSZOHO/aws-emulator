@@ -217,30 +217,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // A replica meeting's attendees take their media from the primary the replica was
-        // created against, so their capability set is not this meeting's to write: the
-        // call is refused with the modelled `BadRequestException` before any attendee is
-        // touched. The verdict is the stored meeting's ([`StoredMeeting`]), so a batch
-        // cannot set what a single-attendee update may not.
-        if let Some(refusal) = meeting.capability_write_refusal() {
+        // Which sets this meeting admits is the STORED meeting's verdict, never this
+        // request's: whether its attendees' media is this meeting's to write at all — a
+        // replica's attendees take theirs from the primary the replica was created
+        // against — and then whether its own `MeetingFeatures` admit the values. It is the
+        // one verdict every route that writes a capability set reads
+        // ([`crate::state::requested_capability_refusal`]), so a batch cannot install a set
+        // a single-attendee update or a create would have been refused.
+        if let Some(refusal) = meeting.requested_capability_refusal(&input.capabilities) {
             return Err(
                 BatchUpdateAttendeeCapabilitiesExceptErrorModeled::BadRequestException(refusal)
                     .into(),
-            );
-        }
-
-        // Which sets are admissible is decided by the STORED meeting's features, never by
-        // this request — the same judgement a single-attendee update makes, so a batch
-        // cannot install a set a one-attendee call would have been refused.
-        if let Some(problem) = crate::state::capability_problem(
-            &input.capabilities,
-            meeting.meeting.meeting_features.as_ref(),
-        ) {
-            return Err(
-                BatchUpdateAttendeeCapabilitiesExceptErrorModeled::BadRequestException(
-                    crate::state::bad_request(problem),
-                )
-                .into(),
             );
         }
 

@@ -15,22 +15,27 @@
 //! for a loser to be told about. `ConflictException` stays reachable in the error channel
 //! for a case that genuinely cannot be serialized; nothing here invents one.
 //!
-//! Three refusals come before the write, and none of them touches the attendee:
+//! Two refusals come before the write, and neither of them touches the attendee:
 //!
-//! 1. a pair of ids the store cannot resolve to an attendee of the meeting named is
+//! 1. a capability set the meeting the request NAMES does not admit is the modelled
+//!    `BadRequestException` (HTTP 400), judged by
+//!    [`crate::state::StoredMeeting::requested_capability_refusal`] from that meeting alone
+//!    and BEFORE the store is asked which attendee it holds — the documentation refuses
+//!    every request that includes a forbidden value ("all API requests that include …"), so
+//!    one forbidden set earns one answer whichever route carried it: this one, a creation
+//!    route or the batch update. Both halves of that verdict are the meeting's — whether a
+//!    replica meeting's attendees' media, taken from the primary the replica was created
+//!    against, is this meeting's to write at all, and which values its own `MeetingFeatures`
+//!    admit;
+//! 2. a pair of ids the store cannot resolve to an attendee of the meeting named is
 //!    refused by the ONE rule every operation that addresses a single attendee inside a
 //!    meeting reads,
 //!    [`crate::state::ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::addressed_attendee`]:
 //!    the modelled `ForbiddenException` (HTTP 403) for a pairing the service refuses, and
 //!    the modelled `NotFoundException` (HTTP 404) only where the request established
-//!    nothing but a `MeetingId` this store does not hold;
-//! 2. a replica meeting's attendees take their media from the primary, so a call that
-//!    would set theirs is the modelled `BadRequestException` (HTTP 400), the verdict the
-//!    STORED meeting answers;
-//! 3. a capability set the meeting's own `MeetingFeatures` do not admit is the modelled
-//!    `BadRequestException` (HTTP 400), judged by [`crate::state::capability_problem`] —
-//!    the same corner cases `CreateAttendee` applies, because they are rules about the
-//!    MEETING and the set, not about which call supplied the set.
+//!    nothing but a `MeetingId` this store does not hold — which is also the answer a
+//!    request naming an unheld meeting gets whatever set it carried, since a meeting this
+//!    store does not hold has no features to judge a set against.
 //!
 //! ## Shape of an operation
 //!
@@ -234,6 +239,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no other writer can change the meeting or leave a half-applied set behind.
         let mut store = state.lock();
 
+        // The capability set the request CARRIES is judged against the meeting it names
+        // before the store is asked which attendee that meeting holds: the documentation
+        // refuses every request that includes a forbidden value ("all API requests that
+        // include …"), so the verdict follows from the set and the MEETING alone — the one
+        // order every route that writes a capability set reads it in
+        // ([`crate::state::requested_capability_refusal`]), which is why a forbidden set is
+        // the modelled `BadRequestException` (HTTP 400) here as well as on the creation and
+        // batch routes. A meeting this store does not hold has no features to judge against,
+        // so such a request falls through to the pairing rule below.
+        if let Some(refusal) = store
+            .meetings
+            .get(&input.meeting_id)
+            .and_then(|meeting| meeting.requested_capability_refusal(&input.capabilities))
+        {
+            return Err(
+                UpdateAttendeeCapabilitiesErrorModeled::BadRequestException(refusal).into(),
+            );
+        }
+
         // An attendee exists only inside a meeting, so the pair of ids the request named
         // is settled before anything is written — and WHICH refusal a pair that names no
         // attendee of that meeting earns is the store's one rule for every operation that
@@ -242,33 +266,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.addressed_attendee_refusal(&input.meeting_id, &input.attendee_id)
         {
             return Err(refused(refusal));
-        }
-        // Settled above: this meeting holds this attendee.
-        let Some(meeting) = store.meetings.get(&input.meeting_id) else {
-            return Err(UpdateAttendeeCapabilitiesErrorModeled::ServiceFailureException(
-                crate::state::store_unavailable(),
-            )
-            .into());
-        };
-        // A replica meeting's attendees take their media from the primary the replica was
-        // created against, so their capability set is not this meeting's to write: the
-        // call is refused with the modelled `BadRequestException` before the attendee is
-        // touched, the same verdict the batch update reads.
-        if let Some(refusal) = meeting.capability_write_refusal() {
-            return Err(
-                UpdateAttendeeCapabilitiesErrorModeled::BadRequestException(refusal).into(),
-            );
-        }
-
-        // Which sets are admissible is decided by the STORED meeting's features, never by
-        // this request.
-        if let Some(problem) =
-            crate::state::capability_problem(&input.capabilities, meeting.meeting.meeting_features.as_ref())
-        {
-            return Err(UpdateAttendeeCapabilitiesErrorModeled::BadRequestException(
-                crate::state::bad_request(problem),
-            )
-            .into());
         }
 
         let updated = store

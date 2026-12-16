@@ -214,13 +214,12 @@ pub struct MeetingAbsentForList;
 /// admits it. `replica` is whether the meeting's attendees take their media from a primary
 /// meeting ([`StoredMeeting::is_replica`]).
 ///
-/// Step 2 of the rule, stated once: whether the set may be written at all comes first — the
-/// verdict every operation that writes an attendee's capability set reads
-/// ([`replica_capability_write_refusal`]), so a create cannot install a set an update may
-/// not — and only then is the value judged against the meeting's features
-/// ([`capability_problem`]). A call carrying NO set asks for no capability write: it takes
-/// the meeting's documented defaults ([`default_capabilities`]), which are the meeting's
-/// own, so every meeting admits it.
+/// Step 2 of the rule, as the creation routes' per-item refusal: the verdict a meeting
+/// reaches about a set a request carries ([`requested_capability_refusal`], whose refusals
+/// are stated once for every route that writes a capability set), lifted into the per-item
+/// class. A call carrying NO set asks for no capability write: it takes the meeting's
+/// documented defaults ([`default_capabilities`]), which are the meeting's own, so every
+/// meeting admits it.
 ///
 /// Reads neither the store nor the identity the item names: the documentation refuses every
 /// request that includes a forbidden value ("all API requests that include …"), so the
@@ -232,11 +231,7 @@ pub fn attendee_capability_refusal(
     features: Option<&MeetingFeaturesConfiguration>,
 ) -> Option<AttendeeRefusal> {
     let requested = capabilities?;
-    if let Some(refusal) = replica_capability_write_refusal(replica) {
-        return Some(AttendeeRefusal::BadRequest(refusal));
-    }
-    capability_problem(requested, features)
-        .map(|problem| AttendeeRefusal::BadRequest(bad_request(problem)))
+    requested_capability_refusal(requested, replica, features).map(AttendeeRefusal::BadRequest)
 }
 
 /// Why a meeting with these features refuses `item` on the item's OWN grounds — steps 1 and
