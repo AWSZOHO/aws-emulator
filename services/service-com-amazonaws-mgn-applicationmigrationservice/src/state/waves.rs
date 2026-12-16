@@ -48,7 +48,8 @@ pub struct Wave {
     /// archival status.
     ///
     /// Read it as a status through [`Wave::is_archived`]: a wave nothing has archived is
-    /// not archived.
+    /// not archived. The same record the application half of this state keeps, for the
+    /// same reason (see [`Application::archival_status`]).
     pub archival_status: Option<bool>,
     /// The stored half of the wave's `WaveAggregatedStatus`. The three members this
     /// carries are the same ones an application's aggregated status stores, and the
@@ -70,6 +71,7 @@ pub struct Wave {
 impl Wave {
     /// Whether this wave IS archived: the recorded archival status, and not archived
     /// while nothing has recorded one.
+    #[must_use]
     pub fn is_archived(&self) -> bool {
         self.archival_status.unwrap_or(false)
     }
@@ -111,7 +113,8 @@ impl Wave {
     /// `isArchived`: a create records no archival status, and the member is a modelled
     /// `Boolean` with no default, so the create's answer carries no archival status at
     /// all rather than reporting one it did not record. Every READ of the wave reports
-    /// its status, which is not archived until an archive records otherwise.
+    /// its status, which is not archived until an archive records otherwise — the same
+    /// rule the application half of this state keeps.
     pub fn to_created_shape(&self, total_applications: usize) -> CreateWaveOutput {
         CreateWaveOutput {
             is_archived: self.archival_status,
