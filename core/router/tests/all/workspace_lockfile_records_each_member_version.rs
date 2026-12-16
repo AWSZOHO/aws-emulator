@@ -4,10 +4,11 @@
 //!
 //! It paired each workspace member's declared version with its `Cargo.lock` entry and started
 //! no router and called no service, so nothing it reported was about what the emulator
-//! answers — and a lock that disagrees with a manifest already fails every `--locked` build
-//! loudly, which is how this workspace is built and tested. The lock readers it used stay in
-//! `workspace_lockfile_covers_every_manifest`, where the suites that pin ONE locked copy of
-//! each engine crate still read them.
+//! answers. That pairing is now read over the same committed files, out of a test binary that
+//! links one crate, at
+//! `services/smithy-model-embed/tests/all/workspace_lockfile_covers_every_member.rs`. The lock
+//! readers it used stay in `workspace_lockfile_covers_every_manifest`, where the suites that
+//! pin ONE locked copy of each engine crate still read them.
 //!
 //! The file is left without items because this crate's one integration-test target links
 //! every service crate, and its compiled code has to stay inside the link budget.
