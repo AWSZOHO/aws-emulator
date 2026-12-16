@@ -257,7 +257,18 @@ pub use data_tables::DataTableRecord;
 mod quick_connects;
 pub use quick_connects::{
     missing_destination_member, QuickConnectRecord, QUICK_CONNECTS_PER_INSTANCE_QUOTA,
-    QUICK_CONNECT_DESTINATIONS, TRANSFER_DESTINATION_SEGMENT,
+    QUICK_CONNECT_DESTINATIONS, QUICK_CONNECT_SEARCH_FIELDS,
+    SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE, TRANSFER_DESTINATION_SEGMENT,
+};
+
+/// What a control-plane search admits a stored resource by — a string condition on the fields
+/// its resource publishes, the tag conditions a search filter carries, and the AND/OR tree
+/// both hang in: one concern of its own, so its own file, re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod resource_search;
+pub use resource_search::{
+    criteria_admits, string_condition_admits, tag_condition_admits, tag_filter_admits,
+    SearchCriteria, SearchableFields, DEFAULT_STRING_COMPARISON, SEARCH_CRITERIA_DEPTH,
 };
 
 use crate::ops::types::{

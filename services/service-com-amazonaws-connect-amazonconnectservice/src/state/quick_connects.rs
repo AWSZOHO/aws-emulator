@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The quick connects (transfer destinations) of an instance: the record `CreateQuickConnect`
-//! writes, the projection `DescribeQuickConnect` reports, and the rule a configuration is
-//! held to.
+//! writes, the projection `DescribeQuickConnect` reports, the fields and the page a search of
+//! them works over, and the rule a configuration is held to.
 //!
 //! One concern, so one file. The store hangs off the instance the quick connects belong to,
 //! the same way every other resource inside an instance is kept, so an instance's delete
@@ -18,9 +18,15 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{QuickConnect, QuickConnectConfig};
+use crate::ops::types::{
+    ControlPlaneTagFilter, QuickConnect, QuickConnectConfig, QuickConnectSearchCriteria,
+    StringCondition,
+};
 
-use super::{tags_out, to_date_time, InstanceRecord};
+use super::{
+    criteria_admits, tag_filter_admits, tags_out, to_date_time, InstanceRecord, SearchCriteria,
+    SearchableFields,
+};
 
 /// How many quick connects one instance holds before `CreateQuickConnect` refuses with the
 /// modelled `LimitExceededException`. The emulator's own bound on the store, for the reason
@@ -43,6 +49,23 @@ pub const QUICK_CONNECT_DESTINATIONS: [(&str, &str); 4] = [
 /// connect as the instance's transfer destination
 /// (`arn:…:instance/<InstanceId>/transfer-destination/<QuickConnectId>`).
 pub const TRANSFER_DESTINATION_SEGMENT: &str = "transfer-destination";
+
+/// The page size `SearchQuickConnects` reports when the caller sends no `MaxResults`: its
+/// page-size member documents no default
+/// (`smithy_query(query="doc",shape="SearchQuickConnectsRequest",member="MaxResults")` ->
+/// "The maximum number of results to return per page."), so the modelled maximum of the shape
+/// it targets (`MaxResult100`, range 1..100) stands in, for the reason
+/// [`super::LIST_INSTANCES_DEFAULT_PAGE_SIZE`] gives: an unpaginated caller sees as much as
+/// one page can legally hold.
+pub const SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The `FieldName` values a quick-connect search condition is compared against, from the
+/// model's own note on the criteria's leaf
+/// (`smithy_query(query="doc",shape="QuickConnectSearchCriteria",member="StringCondition")` ->
+/// "The currently supported values for FieldName are name, description, and resourceID."),
+/// paired here with the record member each one reads
+/// ([`QuickConnectRecord::searchable_fields`]).
+pub const QUICK_CONNECT_SEARCH_FIELDS: [&str; 3] = ["name", "description", "resourceID"];
 
 /// The `QuickConnectConfig` member `config` has to carry and does not, or `None` when the
 /// configuration names the destination its type requires.
@@ -99,6 +122,34 @@ impl QuickConnectRecord {
             last_modified_region: Some(self.last_modified_region.clone()),
         }
     }
+
+    /// The fields a search condition names this quick connect by
+    /// ([`QUICK_CONNECT_SEARCH_FIELDS`]), each paired with the value this record holds for
+    /// it: its name, its description where it has one, and its own identifier.
+    #[must_use]
+    pub fn searchable_fields(&self) -> [(&str, Option<&str>); 3] {
+        [
+            (QUICK_CONNECT_SEARCH_FIELDS[0], Some(self.name.as_str())),
+            (QUICK_CONNECT_SEARCH_FIELDS[1], self.description.as_deref()),
+            (QUICK_CONNECT_SEARCH_FIELDS[2], Some(self.id.as_str())),
+        ]
+    }
+}
+
+/// The criteria `SearchQuickConnects` narrows by, read as [`super::resource_search`] reads
+/// every control-plane search criteria of this service.
+impl SearchCriteria for QuickConnectSearchCriteria {
+    fn and_conditions(&self) -> &[Self] {
+        self.and_conditions.as_deref().unwrap_or_default()
+    }
+
+    fn or_conditions(&self) -> &[Self] {
+        self.or_conditions.as_deref().unwrap_or_default()
+    }
+
+    fn string_condition(&self) -> Option<&StringCondition> {
+        self.string_condition.as_ref()
+    }
 }
 
 impl InstanceRecord {
@@ -121,5 +172,32 @@ impl InstanceRecord {
             "{}/{TRANSFER_DESTINATION_SEGMENT}/{quick_connect_id}",
             self.arn
         )
+    }
+
+    /// Every quick connect of this instance the search `criteria` and `tag_filter` admit, each
+    /// paired with the identifier a page of them is cut on and projected as the modelled shape
+    /// a search reports.
+    ///
+    /// A pure read of the store: the page a search answers with is cut out of this by
+    /// [`super::paginate`] once the guard is released, and the count it reports is how many
+    /// entries this hands back. Criteria the request leaves out narrow nothing, so a search
+    /// carrying neither reports every quick connect the instance holds — in ascending
+    /// identifier order, the order the records are kept in and the key a page cursor names.
+    #[must_use]
+    pub fn searched_quick_connects(
+        &self,
+        criteria: Option<&QuickConnectSearchCriteria>,
+        tag_filter: Option<&ControlPlaneTagFilter>,
+    ) -> Vec<(String, QuickConnect)> {
+        self.quick_connects
+            .values()
+            .filter(|record| {
+                let fields = record.searchable_fields();
+                let fields: SearchableFields<'_> = &fields;
+                criteria.is_none_or(|criteria| criteria_admits(criteria, fields))
+                    && tag_filter.is_none_or(|filter| tag_filter_admits(filter, &record.tags))
+            })
+            .map(|record| (record.id.clone(), record.to_quick_connect()))
+            .collect()
     }
 }

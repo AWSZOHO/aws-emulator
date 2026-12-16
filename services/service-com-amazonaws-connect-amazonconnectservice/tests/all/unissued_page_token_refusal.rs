@@ -169,6 +169,16 @@ fn paginated_operations(instance_id: &str, queue_id: &str, token: &str) -> Vec<P
             })),
             shape: INVALID_PARAMETER_SHAPE,
         },
+        Paginated {
+            operation: "SearchQuickConnects",
+            method: "POST",
+            uri: "/search-quick-connects".to_string(),
+            body: Some(json!({
+                "InstanceId": instance_id,
+                "NextToken": token,
+            })),
+            shape: INVALID_PARAMETER_SHAPE,
+        },
         // The two operations whose modelled error set carries no `InvalidParameterException`
         // (`smithy_query(query="operation",operation="ListInstances,ListIntegrationAssociations")`
         // -> InternalServiceException, InvalidRequestException, ...): the same cause in the same
