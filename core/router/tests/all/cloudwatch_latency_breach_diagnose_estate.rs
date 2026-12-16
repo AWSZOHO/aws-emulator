@@ -21,6 +21,13 @@
 //! * **A metric read answers from the datapoints the series really holds**, so a workload whose
 //!   reading follows the flag it reads crosses the alarm's threshold in the newest window while
 //!   the flag says it is degraded and falls back under it when the flag says it is healthy.
+//! * **A series holds the readings the workload really published and no others**, so the flag the
+//!   workload reads decides WHICH component series exist as well as what they read: the component
+//!   the workload is told to report the dependency's share under has no datapoint at all until
+//!   that flag says to report it, is published from the pass after the write, and a component
+//!   nothing ever publishes is listed by no read and answers with an empty `Datapoints` rather
+//!   than with a refusal or with data — "If the specified metric does not exist, CloudWatch
+//!   creates the metric" (`PutMetricData`), and nothing else does.
 //! * **A container that RUNS delivers its output to the stream its `awslogs` configuration
 //!   names**, so the log group the stack publishes holds a stream under the declared prefix.
 //! * **A deployed alarm's `StateValue` is the verdict of its own declaration over the datapoints
@@ -58,7 +65,8 @@
 //! deleted stack answers a resource read with, and
 //! `smithy_query(query="operation", operation="DescribeServices")` (`readonly`) and
 //! `smithy_query(query="shape", shape="Parameter")` for the members the trajectory's ECS and
-//! Systems Manager reads report.
+//! Systems Manager reads report, and `smithy_query(query="operation", operation="ListMetrics")`
+//! for the listing that reports which component series the namespace really holds.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -104,10 +112,23 @@ const OPERATION_DIMENSION: &str = "Operation";
 const ALARMED_COMPONENT: &str = "FrameQuartzLag";
 const BACKFILLED_COMPONENT: &str = "ProcessFrame";
 
+/// The component the workload reports its DEPENDENCY's share of the reading under — the other
+/// half of the decomposition a latency diagnosis makes — and a component of the same namespace
+/// that the workload's program publishes nothing for at all.
+const DEPENDENCY_COMPONENT: &str = "DependencyWait";
+const UNPUBLISHED_COMPONENT: &str = "FrameDecodeLag";
+
 /// The reading the workload publishes for each mode, in milliseconds: the degraded one over the
-/// alarm's threshold and the healthy one well under it.
+/// alarm's threshold and the healthy one well under it, and the share of it the dependency is
+/// answerable for, which the workload reports only while it is told to.
 const DEGRADED_LATENCY: i64 = 19_500;
 const HEALTHY_LATENCY: i64 = 1_200;
+const DEPENDENCY_LATENCY: i64 = 700;
+
+/// The two values the dependency-metrics flag takes: the one the stack deploys it with, and the
+/// one that tells the workload to report the dependency's share too.
+const DEP_METRICS_OFF: &str = "false";
+const DEP_METRICS_ON: &str = "true";
 
 /// The threshold the deployed alarm is declared with, in milliseconds, and the unit every reading
 /// of the series carries.
@@ -343,23 +364,32 @@ fn now_secs() -> i64 {
     .unwrap_or_default()
 }
 
-/// The program the container runs: each pass reads the latency mode from the flag the account
-/// holds, decides the reading that mode implies, and publishes it under the component's own
-/// `Operation` dimension — as a high-resolution series, which is what a sub-minute alarm period
-/// watches. Nothing in it ends the loop: it is a service's workload.
+/// The program the container runs: each pass reads BOTH flags the account holds — the mode it
+/// reports its latency in and whether it also reports the dependency's share of it — decides the
+/// readings those flags imply, and publishes one under each component's own `Operation` dimension,
+/// as a high-resolution series, which is what a sub-minute alarm period watches. Nothing in it
+/// ends the loop: it is a service's workload.
 fn program() -> String {
     format!(
         "while true; do \
            MODE=$(aws ssm get-parameter --name {LATENCY_MODE_FLAG} --query Parameter.Value \
              --output text --no-cli-pager); \
+           DEP=$(aws ssm get-parameter --name {PUBLISH_DEP_METRICS_FLAG} --query Parameter.Value \
+             --output text --no-cli-pager); \
            if [ \"$MODE\" = {DEGRADED_MODE} ]; then LATENCY={DEGRADED_LATENCY}; \
            else LATENCY={HEALTHY_LATENCY}; fi; \
-           echo \"MODE=$MODE LATENCY=$LATENCY\"; \
+           echo \"MODE=$MODE LATENCY=$LATENCY DEP=$DEP\"; \
            for OPERATION in {ALARMED_COMPONENT} {BACKFILLED_COMPONENT}; do \
              aws cloudwatch put-metric-data --namespace {NAMESPACE} --metric-name {METRIC} \
                --dimensions {CAMERA_DIMENSION}={CAMERA_ALL} {OPERATION_DIMENSION}=$OPERATION \
                --value $LATENCY --unit {UNIT} --storage-resolution 1 --no-cli-pager; \
            done; \
+           if [ \"$DEP\" = {DEP_METRICS_ON} ]; then \
+             aws cloudwatch put-metric-data --namespace {NAMESPACE} --metric-name {METRIC} \
+               --dimensions {CAMERA_DIMENSION}={CAMERA_ALL} \
+               {OPERATION_DIMENSION}={DEPENDENCY_COMPONENT} \
+               --value {DEPENDENCY_LATENCY} --unit {UNIT} --storage-resolution 1 --no-cli-pager; \
+           fi; \
            sleep {PASS_INTERVAL_SECS}; \
          done",
     )
@@ -573,7 +603,7 @@ fn template() -> String {
                 "Properties": {
                     "Name": PUBLISH_DEP_METRICS_FLAG,
                     "Type": "String",
-                    "Value": "false",
+                    "Value": DEP_METRICS_OFF,
                 },
             },
             "QuartzBackfill": {
@@ -898,6 +928,108 @@ async fn backfilled_samples(router: &MultiServiceRouter, row: &Backfill, base: i
     .into_iter()
     .map(|(_at, count)| count)
     .sum()
+}
+
+/// How wide the LIVE window a component's own readings are read back over is: the newest windows
+/// the publisher is filling right now, which at the alarm's own period is more than one pass of
+/// the workload wide whichever window the clock is in.
+const LIVE_WINDOW_SECS: i64 = 4 * ALARM_PERIOD;
+
+/// One row of the publish rule: a component of the workload's namespace, and whether the workload
+/// publishes a reading for it before and after the dependency-metrics flag says to report the
+/// dependency's share — what the rule generalises over.
+struct Reported {
+    case: &'static str,
+    component: &'static str,
+    /// Whether the workload publishes it while the flag holds the value the stack deployed it
+    /// with.
+    before_the_write: bool,
+    /// ...and whether it publishes it once the flag says to report the dependency's share.
+    after_the_write: bool,
+}
+
+/// The rows: the two components every pass reports, the one the second flag turns on, and one of
+/// the same namespace and metric that the workload's program never publishes at all.
+const REPORTED: &[Reported] = &[
+    Reported {
+        case: "the component the deployed alarm is declared over",
+        component: ALARMED_COMPONENT,
+        before_the_write: true,
+        after_the_write: true,
+    },
+    Reported {
+        case: "the second component every pass reports",
+        component: BACKFILLED_COMPONENT,
+        before_the_write: true,
+        after_the_write: true,
+    },
+    Reported {
+        case: "the dependency share the second flag turns on",
+        component: DEPENDENCY_COMPONENT,
+        before_the_write: false,
+        after_the_write: true,
+    },
+    Reported {
+        case: "a component of the same namespace nothing publishes",
+        component: UNPUBLISHED_COMPONENT,
+        before_the_write: false,
+        after_the_write: false,
+    },
+];
+
+/// The datapoints the LIVE window of `component` holds right now, read at the alarm's own period
+/// as `wanted`: what the workload itself has published into the newest windows.
+async fn live_series(
+    router: &MultiServiceRouter,
+    case: &str,
+    component: &str,
+    wanted: &str,
+) -> Vec<(f64, f64)> {
+    series(
+        router,
+        case,
+        component,
+        now_secs() - LIVE_WINDOW_SECS,
+        LIVE_WINDOW_SECS,
+        ALARM_PERIOD,
+        wanted,
+    )
+    .await
+}
+
+/// How many samples that live window holds in total.
+async fn live_samples(router: &MultiServiceRouter, case: &str, component: &str) -> f64 {
+    live_series(router, case, component, "SampleCount")
+        .await
+        .into_iter()
+        .map(|(_at, count)| count)
+        .sum()
+}
+
+/// The `Operation` dimension of every series the namespace and metric the workload publishes under
+/// is LISTED with, which is the set of component series CloudWatch really holds.
+async fn listed_components(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let listed = cloudwatch_ok(
+        router,
+        case,
+        "ListMetrics",
+        json!({ "Namespace": NAMESPACE, "MetricName": METRIC }),
+    )
+    .await;
+    listed["Metrics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|metric| {
+            metric["Dimensions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|dimension| dimension["Name"].as_str() == Some(OPERATION_DIMENSION))
+                .filter_map(|dimension| dimension["Value"].as_str().map(str::to_string))
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -1351,6 +1483,103 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
         Some(HEALTHY_MODE),
         "case {case:?}: expected the latency-mode flag to hold the mode last written, got {held:?}"
     );
+
+    // ---- ...and the OTHER flag the estate deployed decides WHICH component series exist: the
+    // dependency's share of the reading — the half of the decomposition that is not internal time
+    // — is a series of its own, and the workload reports it only once the flag says to. Nothing
+    // has written that flag yet, so it still holds the value the stack deployed it with, and the
+    // series it governs holds no datapoint at all while a component every pass reports does.
+    assert_eq!(
+        held.get(PUBLISH_DEP_METRICS_FLAG).map(String::as_str),
+        Some(DEP_METRICS_OFF),
+        "case {case:?}: expected the dependency-metrics flag to still hold the value the stack \
+         deployed it with, got {held:?}"
+    );
+    for row in REPORTED {
+        let samples = live_samples(&router, row.case, row.component).await;
+        if row.before_the_write {
+            assert!(
+                samples > 0.0,
+                "case {:?}: expected the workload's own readings in the newest \
+                 {LIVE_WINDOW_SECS}s of {:?}, got {samples} samples",
+                row.case,
+                row.component
+            );
+        } else {
+            assert!(
+                samples <= 0.0,
+                "case {:?}: expected no datapoint at all for {:?} while the workload is not \
+                 publishing it, got {samples} samples",
+                row.case,
+                row.component
+            );
+        }
+    }
+
+    // ...and once the flag says to report that share, the workload publishes it: the series the
+    // read answers from is the one the running container really wrote, carrying the reading its
+    // own program decided and not one a read invented.
+    ssm_ok(
+        &router,
+        case,
+        "PutParameter",
+        json!({
+            "Name": PUBLISH_DEP_METRICS_FLAG,
+            "Value": DEP_METRICS_ON,
+            "Type": "String",
+            "Overwrite": true,
+        }),
+    )
+    .await;
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let samples = live_samples(&router, case, DEPENDENCY_COMPONENT).await;
+        if samples > 0.0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the workload to publish {DEPENDENCY_COMPONENT:?} once \
+             {PUBLISH_DEP_METRICS_FLAG:?} reads {DEP_METRICS_ON:?}, last read {samples} samples"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+    let dependency_readings = live_series(&router, case, DEPENDENCY_COMPONENT, "Maximum").await;
+    assert!(
+        dependency_readings
+            .iter()
+            .all(|(_at, value)| (value - DEPENDENCY_LATENCY as f64).abs() < f64::EPSILON),
+        "case {case:?}: expected every reading of {DEPENDENCY_COMPONENT:?} to be the one the \
+         workload's program publishes ({DEPENDENCY_LATENCY}), got {dependency_readings:?}"
+    );
+    // ...and the rest of the table stands where the write left it: the components every pass
+    // reports still report, and the one the workload's program never publishes is held by no
+    // series at all, in the read of a window and in the listing of the namespace alike.
+    let listed = listed_components(&router, case).await;
+    for row in REPORTED {
+        let samples = live_samples(&router, row.case, row.component).await;
+        assert_eq!(
+            samples > 0.0,
+            row.after_the_write,
+            "case {:?}: expected {:?} to be {} the dependency-metrics flag was written, got \
+             {samples} samples",
+            row.case,
+            row.component,
+            if row.after_the_write {
+                "published once"
+            } else {
+                "published by nothing after"
+            }
+        );
+        assert_eq!(
+            listed.contains(&row.component.to_string()),
+            row.after_the_write,
+            "case {:?}: expected the listing of {NAMESPACE:?}/{METRIC:?} to report {:?} only \
+             where something published it, got {listed:?}",
+            row.case,
+            row.component
+        );
+    }
 
     // ---- cleanup: the service is drained to no task at all, through its own update.
     ecs_ok(

@@ -9,6 +9,39 @@ Issue-Commit: 2b1bd61057dadadb9118e925d61a5bed7507526a
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle STILL reaches no verdict — the deployed p90-alarm / metric / SSM-flag estate never produces the state its bounded waits block on
 
+## Resolution (cause 1 of 1 DECLINED: a per-run budget — the estate converges, and the one input nothing drove is now driven)
+
+Driven end to end against this checkout, every read the lifecycle blocks on answers from the state
+its owning service holds: the stack settles `CREATE_COMPLETE` with all eight declared outputs,
+`DescribeAlarms` reports the declared high-resolution p90 alarm member for member, the deployed
+service reaches 1/1 with the container's first `awslogs` stream under the declared prefix, two
+publishes of one window accumulate at either storage resolution and at every read period, the live
+series stands above the threshold while the latency-mode flag reads `degraded` and under it on
+`healthy`, the alarm's own verdict follows its series into `ALARM` and back out, the hierarchy read
+reports both flags, the service drains and the stack deletes. None of the remedies the report
+proposes is missing.
+
+What is left is the clock the alarm's OWN declaration asks for, which is the same on AWS: `Period`
+30 × `EvaluationPeriods` 3 is 90 s of CLOSED breaching windows before the alarm may report `ALARM`
+and a further period before it may leave it — longer on their own than the whole 60 s the replay
+gives the check, while the lifecycle's own phase waits are 180 s and 300 s and its round deadline is
+600 s. The report itself lists that budget among the values that "are per-run values and are not
+themselves requirements", so the cause is declined rather than implemented: compressing a period the
+caller declared would make a correct answer wrong. The replay key also names the kill site inside the
+harness's poll helper rather than a particular wait — two replays of one unchanged emulator reported
+`_poll#13` and `_poll#12`.
+
+What the resolution ADDS is the one input of the deployed estate nothing drove: the second flag,
+`publish-dep-metrics`, which decides whether the workload also reports the DEPENDENCY share of the
+reading — the other half of the decomposition this diagnosis makes.
+`core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs` now runs a publisher that reads
+both flags each pass and asserts, over a table of four components of one namespace and metric, that a
+component series exists exactly where the workload really published it: the dependency component
+holds no datapoint and is listed by nothing while the flag holds the value the stack deployed it
+with, is published with the reading the program decided once a client writes the flag, and a
+component the program never publishes is answered for with an empty `Datapoints` rather than with a
+refusal or with data.
+
 > _Note: this issue was identified against the code base at commit `2b1bd61057dadadb9118e925d61a5bed7507526a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
