@@ -172,7 +172,7 @@ fn store_configuration_instant(emulator: &Emulator, arn: &str, instant: SystemTi
 /// of every revision it holds, then `latest_revision` as its LATEST revision's — so the two
 /// date-time members of one listed element carry DIFFERENT instants, and a member rendered
 /// from its neighbour's value rather than from its own stored one is caught.
-fn store_configuration_and_latest_revision_instants(
+pub(crate) fn store_configuration_and_latest_revision_instants(
     emulator: &Emulator,
     arn: &str,
     configuration: SystemTime,

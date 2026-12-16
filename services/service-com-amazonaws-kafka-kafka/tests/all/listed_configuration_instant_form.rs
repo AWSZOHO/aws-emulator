@@ -25,12 +25,21 @@
 //! holds), how many revisions it holds (so the latest revision's instant is a later stamp
 //! than the configuration's own), how many elements the listing reports, and how many pages
 //! the caller takes it in.
+//!
+//! The last test states the same rule over the INSTANT itself, which the rows above cannot
+//! vary because they take whatever the host clock hands them: its cases are drawn instants,
+//! written into the stored records, and each one's required text is read off the calendar
+//! library rather than written out by hand — so the second of the century an instant sits in
+//! and the sub-second remainder it holds are both covered across their whole range.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::Value;
 
 use crate::kafka_harness::{configuration_rows, pct, Emulator, Reply, REGION};
+use crate::reported_instant_resolution::store_configuration_and_latest_revision_instants;
 
 /// How many fractional-second digits a reported date-time carries: the millisecond is the
 /// finest resolution this surface publishes an instant at.
@@ -265,5 +274,216 @@ async fn a_listed_configuration_reports_the_instants_its_readers_report() {
             "case {case}: revision {revision} must read the same instant in the listing and in \
              its own reader"
         );
+    }
+}
+
+/// How many drawn instants the invariant below is checked over: bounded, so the suite stays
+/// one unit of work rather than a search.
+const DRAWN_CASES: usize = 24;
+
+/// The seed the drawn instants come from — fixed, so a failing case is reproducible, and
+/// named in every assertion it drives. `TestRng::from_seed` takes 32 bytes.
+const DRAWN_SEED: &str = "kafka-listed-configuration-insta";
+
+/// The last second of 2099, in seconds since the Unix epoch: the end of the span instants are
+/// drawn from, so a case's calendar conversion is exercised across a century of leap years
+/// rather than on the one or two calendar instants a hand-written row names.
+const LAST_DRAWN_SECOND: i64 = 4_102_444_799;
+
+/// One drawn case: where the configuration's own record sits in time, where its LATEST
+/// revision's does, and how many revisions past the create it holds.
+///
+/// The two instants are drawn independently, so the two date-time members of one listed
+/// element name different milliseconds and a member rendered from its neighbour's value is
+/// caught.
+#[derive(Debug, Clone, Copy)]
+struct DrawnInstants {
+    /// Whole seconds since the Unix epoch, and the sub-second remainder in nanoseconds.
+    configuration: (i64, u32),
+    latest_revision: (i64, u32),
+    extra_revisions: usize,
+}
+
+/// The stored instant one drawn pair names.
+fn drawn_instant((seconds, nanos): (i64, u32)) -> SystemTime {
+    UNIX_EPOCH + Duration::new(seconds.unsigned_abs(), nanos)
+}
+
+/// The drawn cases: an instant anywhere in the span [`LAST_DRAWN_SECOND`] closes, with any
+/// sub-second remainder a nanosecond-resolution clock can hold.
+fn drawn_instants() -> Vec<DrawnInstants> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        DRAWN_SEED.len(),
+        32,
+        "seed {DRAWN_SEED:?}: the generator's seed is 32 bytes, got {}",
+        DRAWN_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            // The case count is this function's own; what the configuration contributes is
+            // that no failure is persisted to disk.
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, DRAWN_SEED.as_bytes()),
+    );
+
+    let strategy = (
+        0i64..=LAST_DRAWN_SECOND,
+        0u32..1_000_000_000,
+        0i64..=LAST_DRAWN_SECOND,
+        0u32..1_000_000_000,
+        0usize..=2,
+    );
+    (0..DRAWN_CASES)
+        .map(|case| {
+            let (seconds, nanos, revision_seconds, revision_nanos, extra_revisions) = strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {DRAWN_SEED:?}: case {case} could not be generated: {error}")
+                })
+                .current();
+            DrawnInstants {
+                configuration: (seconds, nanos),
+                latest_revision: (revision_seconds, revision_nanos),
+                extra_revisions,
+            }
+        })
+        .collect()
+}
+
+/// The text the rule requires for one stored instant, read off the calendar library this
+/// crate already depends on rather than off the renderer under test: UTC, the `Z`
+/// designator, and the fractional group truncated to the millisecond the instant falls in.
+fn required_text(case: &str, (seconds, nanos): (i64, u32)) -> String {
+    chrono::DateTime::from_timestamp(seconds, nanos)
+        .unwrap_or_else(|| panic!("case {case}: {seconds}.{nanos:09} is a representable instant"))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// One drawn case once its instants are stored: what the listing must report for it.
+struct Stored {
+    case: String,
+    arn: String,
+    drawn: DrawnInstants,
+    configuration_text: String,
+    latest_revision_text: String,
+}
+
+/// RULE over the INSTANT: whatever second of the century a configuration's record sits in and
+/// whatever sub-second remainder it holds, the listing reports each of the element's two
+/// date-time members as the UTC millisecond that record's own instant falls in — truncated,
+/// so the last nanosecond before a second stays in the second it was stamped in.
+#[tokio::test(flavor = "current_thread")]
+async fn a_drawn_instant_is_listed_as_the_millisecond_it_falls_in() {
+    let emulator = Emulator::new();
+    let mut stored: Vec<Stored> = Vec::new();
+
+    for (index, drawn) in drawn_instants().into_iter().enumerate() {
+        let case = format!("seed {DRAWN_SEED:?} / case {index}: {drawn:?}");
+        let arn = emulator
+            .create_configuration_ok(
+                &format!("drawn-instant-{index}"),
+                None,
+                b"auto.create.topics.enable=true\n",
+            )
+            .await;
+        for revision in 0..drawn.extra_revisions {
+            let properties = format!("num.partitions={}\n", revision + 2);
+            let updated = emulator
+                .update_configuration(&arn, None, properties.as_bytes())
+                .await;
+            assert_eq!(
+                updated.status, 200,
+                "case {case}: expected UpdateConfiguration to return 200, got {} {}",
+                updated.status, updated.body
+            );
+        }
+        store_configuration_and_latest_revision_instants(
+            &emulator,
+            &arn,
+            drawn_instant(drawn.configuration),
+            drawn_instant(drawn.latest_revision),
+        );
+        stored.push(Stored {
+            configuration_text: required_text(&case, drawn.configuration),
+            latest_revision_text: required_text(&case, drawn.latest_revision),
+            case,
+            arn,
+            drawn,
+        });
+    }
+
+    for page_size in [None, Some(5)] {
+        let page_case = match page_size {
+            None => "the whole listing in one page".to_string(),
+            Some(size) => format!("the listing walked {size} element(s) at a time"),
+        };
+        let listed = listed_configurations(&emulator, &page_case, page_size).await;
+        assert_eq!(
+            listed.len(),
+            stored.len(),
+            "case {page_case}: expected the listing to report {} configurations, got {listed:?}",
+            stored.len()
+        );
+        for row in &stored {
+            let case = format!("{page_case} / {}", row.case);
+            let entry = listed
+                .iter()
+                .find(|entry| {
+                    entry.pointer("/arn").and_then(Value::as_str) == Some(row.arn.as_str())
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: {} is missing from the listing: {listed:?}",
+                        row.arn
+                    )
+                });
+            for (pointer, want, (seconds, nanos)) in [
+                (
+                    "/creationTime",
+                    &row.configuration_text,
+                    row.drawn.configuration,
+                ),
+                (
+                    "/latestRevision/creationTime",
+                    &row.latest_revision_text,
+                    row.drawn.latest_revision,
+                ),
+            ] {
+                let text = instant_text(&case, "ListConfigurations", entry, pointer);
+                assert_millisecond_form(&case, &format!("the listed {pointer}"), &text);
+                assert_eq!(
+                    text.as_str(),
+                    want.as_str(),
+                    "case {case}: the listed {pointer} must report {want:?}, got {text:?}"
+                );
+                // The same requirement stated as arithmetic rather than as calendar text: the
+                // instant the reported text parses back to is the stored one truncated to
+                // whole milliseconds, so a rendering that ROUNDED the last nanosecond before
+                // a second into the next one fails here.
+                let parsed = DateTime::from_str(&text, Format::DateTime).unwrap_or_else(|error| {
+                    panic!(
+                        "case {case}: {pointer} must be an RFC 3339 date-time, got {text:?} \
+                         ({error})"
+                    )
+                });
+                let reported_millis = parsed.to_millis().unwrap_or_else(|error| {
+                    panic!(
+                        "case {case}: {pointer} must name an instant in milliseconds, got \
+                         {text:?} ({error})"
+                    )
+                });
+                assert_eq!(
+                    reported_millis,
+                    seconds * 1_000 + i64::from(nanos / 1_000_000),
+                    "case {case}: {pointer} must name the millisecond {seconds}.{nanos:09} falls \
+                     in, got {text:?}"
+                );
+            }
+        }
     }
 }

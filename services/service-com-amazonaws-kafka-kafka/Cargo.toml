@@ -138,6 +138,11 @@ flate2 = "1"
 # Rust, taken without its compression codecs (a batch's codec is the producer's choice and
 # this suite writes none).
 rskafka = { version = "0.6", default-features = false }
+# `proptest`: the generator behind the drawn instants of the listed-configuration form suite
+# (`tests/all/listed_configuration_instant_form.rs`), which checks the rendering of a stored
+# instant over the whole span of seconds and sub-second remainders a record can hold rather
+# than over one hand-written row per case.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true
