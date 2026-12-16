@@ -1974,6 +1974,10 @@ async fn a_tag_listing_refuses_an_arn_that_addresses_nothing() {
 
 /// An ARN outside the modelled `Arn` form — another service's ARN, say — is refused as an
 /// invalid value before any lookup runs, so it is never reported as a missing resource.
+///
+/// The WORDS of that refusal are `refusal_wording::pattern_constraint_wording`'s: the
+/// clause names the member and the expression it had to satisfy, and states nothing of the
+/// value, so this suite asserts only that the member is named and the value is not echoed.
 #[tokio::test]
 async fn a_tag_listing_refuses_an_arn_outside_the_modelled_form() {
     let emulator = Emulator::new();
@@ -2016,9 +2020,9 @@ async fn a_tag_listing_refuses_an_arn_outside_the_modelled_form() {
         );
         let message = error_message(&body);
         assert!(
-            message.contains("resourceArn") && message.contains(&foreign),
-            "case {case:?}: the refusal names the member and the value it refused, got \
-             {message:?}"
+            message.contains("resourceArn") && !message.contains(&foreign),
+            "case {case:?}: the refusal names the member and echoes nothing of the value it \
+             refused, got {message:?}"
         );
     }
 }

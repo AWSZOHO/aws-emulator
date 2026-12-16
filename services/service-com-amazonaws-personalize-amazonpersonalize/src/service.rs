@@ -39,11 +39,36 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## How this service states a request refused before a handler ran
+//!
+//! In the envelope AWS states a constraint refusal in — `N validation error(s) detected: `
+//! over one clause per broken constraint — with the one arm of that sentence this service
+//! words differently from the framework: a value outside a member's `@pattern` is stated
+//! against the input position and the expression ALONE, and the expression is quoted the
+//! way the service publishes it rather than as the model writes it. [`withholds_value`]
+//! holds the first half of that and the shared renderer holds the rest, so the words
+//! cannot drift per crate.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
+
+/// Whether the clause stating `violation` withholds the value half — `Value at '<member>'
+/// …` instead of `Value '<submitted>' at '<member>' …`.
+///
+/// True for an EXPRESSION violation (`@pattern`), whatever member carries it: this
+/// service's constraint sentence for that class names the input position and the
+/// expression alone and reflects nothing of the value back. The decision is the
+/// CONSTRAINT CLASS's and not the member's, because the same member states its value for
+/// one requirement and withholds it for another.
+///
+/// Every other class keeps the clause the framework builds, which opens
+/// `Value '<submitted>' at …`.
+fn withholds_value(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::Pattern(_))
+}
 
 /// The service key `::emulator_server::service_from_target` reads out of the
 /// `X-Amz-Target` header this service's awsJson1_1 operations carry: that reader takes
@@ -120,15 +145,30 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // Two renderings of this service's constraint sentence differ from the
+        // framework's default, and both are in the EXPRESSION arm: a `@pattern`
+        // violation is stated against the input position and the expression alone,
+        // with no `'<submitted>'` clause after `Value`, and the expression is quoted
+        // as the service publishes it — without the `^`/`$` pair a model writes
+        // around a whole-value match, which is how Smithy turns a find into a full
+        // match rather than part of the expression itself. The CHECK still runs the
+        // model's pattern as written; only the quoting changes.
+        //
+        // Both renderings, the envelope, the member paths and every other
+        // requirement are the shared renderer's
+        // (`service_common::validation_message`), so no service of this family can
+        // word one of them its own way, and the code it carries is the boundary's
+        // own `ValidationException` (HTTP 400) — what the framework already
+        // answered, so nothing a client branches on changes.
+        //
+        // An authentication refusal keeps the framework's wording: it is not an
+        // input-constraint failure, and nothing about it is this service's to word.
+        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+            refusal,
+            withholds_value,
+        )
     }
 
     fn override_routing_error(

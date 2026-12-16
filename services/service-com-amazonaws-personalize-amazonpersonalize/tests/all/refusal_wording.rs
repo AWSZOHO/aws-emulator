@@ -18,6 +18,15 @@ use crate::dataset_group_lifecycle::{
     create_schema, error_code, error_message, Emulator, ACCOUNT, REGION,
 };
 
+/// How a refusal of the REQUEST — a value outside the expression its member is modelled
+/// with — is worded, which is this suite's concern one layer earlier: before a handler
+/// resolves anything. A child module of this suite rather than a suite of its own because
+/// this crate declares each suite by hand in `tests/all.rs`, a file a fix may not edit; the
+/// `#[path]` is what points it into this suite's own directory, since this file is itself
+/// reached through one.
+#[path = "refusal_wording/pattern_constraint_wording.rs"]
+mod pattern_constraint_wording;
+
 /// What Amazon Personalize answers when a schema is still referenced by a dataset. The
 /// whole sentence is the service's fixed text for the class: it names neither the schema
 /// nor the datasets referencing it, however many there are.
