@@ -18,8 +18,9 @@
 //!   calls that give a subnet a block, `CreateSubnet` and `AssociateSubnetCidrBlock`.
 //!
 //! * A BLOCK A SUBNET OF THE VPC ALREADY HOLDS CONFLICTS, whichever subnet holds it: the
-//!   refusal is `InvalidSubnet.Conflict` — "The IPv6 CIDR '<block>' conflicts with another
-//!   subnet", the IPv6 wording of that sentence (the bare "The CIDR …" is the IPv4 one)
+//!   refusal is `InvalidSubnet.Conflict` — "The CIDR '<block>' conflicts with another
+//!   subnet", the family-neutral sentence this operation words (the create, which carries a
+//!   block of each family at once, names the family of an IPv6 one)
 //!   — and it is decided BEFORE the one-block-per-subnet limit, so only a FREE block is
 //!   refused `CidrLimitExceeded`. The rows cover the requesting subnet's own block, another
 //!   subnet's block, a block that contains one and a block inside one, beside the free blocks
@@ -381,7 +382,7 @@ async fn a_block_already_held_in_the_vpc_conflicts_before_the_single_block_limit
         if expected_code == INVALID_SUBNET_CONFLICT {
             assert_eq!(
                 error_message(&body),
-                format!("The IPv6 CIDR '{block}' conflicts with another subnet"),
+                format!("The CIDR '{block}' conflicts with another subnet"),
                 "case {case:?}: expected the sentence EC2 words for a conflict, got {body}"
             );
         }

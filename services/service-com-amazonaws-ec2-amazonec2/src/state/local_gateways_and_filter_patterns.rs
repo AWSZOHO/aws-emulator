@@ -1626,9 +1626,11 @@ pub fn invalid_id_parameter_value<E>(
 /// that one was asked for an id of a published FORM and states the form it expected after the
 /// period, while a layer that simply could not resolve the value the request sent — because no
 /// resource of the account answers to it, or because it is no id at all — has nothing to state
-/// there, so the sentence ends at the period. The value is the request's and the sentence
-/// around it the service's; the caller bounds the echo the way it bounds every value it quotes
-/// back ([`echoed_resource_id`]).
+/// there, so the sentence ends at the period. It is that layer's own clause
+/// ([`invalid_value_for_parameter_message`], the one place this crate builds it) with the
+/// period closing it, so the two cannot drift apart. The value is the request's and the
+/// sentence around it the service's; the echo is bounded the way every value this crate quotes
+/// back is ([`echoed_resource_id`]).
 ///
 /// WHICH of EC2's refusals an operation answers for a value it cannot resolve is a fact of that
 /// operation recorded by its caller, exactly as [`invalid_id_parameter_value`] states: an
@@ -1640,7 +1642,8 @@ pub fn unresolvable_parameter_value<E>(
     value: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
     invalid_parameter_value(format!(
-        "Value ({value}) for parameter {parameter} is invalid."
+        "{}.",
+        invalid_value_for_parameter_message(parameter, value)
     ))
 }
 

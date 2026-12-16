@@ -372,10 +372,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !gateway && !(add_route_tables.is_empty() && remove_route_tables.is_empty()) {
             // "(Gateway endpoint) The IDs of the route tables" (`AddRouteTableIds`,
             // `RemoveRouteTableIds`): every other type is reached through endpoint network
-            // interfaces in subnets rather than through a route.
-            return Err(state::invalid_parameter_combination(format!(
-                "Route table ids cannot be specified for a {endpoint_type} endpoint"
-            )));
+            // interfaces in subnets rather than through a route — the same refusal the CREATE
+            // answers for the same member, through the one place it is coded and worded.
+            return Err(state::route_table_ids_unsupported_for_endpoint_type());
         }
         if gateway
             && !(add_subnets.is_empty()
@@ -383,17 +382,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && subnet_configurations.is_empty())
         {
             // "(Interface and Gateway Load Balancer endpoints) The IDs of the subnets in
-            // which to serve the endpoint" (`AddSubnetIds`): a gateway endpoint serves none.
-            return Err(state::invalid_parameter_combination(
-                "Subnet ids cannot be specified for a Gateway endpoint",
-            ));
+            // which to serve the endpoint" (`AddSubnetIds`): a gateway endpoint serves none,
+            // which is the same refusal the CREATE answers for the same member, through the one
+            // place it is coded and worded.
+            return Err(state::subnet_ids_unsupported_for_endpoint_type());
         }
         if !interface && !(add_groups.is_empty() && remove_groups.is_empty()) {
             // "(Interface endpoint) The IDs of the security groups to associate with the
-            // endpoint network interfaces" (`AddSecurityGroupIds`).
-            return Err(state::invalid_parameter_combination(format!(
-                "Security group ids cannot be specified for a {endpoint_type} endpoint"
-            )));
+            // endpoint network interfaces" (`AddSecurityGroupIds`): no other type stands one
+            // up — the same refusal the CREATE answers for the same member.
+            return Err(state::security_group_ids_unsupported_for_endpoint_type());
         }
         if !interface && input.private_dns_enabled.unwrap_or(false) {
             // "(Interface endpoint) Indicates whether a private hosted zone is associated

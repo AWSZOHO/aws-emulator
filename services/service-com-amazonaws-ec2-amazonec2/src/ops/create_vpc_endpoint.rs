@@ -402,25 +402,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if gateway && !requested_subnets.is_empty() {
             // "(Interface, Gateway Load Balancer endpoints, Resource, ServiceNetwork, and
-            // Tunnel endpoints only) The IDs of the subnets" (`SubnetIds`).
-            return Err(state::invalid_parameter_combination(
-                "SubnetIds cannot be specified for a Gateway endpoint",
-            ));
+            // Tunnel endpoints only) The IDs of the subnets" (`SubnetIds`): a member this type
+            // cannot honour, which EC2 answers under its own `InvalidParameter` in the sentence
+            // that names the types subnet ids ARE supported for — through the one place that
+            // refusal is worded, so the modify answers the same.
+            return Err(state::subnet_ids_unsupported_for_endpoint_type());
         }
         if !gateway && !requested_route_tables.is_empty() {
             // "(Gateway endpoint) The route table IDs" (`RouteTableIds`): every other type
             // is reached through endpoint network interfaces in subnets rather than through
-            // a route, so a route table names nothing for one.
-            return Err(state::invalid_parameter_combination(format!(
-                "RouteTableIds cannot be specified for a {endpoint_type} endpoint"
-            )));
+            // a route, so a route table names nothing for one — the same class as the subnet
+            // member above, answered through the one place it is coded and worded.
+            return Err(state::route_table_ids_unsupported_for_endpoint_type());
         }
         if !interface && !requested_groups.is_empty() {
             // "(Interface, Resource, ServiceNetwork, and Tunnel endpoints only) The IDs of
-            // the security groups" (`SecurityGroupIds`).
-            return Err(state::invalid_parameter_combination(format!(
-                "SecurityGroupIds cannot be specified for a {endpoint_type} endpoint"
-            )));
+            // the security groups" (`SecurityGroupIds`): the groups are attached to endpoint
+            // network interfaces, which no other type stands up.
+            return Err(state::security_group_ids_unsupported_for_endpoint_type());
         }
         if load_balancer && requested_subnets.len() > 1 {
             // "For a Gateway Load Balancer endpoint, you can specify only one subnet"

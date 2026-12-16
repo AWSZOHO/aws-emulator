@@ -1923,28 +1923,31 @@ impl ComAmazonawsEc2Amazonec2State {
 }
 
 /// Refuse a subnet CIDR block that overlaps one already in the VPC: HTTP 400
-/// `InvalidSubnet.Conflict`.
+/// `InvalidSubnet.Conflict`, `The CIDR '<block>' conflicts with another subnet`.
 ///
 /// The message names the block the REQUEST asked for and nothing else: the id of the subnet
 /// that already holds an overlapping block is state of the account the refusal does not
 /// report, so a client reading the wording sees the value it sent and no identifier it did
 /// not ask about.
 ///
-/// The address FAMILY is named in the sentence where the block refused is an IPv6 one
-/// ([`invalid_subnet_ipv6_conflict`]), the way it is in the range refusal beside it: the bare
-/// `The CIDR …` is the IPv4 wording, so the qualifier is what tells a client which family
-/// conflicted.
+/// This is the ADDRESS-FAMILY-NEUTRAL sentence, and WHICH of the two an operation answers is a
+/// fact of that operation recorded by its callers rather than of the block: the CREATE of a
+/// subnet names the family of an IPv6 block it refuses ([`invalid_subnet_ipv6_conflict`]),
+/// while the operations that are given a block for a subnet that already exists answer this
+/// one for a block of either family.
 pub fn invalid_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
     subnet_conflict_refusal(SUBNET_IPV4_FAMILY, cidr_block)
 }
 
-/// Refuse an IPv6 CIDR block that overlaps one a subnet of the VPC already holds: HTTP 400
-/// `InvalidSubnet.Conflict`, `The IPv6 CIDR '<block>' conflicts with another subnet`.
+/// Refuse an IPv6 CIDR block that overlaps one a subnet of the VPC already holds, in the
+/// sentence the CREATE of a subnet words for it: HTTP 400 `InvalidSubnet.Conflict`, `The IPv6
+/// CIDR '<block>' conflicts with another subnet`.
 ///
 /// The IPv6 half of [`invalid_subnet_conflict`], and the same rule: a subnet's block must not
-/// overlap another subnet's block of the SAME family, so every operation that admits an IPv6
-/// block for a subnet — the create and the later association — answers this one for an
-/// overlap of that family.
+/// overlap another subnet's block of the SAME family. Only the WORDING differs, and only for
+/// the create — the qualifier is what tells a client which family of the two blocks that call
+/// carries conflicted, where an operation given one block has already said which family it
+/// means.
 pub fn invalid_subnet_ipv6_conflict<E>(ipv6_cidr_block: &str) -> Scaffolded<E> {
     subnet_conflict_refusal(SUBNET_IPV6_FAMILY, ipv6_cidr_block)
 }

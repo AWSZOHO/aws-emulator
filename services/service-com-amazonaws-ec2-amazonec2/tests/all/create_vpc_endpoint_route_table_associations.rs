@@ -541,6 +541,8 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
             names: "",
         },
         RefusalCase {
+            // A member the endpoint TYPE cannot honour carries EC2's own parameter code, in the
+            // sentence that states the types route tables ARE supported for.
             case: "route tables on an interface endpoint, which has none",
             params: vec![
                 param("VpcId", &vpc_id),
@@ -550,9 +552,9 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
                 param("RouteTableId.1", &spare_table),
             ],
             status: 400,
-            code: ec2::state::INVALID_PARAMETER_COMBINATION.to_string(),
+            code: ec2::state::INVALID_PARAMETER.to_string(),
             message: None,
-            names: "RouteTableIds",
+            names: "Route Table IDs",
         },
         RefusalCase {
             case: "route tables on a Gateway Load Balancer endpoint, which has none",
@@ -564,9 +566,9 @@ async fn a_route_table_set_that_cannot_be_served_is_refused_with_the_code_for_it
                 param("RouteTableId.1", &spare_table),
             ],
             status: 400,
-            code: ec2::state::INVALID_PARAMETER_COMBINATION.to_string(),
+            code: ec2::state::INVALID_PARAMETER.to_string(),
             message: None,
-            names: "RouteTableIds",
+            names: "Route Table IDs",
         },
         RefusalCase {
             case: "a route table that already reaches the service",

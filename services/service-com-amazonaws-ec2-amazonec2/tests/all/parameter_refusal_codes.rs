@@ -431,14 +431,47 @@ async fn a_page_size_outside_the_published_range_names_the_bound_it_missed() {
             "Value (1001) for parameter MaxResults is invalid. ".to_string(),
         ),
         (
-            // `DITMaxResults` publishes `range 5..100`, so the bound in the sentence is this
-            // operation's own and not the 1000 of the rows above.
+            // `DITMaxResults` publishes `range 5..100`, and this read of the catalog states the
+            // WHOLE permitted interval rather than the bound the value missed, with its own
+            // bounds and not the 1000 of the rows above.
             "above the smaller ceiling DescribeInstanceTypes publishes",
             "DescribeInstanceTypes",
             "101",
             ec2::state::INVALID_MAX_RESULTS,
-            "Value ( 101 ) for parameter maxResults is invalid. Expecting a value smaller \
-             than or equal to 100."
+            "Value ( 101 ) for parameter maxResults is invalid. Expecting a value from ( 5 ) \
+             to  ( 100 )."
+                .to_string(),
+        ),
+        (
+            // The same operation, the same sentence, below its floor: one wording for either
+            // end of the interval.
+            "below the floor DescribeInstanceTypes publishes",
+            "DescribeInstanceTypes",
+            "1",
+            ec2::state::INVALID_MAX_RESULTS,
+            "Value ( 1 ) for parameter maxResults is invalid. Expecting a value from ( 5 ) \
+             to  ( 100 )."
+                .to_string(),
+        ),
+        (
+            // The sibling read of WHERE those types are offered states its own interval:
+            // `DITOMaxResults` publishes 5..1000, so the bounds are read from each member's
+            // own `@range` rather than copied between the two.
+            "below the floor DescribeInstanceTypeOfferings publishes",
+            "DescribeInstanceTypeOfferings",
+            "4",
+            ec2::state::INVALID_MAX_RESULTS,
+            "Value ( 4 ) for parameter maxResults is invalid. Expecting a value from ( 5 ) \
+             to  ( 1000 )."
+                .to_string(),
+        ),
+        (
+            "above the ceiling DescribeInstanceTypeOfferings publishes",
+            "DescribeInstanceTypeOfferings",
+            "1001",
+            ec2::state::INVALID_MAX_RESULTS,
+            "Value ( 1001 ) for parameter maxResults is invalid. Expecting a value from ( 5 ) \
+             to  ( 1000 )."
                 .to_string(),
         ),
     ];

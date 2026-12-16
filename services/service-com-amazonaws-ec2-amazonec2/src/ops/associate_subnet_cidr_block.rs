@@ -292,10 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .any(|held| state::ipv6_cidr_blocks_overlap(held, &ipv6_cidr_block))
             });
         if conflicts {
-            // The block the REQUEST asked for, named with its address family the way EC2
-            // words this refusal for an IPv6 block: the canonical form above is what the
-            // store compares and keeps.
-            return Err(state::invalid_subnet_ipv6_conflict(requested_cidr));
+            // The block the REQUEST asked for, in the address-family-NEUTRAL sentence this
+            // operation words that refusal with: a call that is given ONE block has already
+            // said which family it means, so the sentence states the block and nothing about
+            // its family ([`crate::state::invalid_subnet_conflict`]). The canonical form above
+            // is what the store compares and keeps.
+            return Err(state::invalid_subnet_conflict(requested_cidr));
         }
 
         // "You can only associate a single IPv6 CIDR block with your subnet"

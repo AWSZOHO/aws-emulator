@@ -200,7 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule the IPv4 pair below carries.
         if input.ipv6_netmask_length.is_some() && input.ipv6_ipam_pool_id.is_none() {
             return Err(state::invalid_parameter_combination(
-                "Ipv6NetmaskLength may be specified only with Ipv6IpamPoolId",
+                state::parameters_only_combinable_message(
+                    IPV6_NETMASK_LENGTH_PARAMETER,
+                    IPV6_IPAM_POOL_ID_PARAMETER,
+                ),
             ));
         }
 
@@ -209,16 +212,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // size of a block taken out of a pool, so it asks for nothing without one.
         if input.ipv4_netmask_length.is_some() && input.ipv4_ipam_pool_id.is_none() {
             return Err(state::invalid_parameter_combination(
-                "Ipv4NetmaskLength may be specified only with Ipv4IpamPoolId",
+                state::parameters_only_combinable_message(
+                    IPV4_NETMASK_LENGTH_PARAMETER,
+                    IPV4_IPAM_POOL_ID_PARAMETER,
+                ),
             ));
         }
         let requested_cidr = input.cidr_block.as_deref().filter(|cidr| !cidr.is_empty());
         // The block the request NAMES and the size it asks a pool to choose are two ways of
-        // saying which block the VPC covers, so a request carrying both says it twice.
+        // saying which block the VPC covers, so a request carrying both says it twice — and
+        // EC2 names the two wire members that may not accompany each other, so the caller can
+        // map the complaint back to what it sent.
         if requested_cidr.is_some() && input.ipv4_netmask_length.is_some() {
             return Err(state::invalid_parameter_combination(
-                "The request cannot contain both CIDR and Netmask Length. Exactly one of \
-                 them should be provided.",
+                state::parameters_not_combinable_message(
+                    IPV4_NETMASK_LENGTH_PARAMETER,
+                    CIDR_BLOCK_PARAMETER,
+                ),
             ));
         }
         // "A VPC must have an associated IPv4 CIDR block. You can choose an IPv4 CIDR block
@@ -239,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(canonical) => canonical,
                 Err(state::CidrProblem::Malformed) => {
                     return Err(state::invalid_parameter_value(format!(
-                        "Value ({requested}) for parameter cidrBlock is invalid. \
+                        "Value ({requested}) for parameter {CIDR_BLOCK_PARAMETER} is invalid. \
                          This is not a valid CIDR block."
                     )))
                 }
@@ -298,11 +308,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The block the request NAMES and the size it asks a pool to choose are two ways of
         // saying which block the VPC covers, so a request carrying both says it twice — the
-        // same rule the IPv4 pair above carries.
+        // same rule, in the same wording, the IPv4 pair above carries.
         if input.ipv6_cidr_block.is_some() && input.ipv6_netmask_length.is_some() {
             return Err(state::invalid_parameter_combination(
-                "The request cannot contain both CIDR and Netmask Length. Exactly one of \
-                 them should be provided.",
+                state::parameters_not_combinable_message(
+                    IPV6_NETMASK_LENGTH_PARAMETER,
+                    IPV6_CIDR_BLOCK_PARAMETER,
+                ),
             ));
         }
         if input.ipv6_cidr_block_network_border_group.is_some() && !amazon_provided {
@@ -390,9 +402,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &VpcPoolSpace {
                         pool_id,
                         family: state::ADDRESS_FAMILY_IPV4,
-                        pool_member: "ipv4IpamPoolId",
-                        cidr_member: "cidrBlock",
-                        netmask_member: "ipv4NetmaskLength",
+                        pool_member: IPV4_IPAM_POOL_ID_PARAMETER,
+                        cidr_member: CIDR_BLOCK_PARAMETER,
+                        netmask_member: IPV4_NETMASK_LENGTH_PARAMETER,
                         named_cidr: named_cidr_block.clone(),
                         netmask_length: input.ipv4_netmask_length,
                     },
@@ -423,9 +435,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &VpcPoolSpace {
                         pool_id,
                         family: state::ADDRESS_FAMILY_IPV6,
-                        pool_member: "ipv6IpamPoolId",
-                        cidr_member: "ipv6CidrBlock",
-                        netmask_member: "ipv6NetmaskLength",
+                        pool_member: IPV6_IPAM_POOL_ID_PARAMETER,
+                        cidr_member: IPV6_CIDR_BLOCK_PARAMETER,
+                        netmask_member: IPV6_NETMASK_LENGTH_PARAMETER,
                         named_cidr: requested_ipv6.clone(),
                         netmask_length: input.ipv6_netmask_length,
                     },
@@ -730,6 +742,33 @@ fn vpc_block_from_pool(
     Ok((block, pool))
 }
 
+/// The parameter the ec2Query WIRE carries a VPC's IPv4 range under: the lowerCamel spelling
+/// `CreateVpcRequest$CidrBlock` arrives as
+/// (`smithy_query(query="operation",operation="CreateVpc")`).
+///
+/// Named here because EC2's refusals NAME these members — the pair that may not be used
+/// together ([`crate::state::parameters_not_combinable_message`]) and a size no VPC block has
+/// ([`refuse_vpc_netmask_length`]) — so the member a caller has to correct is spelled one way
+/// wherever this operation states it.
+const CIDR_BLOCK_PARAMETER: &str = "cidrBlock";
+
+/// The parameter the wire carries the SIZE an IPAM pool is asked to cut an IPv4 block of under
+/// (`$Ipv4NetmaskLength`) — see [`CIDR_BLOCK_PARAMETER`].
+const IPV4_NETMASK_LENGTH_PARAMETER: &str = "ipv4NetmaskLength";
+
+/// The IPv6 range's own parameter (`$Ipv6CidrBlock`) — see [`CIDR_BLOCK_PARAMETER`].
+const IPV6_CIDR_BLOCK_PARAMETER: &str = "ipv6CidrBlock";
+
+/// The IPv6 size's own parameter (`$Ipv6NetmaskLength`) — see [`CIDR_BLOCK_PARAMETER`].
+const IPV6_NETMASK_LENGTH_PARAMETER: &str = "ipv6NetmaskLength";
+
+/// The parameter the wire carries the IPAM pool an IPv4 block is taken out of under
+/// (`$Ipv4IpamPoolId`) — see [`CIDR_BLOCK_PARAMETER`].
+const IPV4_IPAM_POOL_ID_PARAMETER: &str = "ipv4IpamPoolId";
+
+/// The IPv6 pool's own parameter (`$Ipv6IpamPoolId`) — see [`CIDR_BLOCK_PARAMETER`].
+const IPV6_IPAM_POOL_ID_PARAMETER: &str = "ipv6IpamPoolId";
+
 /// The smallest IPv6 block a VPC may be allocated out of an IPAM pool, and the largest: "you
 /// can choose a netmask length from /44 to /60 in increments of /4" (the Amazon VPC IPAM User
 /// Guide's "Create a VPC with an IPv6 CIDR from an IPAM pool"), which is the range this service
@@ -746,9 +785,16 @@ const VPC_IPV6_PREFIX_STEP: i32 = 4;
 /// Refuse a SIZE no VPC block of `family` has, naming the request member it came from.
 ///
 /// The published block sizes are a fact of the family: "the allowed block size is between a /16
-/// netmask and /28 netmask" for IPv4 ([`crate::state::invalid_vpc_range`], the one place that
-/// refusal is worded), and the /44-to-/60-in-fours above for an IPv6 block taken out of an IPAM
-/// pool.
+/// netmask and /28 netmask" for IPv4 ([`crate::state::invalid_vpc_range`], which is how a block
+/// the request NAMED is refused), and the /44-to-/60-in-fours above for an IPv6 block taken out
+/// of an IPAM pool.
+///
+/// What is refused here is a NETMASK LENGTH, which is the value of the member that carried it
+/// rather than a range the request named: EC2 answers it on the parameter-value path, naming
+/// the member a caller has to correct and the length it sent
+/// ([`crate::state::invalid_value_for_parameter`]), not as the CIDR-range fault of a block
+/// nothing was asked to cut. ONE sentence for both families, so this operation cannot word one
+/// class two ways.
 fn refuse_vpc_netmask_length(
     family: &str,
     member: &str,
@@ -756,24 +802,20 @@ fn refuse_vpc_netmask_length(
 ) -> Result<(), CreateVpcError> {
     use crate::state;
 
-    if family == state::ADDRESS_FAMILY_IPV6 {
-        if !(MIN_VPC_IPV6_PREFIX..=MAX_VPC_IPV6_PREFIX).contains(&netmask_length)
-            || (netmask_length - MIN_VPC_IPV6_PREFIX) % VPC_IPV6_PREFIX_STEP != 0
-        {
-            return Err(state::invalid_parameter_value(format!(
-                "Invalid value '{netmask_length}' for {member}. A VPC's IPv6 CIDR is between \
-                 a /{MIN_VPC_IPV6_PREFIX} and a /{MAX_VPC_IPV6_PREFIX} netmask, in increments \
-                 of {VPC_IPV6_PREFIX_STEP}"
-            )));
-        }
+    let within_published_sizes = if family == state::ADDRESS_FAMILY_IPV6 {
+        (MIN_VPC_IPV6_PREFIX..=MAX_VPC_IPV6_PREFIX).contains(&netmask_length)
+            && (netmask_length - MIN_VPC_IPV6_PREFIX) % VPC_IPV6_PREFIX_STEP == 0
+    } else {
+        (i32::from(state::MIN_VPC_IPV4_PREFIX)..=i32::from(state::MAX_VPC_IPV4_PREFIX))
+            .contains(&netmask_length)
+    };
+    if within_published_sizes {
         return Ok(());
     }
-    if !(i32::from(state::MIN_VPC_IPV4_PREFIX)..=i32::from(state::MAX_VPC_IPV4_PREFIX))
-        .contains(&netmask_length)
-    {
-        return Err(state::invalid_vpc_range(&format!("/{netmask_length}")));
-    }
-    Ok(())
+    Err(state::invalid_value_for_parameter(
+        member,
+        &netmask_length.to_string(),
+    ))
 }
 
 /// Hold the range `cidr` the VPC `vpc_id` covers inside the IPAM pool `pool_id` it came out

@@ -816,7 +816,7 @@ async fn a_request_that_cannot_be_served_is_refused_with_the_code_for_its_cause(
                 param("SubnetId.1", &built.subnets[0]),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_COMBINATION,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
             "security groups for a gateway endpoint",
@@ -827,7 +827,7 @@ async fn a_request_that_cannot_be_served_is_refused_with_the_code_for_its_cause(
                 param("SecurityGroupId.1", "sg-0000000000000beef"),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_COMBINATION,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
             "two subnets for a Gateway Load Balancer endpoint",

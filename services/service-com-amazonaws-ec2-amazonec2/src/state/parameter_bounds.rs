@@ -162,6 +162,61 @@ pub fn missing_wire_parameter_message(parameter: &str) -> String {
     format!("The request must contain the parameter {parameter}")
 }
 
+/// How EC2's request-PARAMETER layer states a value the member that carried it cannot take:
+/// `Value (<value>) for parameter <parameter> is invalid`.
+///
+/// The sentence ENDS there. It states the value the request sent and the member that carried
+/// it, and nothing of the rule the value failed — which is what separates it from the same
+/// layer's reading of an id that resolves to nothing, whose sentence closes with a period and
+/// is built from this one ([`unresolvable_parameter_value`]), and from the clauses that go on
+/// to state the rule after it. Both variable parts come from the request, with the echo bounded
+/// the way every caller-chosen value this crate quotes back is ([`echoed_resource_id`]), so
+/// nothing of one run is written into the template.
+///
+/// The ONE place that sentence is built, so no two members refused by that layer can word the
+/// class differently.
+pub fn invalid_value_for_parameter_message(parameter: &str, value: &str) -> String {
+    format!(
+        "Value ({value}) for parameter {parameter} is invalid",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// Refuse a value the member that carried it cannot take: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`] with the sentence [`invalid_value_for_parameter_message`] words.
+pub fn invalid_value_for_parameter<E>(
+    parameter: &str,
+    value: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(invalid_value_for_parameter_message(parameter, value))
+}
+
+/// How EC2 states that two members of one request may not be used together: `The parameter
+/// '<parameter>' may not be used in combination with '<other>'.`
+///
+/// Fixed text around the two members, each quoted as the ec2Query WIRE spells it — the
+/// spelling the request carried them under — so the caller can map the complaint back to what
+/// it sent. Nothing of one run's values is written into it: the members are named, never their
+/// contents.
+///
+/// `parameter` is the member the refusal is ABOUT and `other` the one it may not accompany, in
+/// the order EC2's recorded refusal names them.
+pub fn parameters_not_combinable_message(parameter: &str, other: &str) -> String {
+    format!("The parameter '{parameter}' may not be used in combination with '{other}'.")
+}
+
+/// How EC2 states that a member may be used ONLY beside another: `The parameter '<parameter>'
+/// may only be used in combination with '<other>'.`
+///
+/// The dependent half of [`parameters_not_combinable_message`] — the same fixed text around the
+/// same two quoted WIRE member names, differing in the one word that says whether the pair must
+/// not or must accompany each other. A member whose value only means something as part of
+/// asking another resource for something is refused this way, and nothing of one run's values is
+/// written into it.
+pub fn parameters_only_combinable_message(parameter: &str, other: &str) -> String {
+    format!("The parameter '{parameter}' may only be used in combination with '{other}'.")
+}
+
 /// How the surfaces that validate their own input by LISTING what the request left out state a
 /// parameter it did not carry: `Missing required parameter in request: <Member>.`
 ///
@@ -237,6 +292,13 @@ pub const CORE_PARAMETER_VALIDATOR_INPUT_SHAPES: &[&str] = &[
     // check `cloudformation__ec2.cfn-ec2-securitygroup-schema-structure-defers-to-ec2-api-\
     // and-warns`).
     "CreateSecurityGroupRequest",
+    // The KEY PAIR import is another of those original objects, and its own handler already
+    // answers the core validator's sentence for either of its required members when the
+    // request carries the member EMPTY ([`crate::state::validate_key_pair_name`] and
+    // [`crate::ops::import_key_pair`]), so the boundary that resolves a member as ABSENT has
+    // to answer the same sentence — one code and one wording whichever side of dispatch found
+    // the absence.
+    "ImportKeyPairRequest",
 ];
 
 /// The parameter EC2 names the security groups a reference report is asked about by.
@@ -286,7 +348,32 @@ pub const RECORDED_WIRE_PARAMETER_SPELLINGS: &[(&str, &str, &str)] = &[
         "groupName",
         SECURITY_GROUP_NAME_PARAMETER,
     ),
+    // The key pair import reads both of its required members under the names the ec2Query wire
+    // carries them: `ImportKeyPairRequest$KeyName` and `$PublicKeyMaterial` each declare that
+    // `ec2QueryName` (`smithy_query(query="operation",operation="ImportKeyPair")`), which is
+    // the spelling EC2's validator names, and the same two this operation's handler names for a
+    // member that arrives empty.
+    ("ImportKeyPairRequest", "keyName", KEY_PAIR_NAME_WIRE_PARAMETER),
+    (
+        "ImportKeyPairRequest",
+        "publicKeyMaterial",
+        PUBLIC_KEY_MATERIAL_PARAMETER,
+    ),
 ];
+
+/// The parameter EC2's core validator names a key pair's NAME by where it refuses the import
+/// for leaving it out: the `ec2QueryName` the model declares on `ImportKeyPairRequest$KeyName`,
+/// which is the member's own name rather than the lowerCamel the constraint walk reports a path
+/// in.
+///
+/// Named here so the boundary refusal of an ABSENT name and the handler's own refusal of one
+/// that arrives EMPTY answer one spelling ([`crate::state::validate_key_pair_name`]).
+pub const KEY_PAIR_NAME_WIRE_PARAMETER: &str = "KeyName";
+
+/// The parameter EC2's core validator names the imported PUBLIC KEY by, from the same
+/// `ec2QueryName` on `ImportKeyPairRequest$PublicKeyMaterial` — see
+/// [`KEY_PAIR_NAME_WIRE_PARAMETER`].
+pub const PUBLIC_KEY_MATERIAL_PARAMETER: &str = "PublicKeyMaterial";
 
 /// The parameter EC2's core validator names the member at `path` of `input_shape` by: the path
 /// the constraint walk reports, unless that member's recorded spelling differs
@@ -425,6 +512,19 @@ pub enum PageSizeWording {
         /// The member as that layer names it.
         parameter: &'static str,
     },
+    /// `Value ( <value> ) for parameter <parameter> is invalid. Expecting a value from (
+    /// <minimum> ) to  ( <maximum> ).` — the sentence that states the WHOLE permitted
+    /// interval, whichever end the value fell outside, rather than only the bound it missed.
+    ///
+    /// The spacing is AWS's own: one space inside each group, and TWO before the group
+    /// carrying the maximum.
+    WithinInterval {
+        /// How this surface spells the member.
+        parameter: &'static str,
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states
+        /// in full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
 }
 
 impl PageSizeWording {
@@ -458,6 +558,13 @@ impl PageSizeWording {
             Self::ParameterLayer { parameter } => {
                 format!("Value ({value}) for parameter {parameter} is invalid. ")
             }
+            Self::WithinInterval {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "Value ( {value} ) for parameter {parameter} is invalid. \
+                 Expecting a value from ( {minimum} ) to  ( {maximum} )."
+            ),
         }
     }
 }
@@ -600,7 +707,45 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             clause: DEFAULT_PAGE_SIZE_WORDING.1,
         },
     },
+    // The reads OF THE INSTANCE-TYPE CATALOG state the whole permitted interval, whichever end
+    // the value fell outside, each with the bounds its OWN member publishes: `DITOMaxResults`
+    // carries `@range` 5..1000 and `DITMaxResults` 5..100
+    // (`smithy_query(query="operation",operation="DescribeInstanceTypeOfferings")` and
+    // `…="DescribeInstanceTypes"`), so neither states the other's numbers.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceTypeOfferingsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::WithinInterval {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            published: INSTANCE_TYPE_OFFERINGS_PAGE_SIZE_RANGE,
+        },
+    },
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceTypesRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::WithinInterval {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            published: INSTANCE_TYPES_PAGE_SIZE_RANGE,
+        },
+    },
 ];
+
+/// The `(minimum, maximum)` page size the read of WHERE INSTANCE TYPES ARE OFFERED publishes:
+/// the `@range` of `DITOMaxResults`, the shape its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeInstanceTypeOfferings")`).
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole interval
+/// while the constraint walk reports only the bound a value missed — so the bound enforced and
+/// the bounds stated cannot drift apart.
+pub const INSTANCE_TYPE_OFFERINGS_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
+
+/// The `(minimum, maximum)` page size the read of THE INSTANCE TYPES THEMSELVES publishes: the
+/// `@range` of `DITMaxResults`
+/// (`smithy_query(query="operation",operation="DescribeInstanceTypes")`), which is a smaller
+/// window than [`INSTANCE_TYPE_OFFERINGS_PAGE_SIZE_RANGE`] — hence one constant per member.
+pub const INSTANCE_TYPES_PAGE_SIZE_RANGE: (i32, i32) = (5, 100);
 
 /// The `(minimum, maximum)` page size the Reachability Analyzer describes publish: the
 /// `@range` of `NetworkInsightsMaxResults`, the shape their `MaxResults` targets

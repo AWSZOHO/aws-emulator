@@ -442,6 +442,10 @@ async fn a_request_the_pool_cannot_serve_is_refused() {
             ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
+            // A netmask LENGTH is the value of the member that carried it, so a size no VPC
+            // block has is refused on the parameter-value path naming that member — where a
+            // CIDR BLOCK the request NAMED, above, is the VPC's own range and earns
+            // `InvalidVpc.Range`.
             "a size no VPC block may have",
             &router,
             vec![
@@ -451,7 +455,7 @@ async fn a_request_the_pool_cannot_serve_is_refused() {
                     &(ec2::state::MAX_VPC_IPV4_PREFIX + 1).to_string(),
                 ),
             ],
-            ec2::state::INVALID_VPC_RANGE,
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
             "a block larger than the pool's space",

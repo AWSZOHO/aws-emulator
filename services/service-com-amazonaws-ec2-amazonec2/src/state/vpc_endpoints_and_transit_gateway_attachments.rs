@@ -298,6 +298,100 @@ pub fn invalid_payer_responsibility<E>() -> Scaffolded<E> {
     )
 }
 
+/// The VPC endpoint TYPES that a request may name subnets for, as EC2's own refusal lists
+/// them: the endpoint kinds whose traffic is served through endpoint network interfaces placed
+/// IN those subnets, named by the modelled values themselves
+/// ([`crate::ops::types::VPC_ENDPOINT_TYPE_VALUES`]), so a regenerated catalog that renamed one
+/// does not leave the sentence stating a type the service no longer has.
+pub const SUBNET_BEARING_VPC_ENDPOINT_TYPES: [&str; 2] = [
+    VPC_ENDPOINT_TYPE_INTERFACE,
+    VPC_ENDPOINT_TYPE_GATEWAY_LOAD_BALANCER,
+];
+
+/// The types that admit SECURITY GROUPS, as EC2's own refusal lists them: the endpoint kinds
+/// whose endpoint network interfaces the groups are attached to.
+///
+/// NARROWER than the member's own documentation ("(Interface, Resource, ServiceNetwork, and
+/// Tunnel endpoints only) The IDs of the security groups",
+/// `CreateVpcEndpointRequest$SecurityGroupIds`), and deliberately so: the sentence lists the
+/// types EC2 STATES, not the types the member documents, which the recorded sibling refusal is
+/// the evidence for — the subnet member documents five types and the recorded sentence names
+/// two ([`SUBNET_BEARING_VPC_ENDPOINT_TYPES`]). The types this list leaves out are the ones no
+/// endpoint of this emulator is created as at all: `CreateVpcEndpoint` answers 501 for them,
+/// so no request reaches this refusal naming one.
+pub const SECURITY_GROUP_BEARING_VPC_ENDPOINT_TYPES: [&str; 1] = [VPC_ENDPOINT_TYPE_INTERFACE];
+
+/// The types that admit ROUTE TABLES: "(Gateway endpoint) The route table IDs"
+/// (`CreateVpcEndpointRequest$RouteTableIds`) — a gateway endpoint is REACHED through a route,
+/// where every other type is reached through an interface in a subnet.
+pub const ROUTE_TABLE_BEARING_VPC_ENDPOINT_TYPES: [&str; 1] = [VPC_ENDPOINT_TYPE_GATEWAY];
+
+/// How EC2 names the SUBNETS a request gives an endpoint, in the refusal below: the member as
+/// that sentence spells it, in words rather than in the wire's camel case.
+pub const SUBNET_IDS_LABEL: &str = "Subnet IDs";
+
+/// How that sentence names the SECURITY GROUPS — see [`SUBNET_IDS_LABEL`].
+pub const SECURITY_GROUP_IDS_LABEL: &str = "Security Group IDs";
+
+/// How that sentence names the ROUTE TABLES — see [`SUBNET_IDS_LABEL`].
+pub const ROUTE_TABLE_IDS_LABEL: &str = "Route Table IDs";
+
+/// The sentence EC2 refuses a VPC endpoint request that carries a member the endpoint TYPE it
+/// asks for cannot honour with: fixed text around the member, named as that sentence names it,
+/// and the types that DO accept it.
+///
+/// EC2 states which types the member IS supported for rather than which one does not take it,
+/// so a caller learns where the member is legal instead of only that this call is not. Nothing
+/// of the request is echoed: the member and the types come from the model
+/// ([`SUBNET_BEARING_VPC_ENDPOINT_TYPES`] and the two beside it), so an endpoint type the model
+/// renames is stated under its own name.
+pub fn unsupported_endpoint_member_message(label: &str, types: &[&str]) -> String {
+    format!(
+        "{label} are only supported for {} type VPC Endpoints.",
+        types.join(" and "),
+    )
+}
+
+/// Refuse a member a VPC endpoint type cannot honour: HTTP 400 [`INVALID_PARAMETER`] — EC2's
+/// own code for a member whose value cannot be honoured given what the request asks for, which
+/// is what an EC2 client branches on — with the sentence
+/// [`unsupported_endpoint_member_message`] words for that class.
+///
+/// The ONE place that refusal is coded and worded, for every member it is about and for both
+/// calls that carry them: the CREATE of an endpoint and the MODIFY that would give one a
+/// member its type does not take cannot answer the same rule two ways.
+pub fn unsupported_endpoint_member<E>(label: &str, types: &[&str]) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        unsupported_endpoint_member_message(label, types),
+    )
+}
+
+/// Refuse `SubnetIds` for a VPC endpoint type that serves no subnet
+/// ([`unsupported_endpoint_member`] with the subnet member's own label and types).
+pub fn subnet_ids_unsupported_for_endpoint_type<E>() -> Scaffolded<E> {
+    unsupported_endpoint_member(SUBNET_IDS_LABEL, &SUBNET_BEARING_VPC_ENDPOINT_TYPES)
+}
+
+/// Refuse `SecurityGroupIds` for a VPC endpoint type that stands up no endpoint network
+/// interface to attach them to ([`unsupported_endpoint_member`]).
+pub fn security_group_ids_unsupported_for_endpoint_type<E>() -> Scaffolded<E> {
+    unsupported_endpoint_member(
+        SECURITY_GROUP_IDS_LABEL,
+        &SECURITY_GROUP_BEARING_VPC_ENDPOINT_TYPES,
+    )
+}
+
+/// Refuse `RouteTableIds` for a VPC endpoint type that is not reached through a route
+/// ([`unsupported_endpoint_member`]).
+pub fn route_table_ids_unsupported_for_endpoint_type<E>() -> Scaffolded<E> {
+    unsupported_endpoint_member(
+        ROUTE_TABLE_IDS_LABEL,
+        &ROUTE_TABLE_BEARING_VPC_ENDPOINT_TYPES,
+    )
+}
+
 /// Is `allowed` — the value set the boundary's constraint walk reports a refused enum value
 /// against — the modelled `PayerResponsibilityType` catalog, the accounts a VPC endpoint's
 /// usage can be charged to ([`crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES`])?

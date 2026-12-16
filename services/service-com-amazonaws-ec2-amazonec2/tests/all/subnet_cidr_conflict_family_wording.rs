@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The rule: a subnet CIDR block that OVERLAPS a block a subnet of the same VPC already holds
-//! is refused `InvalidSubnet.Conflict`, and the sentence NAMES THE ADDRESS FAMILY of the block
-//! it refused — "The CIDR '<block>' conflicts with another subnet" for an IPv4 block and "The
-//! IPv6 CIDR '<block>' conflicts with another subnet" for an IPv6 one, with the block taken
-//! from the request.
+//! is refused `InvalidSubnet.Conflict`, and WHICH of EC2's two sentences it carries is a fact of
+//! the OPERATION that was given the block — the CREATE of a subnet names the address family of
+//! an IPv6 block it refuses ("The IPv6 CIDR '<block>' conflicts with another subnet", beside
+//! "The CIDR '<block>' conflicts with another subnet" for an IPv4 one), while the association
+//! that gives an EXISTING subnet a block carries the family-neutral sentence, with the block
+//! taken from the request.
 //!
-//! The qualifier is what tells a client which family conflicted, the way it does in the range
-//! refusal of the same resource ("The IPv6 CIDR '<block>' is invalid." beside "The CIDR
-//! '<block>' is invalid."). The rows span what that generalises over: the address family, the
-//! shape of the overlap (the identical block, one inside the held block, one that contains it),
-//! the block sizes involved, and WHICH operation gives the subnet its block — `CreateSubnet`
-//! for either family and `AssociateSubnetCidrBlock` for the IPv6 one.
+//! A create carries a block of each family at once, so the qualifier is what tells a client
+//! which of the two conflicted; a call given ONE block has already said which family it means.
+//! The rows span what that generalises over: the address family, the shape of the overlap (the
+//! identical block, one inside the held block, one that contains it), the block sizes involved,
+//! and WHICH operation gives the subnet its block — `CreateSubnet` for either family and
+//! `AssociateSubnetCidrBlock` for the IPv6 one.
 //!
 //! Driven over the wire the service actually speaks: `ec2Query` — an
 //! `application/x-www-form-urlencoded` POST whose body carries `Action=<Operation>`, answered
@@ -164,10 +166,11 @@ async fn create_subnet_names_the_family_of_the_block_that_conflicts() {
     }
 }
 
-/// THE SAME RULE through the operation that gives a subnet its IPv6 block afterwards: the
-/// family qualifier belongs to the BLOCK, so this refusal is worded the same way.
+/// THE SAME RULE through the operation that gives a subnet its IPv6 block afterwards: a call
+/// given ONE block has already said which family it means, so this refusal carries EC2's
+/// family-NEUTRAL sentence.
 #[tokio::test]
-async fn associating_an_overlapping_ipv6_block_names_the_ipv6_family() {
+async fn associating_an_overlapping_block_states_no_address_family() {
     let (router, _engine) = super::ec2_query::emulator();
     let vpc_id = dual_stack_vpc("the fixture VPC", &router, "10.91.0.0/16").await;
     let held = "2001:db8:ab00:5::/64";
@@ -216,7 +219,7 @@ async fn associating_an_overlapping_ipv6_block_names_the_ipv6_family() {
             (400, INVALID_SUBNET_CONFLICT),
             "case {case:?}: expected {INVALID_SUBNET_CONFLICT}, got {status} with body {body}"
         );
-        let expected = conflict_sentence("IPv6 ", block);
+        let expected = conflict_sentence("", block);
         let message = error_message(&body);
         assert_eq!(
             message, expected,

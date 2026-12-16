@@ -49,9 +49,14 @@ pub const MAX_KEY_PAIR_NAME_CHARS: usize = 255;
 /// enforces none of them.
 pub fn validate_key_pair_name<E>(key_name: &str) -> Result<(), Scaffolded<E>> {
     if key_name.is_empty() {
-        return Err(Scaffolded::missing_parameter(
-            "The request must contain the parameter KeyName",
-        ));
+        // The sentence EC2's core parameter validator words, through the ONE place this crate
+        // builds it ([`missing_wire_parameter_message`]): the boundary answers the same one
+        // for a name the request left out altogether
+        // ([`CORE_PARAMETER_VALIDATOR_INPUT_SHAPES`]), so a caller reads one wording whichever
+        // side of dispatch found the name missing.
+        return Err(Scaffolded::missing_parameter(missing_wire_parameter_message(
+            KEY_PAIR_NAME_WIRE_PARAMETER,
+        )));
     }
     if key_name.chars().count() > MAX_KEY_PAIR_NAME_CHARS {
         return Err(invalid_parameter_value(format!(

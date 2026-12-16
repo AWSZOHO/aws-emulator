@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // empty blob is a missing parameter rather than a key that cannot be read.
         if input.public_key_material.is_empty() {
             return Err(crate::scaffolded::Scaffolded::missing_parameter(
-                "The request must contain the parameter PublicKeyMaterial",
+                state::missing_wire_parameter_message(state::PUBLIC_KEY_MATERIAL_PARAMETER),
             ));
         }
         // What the material IS decides the pair's type and fingerprint: this operation

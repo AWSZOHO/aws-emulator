@@ -1070,7 +1070,7 @@ async fn a_request_that_cannot_be_served_is_refused_with_the_code_for_its_cause(
                 param("AddSecurityGroupId.1", &group),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_COMBINATION,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
             "route tables on an interface endpoint",
@@ -1079,16 +1079,18 @@ async fn a_request_that_cannot_be_served_is_refused_with_the_code_for_its_cause(
                 param("AddRouteTableId.1", &route_table),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_COMBINATION,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
+            // The member a gateway endpoint cannot honour is refused under EC2's own parameter
+            // code, the same one its CREATE answers for the same member.
             "subnets on a gateway endpoint",
             vec![
                 param("VpcEndpointId", &gateway_id),
                 param("AddSubnetId.1", &built.subnets[2]),
             ],
             400,
-            ec2::state::INVALID_PARAMETER_COMBINATION,
+            ec2::state::INVALID_PARAMETER,
         ),
         (
             "a route table no table of the account has",
