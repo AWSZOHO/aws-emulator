@@ -206,7 +206,10 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
     let cases: [TypeCase; 8] = [
         TypeCase {
             case: "a sixth-generation Graviton type with an instance store",
-            instance_type: "m6gd.4xlarge",
+            // A family of that generation the catalog holds no published row for, so every
+            // member below is the derivation's: the one beside it with recorded rows
+            // (`m6gd`) publishes an adapter answer and a reboot-migration answer of its own.
+            instance_type: "r6gd.4xlarge",
             cards: 1,
             nitro_clock: "unsupported",
             hypervisor_feature: "supported",
@@ -219,7 +222,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
         },
         TypeCase {
             case: "its bare metal size, which has no hypervisor",
-            instance_type: "m6gd.metal",
+            instance_type: "r6gd.metal",
             cards: 1,
             nitro_clock: "unsupported",
             hypervisor_feature: "unsupported",

@@ -3207,21 +3207,59 @@ pub(super) fn processor_features(name: &InstanceTypeName<'_>) -> Vec<String> {
 /// (`InstanceTypeInfo$SupportedUsageClasses`).
 ///
 /// An EC2 Mac runs only on a Dedicated Host, which is never a Spot allocation, so
-/// On-Demand is the only class it is offered in; Capacity Blocks reserve the
-/// accelerated P and Trn families, and a type offered one reports that class FIRST, the
-/// classes being reported in the order AWS lists them.
+/// On-Demand is the only class it is offered in; a Capacity Block reserves one of the
+/// accelerated types AWS publishes blocks for ([`capacity_block_offered`]), and a type offered
+/// one reports that class FIRST, the classes being reported in the order AWS lists them.
 pub(super) fn supported_usage_classes(name: &InstanceTypeName<'_>) -> Vec<String> {
     if name.root == MAC_INSTANCE_FAMILY_PREFIX {
         return vec!["on-demand".to_string()];
     }
     let mut classes = Vec::new();
-    if matches!(name.root, "p" | "trn") {
+    if capacity_block_offered(name) {
         classes.push("capacity-block".to_string());
     }
     classes.push("on-demand".to_string());
     classes.push("spot".to_string());
     classes
 }
+
+/// Whether a Capacity Block may reserve `name` — the `capacity-block` member of
+/// `InstanceTypeInfo$SupportedUsageClasses`.
+///
+/// Membership is per instance TYPE, not per family letter: AWS's "Capacity Blocks for ML" page
+/// publishes the instance types a block can reserve, and they are the accelerated ones from the
+/// generations that carry the current accelerator hardware
+/// ([`FIRST_CAPACITY_BLOCK_GPU_GENERATION`] for the GPU families, every generation of the
+/// Trainium ones), at the size that holds a WHOLE accelerated host — a block reserves such a
+/// host, so a narrower size that shares one is not offered the class. Every other type of the
+/// catalog is offered On-Demand and Spot alone.
+///
+/// The two family roots below are the ones that published page names; a family offered blocks
+/// later is added here, and a type whose published list differs from this rule carries that list
+/// in its own catalog row ([`PublishedInstanceTypeFacts::usage_classes`]).
+fn capacity_block_offered(name: &InstanceTypeName<'_>) -> bool {
+    let accelerator = match name.root {
+        GPU_ACCELERATED_ROOT => name
+            .generation
+            .is_some_and(|generation| generation >= FIRST_CAPACITY_BLOCK_GPU_GENERATION),
+        TRAINIUM_ACCELERATED_ROOT => true,
+        _ => false,
+    };
+    accelerator
+        && largest_virtualized_sixteenths(name.family)
+            .is_some_and(|largest| largest == instance_size_sixteenths_of(name))
+}
+
+/// The family letter of the GPU accelerated families, as the naming conventions read it.
+const GPU_ACCELERATED_ROOT: &str = "p";
+
+/// The family letters of the families built around AWS Trainium devices.
+const TRAINIUM_ACCELERATED_ROOT: &str = "trn";
+
+/// The first GPU generation a Capacity Block can reserve: the published list of the instance
+/// types a block is offered for names the accelerated generations from this one, the GPU
+/// hardware of the generations before it not being offered that way.
+const FIRST_CAPACITY_BLOCK_GPU_GENERATION: u32 = 4;
 
 /// The root device types the instance type supports: every type boots from EBS, and the
 /// previous generation families that came with instance store volumes can also boot

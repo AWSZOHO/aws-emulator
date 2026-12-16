@@ -250,10 +250,13 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
 /// interface being given one queue per vCPU of its instance at most.
 const GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
-/// The network bandwidth, in Gbps, of the whole Graviton2 host a general purpose or compute
-/// optimized family's largest virtualized size has — the "Network performance" column of that
-/// size's row.
-const GRAVITON2_HOST_GBPS: f64 = 25.0;
+/// The network bandwidth, in Gbps, of the whole Graviton2 host a general purpose, compute
+/// optimized or memory optimized family's largest virtualized size has — the "Network
+/// performance" column of that size's row.
+///
+/// Every family carved out of that host publishes the same figure at that width, so the tables
+/// of the other families on it read this one rather than writing it again.
+pub(super) const GRAVITON2_HOST_GBPS: f64 = 25.0;
 
 /// The same two figures for the host built for the network: four times the bandwidth, and a
 /// burst ceiling the published table writes as "Up to 25 Gigabit" — which is also the figure

@@ -421,16 +421,17 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .flexible_ena_queues(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
-    // R5a — memory optimized on a 1st generation AMD EPYC (7571) at a sustained 2.2 GHz, with
-    // no local instance store. The family's EBS figures are its OWN rather than the R5
+    // R5a — memory optimized on the 1st generation AMD EPYC (7571) at the sustained
+    // [`FIRST_EPYC_SUSTAINED_GHZ`] its specification page publishes, with no local instance
+    // store. The family's EBS figures are its OWN rather than the R5
     // ladder's: the three sizes below the `4xlarge` publish a baseline they burst above, up to
     // that size's dedicated 2,880 Mbps and 16,000 IOPS, and from it the bandwidth is dedicated
     // per size up to 13,570 Mbps and 60,000 IOPS on the size that holds the whole host — well
     // under the figures the Intel ladder of the same generation reaches. Its EBS volumes come
     // out of the pool shared with its interfaces and publish 27 attachments at every size. The
-    // family is NOT offered on a Dedicated Host, its hardware generation carries no local PTP
-    // clock and does not migrate an instance on a user-initiated reboot, and the cores of an
-    // EPYC are configured two at a time, so each size publishes the even core counts alone. Its
+    // family is NOT offered on a Dedicated Host, while a running instance of it IS moved to
+    // another host on a user-initiated reboot, there being no local device whose data such a
+    // move would have to carry over. Its
     // network figures are its own published ones rather than a share of the Intel host of the
     // same generation: the four narrowest sizes sustain the ladder's baseline and burst to
     // 10 Gigabit, the `8xlarge` sustains the figure published for it and bursts to that same
@@ -438,78 +439,80 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // reports it as the bandwidth it sustains and the bandwidth it reaches alike.
     // Each of its interfaces is given the eight ENA queues its adapter carries, whatever the
     // size.
+    //
+    // The core counts each size publishes are the ones its share of that host is offered — the
+    // even counts up to the `4xlarge`, then the quarter of its cores each wider size publishes as
+    // its smallest configuration, the multiples of that quarter alone at the `12xlarge`, and the
+    // counts the whole host's four compute complexes are offered in on the widest size — which is
+    // the column the general purpose family on the same hardware publishes at each width, read
+    // from the one place it is written ([`FIRST_EPYC_WHOLE_HOST_VALID_CORES`] and the steps
+    // beside it) rather than stated again per family.
     PublishedInstanceTypeFacts::of("r5a.large")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(650, 3_600, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(0.75, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_085, 6_000, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(1.25, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.2xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_580, 8_333, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(2.5, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.4xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(2_880, 16_000, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(5.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.8xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_32_VCPU_SMALLEST_CORES)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .ebs_attachments(27)
         .network_bandwidth(7.5, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.12xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_48_VCPU_CORE_STEP)
         .ebs(6_780, 30_000, 6_780, 30_000)
         .ebs_attachments(27)
         .network_bandwidth(10.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.16xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_64_VCPU_SMALLEST_CORES)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .ebs_attachments(27)
         .network_bandwidth(12.0, 12.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("r5a.24xlarge")
-        .cores_in_steps_of(2)
+        .valid_cores(FIRST_EPYC_WHOLE_HOST_VALID_CORES)
         .ebs(13_570, 60_000, 13_570, 60_000)
         .ebs_attachments(27)
         .network_bandwidth(20.0, 20.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.2)
-        .dedicated_hosts(false)
-        .host_features(false, false),
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false),
     // T3a — burstable performance on the same 1st generation AMD EPYC (7571) at a sustained
     // 2.2 GHz. Its EBS baseline doubles with the credits each size earns up to the `large` and
     // then stops, so the three largest sizes share one row, and every size bursts above that
@@ -581,8 +584,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .interfaces(4)
         .ipv4_per_interface(15)
         .processor("AMD", 2.2),
-    // R5ad — memory optimized on the same 1st generation AMD EPYC (7571) at a sustained
-    // 2.2 GHz, with local NVMe devices. Its EBS figures are the R5a ladder's, the two families
+    // R5ad — memory optimized on the same 1st generation AMD EPYC (7571) at the sustained
+    // [`FIRST_EPYC_SUSTAINED_GHZ`] its specification page publishes, with local NVMe devices. Its
+    // EBS figures are the R5a ladder's, the two families
     // sharing one hardware generation: the three sizes below the `4xlarge` publish a baseline
     // they burst above, up to that size's dedicated 2,880 Mbps and 16,000 IOPS, and from it the
     // bandwidth is dedicated per size up to 13,570 Mbps and 60,000 IOPS on the size that holds
@@ -591,70 +595,88 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // four from the `16xlarge` — and it is counted against the attachment pool its EBS volumes
     // come out of, so the volume limit each size reports is what those devices leave. The
     // family is NOT offered on a Dedicated Host, its hardware generation carries no local PTP
-    // clock and does not migrate an instance on a user-initiated reboot, and the cores of an
-    // EPYC are configured two at a time.
+    // clock, and the data on those local devices cannot be carried over to another host, so no
+    // size of it is migrated on a user-initiated reboot — which is what the plain family on the
+    // same hardware, carrying no such device, IS. Its network figures and its published core
+    // counts are that plain family's at each width, the two being carved out of one host, while
+    // the sustained frequency is read PER SIZE from the recorded catalog of this family rather
+    // than per family: it reports the processor's all-core turbo
+    // ([`FIRST_EPYC_SUSTAINED_GHZ`], the figure every size of the families without local devices
+    // on this host publishes) at the `8xlarge` and the `16xlarge`, and the processor's base
+    // frequency ([`FIRST_EPYC_BASE_GHZ`]) at every other width. The two columns are two published
+    // figures of the one processor, and which of them a size carries is a fact of that size.
     PublishedInstanceTypeFacts::of("r5ad.large")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(650, 3_600, 2_880, 16_000)
         .instance_store(1, 75)
-        .network("Up to 10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(0.75, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_085, 6_000, 2_880, 16_000)
         .instance_store(1, 150)
-        .network("Up to 10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(1.25, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.2xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_580, 8_333, 2_880, 16_000)
         .instance_store(1, 300)
-        .network("Up to 10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(2.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.4xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(2_880, 16_000, 2_880, 16_000)
         .instance_store(2, 300)
-        .network("Up to 10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(5.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.8xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_32_VCPU_SMALLEST_CORES)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .instance_store(2, 600)
-        .network("Up to 10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(7.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.12xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_48_VCPU_CORE_STEP)
         .ebs(6_780, 30_000, 6_780, 30_000)
         .instance_store(2, 900)
-        .network("10 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(10.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.16xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_64_VCPU_SMALLEST_CORES)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(4, 600)
-        .network("12 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(12.0, 12.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("r5ad.24xlarge")
-        .cores_in_steps_of(2)
+        .valid_cores(FIRST_EPYC_WHOLE_HOST_VALID_CORES)
         .ebs(13_570, 60_000, 13_570, 60_000)
         .instance_store(4, 900)
-        .network("20 Gigabit")
-        .processor("AMD", 2.2)
+        .network_bandwidth(20.0, 20.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     // M5a — general purpose on the same 1st generation AMD EPYC (7571) at a sustained 2.5 GHz,
@@ -672,79 +694,163 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // adapter carries, whatever the size. The family is NOT offered on a Dedicated Host.
     // The cores of an EPYC are configured two at a time, so the published core counts of a size
     // are the even ones — from two up to the `4xlarge`, then from the quarter of its cores each
-    // wider size publishes as its smallest configuration (four at the `8xlarge`, eight at the
-    // `16xlarge`) — except the `12xlarge`, which publishes the multiples of that quarter alone,
-    // and the size that holds the whole host, which publishes the counts its four compute
+    // wider size publishes as its smallest configuration ([`FIRST_EPYC_32_VCPU_SMALLEST_CORES`]
+    // at the `8xlarge`, [`FIRST_EPYC_64_VCPU_SMALLEST_CORES`] at the `16xlarge`) — except the
+    // `12xlarge`, which publishes the multiples of that quarter alone, and the size that holds
+    // the whole host, which publishes the counts its four compute
     // complexes are offered in. The `xlarge`, with two cores, publishes the one count two.
     PublishedInstanceTypeFacts::of("m5a.large")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(650, 3_600, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(0.75, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_085, 6_000, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(1.25, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.2xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(1_580, 8_333, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(2.5, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.4xlarge")
-        .cores_in_steps_of(2)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(2_880, 16_000, 2_880, 16_000)
         .ebs_attachments(27)
         .network_bandwidth(5.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.8xlarge")
-        .cores_in_steps_of(2)
-        .cores_from(4)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_32_VCPU_SMALLEST_CORES)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .ebs_attachments(27)
         .network_bandwidth(7.5, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.12xlarge")
-        .cores_in_steps_of(6)
+        .cores_in_steps_of(FIRST_EPYC_48_VCPU_CORE_STEP)
         .ebs(6_780, 30_000, 6_780, 30_000)
         .ebs_attachments(27)
         .network_bandwidth(10.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.16xlarge")
-        .cores_in_steps_of(2)
-        .cores_from(8)
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_64_VCPU_SMALLEST_CORES)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .ebs_attachments(27)
         .network_bandwidth(12.0, 12.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.24xlarge")
-        // The size that holds the whole host publishes the core counts its four compute
-        // complexes are offered in rather than every even count: one complex's cores, the
-        // halfway configuration above it, two complexes, three and all four.
-        .valid_cores(&[12, 18, 24, 36, 48])
+        .valid_cores(FIRST_EPYC_WHOLE_HOST_VALID_CORES)
         .ebs(13_750, 60_000, 13_750, 60_000)
         .ebs_attachments(27)
         .network_bandwidth(20.0, 20.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", 2.5)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
         .dedicated_hosts(false),
+    // M5ad — general purpose on the same 1st generation AMD EPYC (7571) host, with local NVMe
+    // devices: the M5a ladder's four EBS figures, network figures and published core counts at
+    // each width, plus the local store the `d` names — published per type as a count and a size
+    // that follow no ratio, one device up to the `2xlarge`, two from the `4xlarge` and four from
+    // the `16xlarge`, each of the published size of its own row rather than of one spindle per
+    // size. Those devices are counted against the attachment pool its EBS volumes come out of, so
+    // the volume limit each size reports is the 27 of that pool less the devices it holds.
+    //
+    // The family is NOT offered on a Dedicated Host, its hardware generation carries no local PTP
+    // hardware clock, and the data on those local devices cannot be carried over to another host,
+    // so no size of it is migrated on a user-initiated reboot — which is what the plain family on
+    // the same hardware, carrying no such device, IS.
+    PublishedInstanceTypeFacts::of("m5ad.large")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .ebs(650, 3_600, 2_880, 16_000)
+        .instance_store(1, 75)
+        .network_bandwidth(0.75, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.xlarge")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .ebs(1_085, 6_000, 2_880, 16_000)
+        .instance_store(1, 150)
+        .network_bandwidth(1.25, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.2xlarge")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .ebs(1_580, 8_333, 2_880, 16_000)
+        .instance_store(1, 300)
+        .network_bandwidth(2.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.4xlarge")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .ebs(2_880, 16_000, 2_880, 16_000)
+        .instance_store(2, 300)
+        .network_bandwidth(5.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.8xlarge")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_32_VCPU_SMALLEST_CORES)
+        .ebs(4_750, 20_000, 4_750, 20_000)
+        .instance_store(2, 600)
+        .network_bandwidth(7.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.12xlarge")
+        .cores_in_steps_of(FIRST_EPYC_48_VCPU_CORE_STEP)
+        .ebs(6_780, 30_000, 6_780, 30_000)
+        .instance_store(2, 900)
+        .network_bandwidth(10.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.16xlarge")
+        .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
+        .cores_from(FIRST_EPYC_64_VCPU_SMALLEST_CORES)
+        .ebs(9_500, 40_000, 9_500, 40_000)
+        .instance_store(4, 600)
+        .network_bandwidth(12.0, 12.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("m5ad.24xlarge")
+        .valid_cores(FIRST_EPYC_WHOLE_HOST_VALID_CORES)
+        .ebs(13_750, 60_000, 13_750, 60_000)
+        .instance_store(4, 900)
+        .network_bandwidth(20.0, 20.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
+        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .host_features(false, false),
     // M6a — general purpose on a 3rd generation AMD EPYC (7R13, Milan) at a sustained 3.6 GHz,
     // with no local instance store, on the same host as the compute optimized family of the
     // same generation: a 50 Gigabit, 192 vCPU host whose EBS rows the two families share. Those
@@ -981,6 +1087,40 @@ const MILAN_96_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64, 96];
 /// adapter that host's network card carries, which every size built on it publishes whatever
 /// its vCPUs.
 const FIRST_EPYC_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The sustained all-core frequency, in GHz, the general purpose and memory optimized families
+/// on that host publish for its processor, as each family's instance-type specification page
+/// states it. (The burstable family on the same processor publishes a lower figure of its own,
+/// which its rows below carry.)
+const FIRST_EPYC_SUSTAINED_GHZ: f64 = 2.5;
+
+/// The BASE frequency, in GHz, that same specification page publishes for the processor: the
+/// figure the sizes of the memory optimized family with local NVMe devices carry where the
+/// recorded catalog reports that column rather than the all-core turbo above.
+const FIRST_EPYC_BASE_GHZ: f64 = 2.2;
+
+/// The step the published core counts of a size on that host go up in ("CPU cores and threads
+/// per CPU core per instance type"): the cores of an EPYC are enabled two at a time, so the
+/// counts a size publishes are the even ones.
+const FIRST_EPYC_CORE_STEP: i32 = 2;
+
+/// The smallest core count a 32-vCPU size of that host publishes: its published list starts at
+/// the quarter of its cores one of the processor's four compute complexes carries rather than at
+/// the step above.
+const FIRST_EPYC_32_VCPU_SMALLEST_CORES: i32 = 4;
+
+/// The same floor for a 64-vCPU size, whose complexes are twice as wide.
+const FIRST_EPYC_64_VCPU_SMALLEST_CORES: i32 = 8;
+
+/// The step a 48-vCPU size of that host publishes its core counts in: the cores of ONE of those
+/// complexes, the multiples of which are the whole of its published list.
+const FIRST_EPYC_48_VCPU_CORE_STEP: i32 = 6;
+
+/// The core counts a size that holds a WHOLE host of that generation publishes, in the order
+/// AWS writes them: one compute complex's cores, the halfway configuration above it, two
+/// complexes, three and all four — a list no single step describes, which is why it is carried
+/// whole. Every family carved out of the host publishes it at that width.
+const FIRST_EPYC_WHOLE_HOST_VALID_CORES: &[i32] = &[12, 18, 24, 36, 48];
 
 /// The Gigabit a size of the 4th generation AMD EPYC compute optimized family below its host's
 /// dedicated share can REACH, on the same terms as [`MILAN_COMPUTE_BURST_GBPS`]: the one

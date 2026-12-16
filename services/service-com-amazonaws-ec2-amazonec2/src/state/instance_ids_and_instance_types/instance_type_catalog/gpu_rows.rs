@@ -905,6 +905,11 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // this generation.
     PublishedInstanceTypeFacts::of("p3dn.24xlarge")
         .memory_gib(768)
+        // Its cores are published the way the host's width publishes them: two at a time, from
+        // the quarter of its own cores that is the smallest configuration the hardware is
+        // offered with — the column every 48-core size of this generation carries.
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .ebs_attachments(17)
         .instance_store(2, 900)

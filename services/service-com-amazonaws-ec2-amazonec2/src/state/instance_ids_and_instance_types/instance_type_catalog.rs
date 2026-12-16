@@ -73,6 +73,8 @@ mod published_accelerator_inventories;
 mod seventh_generation_graphics_rows;
 mod seventh_generation_graviton_memory_rows;
 mod sixth_generation_graviton_compute_rows;
+mod sixth_generation_graviton_memory_rows;
+mod sixth_generation_graviton_nvme_rows;
 mod sixth_generation_graviton_rows;
 mod sixth_generation_intel_compute_rows;
 mod storage_optimized_graviton_rows;
@@ -4756,7 +4758,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// one its `e` names, and the storage optimized family on the newest AWS Graviton hardware, the
 /// eighth generation AWS Graviton family built for the network, the eighth generation Intel
 /// compute optimized family with no local store, the storage optimized family whose local store
-/// is the dense NVMe one of its `n`, the seventh generation AWS Graviton memory optimized family
+/// is the dense NVMe one of its `n`, the sixth generation AWS Graviton memory optimized family
+/// and the general purpose one with local NVMe devices on that same Graviton2 host,
+/// the seventh generation AWS Graviton memory optimized family
 /// with no local store and the memory optimized family with local NVMe devices on the newest AWS
 /// Graviton hardware, the block storage optimized COMPUTE family on that same Graviton hardware
 /// and the high frequency memory optimized family on 2nd generation Intel Xeon Scalable
@@ -4854,6 +4858,12 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         )
         .chain(
             eighth_generation_graviton_extended_storage_rows::EIGHTH_GENERATION_GRAVITON_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            sixth_generation_graviton_memory_rows::SIXTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            sixth_generation_graviton_nvme_rows::SIXTH_GENERATION_GRAVITON_NVME_INSTANCE_TYPE_FACTS,
         )
 }
 

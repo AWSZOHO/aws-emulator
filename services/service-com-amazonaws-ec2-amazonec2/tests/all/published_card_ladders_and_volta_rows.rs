@@ -450,7 +450,10 @@ async fn an_accelerated_row_reports_its_published_hardware() {
     let classes = reported_instance_type_list(case, &body, &["supportedUsageClasses"]);
     assert_eq!(
         classes,
-        vec!["capacity-block", "on-demand", "spot"],
+        // A Capacity Block reserves one of the accelerated types AWS publishes blocks for, and
+        // this accelerated generation predates them: the class is per instance type rather than
+        // per family letter, so the type is offered On-Demand and Spot alone.
+        vec!["on-demand", "spot"],
         "case {case:?}: expected the published usage classes, got {classes:?}"
     );
     assert_published_ebs(case, &body, (19_000.0, 80_000.0, 19_000.0, 80_000.0));

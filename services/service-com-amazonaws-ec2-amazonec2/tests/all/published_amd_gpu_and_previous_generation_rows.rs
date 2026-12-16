@@ -185,7 +185,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((650, 3_600, 2_880, 16_000)),
         ebs_attachments: (27, "shared"),
         instance_store: None,
-        processor: ("AMD", 2.2),
+        processor: ("AMD", 2.5),
         ipv6: true,
     },
     Row {
@@ -195,7 +195,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((1_085, 6_000, 2_880, 16_000)),
         ebs_attachments: (27, "shared"),
         instance_store: None,
-        processor: ("AMD", 2.2),
+        processor: ("AMD", 2.5),
         ipv6: true,
     },
     Row {
@@ -205,7 +205,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((2_880, 16_000, 2_880, 16_000)),
         ebs_attachments: (27, "shared"),
         instance_store: None,
-        processor: ("AMD", 2.2),
+        processor: ("AMD", 2.5),
         ipv6: true,
     },
     Row {
@@ -215,7 +215,7 @@ const ROWS: [Row; 23] = [
         ebs: Some((13_570, 60_000, 13_570, 60_000)),
         ebs_attachments: (27, "shared"),
         instance_store: None,
-        processor: ("AMD", 2.2),
+        processor: ("AMD", 2.5),
         ipv6: true,
     },
     Row {
