@@ -151,6 +151,10 @@ pub mod announced_resource_location;
 /// where the next page resumes, and the refusal a marker the listing never issued earns.
 pub mod page_marker;
 
+/// What a CIDR block a collection is asked to hold must be, and the sentence an entry that
+/// spells no block at all is refused with.
+pub mod cidr_prefix;
+
 pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
 pub use announced_resource_location::resource_location;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
@@ -159,6 +163,7 @@ use crate::ops::types::change_cidr_collection_types::{
     CidrBlockInUseException, CidrCollectionVersionMismatchException,
 };
 use crate::ops::types::create_cidr_collection_types::CidrCollection;
+use crate::ops::types::delete_cidr_collection_types::CidrCollectionInUseException;
 use crate::ops::types::list_cidr_blocks_types::CidrBlockSummary;
 use crate::ops::types::create_reusable_delegation_set_types::HostedZoneNotFound;
 use crate::ops::types::update_traffic_policy_instance_types::ConflictingTypes;
@@ -4546,6 +4551,23 @@ pub fn cidr_collection_version_mismatch() -> CidrCollectionVersionMismatchExcept
 /// named.
 pub fn cidr_block_in_use() -> CidrBlockInUseException {
     CidrBlockInUseException { message: None }
+}
+
+/// The modelled `CidrCollectionInUseException` (HTTP 400) for a delete of a
+/// collection that still holds a CIDR block.
+///
+/// The ONE place this service words that refusal. MESSAGELESS, like the three
+/// refusals above it: Route 53 reports this class as the error's identity alone —
+/// the `Error` element carries `Type` and `Code` and no `Message` child — so this
+/// shape's optional `message` member is left unset and the serializer emits no
+/// element for it. Recorded behaviour: a delete addressed at a collection that
+/// still holds a block is answered HTTP 400 with that two-element `Error` and no
+/// `Message` element at all. The shape's own documentation ("This CIDR collection
+/// is in use, and isn't empty") documents the class rather than a sentence the
+/// service sends, and the collection the caller addressed is the one thing its own
+/// request named.
+pub fn cidr_collection_in_use() -> CidrCollectionInUseException {
+    CidrCollectionInUseException { message: None }
 }
 
 /// The modelled `NoSuchHostedZone` (HTTP 404) for a zone id that names no zone

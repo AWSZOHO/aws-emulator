@@ -61,16 +61,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::no_such_cidr_collection;
-
-/// The refusal text this operation answers a delete of a collection that still holds a
-/// CIDR block with (`CidrCollectionInUseException`, HTTP 400).
-///
-/// The sentence the model states for this error class, which is about the COLLECTION
-/// rather than about the request: what a caller acts on is emptying the collection
-/// (`ChangeCidrCollection` with `DELETE_IF_EXISTS`) and asking again.
-const CIDR_COLLECTION_IN_USE_MESSAGE: &str =
-    "This CIDR collection is in use, and isn't empty.";
+use crate::state::{cidr_collection_in_use, no_such_cidr_collection};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -163,11 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds a CIDR block is not one this delete takes away, so the blocks come out
         // first (`ChangeCidrCollection` with `DELETE_IF_EXISTS`) and the collection after.
         if !held.is_empty() {
+            // The refusal is MESSAGELESS: the service answers this class by its identity
+            // alone, which `cidr_collection_in_use` is the one place to word.
             return Err(
                 DeleteCidrCollectionErrorModeled::CidrCollectionInUseException(
-                    CidrCollectionInUseException {
-                        message: Some(CIDR_COLLECTION_IN_USE_MESSAGE.to_string()),
-                    },
+                    cidr_collection_in_use(),
                 )
                 .into(),
             );

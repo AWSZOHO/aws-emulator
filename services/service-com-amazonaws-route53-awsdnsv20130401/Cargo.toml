@@ -42,6 +42,10 @@ spki = "0.7"
 # ECDSAP256SHA256 signature over its DNSKEY record set (`state::signing_key`), both from
 # the maintained library rather than composed here. Already in this workspace's lock file.
 aws-lc-rs = "1"
+# `ipnet`: the ONE reading of a CIDR block a change asks a collection to hold
+# (`state::cidr_prefix`) — the address, its family's mask width and whether the block is the
+# network itself — by the maintained parser rather than by arithmetic written out here.
+ipnet = "2"
 # The request-schema check (`service::xml_schema`) reads the request body with a
 # maintained XML reader rather than looking at the text, and takes the position a
 # schema violation names from that reader's own progress through the body.

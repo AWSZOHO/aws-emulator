@@ -90,6 +90,7 @@ use super::types::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::state::cidr_prefix::{invalid_cidr_prefix, is_cidr_prefix};
 use crate::state::{
     cidr_block_in_use, cidr_collection_version_mismatch, no_such_cidr_collection,
     MAX_CIDR_BLOCKS_PER_COLLECTION,
@@ -216,6 +217,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(LIMITS_EXCEEDED_MESSAGE.to_string()),
             })
             .into());
+        }
+
+        // What the change CARRIES, checked before anything the request names is resolved: a
+        // collection "contains authoritative IP information mapping blocks to one or multiple
+        // locations", so an entry of a `CidrList` that spells no block of the address space
+        // names nothing that could be mapped to a location — the modelled `InvalidInput`
+        // (HTTP 400), worded by `invalid_cidr_prefix` over the entry the request sent. Every
+        // entry of every change is asked, whichever `Action` carries it, and the request is
+        // refused as a WHOLE at the first faulty one, so nothing it asks for is written.
+        if let Some(faulty) = input
+            .changes
+            .iter()
+            .flat_map(|change| change.cidr_list.iter())
+            .find(|block| !is_cidr_prefix(block))
+        {
+            return Err(
+                ChangeCidrCollectionErrorModeled::InvalidInput(invalid_cidr_prefix(faulty)).into(),
+            );
         }
 
         // The collection as it stands, read under a BRIEF lock: the result is computed with
