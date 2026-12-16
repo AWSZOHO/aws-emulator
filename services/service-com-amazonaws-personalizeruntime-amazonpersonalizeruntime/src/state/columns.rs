@@ -39,6 +39,10 @@
 //! same way ([`set`]), so no seam that fills a row one column at a time can grow a second
 //! column for one field either.
 //!
+//! Counting the columns a reader NAMES ([`distinct_fields`]) is the same question asked of
+//! a list of names instead of a row: each name folds to its one field, so a list naming one
+//! field under two spellings counts the one column it asks for.
+//!
 //! Reading one field out of a finished row ([`value_of`]) walks the keys of THAT ONE row
 //! once, comparing names as character streams without allocating, and answers from the
 //! row's OWN key for the field ([`key_of`]) rather than from the key that happens to match
@@ -98,6 +102,21 @@ pub fn set(columns: &mut BTreeMap<String, String>, column: &str, value: String) 
 pub fn is_among<'a>(held: impl IntoIterator<Item = &'a str>, column: &str) -> bool {
     held.into_iter()
         .any(|name| names_same_column(name, column))
+}
+
+/// How many dataset FIELDS a sequence of column names names — how many columns a reader
+/// naming them asks for.
+///
+/// A reader names a FIELD and not a string, so two spellings of one field name ONE column:
+/// a sequence naming the same field twice asks for one column, which is what the admitted
+/// column list of such a request carries. A bound on how many COLUMNS a reader may name is
+/// therefore measured against this, never against how many entries the sequence carries.
+pub fn distinct_fields<'a>(names: impl IntoIterator<Item = &'a str>) -> usize {
+    names
+        .into_iter()
+        .map(field_name)
+        .collect::<BTreeSet<String>>()
+        .len()
 }
 
 /// Whether `fields` — a snapshot of the fields a row held ([`Row::fields`]) — holds the

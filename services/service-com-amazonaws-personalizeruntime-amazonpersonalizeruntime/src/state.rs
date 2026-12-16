@@ -1119,13 +1119,22 @@ fn items_metadata_columns(
 /// It is therefore applied where [`metadata_bounded_max`] applies it: in front of the
 /// bound it would otherwise lower, so no member is ever measured against a maximum taken
 /// from a column list the service refuses.
+///
+/// What the sentence counts is COLUMNS, and an entry of the list names a dataset FIELD
+/// rather than a string ([`columns`]), so the count is of the fields the list names
+/// ([`columns::distinct_fields`]) and not of the entries the caller wrote: a list naming
+/// one field under two spellings asks for the one column
+/// [`metadata_columns_in_catalog`] admits for it, so the two halves of one
+/// `metadataColumns` reading count a column the same way. (The list LENGTH bounds of this
+/// service — `inputList`, [`list_past_max`] — are stated as lengths of a list and so keep
+/// counting entries.)
 fn capped_items_columns(
     metadata_columns: Option<&HashMap<String, Vec<String>>>,
 ) -> Result<Option<&[String]>, Denied> {
     let Some(requested) = items_metadata_columns(metadata_columns) else {
         return Ok(None);
     };
-    if requested.len() > MAX_METADATA_COLUMNS {
+    if columns::distinct_fields(requested.iter().map(String::as_str)) > MAX_METADATA_COLUMNS {
         return Err(Denied::constraint(
             METADATA_COLUMNS_PATH,
             &format!("at most {MAX_METADATA_COLUMNS} columns can be provided"),
