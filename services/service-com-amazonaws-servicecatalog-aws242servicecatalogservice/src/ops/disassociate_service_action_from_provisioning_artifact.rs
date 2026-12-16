@@ -142,14 +142,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
 
         // What removing an association does is the store's own rule
-        // (`crate::state::disassociate_service_action_from_artifact`): the version the
-        // association hangs off has to exist, and what is removed is the (version,
-        // action) PAIR, so a pair the store does not hold is the not-found — whether the
-        // action was never associated with this version or has already been
-        // disassociated from it. The batch operation removes the same pair through the
-        // same rule, so all this handler does is lift a refusal into the error THIS
-        // operation models for it; every refusal of that rule reachable here is a
-        // not-found, there being nothing to duplicate or exceed in a removal.
+        // (`crate::state::disassociate_service_action_from_artifact`): the action, the
+        // product and the version the association is made out of are resolved first, so
+        // an identifier this account holds no resource for is refused as that resource
+        // being absent; what is then removed is the (version, action) PAIR, so a pair the
+        // store does not hold is the not-found — whether the action was never associated
+        // with this version or has already been disassociated from it. The batch
+        // operation removes the same pair through the same rule, so all this handler does
+        // is lift a refusal into the error THIS operation models for it; every refusal of
+        // that rule reachable here is a not-found, there being nothing to duplicate or
+        // exceed in a removal.
         match state.disassociate_service_action_from_artifact(
             &input.product_id,
             &input.provisioning_artifact_id,

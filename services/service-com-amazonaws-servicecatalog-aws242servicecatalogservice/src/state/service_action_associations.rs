@@ -109,11 +109,16 @@ impl CatalogState {
 
     /// Remove that same association, or answer why it could not be removed.
     ///
-    /// The version the association hangs off has to exist before anything can be removed
-    /// from it. What is removed is the (version, action) PAIR, so a pair the store does
-    /// not hold is the not-found: there is no association to remove, whether the action
-    /// was never associated with this version or has already been disassociated from it.
-    /// The action's own record is untouched — it is the ASSOCIATION that is removed, and
+    /// The three resources the association is made out of are resolved in the same order a
+    /// removal as a storing of one does — the action, then the product, then the version —
+    /// so an identifier this account holds no resource for is refused as THAT resource
+    /// being absent, and never as an association that is merely not stored: an identifier
+    /// naming no action is a fault no retry mends, while a pair that is not stored is the
+    /// removal already being done. Only once all three resolve is the (version, action)
+    /// PAIR the removal addresses looked for, and a pair the store does not hold is the
+    /// not-found: there is no association to remove, whether the action was never
+    /// associated with this version or has already been disassociated from it. The
+    /// action's own record is untouched — it is the ASSOCIATION that is removed, and
     /// `DeleteServiceAction` is what removes the action itself.
     pub fn disassociate_service_action_from_artifact(
         &mut self,
@@ -121,6 +126,11 @@ impl CatalogState {
         provisioning_artifact_id: &str,
         service_action_id: &str,
     ) -> Result<(), ServiceActionAssociationRefusal> {
+        if !self.service_actions.contains_key(service_action_id) {
+            return Err(not_found(super::service_action_not_found_message(
+                service_action_id,
+            )));
+        }
         let artifact = self.addressed_provisioning_artifact(product_id, provisioning_artifact_id)?;
         if !artifact.service_action_ids.remove(service_action_id) {
             return Err(not_found(association_message(
@@ -158,7 +168,8 @@ impl CatalogState {
 /// The sentence a refusal about the ASSOCIATION ITSELF states: an association IS the
 /// (action, product, version) triple, so a refusal about one names all three — the action
 /// first, then what is or is not the case of it, then the product and the version the
-/// association hangs off, each under the modelled shape's own name.
+/// association hangs off, each under the lower-camel spelling of the request member that
+/// carried it ([`PRODUCT_IN_SENTENCE`], [`PROVISIONING_ARTIFACT_IN_SENTENCE`]).
 ///
 /// One template for both halves of the rule — a pair already stored and a pair that is not
 /// stored — so a caller reads the same triple back whichever way the request was refused,
@@ -170,10 +181,20 @@ fn association_message(
     provisioning_artifact_id: &str,
 ) -> String {
     format!(
-        "Service action {service_action_id} {state_of_it} Product {product_id} and \
-         ProvisioningArtifact {provisioning_artifact_id}"
+        "Service action {service_action_id} {state_of_it} {PRODUCT_IN_SENTENCE} {product_id} and \
+         {PROVISIONING_ARTIFACT_IN_SENTENCE} {provisioning_artifact_id}"
     )
 }
+
+/// How a refusal about the association names the PRODUCT the version hangs off: the
+/// `ProductId` member's name without its `Id` suffix, lower-camel, which for a one-word
+/// name is all lower case.
+const PRODUCT_IN_SENTENCE: &str = "product";
+
+/// How that same refusal names the VERSION: the `ProvisioningArtifactId` member's name
+/// without its `Id` suffix, lower-camel — so the second word keeps its capital where the
+/// first loses its own.
+const PROVISIONING_ARTIFACT_IN_SENTENCE: &str = "provisioningArtifact";
 
 /// The not-found refusal, worded by the caller: the action, the product, the version and
 /// the pair a removal addresses are all refused this way, so the kind is spelled once.
