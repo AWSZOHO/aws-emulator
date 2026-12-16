@@ -414,21 +414,29 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// The steps this service owes Amazon ECS at `now`, with each job marked as having its step
     /// taken, so two concurrent callers never run one job's container twice.
     ///
-    /// Walked in job-id order and capped at [`MAX_TASK_STEPS_PER_CALL`], so which steps a drain
-    /// takes depends on the store and not on how a map happened to be iterated.
+    /// Capped at [`MAX_TASK_STEPS_PER_CALL`], and walked in job-id order CONTINUING WHERE THE
+    /// LAST DRAIN STOPPED ([`DrainTurn`]) — so which steps one drain takes depends on the store
+    /// and not on how a map happened to be iterated, and a job whose id sorts behind a cap's
+    /// worth of other live jobs still gets its turn instead of owing its step for as long as
+    /// they are there.
     fn take_task_steps(&mut self, now: i64) -> Vec<Step> {
-        let mut ids: Vec<String> = self
-            .jobs
-            .values()
-            .filter(|job| job.task_dispatch != JobTaskDispatch::Waiting)
-            .map(|job| job.job_id.clone())
-            .collect();
-        ids.sort();
+        let ids: Vec<String> = self.task_steps_turn.in_turn(
+            self.jobs
+                .values()
+                .filter(|job| job.task_dispatch != JobTaskDispatch::Waiting)
+                .map(|job| job.job_id.clone())
+                .collect(),
+        );
         let mut steps: Vec<Step> = Vec::new();
+        // The candidate this walk last EXAMINED, which is where the next walk continues from —
+        // recorded whether or not that candidate owed a step, so a job that owes none cannot
+        // hold the walk at the same place twice.
+        let mut stopped_at: Option<String> = None;
         for id in ids {
             if steps.len() >= MAX_TASK_STEPS_PER_CALL {
                 break;
             }
+            stopped_at = Some(id.clone());
             // Everything the decision reads is taken off the record HERE, so the step below is
             // chosen with no borrow of the store outstanding.
             let Some((dispatch, terminal, attempted_at, task_arn, cluster, region)) =
@@ -517,6 +525,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 self.set_job_due(&id, Some(now + TASK_DISPATCH_RETRY_AFTER_MILLIS));
             }
             steps.push(step);
+        }
+        if let Some(id) = stopped_at {
+            self.task_steps_turn.stopped_at(&id);
         }
         steps
     }
@@ -1275,6 +1286,75 @@ mod tests {
         let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
         store.jobs.insert(job.job_id.clone(), job);
         store
+    }
+
+    /// RULE: a drain takes a bounded number of steps, and the jobs it could not reach are the
+    /// ones the NEXT drain reaches — so every job with a live task is served within the drains
+    /// its number divided by that bound takes, whatever its id is.
+    #[test]
+    fn a_bounded_drain_serves_every_live_jobs_step_in_turn() {
+        /// One row: how many jobs hold a live task at once.
+        struct Row {
+            case: &'static str,
+            live: usize,
+        }
+        // The rows differ along how the live jobs compare with one drain's bound
+        // ([`MAX_TASK_STEPS_PER_CALL`]): several times it, one past it, exactly it, and under
+        // it — the last being the case one drain serves entirely.
+        const ROWS: &[Row] = &[
+            Row {
+                case: "three times the steps one drain takes",
+                live: MAX_TASK_STEPS_PER_CALL * 3,
+            },
+            Row {
+                case: "one job past the steps one drain takes",
+                live: MAX_TASK_STEPS_PER_CALL + 1,
+            },
+            Row {
+                case: "exactly the steps one drain takes",
+                live: MAX_TASK_STEPS_PER_CALL,
+            },
+            Row {
+                case: "fewer jobs than one drain takes steps",
+                live: 2,
+            },
+        ];
+        for row in ROWS {
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            let ids: Vec<String> = (0..row.live)
+                .map(|index| format!("job-{index:04}"))
+                .collect();
+            for id in &ids {
+                let mut job = placed(JOB_RUNNING, JobTaskDispatch::Running);
+                job.job_id.clone_from(id);
+                job.job_arn =
+                    ::engine::emulator_arn(ARN_SERVICE, DEFAULT_REGION, &format!("job/{id}"));
+                store.jobs.insert(id.clone(), job);
+            }
+            // A read of a task leaves this store as it was, so what differs between these
+            // drains is only whose turn it is.
+            let drains = row.live.div_ceil(MAX_TASK_STEPS_PER_CALL);
+            let mut served: Vec<String> = Vec::new();
+            for drain in 0..drains {
+                let steps = store.take_task_steps(1_000 + drain as i64);
+                assert!(
+                    steps.len() <= MAX_TASK_STEPS_PER_CALL,
+                    "case {:?}: one drain performs at most {MAX_TASK_STEPS_PER_CALL} steps, got \
+                     {}",
+                    row.case,
+                    steps.len()
+                );
+                served.extend(steps.iter().map(|step| step.job_id().to_string()));
+            }
+            for id in &ids {
+                assert!(
+                    served.contains(id),
+                    "case {:?}: {id} owes a read of its task, so it must be served within \
+                     {drains} drain(s), got {served:?}",
+                    row.case
+                );
+            }
+        }
     }
 
     /// RULE: a read of a job's task that says NOTHING leaves the job in the status it already

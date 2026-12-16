@@ -101,6 +101,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod array_jobs;
 mod attempt_timeout;
 mod attempt_work;
+mod bounded_drain;
 mod compute_capacity;
 mod consumable_claims;
 mod container_run;
@@ -129,6 +130,7 @@ mod share_selection;
 pub use array_jobs::*;
 pub use attempt_timeout::*;
 pub use attempt_work::*;
+pub use bounded_drain::*;
 pub use consumable_claims::*;
 pub use container_run::*;
 pub use described_collections::*;
@@ -2546,6 +2548,14 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     /// rather than merely forgotten — never the one now driving this store
     /// (see [`Self::set_clock_pump`]).
     clock_pump: Option<::tokio::task::JoinHandle<()>>,
+    /// Where the last bounded walk of the Amazon ECS TASK plane stopped, so the next one
+    /// continues from there ([`bounded_drain`]): the steps one drain performs are capped
+    /// ([`MAX_TASK_STEPS_PER_CALL`]), so a store holding more live jobs than that cap owes
+    /// work to every one of them and each has to get its turn.
+    task_steps_turn: DrainTurn,
+    /// The same, for the bounded walk of the SERVICE JOB plane
+    /// ([`MAX_DISPATCH_STEPS_PER_CALL`]).
+    dispatch_steps_turn: DrainTurn,
 }
 
 impl ComAmazonawsBatchAwsbatchv20160810State {

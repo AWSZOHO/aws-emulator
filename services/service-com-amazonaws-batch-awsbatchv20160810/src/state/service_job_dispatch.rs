@@ -457,16 +457,23 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// The dispatch steps this service owes at `now`, with each job marked as having its step
     /// taken, so two concurrent callers never hand one payload on twice.
     ///
-    /// Walked in job-id order and capped at [`MAX_DISPATCH_STEPS_PER_CALL`], so which steps a
-    /// call takes depends on the store and not on how a map happened to be iterated.
+    /// Capped at [`MAX_DISPATCH_STEPS_PER_CALL`], and walked in job-id order CONTINUING WHERE
+    /// THE LAST CALL STOPPED ([`DrainTurn`]) — the task plane's rule on this plane: which steps
+    /// one call takes depends on the store and not on how a map happened to be iterated, and a
+    /// job whose id sorts behind a cap's worth of other live jobs still gets its turn.
     fn take_dispatch_steps(&mut self, now: i64) -> Vec<Step> {
-        let mut ids: Vec<String> = self.service_jobs.keys().cloned().collect();
-        ids.sort();
+        let ids: Vec<String> = self
+            .dispatch_steps_turn
+            .in_turn(self.service_jobs.keys().cloned().collect());
         let mut steps: Vec<Step> = Vec::new();
+        // Where this walk stopped, recorded whether or not that job owed a step (the task
+        // plane's own walk records it the same way).
+        let mut stopped_at: Option<String> = None;
         for id in ids {
             if steps.len() >= MAX_DISPATCH_STEPS_PER_CALL {
                 break;
             }
+            stopped_at = Some(id.clone());
             let Some(job) = self.service_jobs.get(&id) else {
                 continue;
             };
@@ -522,6 +529,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 }
             }
             steps.push(step);
+        }
+        if let Some(id) = stopped_at {
+            self.dispatch_steps_turn.stopped_at(&id);
         }
         steps
     }
@@ -776,6 +786,81 @@ impl ServiceJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a call takes a bounded number of dispatch steps, and the jobs it could not reach
+    /// are the ones the NEXT call reaches — so every service job owed a step is served within
+    /// the calls its number divided by that bound takes, whatever its id is.
+    #[test]
+    fn a_bounded_call_serves_every_dispatched_jobs_step_in_turn() {
+        /// One row: how many service jobs owe a step at once.
+        struct Row {
+            case: &'static str,
+            owing: usize,
+        }
+        // The rows differ along how the owed steps compare with one call's bound
+        // ([`MAX_DISPATCH_STEPS_PER_CALL`]): several times it, one past it, exactly it, and
+        // under it — the last being the case one call serves entirely.
+        const ROWS: &[Row] = &[
+            Row {
+                case: "three times the steps one call takes",
+                owing: MAX_DISPATCH_STEPS_PER_CALL * 3,
+            },
+            Row {
+                case: "one job past the steps one call takes",
+                owing: MAX_DISPATCH_STEPS_PER_CALL + 1,
+            },
+            Row {
+                case: "exactly the steps one call takes",
+                owing: MAX_DISPATCH_STEPS_PER_CALL,
+            },
+            Row {
+                case: "fewer jobs than one call takes steps",
+                owing: 2,
+            },
+        ];
+        for row in ROWS {
+            let mut store = ComAmazonawsBatchAwsbatchv20160810State::default();
+            let ids: Vec<String> = (0..row.owing)
+                .map(|index| format!("service-job-{index:04}"))
+                .collect();
+            for id in &ids {
+                store.service_jobs.insert(
+                    id.clone(),
+                    ServiceJob {
+                        job_id: id.clone(),
+                        job_name: id.clone(),
+                        status: SERVICE_JOB_RUNNING.to_string(),
+                        dispatch_state: ServiceJobDispatchState::Dispatched,
+                        service_resource_name: Some(id.clone()),
+                        ..ServiceJob::default()
+                    },
+                );
+            }
+            // A read of the work a job was dispatched as leaves this store as it was, so what
+            // differs between these calls is only whose turn it is.
+            let calls = row.owing.div_ceil(MAX_DISPATCH_STEPS_PER_CALL);
+            let mut served: Vec<String> = Vec::new();
+            for call in 0..calls {
+                let steps = store.take_dispatch_steps(1_000 + call as i64);
+                assert!(
+                    steps.len() <= MAX_DISPATCH_STEPS_PER_CALL,
+                    "case {:?}: one call performs at most {MAX_DISPATCH_STEPS_PER_CALL} steps, \
+                     got {}",
+                    row.case,
+                    steps.len()
+                );
+                served.extend(steps.iter().map(|step| step.job_id().to_string()));
+            }
+            for id in &ids {
+                assert!(
+                    served.contains(id),
+                    "case {:?}: {id} owes a read of the work it was dispatched as, so it must be \
+                     served within {calls} call(s), got {served:?}",
+                    row.case
+                );
+            }
+        }
+    }
 
     /// RULE: a dispatched service job's `ServiceJobStatus` is the status of the work it was
     /// dispatched as, in this service's own vocabulary.
