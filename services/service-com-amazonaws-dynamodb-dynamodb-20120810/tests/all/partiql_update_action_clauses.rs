@@ -2,33 +2,32 @@
 
 //! End-to-end tests for the ACTION CLAUSES of a PartiQL `UPDATE`.
 //!
-//! One rule, over every surface that runs a statement: an action clause states a LIST of
-//! actions, its members separated by commas — a `SET` states one or more assignments
-//! (`SET x = 1, y = 2`), a `REMOVE` one or more paths (`REMOVE a, b`) — and a statement states
-//! a FURTHER list by writing the clause keyword again (`SET x = 1 SET y = 2`,
-//! `REMOVE a REMOVE b`). A statement applies as many actions as it writes, in the order it
-//! writes them.
+//! One rule, over every surface that runs a statement: an action clause states ONE action — a
+//! `SET` one assignment, a `REMOVE` one path — and a statement states a FURTHER action by
+//! writing the clause keyword again (`SET x = 1 SET y = 2`, `REMOVE a REMOVE b`). A statement
+//! applies as many actions as it writes, in the order it writes them.
 //!
-//! A comma stands BETWEEN two members of the list it opens, so text that states no action
-//! where the next member belongs — a keyword, another comma, the end of the text — is refused
-//! with that POSITION's own parse defect; and text carrying on where the whole action list is
-//! complete with anything but a clause keyword, the predicate or the `RETURNING` clause is a
-//! token past an expression the grammar reads no further. Either way the WHOLE statement is
-//! refused — 400 `ValidationException` carrying the parse-defect sentence — before any of its
-//! actions touches the item.
+//! Text carrying on where one action is COMPLETE with anything but a clause keyword, the
+//! predicate or the `RETURNING` clause — a bare name, or the comma SQL would join a second
+//! assignment with — is a token past an expression the grammar reads no further, and the WHOLE
+//! statement is refused (400 `ValidationException` carrying the parse-defect sentence) before
+//! any of its actions touches the item.
 //!
 //! The commas the grammar states inside a VALUE are untouched by that: a projection list, an
 //! `INSERT`'s tuple, a list/map/bag literal and a function's argument list each carry commas
 //! that are part of the value or clause they stand in.
 //!
-//! The tables span what the rule generalises over rather than one statement: how a statement
-//! joins its actions (a comma, a repeated keyword, both), how many it states, which kinds
-//! stand beside each other, where text states no action where one belongs (before the
-//! predicate, before the `RETURNING` clause, at the end of the text, doubled, a keyword of
-//! either clause), which order the statement states its source in, how it spells its
-//! keywords, what stands on an assignment's right-hand side (a scalar, a list, a map and a
-//! bag literal, a call, arithmetic), which document an action names, and which surface runs it
-//! (`ExecuteStatement`, `BatchExecuteStatement`, `ExecuteTransaction`).
+//! The tables span what the rule generalises over rather than one statement: how many actions
+//! a statement states, which kinds stand beside each other, what stands past a complete action
+//! (a bare name, a comma, a keyword of either clause, the end of the text), which order the
+//! statement states its source in, how it spells its keywords, what stands on an assignment's
+//! right-hand side (a scalar, a list, a map and a bag literal, a call, arithmetic), which
+//! document an action names, and which surface runs it (`ExecuteStatement`,
+//! `BatchExecuteStatement`, `ExecuteTransaction`).
+//!
+//! The comma rule itself is driven over its own table in
+//! `tests/all/partiql_update_comma_action_lists.rs`, which pins what an item a statement like
+//! that names keeps.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -46,19 +45,6 @@ const KEY: &str = "one";
 /// preamble plus the parser's fixed phrase for that position.
 const UNEXPECTED_TOKEN: &str =
     "Statement wasn't well formed, can't be processed: Unexpected token after expression";
-
-/// The same preamble over the phrase a KEYWORD of the dialect standing where the grammar
-/// admits none earns.
-const UNEXPECTED_KEYWORD: &str =
-    "Statement wasn't well formed, can't be processed: Unexpected keyword";
-
-/// The same preamble over the phrase a position the text RUNS OUT at earns.
-const UNEXPECTED_TERM: &str = "Statement wasn't well formed, can't be processed: Unexpected term";
-
-/// The same preamble over the phrase a token that is no NAME, where only a name may stand,
-/// earns.
-const EXPECTED_IDENTIFIER: &str =
-    "Statement wasn't well formed, can't be processed: Expected identifier for simple path";
 
 /// The item the fixture seeds, which every row starts from.
 fn seeded_item() -> Value {
@@ -115,83 +101,70 @@ fn sorted_members(value: &Value) -> Value {
     }
 }
 
-/// The statements that state no action where the next member of a clause list belongs, or
-/// carry a token where the whole action list is already complete, each with the case it
-/// covers and the sentence that position earns.
+/// The statements that carry a token where the action they state is already complete, each
+/// with the case it covers.
 ///
-/// The rows differ along what stands where the next action belongs (a keyword of the
-/// predicate, of the `RETURNING` clause, of either action clause, another comma, the end of
-/// the text) and along what stands past a COMPLETE list (a bare name, an assignment after a
-/// removal list) — and the same positions in the order that states the source first.
-fn text_that_states_no_action_there() -> Vec<(&'static str, String, &'static str)> {
+/// The rows differ along what stands past the complete action (a comma, a comma followed by a
+/// keyword of the predicate, of the `RETURNING` clause or of either action clause, another
+/// comma, the end of the text, a bare name) — and the same positions in the order that states
+/// the source first.
+fn text_that_stands_past_a_complete_action() -> Vec<(&'static str, String)> {
     vec![
         (
-            "the predicate's keyword where the next assignment belongs",
+            "a comma followed by the predicate's keyword",
             format!("UPDATE \"{TABLE}\" SET x = 1, WHERE pk = '{KEY}'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "the RETURNING keyword where the next assignment belongs",
+            "a comma followed by the RETURNING keyword",
             format!("UPDATE \"{TABLE}\" SET x = 1, RETURNING ALL NEW * WHERE pk = '{KEY}'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "the clause keyword again where the next assignment belongs",
+            "a comma followed by the clause keyword again",
             format!("UPDATE \"{TABLE}\" SET x = 1, SET y = 2 WHERE pk = '{KEY}'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "the other clause's keyword where the next assignment belongs",
+            "a comma followed by the other clause's keyword",
             format!("UPDATE \"{TABLE}\" SET x = 1, REMOVE b WHERE pk = '{KEY}'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "the predicate's keyword where the next removal belongs",
+            "a removal's comma followed by the predicate's keyword",
             format!("UPDATE \"{TABLE}\" REMOVE a, WHERE pk = '{KEY}'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "another comma where the next assignment belongs",
+            "a doubled comma",
             format!("UPDATE \"{TABLE}\" SET x = 1,, y = 2 WHERE pk = '{KEY}'"),
-            EXPECTED_IDENTIFIER,
         ),
         (
-            "the text running out where the next assignment belongs",
+            "a comma the text runs out after",
             format!("UPDATE \"{TABLE}\" SET x = 1,"),
-            UNEXPECTED_TERM,
         ),
         (
-            "the text running out where the next removal belongs",
+            "a removal's comma the text runs out after",
             format!("UPDATE \"{TABLE}\" REMOVE a,"),
-            UNEXPECTED_TERM,
         ),
         (
             "the source stated first, with the text running out after a comma",
             format!("FROM \"{TABLE}\" WHERE pk = '{KEY}' SET x = 1,"),
-            UNEXPECTED_TERM,
         ),
         (
             "a bare name past a complete assignment",
             format!("UPDATE \"{TABLE}\" SET x = 1 y = 2 WHERE pk = '{KEY}'"),
-            UNEXPECTED_TOKEN,
         ),
         (
-            "an assignment past a complete removal list",
-            format!("UPDATE \"{TABLE}\" REMOVE a, b x = 1 WHERE pk = '{KEY}'"),
-            UNEXPECTED_TOKEN,
+            "an assignment past a complete removal",
+            format!("UPDATE \"{TABLE}\" REMOVE a x = 1 WHERE pk = '{KEY}'"),
         ),
     ]
 }
 
-/// RULE: text that states no action where the next member of a clause list belongs, and text
-/// standing past a complete action list, are refused (400 `ValidationException` with the
+/// RULE: text standing past a complete action is refused (400 `ValidationException` with the
 /// parse-defect sentence for that position) and the addressed item is left exactly as it
 /// stood.
 #[tokio::test]
-async fn text_where_no_action_stands_refuses_the_whole_statement() {
+async fn text_past_a_complete_action_refuses_the_whole_statement() {
     let router = seeded().await;
 
-    for (case, statement, expected) in text_that_states_no_action_there() {
+    for (case, statement) in text_that_stands_past_a_complete_action() {
         let (status, answered) = call(
             &router,
             "ExecuteStatement",
@@ -209,8 +182,8 @@ async fn text_where_no_action_stands_refuses_the_whole_statement() {
         );
         assert_eq!(
             message(&answered),
-            expected,
-            "case {case:?} ({statement:?}): expected {expected:?}, got {answered}"
+            UNEXPECTED_TOKEN,
+            "case {case:?} ({statement:?}): expected {UNEXPECTED_TOKEN:?}, got {answered}"
         );
         let held = stored(&router).await;
         assert_eq!(
@@ -268,7 +241,7 @@ async fn two_actions_may_not_name_the_same_document() {
 #[tokio::test]
 async fn the_clause_form_is_the_same_in_a_batch_and_in_a_transaction() {
     let router = seeded().await;
-    let stated = format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 WHERE pk = '{KEY}'");
+    let stated = format!("UPDATE \"{TABLE}\" SET x = 1 SET y = 2 WHERE pk = '{KEY}'");
     let defective = format!("UPDATE \"{TABLE}\" SET x = 1 y = 2 WHERE pk = '{KEY}'");
 
     // A batch answers 200: the slot stating its actions as the grammar does applies both of
@@ -377,76 +350,12 @@ struct ServedRow {
 /// The statements that state their actions as this grammar does, each with what the
 /// addressed item must carry afterwards.
 ///
-/// The rows differ along how a statement JOINS its actions (a comma, a repeated clause
-/// keyword, both), how many it states, which kinds of action stand beside each other, what
-/// the assignments' right-hand sides are (a scalar, a list, a map and a bag literal, a call,
-/// arithmetic), which document an action names, the order the source is stated in, and how
-/// the keywords are spelled.
+/// The rows differ along how many actions the statement states, which kinds stand beside each
+/// other, what the assignments' right-hand sides are (a scalar, a list, a map and a bag
+/// literal, a call, arithmetic), which document an action names, the order the source is
+/// stated in, and how the keywords are spelled.
 fn served_table() -> Vec<ServedRow> {
     vec![
-        ServedRow {
-            case: "two assignments separated by a comma",
-            statement: format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 WHERE pk = '{KEY}'"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
-        },
-        ServedRow {
-            case: "three assignments separated by commas",
-            statement: format!(
-                "UPDATE \"{TABLE}\" SET x = 1, y = 2, z = 3 WHERE pk = '{KEY}'"
-            ),
-            expected: vec![
-                ("x", json!({"N": "1"})),
-                ("y", json!({"N": "2"})),
-                ("z", json!({"N": "3"})),
-            ],
-        },
-        ServedRow {
-            case: "two removals separated by a comma",
-            statement: format!("UPDATE \"{TABLE}\" REMOVE a, b WHERE pk = '{KEY}'"),
-            expected: vec![("a", Value::Null), ("b", Value::Null)],
-        },
-        ServedRow {
-            case: "a removal list naming a list element beside an attribute",
-            statement: format!("UPDATE \"{TABLE}\" REMOVE l[0], note WHERE pk = '{KEY}'"),
-            expected: vec![("l", json!({"L": [{"N": "2"}]})), ("note", Value::Null)],
-        },
-        ServedRow {
-            case: "a comma list of assignments beside a comma list of removals",
-            statement: format!(
-                "UPDATE \"{TABLE}\" SET x = 1, y = 2 REMOVE a, note WHERE pk = '{KEY}'"
-            ),
-            expected: vec![
-                ("x", json!({"N": "1"})),
-                ("y", json!({"N": "2"})),
-                ("a", Value::Null),
-                ("note", Value::Null),
-            ],
-        },
-        ServedRow {
-            case: "a list, a map and a bag literal in one comma list",
-            statement: format!(
-                "UPDATE \"{TABLE}\" SET mixedlist = [1, 'a', true], \
-                 mixedmap = {{'a':1,'b':'x'}}, fresh = <<'p', 'q'>> WHERE pk = '{KEY}'"
-            ),
-            expected: vec![
-                (
-                    "mixedlist",
-                    json!({"L": [{"N": "1"}, {"S": "a"}, {"BOOL": true}]}),
-                ),
-                ("mixedmap", json!({"M": {"a": {"N": "1"}, "b": {"S": "x"}}})),
-                ("fresh", json!({"SS": ["p", "q"]})),
-            ],
-        },
-        ServedRow {
-            case: "the source stated first, with a comma list",
-            statement: format!("FROM \"{TABLE}\" WHERE pk = '{KEY}' SET x = 1, y = 2"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
-        },
-        ServedRow {
-            case: "keywords in lower case, with a comma list",
-            statement: format!("update \"{TABLE}\" set x = 1, y = 2 where pk = '{KEY}'"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
-        },
         ServedRow {
             case: "one assignment",
             statement: format!("UPDATE \"{TABLE}\" SET x = 'one' WHERE pk = '{KEY}'"),
@@ -567,9 +476,9 @@ fn served_table() -> Vec<ServedRow> {
     ]
 }
 
-/// RULE: every action a statement states — in a comma list or under its own clause keyword —
-/// is applied and readable afterwards, and the commas the grammar states inside a value or an
-/// argument list are still read as part of that value.
+/// RULE: every action a statement states under its own clause keyword is applied and readable
+/// afterwards, and the commas the grammar states inside a value or an argument list are still
+/// read as part of that value.
 #[tokio::test]
 async fn every_action_a_statement_states_is_applied() {
     let router = seeded().await;
@@ -625,7 +534,7 @@ async fn an_item_a_refused_statement_named_keeps_every_attribute() {
         &router,
         "ExecuteStatement",
         json!({"Statement": format!(
-            "UPDATE \"{TABLE}\" SET grown = 'one', also = 'two' WHERE pk = 'kept'"
+            "UPDATE \"{TABLE}\" SET grown = 'one' SET also = 'two' WHERE pk = 'kept'"
         )}),
     )
     .await;
@@ -644,28 +553,24 @@ async fn an_item_a_refused_statement_named_keeps_every_attribute() {
     );
 
     // Each statement below would take attributes away if any part of it ran. Every one is
-    // refused — each for the position its own text states no action at — and the item is
+    // refused — each for the token standing past the action it completes — and the item is
     // whole after each.
-    for (case, statement, expected) in [
+    for (case, statement) in [
         (
             "a removal whose comma states no further path",
             format!("UPDATE \"{TABLE}\" REMOVE grown,"),
-            UNEXPECTED_TERM,
         ),
         (
             "a removal whose comma is followed by the predicate's keyword",
             format!("UPDATE \"{TABLE}\" REMOVE grown, WHERE pk = 'kept'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
             "an assignment whose comma is followed by the removal keyword",
             format!("UPDATE \"{TABLE}\" SET a = 2, REMOVE grown WHERE pk = 'kept'"),
-            UNEXPECTED_KEYWORD,
         ),
         (
-            "a bare name past a complete removal list",
-            format!("UPDATE \"{TABLE}\" REMOVE grown, also note WHERE pk = 'kept'"),
-            UNEXPECTED_TOKEN,
+            "a bare name past a complete removal",
+            format!("UPDATE \"{TABLE}\" REMOVE grown also note WHERE pk = 'kept'"),
         ),
     ] {
         let (status, refused) = call(
@@ -676,8 +581,8 @@ async fn an_item_a_refused_statement_named_keeps_every_attribute() {
         .await;
         assert_eq!(
             (status, message(&refused)),
-            (400, expected.to_string()),
-            "case {case:?} ({statement:?}): expected {expected:?}, got {status} with \
+            (400, UNEXPECTED_TOKEN.to_string()),
+            "case {case:?} ({statement:?}): expected {UNEXPECTED_TOKEN:?}, got {status} with \
              {refused}"
         );
         let after = ok(

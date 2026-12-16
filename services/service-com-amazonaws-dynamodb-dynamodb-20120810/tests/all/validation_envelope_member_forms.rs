@@ -403,7 +403,7 @@ async fn a_transactional_action_list_outside_its_cap_states_the_member_and_the_b
             json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the member, the bound and the quoted list, \

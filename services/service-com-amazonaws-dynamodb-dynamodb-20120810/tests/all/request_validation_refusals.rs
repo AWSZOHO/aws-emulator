@@ -547,18 +547,12 @@ async fn an_index_a_request_adds_declares_its_key_attributes() {
 }
 
 // ===========================================================================
-// 5. A statement clause states a list of actions
+// 5. A statement clause states one action
 // ===========================================================================
 
 /// AWS's fixed sentence for one token past a complete statement.
 const UNEXPECTED_TOKEN: &str =
     "Statement wasn't well formed, can't be processed: Unexpected token after expression";
-
-/// AWS's fixed sentence for one of the dialect's KEYWORDS standing where the grammar admits
-/// none — which is what a clause list whose comma is followed by a keyword rather than by the
-/// next action states.
-const UNEXPECTED_KEYWORD: &str =
-    "Statement wasn't well formed, can't be processed: Unexpected keyword";
 
 #[tokio::test]
 async fn a_statement_clause_states_one_action() {
@@ -573,11 +567,9 @@ async fn a_statement_clause_states_one_action() {
     .await;
 
     // Each row: the case, the statement, and the sentence it earns — `None` for a spelling
-    // the dialect states, which is served. ONE clause states a comma-separated LIST of
-    // actions and the keyword is repeated to state a further list, so text that states no
-    // action where the next member of a list belongs earns that position's own defect, and
-    // text carrying on where the whole list is complete is a token past an expression the
-    // grammar reads no further.
+    // the dialect states, which is served. ONE clause states ONE action and the keyword is
+    // repeated to state a further one, so a comma where SQL would join a second action stands
+    // past an expression the grammar reads no further.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "one assignment per SET clause",
@@ -597,22 +589,22 @@ async fn a_statement_clause_states_one_action() {
         (
             "two assignments separated by a comma",
             "UPDATE Clauses SET c = 7, d = 8 WHERE pk = 'one'",
-            None,
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "two removals separated by a comma",
             "UPDATE Clauses REMOVE c, d WHERE pk = 'one'",
-            None,
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a comma standing before the predicate",
             "UPDATE Clauses SET c = 7, WHERE pk = 'one'",
-            Some(UNEXPECTED_KEYWORD),
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a comma standing before the predicate of a removal",
             "UPDATE Clauses REMOVE e, WHERE pk = 'one'",
-            Some(UNEXPECTED_KEYWORD),
+            Some(UNEXPECTED_TOKEN),
         ),
         (
             "a surplus word after a complete select",

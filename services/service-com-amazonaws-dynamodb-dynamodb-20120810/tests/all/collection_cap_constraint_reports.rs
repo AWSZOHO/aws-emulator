@@ -175,13 +175,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            crate::transact_items_cap_refusal::expected_cap_message(),
+            crate::transact_items_cap_refusal::expected_cap_message(&transact_gets(101)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            crate::transact_items_cap_refusal::expected_cap_message(),
+            crate::transact_items_cap_refusal::expected_cap_message(&transact_puts(101)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

@@ -245,22 +245,27 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 // The BOUND is read off the same generated input schema the walk reads it off, never off a
 // second transcription of the model.
 //
-// The two TRANSACTIONAL item lists are NOT quoted back: their recorded refusal states the
-// member and the bound alone, by the wire spelling of the member
-// (`Value at 'TransactItems' failed to satisfy constraint: Member must have length less than
-// or equal to 100`, both operations), which is the form those operations state every clause
-// of their input in ([`super::CLAUSE_FORMS`]) — so they keep the walk's own clause at both
-// ends of that bound, and nothing of the submitted list reaches the message
+// The two TRANSACTIONAL item lists are quoted back the same way: the recorded refusal of a
+// `TransactItems` list past its maximum states the member by the path the validator reports
+// it under and quotes the rejected list in that same object rendering
+// (`[TransactGetItem(get=Get(key={…}, tableName=…, projectionExpression=null,
+// expressionAttributeNames=null, workloadProfileName=null))]` for the transactional read,
+// `[TransactWriteItem(conditionCheck=null, put=Put(…), delete=null, update=null)]` for the
+// write), whatever form those operations state their other clauses in
+// ([`super::CLAUSE_FORMS`]) — the clause is the validator's own
 // (`tests/all/transact_items_cap_refusal.rs`).
 //
-// Only a list past the MAXIMUM is stated this way, which is the class that recorded refusal
-// carries. A list below the member's minimum is the empty list, whose recorded refusal states
+// Only a list past the MAXIMUM is stated this way, which is the class those recorded refusals
+// carry. A list below the member's minimum is the empty list, whose recorded refusal states
 // the member and the bound alone, so it keeps the walk's own clause
 // (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 // =============================================================================
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
+
+/// The transactional READ, whose `TransactItems` list is quoted back the same way.
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -307,6 +312,28 @@ pub fn capped_list_clause(
                 crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
                 requirement,
                 crate::state::rendered_parameterized_statements(&input.transact_statements),
+            )
+        }
+        TRANSACT_GET_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_get_items(&input.transact_items),
+            )
+        }
+        TRANSACT_WRITE_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_write_items(&input.transact_items),
             )
         }
         _ => return None,

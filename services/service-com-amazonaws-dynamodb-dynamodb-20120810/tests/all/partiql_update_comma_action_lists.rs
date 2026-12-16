@@ -1,30 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a PartiQL `UPDATE` whose action clause states a COMMA LIST applies, driven end to end
-//! over every surface that runs a statement.
+//! What a PartiQL `UPDATE` whose action clause states a COMMA where SQL would join a second
+//! action is answered with, driven end to end over every surface that runs a statement.
 //!
-//! RULE under test: an action clause states a LIST of actions, its members separated by
-//! commas — `SET x = 1, y = 2` and `REMOVE a, b` — and a statement states a further list by
-//! writing the clause keyword again. How a statement JOINS its actions is a form of the
-//! statement and not a rule about what it may do: a statement applies every action it states,
-//! in the order it states them, whichever separator stands between them and whichever surface
-//! runs it.
+//! RULE under test: one action clause of this dialect states ONE action — a `SET` one
+//! assignment, a `REMOVE` one path — and a statement states a further action by writing the
+//! clause keyword again (`SET x = 1 SET y = 2`, `REMOVE a REMOVE b`). A statement carrying on
+//! past a complete action with anything but a clause keyword, the predicate or the `RETURNING`
+//! clause — a comma, as SQL joins its assignments — is a token past an expression the grammar
+//! reads no further, and the WHOLE statement is refused 400 `ValidationException` with AWS's
+//! fixed sentence for that position. Because the refusal is of the whole statement, NO part of
+//! it is applied: the item the statement named keeps every attribute it had, the attributes it
+//! was created with and the attributes an earlier accepted statement gave it alike, and a
+//! later read reports all of them.
 //!
-//! The rows differ along what the rule generalises over: the SEPARATOR (a comma, a repeated
-//! clause keyword, and both in one statement), how many actions the list holds (two and
-//! three), the kinds that stand beside each other (assignments, removals, and both), what
-//! stands on an assignment's right-hand side (a scalar, a list literal, a map literal, a bag
-//! literal and a call), the document an action names (an attribute and a member of a map),
-//! the order the statement states its source in, and the surface running it
-//! (`ExecuteStatement`, `BatchExecuteStatement`, `ExecuteTransaction`).
+//! The commas the grammar states inside a VALUE are untouched by that: a list, map or bag
+//! literal, a function's argument list, a projection list and an `INSERT`'s tuple each carry
+//! commas that are part of the value or clause they stand in, and a statement carrying one is
+//! served.
 //!
-//! The text that states NO action where the next member of a list belongs is the boundary of
-//! this rule, and `tests/all/partiql_update_action_clauses.rs` pins it.
+//! The rows differ along what the rule generalises over: which clause the comma stands in
+//! (`SET`, `REMOVE`, and one of each in the same statement), what stands after the comma (a
+//! further action, the predicate's keyword, the clause keyword again, the end of the text),
+//! what the assignments' right-hand sides are (a scalar, a list, a map and a bag literal, a
+//! call, arithmetic), which document an action names, the order the statement states its
+//! source in, how the keywords are spelled, and which surface runs it (`ExecuteStatement`,
+//! `BatchExecuteStatement`, `ExecuteTransaction`).
+//!
+//! The text the grammar DOES read as a further action is the boundary of this rule, and
+//! `tests/all/partiql_update_action_clauses.rs` pins it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, describe_when_active, emulator, message, ok};
+use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The table every statement addresses, keyed by one string attribute.
 const TABLE: &str = "commalists";
@@ -32,7 +41,18 @@ const TABLE: &str = "commalists";
 /// The key of the item the statements address.
 const KEY: &str = "p1";
 
-/// The item the fixture seeds: the attributes the removals take away, the numbers the
+/// AWS's sentence for a token past a complete expression: the fixed statement-defect preamble
+/// plus the parser's fixed phrase for that position.
+const UNEXPECTED_TOKEN: &str =
+    "Statement wasn't well formed, can't be processed: Unexpected token after expression";
+
+/// The same sentence as one slot of a transaction states it, naming the slot the statement
+/// stood in.
+fn in_transaction_slot(index: usize) -> String {
+    format!("Validation failed in TransactStatements[{index}]: {UNEXPECTED_TOKEN}")
+}
+
+/// The item the fixture seeds: the attributes a removal would take away, the numbers the
 /// arithmetic reads, and a list a call appends to.
 fn seeded_item() -> Value {
     json!({
@@ -110,32 +130,24 @@ async fn on_surface(router: &MultiServiceRouter, surface: &str, statement: &str)
     call(router, surface, request).await
 }
 
-/// One statement form: the case, the statement, and what the addressed item must carry
-/// afterwards (`Null` asserting the attribute is gone).
+/// One statement form the comma rule is driven over: the case and the statement.
 struct Row {
     case: &'static str,
     statement: String,
-    expected: Vec<(&'static str, Value)>,
 }
 
-/// The statement forms the rule is driven over.
+/// The statements whose action clause carries a comma where a further action would stand.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "two assignments in one comma list",
+            case: "two assignments joined by a comma",
             statement: format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 WHERE pk = '{KEY}'"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
         },
         Row {
-            case: "three assignments in one comma list",
+            case: "three assignments joined by commas",
             statement: format!(
                 "UPDATE \"{TABLE}\" SET x = 'one', y = 2, z = true WHERE pk = '{KEY}'"
             ),
-            expected: vec![
-                ("x", json!({"S": "one"})),
-                ("y", json!({"N": "2"})),
-                ("z", json!({"BOOL": true})),
-            ],
         },
         Row {
             case: "a comma list of every value form the grammar reads",
@@ -143,174 +155,247 @@ fn rows() -> Vec<Row> {
                 "UPDATE \"{TABLE}\" SET mixedlist = [1, 'a', true], mixedmap = {{'a':1,'b':'x'}}, \
                  fresh = <<'p', 'q'>>, l = list_append(l, [3]), x = a + 1 WHERE pk = '{KEY}'"
             ),
-            expected: vec![
-                (
-                    "mixedlist",
-                    json!({"L": [{"N": "1"}, {"S": "a"}, {"BOOL": true}]}),
-                ),
-                ("mixedmap", json!({"M": {"a": {"N": "1"}, "b": {"S": "x"}}})),
-                ("fresh", json!({"SS": ["p", "q"]})),
-                ("l", json!({"L": [{"N": "1"}, {"N": "3"}]})),
-                ("x", json!({"N": "2"})),
-            ],
         },
         Row {
-            case: "two removals in one comma list",
+            case: "two removals joined by a comma",
             statement: format!("UPDATE \"{TABLE}\" REMOVE a, note WHERE pk = '{KEY}'"),
-            expected: vec![("a", Value::Null), ("note", Value::Null)],
         },
         Row {
-            case: "a comma list naming a map member beside an attribute",
-            statement: format!(
-                "UPDATE \"{TABLE}\" SET m.deep = 'in', x = 1 WHERE pk = '{KEY}'"
-            ),
-            expected: vec![
-                ("m", json!({"M": {"keep": {"N": "7"}, "deep": {"S": "in"}}})),
-                ("x", json!({"N": "1"})),
-            ],
+            case: "a comma joining an assignment naming a map member to one naming an attribute",
+            statement: format!("UPDATE \"{TABLE}\" SET m.deep = 'in', x = 1 WHERE pk = '{KEY}'"),
         },
         Row {
-            case: "a comma list of assignments beside a comma list of removals",
+            case: "a comma in each of two clauses",
             statement: format!(
                 "UPDATE \"{TABLE}\" SET x = 1, y = 2 REMOVE a, note WHERE pk = '{KEY}'"
             ),
-            expected: vec![
-                ("x", json!({"N": "1"})),
-                ("y", json!({"N": "2"})),
-                ("a", Value::Null),
-                ("note", Value::Null),
-            ],
         },
         Row {
-            case: "a comma list beside a repeated clause keyword",
+            case: "a comma beside a repeated clause keyword",
             statement: format!(
                 "UPDATE \"{TABLE}\" SET x = 1, y = 2 SET z = 3 WHERE pk = '{KEY}'"
             ),
-            expected: vec![
-                ("x", json!({"N": "1"})),
-                ("y", json!({"N": "2"})),
-                ("z", json!({"N": "3"})),
-            ],
         },
         Row {
-            case: "the same actions under one clause keyword each",
-            statement: format!(
-                "UPDATE \"{TABLE}\" SET x = 1 SET y = 2 SET z = 3 WHERE pk = '{KEY}'"
-            ),
-            expected: vec![
-                ("x", json!({"N": "1"})),
-                ("y", json!({"N": "2"})),
-                ("z", json!({"N": "3"})),
-            ],
-        },
-        Row {
-            case: "the source stated first, with a comma list",
+            case: "the source stated first, with a comma",
             statement: format!("FROM \"{TABLE}\" WHERE pk = '{KEY}' SET x = 1, y = 2"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
         },
         Row {
-            case: "keywords in lower case, with a comma list",
+            case: "keywords in lower case, with a comma",
             statement: format!("update \"{TABLE}\" set x = 1, y = 2 where pk = '{KEY}'"),
-            expected: vec![("x", json!({"N": "1"})), ("y", json!({"N": "2"}))],
+        },
+        Row {
+            case: "a comma followed by the predicate's keyword",
+            statement: format!("UPDATE \"{TABLE}\" SET x = 1, WHERE pk = '{KEY}'"),
+        },
+        Row {
+            case: "a comma followed by the clause keyword again",
+            statement: format!("UPDATE \"{TABLE}\" SET x = 1, SET y = 2 WHERE pk = '{KEY}'"),
+        },
+        Row {
+            case: "a comma the text runs out after",
+            statement: format!("UPDATE \"{TABLE}\" REMOVE a,"),
         },
     ]
 }
 
 #[tokio::test]
-async fn every_action_a_comma_list_states_is_applied() {
+async fn a_comma_where_a_further_action_would_stand_refuses_the_whole_statement() {
     let router = seeded().await;
 
     for row in rows() {
         reseed(&router).await;
         let (status, answered) = on_surface(&router, "ExecuteStatement", &row.statement).await;
         assert_eq!(
-            status,
-            200,
-            "case {:?} ({:?}): expected HTTP 200, got {status} with {answered}",
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
+            "case {:?} ({:?}): expected 400 ValidationException, got {status} with {answered}",
             row.case,
             row.statement
         );
-        let held = stored(&router).await;
-        for (attribute, expected) in &row.expected {
-            let actual = match held.get(*attribute) {
-                Some(value) => sorted_members(value),
-                None => Value::Null,
-            };
-            assert_eq!(
-                &actual,
-                expected,
-                "case {:?} ({:?}): expected {attribute} {expected:?}, got {held}",
-                row.case,
-                row.statement
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn one_comma_list_writes_the_same_item_on_every_surface() {
-    let router = seeded().await;
-    let statement =
-        format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 REMOVE a, note WHERE pk = '{KEY}'");
-
-    for surface in [
-        "ExecuteStatement",
-        "BatchExecuteStatement",
-        "ExecuteTransaction",
-    ] {
-        reseed(&router).await;
-        let (status, answered) = on_surface(&router, surface, &statement).await;
         assert_eq!(
-            status, 200,
-            "case {surface} running {statement:?}: expected HTTP 200, got {status} with \
-             {answered}"
-        );
-        assert_eq!(
-            answered["Responses"][0].get("Error"),
-            None,
-            "case {surface} running {statement:?}: expected no per-slot error, got {answered}"
-        );
-        let held = stored(&router).await;
-        assert_eq!(
-            held,
-            json!({"pk": {"S": KEY}, "b": {"N": "2"}, "l": {"L": [{"N": "1"}]},
-                   "m": {"M": {"keep": {"N": "7"}}}, "x": {"N": "1"}, "y": {"N": "2"}}),
-            "case {surface} running {statement:?}: expected every action applied, got {held}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_comma_list_naming_one_document_twice_is_refused_and_applies_nothing() {
-    let router = seeded().await;
-    let overlapping = "Two document paths overlap with each other; must remove or rewrite one \
-                       of these paths; path one: [x], path two: [x]";
-
-    // Overlapping paths are a rule about the PATHS and not about the separator, so a comma
-    // list earns it exactly as two clause keywords do.
-    for (case, statement) in [
-        (
-            "the same attribute assigned twice in one comma list",
-            format!("UPDATE \"{TABLE}\" SET x = 1, x = 2 WHERE pk = '{KEY}'"),
-        ),
-        (
-            "the same attribute assigned and removed across two lists",
-            format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 REMOVE x, a WHERE pk = '{KEY}'"),
-        ),
-    ] {
-        reseed(&router).await;
-        let (status, answered) = on_surface(&router, "ExecuteStatement", &statement).await;
-        assert_eq!(
-            (status, message(&answered)),
-            (400, overlapping.to_string()),
-            "case {case:?} ({statement:?}): expected {overlapping:?}, got {status} with \
-             {answered}"
+            message(&answered),
+            UNEXPECTED_TOKEN,
+            "case {:?} ({:?}): expected {UNEXPECTED_TOKEN:?}, got {answered}",
+            row.case,
+            row.statement
         );
         let held = stored(&router).await;
         assert_eq!(
             held,
             seeded_item(),
-            "case {case:?} ({statement:?}): a refused statement applies nothing, got {held}"
+            "case {:?} ({:?}): a refused statement applies nothing, got {held}",
+            row.case,
+            row.statement
         );
     }
+}
+
+#[tokio::test]
+async fn the_same_comma_is_the_same_defect_on_every_surface() {
+    let router = seeded().await;
+    let statement =
+        format!("UPDATE \"{TABLE}\" SET x = 1, y = 2 REMOVE a, note WHERE pk = '{KEY}'");
+
+    // A batch answers 200 and reports the defect in the slot that carried it; a transaction is
+    // refused as a WHOLE, naming the slot the statement stood in. Neither applies any part of
+    // it.
+    reseed(&router).await;
+    let (status, answered) = on_surface(&router, "BatchExecuteStatement", &statement).await;
+    assert_eq!(
+        (status, answered["Responses"][0]["Error"]["Code"].clone()),
+        (200, json!("ValidationError")),
+        "case the batch slot carrying the comma: expected the per-slot validation code, got \
+         {status} with {answered}"
+    );
+    assert_eq!(
+        answered["Responses"][0]["Error"]["Message"],
+        json!(UNEXPECTED_TOKEN),
+        "case the batch slot carrying the comma: expected {UNEXPECTED_TOKEN:?}, got {answered}"
+    );
+    assert_eq!(
+        stored(&router).await,
+        seeded_item(),
+        "case the batch slot carrying the comma: nothing of it is applied"
+    );
+
+    reseed(&router).await;
+    let (status, answered) = on_surface(&router, "ExecuteTransaction", &statement).await;
+    assert_eq!(
+        (status, message(&answered)),
+        (400, in_transaction_slot(0)),
+        "case the transaction slot carrying the comma: expected the slot-prefixed sentence, got \
+         {status} with {answered}"
+    );
+    assert_eq!(
+        stored(&router).await,
+        seeded_item(),
+        "case the transaction slot carrying the comma: nothing of it is applied"
+    );
+}
+
+#[tokio::test]
+async fn an_item_a_refused_statement_named_keeps_the_attributes_an_accepted_one_added() {
+    let router = seeded().await;
+
+    // Two attributes the item was NOT created with, added by a statement that states each of
+    // its actions under its own clause keyword — so a read reports them before the refused
+    // statement names the item at all.
+    ok(
+        &router,
+        "ExecuteStatement",
+        json!({"Statement": format!(
+            "UPDATE \"{TABLE}\" SET grown = 'one' SET also = 'two' WHERE pk = '{KEY}'"
+        )}),
+    )
+    .await;
+    let mut whole = seeded_item();
+    whole["grown"] = json!({"S": "one"});
+    whole["also"] = json!({"S": "two"});
+    assert_eq!(
+        stored(&router).await,
+        whole,
+        "case the accepted statement: both its actions are stored and readable"
+    );
+
+    // Each statement below would take one of those attributes away, or overwrite it, if any
+    // part of it ran; every one of them is refused for the comma it carries, and the item is
+    // whole after each.
+    for (case, statement) in [
+        (
+            "a removal list naming both of them",
+            format!("UPDATE \"{TABLE}\" REMOVE grown, also WHERE pk = '{KEY}'"),
+        ),
+        (
+            "an assignment list overwriting both of them",
+            format!("UPDATE \"{TABLE}\" SET grown = 'x', also = 'y' WHERE pk = '{KEY}'"),
+        ),
+        (
+            "a removal list past a complete assignment",
+            format!("UPDATE \"{TABLE}\" SET note = 'n' REMOVE grown, also WHERE pk = '{KEY}'"),
+        ),
+    ] {
+        let (status, answered) = on_surface(&router, "ExecuteStatement", &statement).await;
+        assert_eq!(
+            (status, message(&answered)),
+            (400, UNEXPECTED_TOKEN.to_string()),
+            "case {case:?} ({statement:?}): expected {UNEXPECTED_TOKEN:?}, got {status} with \
+             {answered}"
+        );
+        assert_eq!(
+            stored(&router).await,
+            whole,
+            "case {case:?} ({statement:?}): the refused statement took nothing away"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_commas_a_value_or_another_clause_states_are_still_read() {
+    let router = seeded().await;
+
+    // A list, a map and a bag literal, a function's argument list and arithmetic, each in its
+    // own clause: every comma here belongs to the value it stands in, so the statement is
+    // served and every action is applied.
+    reseed(&router).await;
+    let statement = format!(
+        "UPDATE \"{TABLE}\" SET mixedlist = [1, 'a', true] SET mixedmap = {{'a':1,'b':'x'}} \
+         SET fresh = <<'p', 'q'>> SET l = list_append(l, [3]) SET x = a + 1 WHERE pk = '{KEY}'"
+    );
+    let (status, answered) = on_surface(&router, "ExecuteStatement", &statement).await;
+    assert_eq!(
+        status, 200,
+        "case the values' own commas: expected HTTP 200, got {status} with {answered}"
+    );
+    let held = stored(&router).await;
+    for (attribute, expected) in [
+        (
+            "mixedlist",
+            json!({"L": [{"N": "1"}, {"S": "a"}, {"BOOL": true}]}),
+        ),
+        ("mixedmap", json!({"M": {"a": {"N": "1"}, "b": {"S": "x"}}})),
+        ("fresh", json!({"SS": ["p", "q"]})),
+        ("l", json!({"L": [{"N": "1"}, {"N": "3"}]})),
+        ("x", json!({"N": "2"})),
+    ] {
+        let actual = match held.get(attribute) {
+            Some(value) => sorted_members(value),
+            None => Value::Null,
+        };
+        assert_eq!(
+            actual, expected,
+            "case the values' own commas: expected {attribute} {expected:?}, got {held}"
+        );
+    }
+
+    // A projection list and an `INSERT`'s tuple state commas of their own too.
+    let projected = ok(
+        &router,
+        "ExecuteStatement",
+        json!({"Statement": format!("SELECT pk, b FROM \"{TABLE}\" WHERE pk = '{KEY}'")}),
+    )
+    .await;
+    assert_eq!(
+        projected["Items"][0],
+        json!({"pk": {"S": KEY}, "b": {"N": "2"}}),
+        "case a projection list: expected the attributes it named, got {projected}"
+    );
+    ok(
+        &router,
+        "ExecuteStatement",
+        json!({"Statement":
+            format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'fresh', 'a': 1, 'b': 2}}")}),
+    )
+    .await;
+    let inserted = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "fresh"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        inserted["Item"],
+        json!({"pk": {"S": "fresh"}, "a": {"N": "1"}, "b": {"N": "2"}}),
+        "case an INSERT tuple: expected every entry it listed, got {inserted}"
+    );
 }

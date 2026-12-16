@@ -2583,21 +2583,18 @@ impl StatementParser<'_> {
         Ok(InsertStatement { table, item })
     }
 
-    /// `UPDATE source (SET assignment[, assignment]* | REMOVE path[, path]*)+ WHERE
+    /// `UPDATE source (SET assignment | REMOVE path)+ WHERE
     /// predicate [RETURNING values]`,
     /// and the same statement with its source stated first (`FROM source …`, read by
     /// [`Self::statement`]).
     ///
-    /// An action clause states a LIST of actions, the members separated by commas —
-    /// "SET x = 1, y = 2" and "REMOVE a, b" — and a statement states a FURTHER list by
+    /// An action clause states ONE action, and a statement states a further action by
     /// writing the clause keyword again ("SET AwardsWon=1 SET AwardDetail={…}"). The
-    /// statement states as many actions as it writes, in the order it writes them. A comma
-    /// stands BETWEEN two actions of the clause it opens, so text that states no action
-    /// where the next one belongs earns that POSITION's own defect (a keyword, another
-    /// comma, the text running out), while text carrying on where the action list is
-    /// COMPLETE with anything but a clause keyword, the predicate or the `RETURNING` clause
-    /// is a token past an expression the grammar reads no further
-    /// ([`ParseDefect::TrailingToken`]). Either is a defect of the whole statement: it is
+    /// statement states as many actions as it writes, in the order it writes them. Text
+    /// carrying on where one action is COMPLETE with anything but a clause keyword, the
+    /// predicate or the `RETURNING` clause — a comma where SQL would join a second
+    /// assignment above all — is a token past an expression the grammar reads no further
+    /// ([`ParseDefect::TrailingToken`]). That is a defect of the whole statement: it is
     /// refused before any of its actions is applied, so an item a statement like it names
     /// keeps every attribute it had.
     ///
@@ -2621,14 +2618,8 @@ impl StatementParser<'_> {
         loop {
             if self.accept_word("set") {
                 clauses.push(self.assignment()?);
-                while self.accept(&Token::Comma) {
-                    clauses.push(self.assignment()?);
-                }
             } else if self.accept_word("remove") {
                 clauses.push(UpdateClause::Remove(self.path()?));
-                while self.accept(&Token::Comma) {
-                    clauses.push(UpdateClause::Remove(self.path()?));
-                }
             } else {
                 break;
             }
