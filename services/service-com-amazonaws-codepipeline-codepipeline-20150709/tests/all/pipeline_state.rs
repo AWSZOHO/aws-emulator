@@ -92,18 +92,13 @@ fn rules_less_condition_stage(name: &str) -> Value {
     })
 }
 
-/// One `RuleDeclaration`: `name` and `ruleTypeId` are its only required members.
+/// One `RuleDeclaration`: `name` and `ruleTypeId` are its only required members, and a
+/// rule fills in the configuration its rule type requires
+/// (`tests/all/rule_type_catalog.rs`, where that law is pinned).
 fn rule(name: &str, provider: &str) -> Value {
-    json!({
-        "name": name,
-        "ruleTypeId": {
-            "category": "Rule",
-            "owner": "AWS",
-            "provider": provider,
-            "version": "1",
-        },
-        "roleArn": ROLE_ARN,
-    })
+    let mut declared = crate::rule_type_catalog::rule_with_required_configuration(name, provider);
+    declared["roleArn"] = json!(ROLE_ARN);
+    declared
 }
 
 /// The table: every row is a declaration whose state must be reported stage for

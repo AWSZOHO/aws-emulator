@@ -53,16 +53,13 @@ const ABANDONED: &str = "Abandoned";
 /// conditions (`DeploymentWindow`, `VariableCheck`, `LambdaInvoke`,
 /// `CloudWatchAlarm`); `RuleTypeId` requires `category` and `provider`, and
 /// `RuleCategory` declares the single value `Rule`.
+///
+/// Built through the rule-type catalog's own helper, so the declaration fills in the
+/// configuration its rule type REQUIRES (`tests/all/rule_type_catalog.rs`, which is
+/// where that law and the parameters each provider requires are pinned) — a rule that
+/// leaves one out is refused before anything of this suite's subject is reached.
 fn rule(name: &str, provider: &str) -> Value {
-    json!({
-        "name": name,
-        "ruleTypeId": {
-            "category": "Rule",
-            "owner": "AWS",
-            "provider": provider,
-            "version": "1",
-        },
-    })
+    crate::rule_type_catalog::rule_with_required_configuration(name, provider)
 }
 
 /// A rule carrying a configuration, so what the record reports as the declared and the

@@ -67,6 +67,9 @@ mod action_types;
 /// The action types the service PROVIDES itself, with the artifact counts, configuration
 /// properties and deep links each provider documents.
 mod built_in_catalog;
+/// The RULE types the service publishes: what `ListRuleTypes` reports, and the set a
+/// stage condition's rule may name.
+mod rule_type_catalog;
 /// Resolving the action type a declared action names, and the artifact arity that
 /// resolution decides for it.
 mod action_type_resolution;
@@ -130,6 +133,12 @@ pub use jobs::{
 pub use rules::{
     record_rule_execution_into, RuleExecutionLog, RuleExecutionRecord,
     MAX_RULE_EXECUTIONS_PER_PIPELINE,
+};
+pub use rule_type_catalog::{
+    missing_rule_configuration_message, published_rule_type, rule_type_identity,
+    unknown_rule_type_message, validate_rule_declarations, BuiltInRuleConfigurationProperty,
+    BuiltInRuleType, BUILT_IN_RULE_TYPES, PUBLISHED_RULE_TYPE_VERSION, RULE_CATEGORY,
+    RULE_OWNER_AWS,
 };
 
 /// The region an ARN carries when the request names none.
@@ -4403,6 +4412,9 @@ pub fn arn_resource(resource_arn: &str) -> String {
 ///   `PipelineDeclaration$pipelineType` documents that
 ///   "including V2 parameters … in the pipeline JSON" is what makes a pipeline V2, so
 ///   carrying one while declaring V1 is a contradiction, refused by naming it.
+/// * one stage cannot declare two blockers under one name ([`validate_blockers`]), and
+///   every rule a stage's conditions declare names a published rule type and fills in
+///   the configuration that rule type requires ([`validate_rule_declarations`]).
 pub fn validate_declaration(
     declaration: &PipelineDeclaration,
     region: &str,
@@ -4601,6 +4613,11 @@ pub fn validate_declaration(
     // One stage cannot declare two blockers under one name either, by the same
     // addressing law and stated in the same template ([`blocker_declarations`]).
     validate_blockers(declaration)?;
+
+    // Every rule a stage's conditions declare names a rule type the service publishes
+    // and fills in the configuration that rule type requires, the set `ListRuleTypes`
+    // publishes ([`rule_type_catalog`]).
+    validate_rule_declarations(declaration, region)?;
 
     // Every action's own `actionTypeId` is resolved IN THE REGION the request was signed
     // for, and what that resolution publishes about the action's artifacts is held to: a

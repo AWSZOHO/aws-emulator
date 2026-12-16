@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! `ListRuleTypes`, and the one law a stage condition's rule is held to, over the wire
+//! the service actually speaks: `awsJson1_1`, `POST /` with
+//! `X-Amz-Target: CodePipeline_20150709.ListRuleTypes`.
+//!
+//! The rules under test:
+//!
+//! * the listing reports every rule type the service publishes — `RuleOwner` declares
+//!   the single value `AWS` and no operation registers one, so that catalog is the set
+//!   in existence — each with the configuration parameters a declaration of it fills in,
+//!   and neither `ruleOwnerFilter` nor `regionFilter` takes an entry away, because a
+//!   rule the service publishes it publishes in every Region;
+//! * a rule declared in a stage condition carries every configuration property its rule
+//!   type reports as `required`, and a declaration leaving one out is refused as a
+//!   malformed stage declaration — the stage is what carries a condition.
+//!
+//! Every assertion goes through the router, so nothing here can pass by reading a
+//! handler's internals.
+
+use serde_json::{json, Value};
+
+use crate::pipeline_lifecycle::{declaration, Emulator};
+
+/// One rule type the service publishes: its provider, the configuration parameters the
+/// CodePipeline rule reference (the page `RuleTypeId$provider` links to) documents as
+/// REQUIRED for it, and the ones it documents as optional.
+///
+/// Written by hand from that reference rather than read back from the crate, so the
+/// listing is checked against the documentation rather than against itself. `Commands`
+/// is the entry the MODEL attests (`RuleDeclaration$commands`, "[t]he shell commands to
+/// run with your commands rule in CodePipeline"), whose commands are declared on the
+/// rule rather than configured.
+#[derive(Debug, Clone, Copy)]
+struct PublishedRule {
+    provider: &'static str,
+    required: &'static [&'static str],
+    optional: &'static [&'static str],
+}
+
+/// The table: one row per published rule type, differing in how many parameters the rule
+/// requires (none, one, two) and how many it leaves optional.
+const PUBLISHED_RULES: [PublishedRule; 5] = [
+    PublishedRule {
+        provider: "CloudWatchAlarm",
+        required: &["AlarmName"],
+        optional: &["WaitTime", "TreatMissingData"],
+    },
+    PublishedRule {
+        provider: "Commands",
+        required: &[],
+        optional: &[],
+    },
+    PublishedRule {
+        provider: "DeploymentWindow",
+        required: &["Cron"],
+        optional: &["TimeZone"],
+    },
+    PublishedRule {
+        provider: "LambdaInvoke",
+        required: &["FunctionName"],
+        optional: &["UserParameters"],
+    },
+    PublishedRule {
+        provider: "VariableCheck",
+        required: &["Variable", "Value"],
+        optional: &["Operator"],
+    },
+];
+
+/// A value for the configuration parameter `property`, within
+/// `RuleConfigurationValue`'s modelled 1..10000 length.
+fn configuration_value(property: &str) -> Value {
+    match property {
+        "Cron" => json!("cron(0 9 ? * MON-FRI *)"),
+        "Value" => json!("1"),
+        _ => json!(format!("the-{}", property.to_lowercase())),
+    }
+}
+
+/// A `RuleDeclaration` of `provider` that fills in every configuration parameter that
+/// provider REQUIRES, so the declaration is one the service accepts.
+///
+/// `pub(crate)` on this suite, which owns the rule-type catalog: the suites that declare
+/// a condition rule incidentally (`stage_condition_rules`, `rule_executions`,
+/// `pipeline_state`) build theirs through this one helper rather than each growing a
+/// copy of what a provider requires.
+pub(crate) fn rule_with_required_configuration(name: &str, provider: &str) -> Value {
+    let configuration: serde_json::Map<String, Value> = PUBLISHED_RULES
+        .iter()
+        .find(|published| published.provider == provider)
+        .into_iter()
+        .flat_map(|published| published.required)
+        .map(|property| ((*property).to_string(), configuration_value(property)))
+        .collect();
+    let mut declared = json!({
+        "name": name,
+        // `RuleTypeId` requires `category` and `provider`; `RuleCategory` declares the
+        // single value `Rule` and `RuleOwner` the single value `AWS`.
+        "ruleTypeId": {
+            "category": "Rule",
+            "owner": "AWS",
+            "provider": provider,
+            "version": "1",
+        },
+    });
+    if !configuration.is_empty() {
+        declared["configuration"] = Value::Object(configuration);
+    }
+    declared
+}
+
+/// The rule type the listing reports for `provider`.
+fn reported<'a>(response: &'a Value, provider: &str) -> &'a Value {
+    response["ruleTypes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ruleTypes is a list, got {response}"))
+        .iter()
+        .find(|rule_type| rule_type["id"]["provider"] == provider)
+        .unwrap_or_else(|| panic!("case {provider:?}: not listed, got {response}"))
+}
+
+/// The `(name, required)` of every configuration property a reported rule type carries,
+/// in the order it reports them.
+fn properties(rule_type: &Value) -> Vec<(String, bool)> {
+    rule_type["ruleConfigurationProperties"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ruleConfigurationProperties is a list, got {rule_type}"))
+        .iter()
+        .map(|property| {
+            (
+                property["name"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("name is a string, got {property}"))
+                    .to_string(),
+                property["required"]
+                    .as_bool()
+                    .unwrap_or_else(|| panic!("required is a boolean, got {property}")),
+            )
+        })
+        .collect()
+}
+
+/// The providers the listing reports, in the order it reports them.
+fn providers(response: &Value) -> Vec<String> {
+    response["ruleTypes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ruleTypes is a list, got {response}"))
+        .iter()
+        .map(|rule_type| {
+            rule_type["id"]["provider"]
+                .as_str()
+                .unwrap_or_else(|| panic!("id.provider is a string, got {rule_type}"))
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_published_rule_type_is_reported_with_its_configuration_properties() {
+    let emulator = Emulator::new();
+    let response = emulator.ok("ListRuleTypes", &json!({})).await;
+
+    for case in PUBLISHED_RULES {
+        let rule_type = reported(&response, case.provider);
+        assert_eq!(
+            (
+                &rule_type["id"]["category"],
+                &rule_type["id"]["owner"],
+                &rule_type["id"]["version"],
+            ),
+            (&json!("Rule"), &json!("AWS"), &json!("1")),
+            "case {case:?}: unexpected rule type id, got {rule_type}"
+        );
+
+        let reported_properties = properties(rule_type);
+        let mut required: Vec<&str> = reported_properties
+            .iter()
+            .filter(|(_, required)| *required)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        required.sort_unstable();
+        let mut documented = case.required.to_vec();
+        documented.sort_unstable();
+        assert_eq!(
+            required, documented,
+            "case {case:?}: unexpected required configuration properties, got {rule_type}"
+        );
+        for property in case.optional {
+            assert!(
+                reported_properties
+                    .iter()
+                    .any(|(name, required)| name == property && !required),
+                "case {case:?}: {property} is reported as an optional property, got {rule_type}"
+            );
+        }
+
+        // Every property of every published rule carries the text a console displays
+        // beside the field, and none of them is a key, a secret or queryable (no rule is
+        // run by a job worker of the caller's account).
+        for property in rule_type["ruleConfigurationProperties"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                property["description"].as_str().is_some_and(|text| !text.is_empty()),
+                "case {case:?}: every published property describes itself, got {property}"
+            );
+            assert_eq!(
+                (
+                    &property["key"],
+                    &property["secret"],
+                    &property["queryable"],
+                ),
+                (&json!(false), &json!(false), &json!(false)),
+                "case {case:?}: unexpected property flags, got {property}"
+            );
+        }
+
+        // `RuleType$inputArtifactDetails` is a REQUIRED member whose two counts are
+        // modelled `@range(min: 0, max: 5)`.
+        let artifacts = &rule_type["inputArtifactDetails"];
+        let count = |member: &str| {
+            artifacts[member]
+                .as_i64()
+                .unwrap_or_else(|| panic!("case {case:?}: {member} is an integer, got {artifacts}"))
+        };
+        let (minimum, maximum) = (count("minimumCount"), count("maximumCount"));
+        assert!(
+            (0..=5).contains(&minimum) && (0..=5).contains(&maximum) && minimum <= maximum,
+            "case {case:?}: unexpected inputArtifactDetails, got {artifacts}"
+        );
+    }
+
+    let listed = providers(&response);
+    let mut unique = listed.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        listed.len(),
+        "the listing reports each rule type exactly once, got {listed:?}"
+    );
+    assert_eq!(
+        listed.len(),
+        PUBLISHED_RULES.len(),
+        "the listing reports every published rule type and nothing else, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn neither_filter_takes_a_published_rule_type_away() {
+    let emulator = Emulator::new();
+    let unfiltered = providers(&emulator.ok("ListRuleTypes", &json!({})).await);
+
+    // (case, the Region the call is signed for, the request body): the one `RuleOwner`
+    // value, the Region the call was signed for, a Region it was not, a call signed for a
+    // Region in another geography, and both filters together.
+    let cases: [(&str, &str, Value); 6] = [
+        ("no filter", "us-east-1", json!({})),
+        ("the one owner", "us-east-1", json!({"ruleOwnerFilter": "AWS"})),
+        (
+            "the Region the call was signed for",
+            "eu-west-1",
+            json!({"regionFilter": "eu-west-1"}),
+        ),
+        (
+            "another Region",
+            "us-east-1",
+            json!({"regionFilter": "ap-south-1"}),
+        ),
+        ("no filter, called elsewhere", "ap-northeast-1", json!({})),
+        (
+            "both filters",
+            "us-west-2",
+            json!({"ruleOwnerFilter": "AWS", "regionFilter": "us-west-2"}),
+        ),
+    ];
+
+    for (case, region, body) in cases {
+        let (status, response) = emulator.call_in(region, "ListRuleTypes", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {response}"
+        );
+        assert_eq!(
+            providers(&response),
+            unfiltered,
+            "case {case:?}: a rule type the service publishes belongs to every Region, got {response}"
+        );
+    }
+}
+
+/// A declaration whose SECOND stage gates itself with one condition rule at `site`.
+fn gated_declaration(name: &str, site: &str, rule: Value) -> Value {
+    let mut body = declaration(name);
+    body["stages"][1][site] = json!({"conditions": [{"result": "FAIL", "rules": [rule]}]});
+    body
+}
+
+/// The three members a stage declares conditions at (`StageDeclaration$beforeEntry`,
+/// `$onSuccess`, `$onFailure`).
+const CONDITION_SITES: [&str; 3] = ["beforeEntry", "onSuccess", "onFailure"];
+
+#[tokio::test]
+async fn a_rule_filling_in_its_required_configuration_is_accepted() {
+    let emulator = Emulator::new();
+
+    for (index, case) in PUBLISHED_RULES.iter().enumerate() {
+        for (site_index, site) in CONDITION_SITES.iter().enumerate() {
+            let pipeline = format!("gated-{index}-{site_index}");
+            let body = gated_declaration(
+                &pipeline,
+                site,
+                rule_with_required_configuration("Gate", case.provider),
+            );
+            let response = emulator
+                .ok("CreatePipeline", &json!({"pipeline": body}))
+                .await;
+            let stored = emulator
+                .ok("GetPipeline", &json!({"name": pipeline}))
+                .await;
+            assert_eq!(
+                stored["pipeline"]["stages"][1][site],
+                response["pipeline"]["stages"][1][site],
+                "case {case:?} at {site}: the stored declaration must report the condition \
+                 the create accepted, got {stored}"
+            );
+            assert_eq!(
+                stored["pipeline"]["stages"][1][site]["conditions"][0]["rules"][0]["ruleTypeId"]
+                    ["provider"],
+                json!(case.provider),
+                "case {case:?} at {site}: the stored rule names the rule type declared, got {stored}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rule_missing_a_required_configuration_property_is_refused() {
+    let emulator = Emulator::new();
+
+    for (index, case) in PUBLISHED_RULES.iter().enumerate() {
+        for (omitted_index, omitted) in case.required.iter().enumerate() {
+            for (site_index, site) in CONDITION_SITES.iter().enumerate() {
+                let pipeline = format!("gate-{index}-{omitted_index}-{site_index}");
+                let mut rule = rule_with_required_configuration("Gate", case.provider);
+                rule["configuration"]
+                    .as_object_mut()
+                    .unwrap_or_else(|| panic!("case {case:?}: the rule carries a configuration"))
+                    .remove(*omitted);
+                let incomplete = gated_declaration(&pipeline, site, rule);
+                let expected = (
+                    400,
+                    "InvalidStageDeclarationException".to_string(),
+                    format!(
+                        "Rule configuration for rule 'Gate' is missing required \
+                         configuration '{omitted}'"
+                    ),
+                );
+
+                let refusal = emulator
+                    .refusal("CreatePipeline", &json!({"pipeline": incomplete}))
+                    .await;
+                assert_eq!(
+                    refusal, expected,
+                    "case {case:?} at {site} without {omitted}: unexpected CreatePipeline refusal"
+                );
+                // A refused declaration stores nothing.
+                let (status, _) = emulator
+                    .call("GetPipeline", &json!({"name": pipeline}))
+                    .await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?} at {site} without {omitted}: a refused declaration must \
+                     store no pipeline"
+                );
+
+                // The same declaration with the parameter FILLED IN is accepted, and
+                // taking it away again through `UpdatePipeline` is refused in the same
+                // words: one law and one sentence, whichever operation the declaration
+                // arrives through.
+                let complete = gated_declaration(
+                    &pipeline,
+                    site,
+                    rule_with_required_configuration("Gate", case.provider),
+                );
+                emulator
+                    .ok("CreatePipeline", &json!({"pipeline": complete}))
+                    .await;
+                let refusal = emulator
+                    .refusal("UpdatePipeline", &json!({"pipeline": incomplete}))
+                    .await;
+                assert_eq!(
+                    refusal, expected,
+                    "case {case:?} at {site} without {omitted}: unexpected UpdatePipeline refusal"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rule_naming_an_unpublished_rule_type_is_refused() {
+    let emulator = Emulator::new();
+
+    // A rule naming a rule type the catalog does not publish names no rule type at all:
+    // the published set is closed, so the condition could never be evaluated. The rows
+    // differ along WHICH member of the id is unpublished.
+    let region = "US_EAST_1";
+    let unpublished: [(&str, Value, &str); 3] = [
+        (
+            "a provider no rule reference publishes",
+            json!({"category": "Rule", "provider": "NoSuchRule"}),
+            "RuleType (Category: 'Rule', Provider: 'NoSuchRule', Owner: 'AWS', Version: '1')",
+        ),
+        (
+            "a version the catalog does not publish",
+            json!({"category": "Rule", "owner": "AWS", "provider": "VariableCheck", "version": "9"}),
+            "RuleType (Category: 'Rule', Provider: 'VariableCheck', Owner: 'AWS', Version: '9')",
+        ),
+        (
+            "an action type's provider",
+            json!({"category": "Rule", "owner": "AWS", "provider": "CodeBuild", "version": "1"}),
+            "RuleType (Category: 'Rule', Provider: 'CodeBuild', Owner: 'AWS', Version: '1')",
+        ),
+    ];
+    for (case, rule_type_id, identity) in unpublished {
+        let mut rule = rule_with_required_configuration("Gate", "VariableCheck");
+        rule["ruleTypeId"] = rule_type_id;
+        let unknown = gated_declaration("unpublished-rule", "beforeEntry", rule);
+        let expected = (
+            400,
+            "InvalidStageDeclarationException".to_string(),
+            format!("{identity} in rule 'Gate' is not available in region '{region}'"),
+        );
+        let refusal = emulator
+            .refusal("CreatePipeline", &json!({"pipeline": unknown}))
+            .await;
+        assert_eq!(
+            refusal, expected,
+            "case {case:?}: unexpected CreatePipeline refusal"
+        );
+        // The same declaration through `UpdatePipeline`, against a pipeline whose rule
+        // names a PUBLISHED rule type, is refused in the same words.
+        let (status, _) = emulator
+            .call("GetPipeline", &json!({"name": "unpublished-rule"}))
+            .await;
+        if status != 200 {
+            emulator
+                .ok(
+                    "CreatePipeline",
+                    &json!({
+                        "pipeline": gated_declaration(
+                            "unpublished-rule",
+                            "beforeEntry",
+                            rule_with_required_configuration("Gate", "VariableCheck"),
+                        ),
+                    }),
+                )
+                .await;
+        }
+        let refusal = emulator
+            .refusal("UpdatePipeline", &json!({"pipeline": unknown}))
+            .await;
+        assert_eq!(
+            refusal, expected,
+            "case {case:?}: unexpected UpdatePipeline refusal"
+        );
+    }
+}

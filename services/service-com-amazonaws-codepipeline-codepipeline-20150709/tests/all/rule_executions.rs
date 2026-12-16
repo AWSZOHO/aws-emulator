@@ -35,16 +35,12 @@ type FilterMember = (&'static str, fn(&str) -> Value);
 /// stage conditions (`DeploymentWindow`, `VariableCheck`, `LambdaInvoke`,
 /// `CloudWatchAlarm`); `category` and `provider` are the two members `RuleTypeId`
 /// requires, and `RuleCategory` declares the single value `Rule`.
+///
+/// Built through the rule-type catalog's own helper, so the declaration fills in the
+/// configuration its rule type REQUIRES (`tests/all/rule_type_catalog.rs`, where that
+/// law is pinned).
 fn rule(name: &str, provider: &str) -> Value {
-    json!({
-        "name": name,
-        "ruleTypeId": {
-            "category": "Rule",
-            "owner": "AWS",
-            "provider": provider,
-            "version": "1",
-        },
-    })
+    crate::rule_type_catalog::rule_with_required_configuration(name, provider)
 }
 
 /// A declaration whose SOURCE stage carries `site` (one of `StageDeclaration`'s three

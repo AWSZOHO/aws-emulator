@@ -286,10 +286,12 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
         },
         Served {
             // Still a stub in this emulator: it answers 501, so nothing was served and
-            // nothing is recorded.
+            // nothing is recorded. (`ListRuleTypes` used to be this row's operation; it
+            // is implemented now, so the row names the operation this crate still
+            // scaffolds — `grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`.)
             case: "an unimplemented operation",
-            operation: "ListRuleTypes",
-            body: json!({}),
+            operation: "ListDeployActionExecutionTargets",
+            body: json!({"actionExecutionId": "00000000-0000-4000-8000-000000000000"}),
             status: 501,
             read_only: true,
             error_code: None,

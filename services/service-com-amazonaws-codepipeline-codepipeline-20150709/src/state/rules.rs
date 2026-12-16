@@ -94,11 +94,16 @@ pub const PROVIDER_VARIABLE_CHECK: &str = "VariableCheck";
 /// configuration fields for the rule"), so the keys are the PROVIDER's, from the
 /// CodePipeline rule reference `RuleTypeId$provider` links to: the variable to check,
 /// the value to check it against, and the operator to compare them with.
-const CONFIG_VARIABLE: &str = "Variable";
+///
+/// `pub(crate)` so the catalog that PUBLISHES this provider's configuration properties
+/// names the same three keys this plane reads
+/// ([`super::rule_type_catalog::BUILT_IN_RULE_TYPES`]): what a client is told to fill in
+/// and what the evaluation looks up cannot drift apart.
+pub(crate) const CONFIG_VARIABLE: &str = "Variable";
 /// See [`CONFIG_VARIABLE`].
-const CONFIG_VALUE: &str = "Value";
+pub(crate) const CONFIG_VALUE: &str = "Value";
 /// See [`CONFIG_VARIABLE`].
-const CONFIG_OPERATOR: &str = "Operator";
+pub(crate) const CONFIG_OPERATOR: &str = "Operator";
 
 /// The comparison operators the `VariableCheck` rule reference publishes, each with
 /// what it compares: equality, inequality, the four orderings, and the two text

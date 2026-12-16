@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRuleTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRuleTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRuleTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports every rule type a stage condition may name, in the order the service
+//! publishes them (`crate::state::BUILT_IN_RULE_TYPES`, read through the store the way
+//! the action-type catalog beside it is), narrowed by `ruleOwnerFilter` and
+//! `regionFilter`.
 //!
 //! ## Shape of an operation
 //!
@@ -142,18 +138,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRuleTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRuleTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRuleTypes"))
+        let state = crate::state::require_state(&*self.engine)?;
+
+        // Both filters narrow the one catalog: `ruleOwnerFilter` to the rule types one
+        // creator owns (the member is modelled `RuleOwner`, so the boundary validator has
+        // already refused anything that is not one of its values), `regionFilter` to the
+        // ones a caller in that Region can use, which is the Region the request itself was
+        // signed for when it names none — exactly as the action-type listing beside this
+        // one reads both. A rule the service publishes it publishes in EVERY Region
+        // (`crate::state::BuiltInRuleType::available_in`), so the Region resolved here
+        // provably takes no entry away today; it is resolved and applied all the same, so
+        // this one read path answers the filter rather than ignoring it.
+        let owner_filter = input.rule_owner_filter;
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let region_filter = input.region_filter.unwrap_or(region);
+
+        let rule_types = state
+            .lock()
+            .rule_type_catalog(&region_filter)
+            .into_iter()
+            .filter(|entry| {
+                owner_filter
+                    .as_deref()
+                    .is_none_or(|owner| entry.id().owner.as_deref() == Some(owner))
+            })
+            .map(crate::state::BuiltInRuleType::to_rule_type)
+            .collect();
+
+        Ok(ListRuleTypesOutput { rule_types })
     }
 }
