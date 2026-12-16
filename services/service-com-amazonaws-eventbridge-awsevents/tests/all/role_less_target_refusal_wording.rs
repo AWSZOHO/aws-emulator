@@ -25,7 +25,11 @@
 //!
 //! The cross-account class is asserted over a second table as well, crossing the
 //! RULE the target was submitted for with the FORM of the foreign ARN, so the one
-//! sentence it owes is pinned against the rule name AWS's wording omits.
+//! sentence it owes is pinned against the rule name AWS's wording omits. A third
+//! table crosses the BUS the rule itself lives on with the ACCOUNT and the CLASS of
+//! the foreign resource, so neither the rule's name nor the bus it was submitted for
+//! reaches that sentence either, against the foreign bus target accepted once it
+//! names a role.
 //!
 //! The Systems Manager AUTOMATION DEFINITION class gets a table of its own for the
 //! same reason, crossing the rule with the form of the runbook ARN (the document
@@ -451,6 +455,205 @@ async fn a_runbook_target_naming_a_role_is_stored_as_the_request_gave_it() {
             "case {case:?}: expected the stored target to carry the role the request named, got \
              {stored_role:?} in {listed}"
         );
+    }
+}
+
+/// The accounts AWS writes its own documentation examples with, used here as
+/// accounts that are NOT the one these calls are signed for.
+const DOCUMENTATION_ACCOUNTS: [&str; 2] = ["111122223333", "444455556666"];
+
+/// The ARNs the rule `rule` of the bus `bus` carries, as `ListTargetsByRule`
+/// reports them — the default bus when `bus` is `None`.
+async fn stored_arns_on_bus(
+    router: &MultiServiceRouter,
+    bus: Option<&str>,
+    rule: &str,
+) -> Vec<String> {
+    let mut request = json!({ "Rule": rule });
+    if let Some(bus) = bus {
+        request["EventBusName"] = json!(bus);
+    }
+    let (status, body) = call(router, "ListTargetsByRule", &request).await;
+    assert_eq!(
+        status, 200,
+        "ListTargetsByRule on {rule} answered {status} {body}"
+    );
+    body["Targets"]
+        .as_array()
+        .map(|targets| {
+            targets
+                .iter()
+                .map(|target| target["Arn"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A rule matching [`PATTERN`] on `bus` (the default bus when `bus` is `None`),
+/// asserted to be written.
+async fn given_rule_on_bus(router: &MultiServiceRouter, bus: Option<&str>, rule: &str) {
+    let mut request = json!({ "Name": rule, "EventPattern": PATTERN });
+    if let Some(bus) = bus {
+        let (status, body) = call(router, "CreateEventBus", &json!({ "Name": bus })).await;
+        assert_eq!(status, 200, "CreateEventBus {bus} answered {status} {body}");
+        request["EventBusName"] = json!(bus);
+    }
+    let (status, body) = call(router, "PutRule", &request).await;
+    assert_eq!(status, 200, "PutRule {rule} answered {status} {body}");
+}
+
+/// One class of resource another account owns: what it is, how a target naming it
+/// writes its ARN for the account that owns it, and whether a COMPLETE request
+/// naming it is admitted at all.
+struct ForeignClass {
+    case: &'static str,
+    arn_of: fn(&str) -> String,
+    admitted: bool,
+}
+
+/// The foreign classes the table below spans, differing along the SERVICE and the
+/// resource form the ARN names.
+fn foreign_classes() -> [ForeignClass; 6] {
+    [
+        ForeignClass {
+            case: "a function",
+            arn_of: |owner| format!("arn:aws:lambda:{REGION}:{owner}:function:settle"),
+            admitted: false,
+        },
+        ForeignClass {
+            case: "an aliased function",
+            arn_of: |owner| format!("arn:aws:lambda:{REGION}:{owner}:function:settle:live"),
+            admitted: false,
+        },
+        ForeignClass {
+            case: "a topic",
+            arn_of: |owner| format!("arn:aws:sns:{REGION}:{owner}:settlements"),
+            admitted: false,
+        },
+        ForeignClass {
+            case: "a queue",
+            arn_of: |owner| format!("arn:aws:sqs:{REGION}:{owner}:settlements"),
+            admitted: false,
+        },
+        ForeignClass {
+            case: "a state machine",
+            arn_of: |owner| format!("arn:aws:states:{REGION}:{owner}:stateMachine:settle"),
+            admitted: false,
+        },
+        // The ONE destination of another account a rule reaches: that account's own
+        // event bus, which a complete request naming it is admitted for.
+        ForeignClass {
+            case: "an event bus",
+            arn_of: |owner| format!("arn:aws:events:{REGION}:{owner}:event-bus/forwarded"),
+            admitted: true,
+        },
+    ]
+}
+
+/// The sentence a cross-account target carrying no `RoleArn` is refused with,
+/// whatever BUS the rule it was submitted for lives on: 400 `ValidationException`
+/// with `RoleArn is required for target <arn>.`, naming neither the rule nor its
+/// bus, and the refused target reaching the rule's target list nowhere.
+///
+/// The rows cross the BUS the rule lives on (the account's default bus and a custom
+/// one) with the ACCOUNT the foreign resource belongs to and the CLASS it belongs to
+/// (a function, an aliased function, a topic, a queue, a state machine and the one
+/// foreign destination a rule reaches, that account's own event bus), against the
+/// positive control that closes each row: the same foreign BUS target accepted once
+/// it names a role and read back off `ListTargetsByRule`.
+///
+/// WHICH foreign destinations a complete request may name — the access verdict the
+/// role requirement is stated ahead of — is `tests/all/cross_account_target_role.rs`
+/// and `tests/all/cross_account_target_role_precedence.rs`; this table is about the
+/// one sentence a client matches and the bus axis those suites do not cross.
+#[tokio::test]
+async fn the_cross_account_role_refusal_never_names_the_bus_it_was_submitted_for() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let role = format!("arn:aws:iam::{account}:role/events-cross-account");
+    let classes = foreign_classes();
+    // Whether the rule the targets are submitted for lives on a custom bus or on
+    // the account's default one.
+    let buses = [("the default bus", false), ("a custom bus", true)];
+
+    for (bus_case, custom) in buses {
+        for (index, owner) in DOCUMENTATION_ACCOUNTS.iter().enumerate() {
+            let own_bus = format!("orders-{index}");
+            let bus = custom.then_some(own_bus.as_str());
+            let rule = format!("xacct-{}-{index}", bus.unwrap_or("default"));
+            given_rule_on_bus(&router, bus, &rule).await;
+            for ForeignClass {
+                case: class_case,
+                arn_of,
+                admitted,
+            } in &classes
+            {
+                let arn = arn_of(owner);
+                let case = format!("{class_case} of {owner} on {bus_case}");
+                let mut request = json!({
+                    "Rule": rule,
+                    "Targets": [{ "Id": "t1", "Arn": arn }],
+                });
+                if let Some(bus) = bus {
+                    request["EventBusName"] = json!(bus);
+                }
+                let (status, body) = call(&router, "PutTargets", &request).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the role-less foreign target to be refused, got \
+                     {status} {body}"
+                );
+                let code = error_code(&body);
+                assert_eq!(
+                    code, "ValidationException",
+                    "case {case:?}: expected ValidationException, got {code:?} in {body}"
+                );
+                let expected = member_refusal(&arn).expect("the refusal this class owes");
+                let actual = message(&body);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected:?}, got {actual:?}"
+                );
+                assert!(
+                    !actual.contains(rule.as_str()),
+                    "case {case:?}: the refusal must name the rule nowhere, got {actual:?}"
+                );
+                if let Some(bus) = bus {
+                    assert!(
+                        !actual.contains(bus),
+                        "case {case:?}: the refusal must name the rule's bus nowhere, got \
+                         {actual:?}"
+                    );
+                }
+                let stored = stored_arns_on_bus(&router, bus, &rule).await;
+                assert!(
+                    stored.is_empty(),
+                    "case {case:?}: expected the refused target to reach the rule nowhere, got \
+                     {stored:?}"
+                );
+
+                if !*admitted {
+                    continue;
+                }
+                // The positive control: the one foreign destination a rule reaches
+                // is installed once the same entry names a role, so no row passes
+                // by refusing everything.
+                request["Targets"][0]["RoleArn"] = json!(role);
+                let (status, body) = call(&router, "PutTargets", &request).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the foreign bus naming a role to be accepted, got \
+                     {status} {body}"
+                );
+                let stored = stored_arns_on_bus(&router, bus, &rule).await;
+                assert_eq!(
+                    stored,
+                    vec![arn.clone()],
+                    "case {case:?}: expected the rule to carry the bus the request named, got \
+                     {stored:?}"
+                );
+            }
+        }
     }
 }
 
