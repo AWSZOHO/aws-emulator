@@ -18,6 +18,14 @@
 //! [`crate::state::GATEWAY_OUT_OF_DATE`] and nothing is written — the same answer however
 //! often it is repeated.
 //!
+//! A put that DOES go through therefore took effect only because that appliance was
+//! reached, which is exactly what a gateway's `LastSeenTime` states, so the write moves
+//! the serving gateway's
+//! [`crate::state::StoredGateway::last_seen_time`] to the instant of the call
+//! (`crate::state::StoredGateway::mark_seen`) as every other call this service carries out
+//! on an appliance does — the one member of another record this put moves, and the one
+//! member a second, identical put does move.
+//!
 //! `@idempotent`: the request states the mappings the hypervisor is to have, so repeating
 //! it leaves the record exactly as one call left it and no mapping of an earlier call
 //! survives a later one.
@@ -296,11 +304,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Past both gates the store holds the record and a gateway serves it, so the write
         // lands on the record the first gate resolved — the same guard has been held since.
+        // The write also records that the serving appliance was reached: the mappings are
+        // applied to the hypervisor's entities BY that gateway, which is why the gate above
+        // refuses a put no appliance could carry out, so the instant of this call is when
+        // that gateway was last heard from.
         let mappings = crate::state::StoredPropertyMappings {
             iam_role_arn: input.iam_role_arn.clone(),
             vmware_to_aws_tag_mappings: input.vmware_to_aws_tag_mappings.clone(),
         };
-        let Some(updated) = store.set_property_mappings(&input.hypervisor_arn, mappings) else {
+        let Some(updated) = store.set_property_mappings(
+            &input.hypervisor_arn,
+            mappings,
+            ::std::time::SystemTime::now(),
+        ) else {
             // Unreachable while that guard is held; were the record ever absent here, the
             // condition is the one the first gate answers, answered identically.
             return Err(hypervisor_not_found());

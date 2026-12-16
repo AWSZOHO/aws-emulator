@@ -27,6 +27,11 @@
 //! bandwidth schedule. The movement is asserted against the window of the call, never
 //! against a wall-clock wait.
 //!
+//! A call of this service can also reach an appliance without naming its gateway at all —
+//! the request names the HYPERVISOR that gateway serves — and that half of the same rule is
+//! spanned by the sibling suite `appliance_reached_by_a_hypervisor_named_call`, which reuses
+//! the helpers below so both halves move and read the field the one way.
+//!
 //! One call of that class leaves NO field to move or to stand, because it removes the
 //! record ([`Effect::RecordIsRemoved`]), so the table states that side too; the mint —
 //! the only other writer of the field — is pinned on its own by
@@ -66,12 +71,17 @@ const REPORTS_EVERY_GATEWAY: &str = "ListGateways";
 /// How far back a case moves the stored instant before the call under test, so "the field
 /// moved" and "the field stands where it stood" are both unambiguous without waiting for
 /// any span to pass.
-const WELL_BEFORE: Duration = Duration::from_secs(3_600);
+///
+/// Shared with the sibling suite that spans the same rule for the calls named by the
+/// HYPERVISOR a gateway serves
+/// (`crate::appliance_reached_by_a_hypervisor_named_call`), so both halves of the class
+/// are driven the one way.
+pub(crate) const WELL_BEFORE: Duration = Duration::from_secs(3_600);
 
 /// What the stored record carries: the instant the appliance was last heard from, and the
 /// instant the record was created — `None` for an ARN the store holds no record under, which
 /// is what a call that REMOVED the record leaves behind.
-fn stored_times_if_any(
+pub(crate) fn stored_times_if_any(
     engine: &Arc<engine::InMemoryEngine>,
     arn: &str,
 ) -> Option<(SystemTime, SystemTime)> {
@@ -83,7 +93,10 @@ fn stored_times_if_any(
 }
 
 /// [`stored_times_if_any`] for an ARN a record must be stored under.
-fn stored_times(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> (SystemTime, SystemTime) {
+pub(crate) fn stored_times(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+) -> (SystemTime, SystemTime) {
     stored_times_if_any(engine, arn).unwrap_or_else(|| panic!("no gateway stored under {arn}"))
 }
 
@@ -93,7 +106,11 @@ fn stored_times(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> (SystemTime,
 /// A case sets the field where it wants it rather than waiting: the rule is about which
 /// CALL moves it, so a stored instant well away from the call's own is what makes the
 /// answer visible.
-fn set_last_seen(engine: &Arc<engine::InMemoryEngine>, arn: &str, at: SystemTime) -> SystemTime {
+pub(crate) fn set_last_seen(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+    at: SystemTime,
+) -> SystemTime {
     let state = service_state(&**engine).expect("the in-memory engine must expose this state");
     let mut store = state.lock();
     let record = store
@@ -104,7 +121,7 @@ fn set_last_seen(engine: &Arc<engine::InMemoryEngine>, arn: &str, at: SystemTime
 }
 
 /// The `LastSeenTime` `GetGateway` reports for `arn`, in epoch seconds.
-async fn reported_last_seen(router: &MultiServiceRouter, arn: &str) -> f64 {
+pub(crate) async fn reported_last_seen(router: &MultiServiceRouter, arn: &str) -> f64 {
     let reply = call(router, "GetGateway", &json!({ "GatewayArn": arn })).await;
     assert_eq!(
         reply.status, 200,

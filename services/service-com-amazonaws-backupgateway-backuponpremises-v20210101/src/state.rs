@@ -155,7 +155,8 @@
 //! to report ([`MissingResource::PropertyMappings`]) and no metadata sync it can start
 //! ([`MAPPINGS_NOT_CONFIGURED`]).
 //! `PutHypervisorPropertyMappings` is what writes them
-//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_property_mappings`]),
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_property_mappings`],
+//! which also records that the serving appliance was reached),
 //! and only for a hypervisor this store HOLDS
 //! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::hypervisor`]) that a GATEWAY
 //! is associated with
@@ -189,13 +190,18 @@
 //! write the appliance itself applies — the software update it installs
 //! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::update_gateway_software_now`]),
 //! the maintenance window it applies updates in
-//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_maintenance_start_time`])
-//! and the bandwidth schedule it throttles its transfers by
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_maintenance_start_time`]),
+//! the bandwidth schedule it throttles its transfers by
 //! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_bandwidth_rate_limit_schedule`])
+//! and the property mappings it applies to the entities of the hypervisor it serves
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_property_mappings`])
 //! — takes effect only because the appliance was reached, which is the fact that field
-//! states. A call that writes the CLOUD-side record alone (the display name, the server the
-//! gateway is linked to, its tags) reaches no appliance, and a read reports; so neither
-//! moves it.
+//! states. WHICH resource the request names does not enter into it: a call named by the
+//! hypervisor an appliance serves is carried out on that appliance exactly as one named by
+//! the gateway itself, so it moves the serving gateway's field the same way. A call that
+//! writes the CLOUD-side record alone (the display name, the server the gateway is linked
+//! to, its tags, a hypervisor's own metadata) reaches no appliance, and a read reports; so
+//! neither moves it.
 //!
 //! A hypervisor also carries the METADATA SYNC last started on it
 //! ([`StoredHypervisor::metadata_sync_started`]):
@@ -1355,6 +1361,20 @@ impl StoredGateway {
     pub fn tag_list(&self) -> Vec<Tag> {
         reported_tags(&self.created_by, self.created_time, &self.tags)
     }
+}
+
+/// Whether `gateway` is the appliance ASSOCIATED with the hypervisor `hypervisor_arn`
+/// names.
+///
+/// The association is recorded on the gateway record alone
+/// ([`StoredGateway::hypervisor_arn`]), so this one predicate is what both the reading and
+/// the writing lookup of a hypervisor's serving appliance ask
+/// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor`],
+/// [`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::gateway_for_hypervisor_mut`])
+/// — the gate of a call only that appliance can carry out and the record that call marks as
+/// reached cannot name different gateways.
+fn serves_hypervisor(gateway: &StoredGateway, hypervisor_arn: &str) -> bool {
+    gateway.hypervisor_arn.as_deref() == Some(hypervisor_arn)
 }
 
 /// The `SyncMetadataStatus` a sync that started at `started` is in at `now`, and the
@@ -2692,7 +2712,17 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     pub fn gateway_for_hypervisor(&self, hypervisor_arn: &str) -> Option<&StoredGateway> {
         self.gateways
             .values()
-            .find(|gateway| gateway.hypervisor_arn.as_deref() == Some(hypervisor_arn))
+            .find(|gateway| serves_hypervisor(gateway, hypervisor_arn))
+    }
+
+    /// [`Self::gateway_for_hypervisor`] for in-place mutation: the SAME association, asked
+    /// the same way ([`serves_hypervisor`]), for a call that is carried out on that
+    /// appliance and so has to record that it was reached
+    /// ([`StoredGateway::mark_seen`]).
+    fn gateway_for_hypervisor_mut(&mut self, hypervisor_arn: &str) -> Option<&mut StoredGateway> {
+        self.gateways
+            .values_mut()
+            .find(|gateway| serves_hypervisor(gateway, hypervisor_arn))
     }
 
     /// Set the property mappings of the hypervisor stored under `arn`, and hand back the
@@ -2704,14 +2734,27 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// The mappings REPLACE whatever that hypervisor carried: the request states the
     /// mappings the hypervisor is to have, so setting the same ones again leaves the
     /// record exactly as one call left it, and no mapping of an earlier call survives a
-    /// later one. Nothing else on the record is touched — a put of mappings is not a
-    /// metadata sync and does not move the hypervisor's state.
+    /// later one. Nothing else on the HYPERVISOR record is touched — a put of mappings is
+    /// not a metadata sync and does not move the hypervisor's state.
+    ///
+    /// The mappings are applied to the hypervisor's entities BY the gateway appliance
+    /// serving it ([`Self::gateway_for_hypervisor`]) — the association this write is gated
+    /// on, because with no appliance there is nothing that could carry it out — so the put
+    /// takes effect only because that appliance was reached, and `now` is when that gateway
+    /// was last heard from ([`StoredGateway::mark_seen`]): the one member of ANOTHER record
+    /// this write moves, exactly as a call named by the gateway itself moves it. Nothing
+    /// else on the gateway record is touched; a put of mappings is neither a maintenance
+    /// window nor a schedule nor an association.
     pub fn set_property_mappings(
         &mut self,
         arn: &str,
         mappings: StoredPropertyMappings,
+        now: SystemTime,
     ) -> Option<StoredHypervisor> {
         self.hypervisors.get_mut(arn)?.property_mappings = Some(mappings);
+        if let Some(gateway) = self.gateway_for_hypervisor_mut(arn) {
+            gateway.mark_seen(now);
+        }
         self.hypervisors.get(arn).cloned()
     }
 
