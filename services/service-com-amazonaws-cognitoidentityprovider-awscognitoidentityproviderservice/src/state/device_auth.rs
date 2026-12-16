@@ -542,9 +542,17 @@ fn spelled_negative(registered: &str) -> bool {
         .is_some_and(|first| first & 0x80 != 0)
 }
 
-/// The SRP material `ConfirmDevice` registered for `device`, as the two numbers
-/// the exchange runs over: the password verifier and the salt it was derived
-/// with, each read from the base64 the device registered it as.
+/// The SRP material `ConfirmDevice` registered for `device`: the password
+/// verifier as the number the exchange runs over, and the salt as the BYTES the
+/// device registered it in, each read from the base64 it registered them as.
+///
+/// The verifier is a value of the group, so it is read as a number; the salt is
+/// not — it is hashed, never computed with. The device derived its verifier over
+/// the salt bytes its registration carried and derives the same exponent again
+/// over the bytes the challenge serves it back in (`SALT`), so those bytes travel
+/// exactly as registered: read as a number and re-spelled, a salt whose bytes
+/// lead with a zero would be served in fewer of them, and the claim the device
+/// derives from its own registered password would then verify against nothing.
 ///
 /// `None` for a device whose confirmation registered neither, or registered
 /// something that is no SRP material of this group: a value of the group is a
@@ -553,7 +561,7 @@ fn spelled_negative(registered: &str) -> bool {
 /// verifier that is zero modulo the prime — which no `g^x` is. Both are decided
 /// on the LENGTH before anything is decoded, so what a confirmation registered
 /// cannot choose the size of the work a later device sign-in does.
-fn device_srp_material(device: &Device) -> Option<(BigUint, BigUint)> {
+fn device_srp_material(device: &Device) -> Option<(BigUint, Vec<u8>)> {
     let configuration = device.secret_verifier.as_ref()?;
     let registered_verifier = configuration.password_verifier.as_deref()?;
     let registered_salt = configuration.salt.as_deref()?;
@@ -570,7 +578,7 @@ fn device_srp_material(device: &Device) -> Option<(BigUint, BigUint)> {
     if &verifier % group_prime() == zero() {
         return None;
     }
-    Some((verifier, BigUint::from_bytes_be(&salt)))
+    Some((verifier, salt))
 }
 
 /// The most base64 a value of this group can be registered as: the group's prime
@@ -605,7 +613,7 @@ fn serve_device_srp(
     let half = srp::serve(&verifier, client_srp_a)?;
     let mut challenge_parameters =
         device_srp_auth_challenge_parameters(&user.username, &device.device_key);
-    half.report(&mut challenge_parameters, &padded(&salt));
+    half.report(&mut challenge_parameters, &salt);
     Some(ServedDeviceChallenge {
         challenge_parameters,
         exchange: DeviceSrpExchange {

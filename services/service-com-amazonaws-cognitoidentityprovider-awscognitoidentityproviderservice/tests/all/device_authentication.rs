@@ -1125,7 +1125,10 @@ pub(crate) struct DeviceCredentials {
     device_group_key: String,
     pub(crate) device_key: String,
     password: String,
-    salt: BigUint,
+    /// The salt as the device REGISTERS it: the bytes its
+    /// `DeviceSecretVerifierConfig` carries, which are the bytes its verifier was
+    /// derived over and the ones the challenge serves back in `SALT`.
+    salt: Vec<u8>,
 }
 
 impl DeviceCredentials {
@@ -1137,11 +1140,24 @@ impl DeviceCredentials {
         password: String,
         label: &str,
     ) -> Self {
+        let drawn = BigUint::from_bytes_be(&pseudo_random(&format!("{label}/salt"), 16));
+        Self::with_salt(device_group_key, device_key, password, padded(&drawn))
+    }
+
+    /// The credentials of the device `device_key` whose registration carries
+    /// exactly the salt bytes `salt`, for a suite that asserts over the SPELLING
+    /// a device registers its salt in.
+    pub(crate) fn with_salt(
+        device_group_key: String,
+        device_key: String,
+        password: String,
+        salt: Vec<u8>,
+    ) -> Self {
         Self {
             device_group_key,
             device_key,
             password,
-            salt: BigUint::from_bytes_be(&pseudo_random(&format!("{label}/salt"), 16)),
+            salt,
         }
     }
 
@@ -1151,13 +1167,13 @@ impl DeviceCredentials {
         let standard = base64::engine::general_purpose::STANDARD;
         json!({
             "PasswordVerifier": standard.encode(padded(&self.verifier())),
-            "Salt": standard.encode(padded(&self.salt)),
+            "Salt": standard.encode(&self.salt),
         })
     }
 
     /// The salt as the challenge reports it.
-    fn salt_hex(&self) -> String {
-        hex::encode(padded(&self.salt))
+    pub(crate) fn salt_hex(&self) -> String {
+        hex::encode(&self.salt)
     }
 
     /// `v = g^x (mod N)`, the verifier derived from this device's password.
@@ -1165,11 +1181,12 @@ impl DeviceCredentials {
         generator().modpow(&self.secret_exponent(&self.salt, &self.password), prime())
     }
 
-    /// `x = H(PAD(salt) | H(<DeviceGroupKey><DeviceKey>:<device password>))`,
-    /// the exponent the device password is folded into.
-    fn secret_exponent(&self, salt: &BigUint, password: &str) -> BigUint {
+    /// `x = H(salt | H(<DeviceGroupKey><DeviceKey>:<device password>))`, the
+    /// exponent the device password is folded into, over the salt bytes as the
+    /// device registered them.
+    fn secret_exponent(&self, salt: &[u8], password: &str) -> BigUint {
         let material = format!("{}{}:{password}", self.device_group_key, self.device_key);
-        BigUint::from_bytes_be(&hash(&[&padded(salt), &hash(&[material.as_bytes()])]))
+        BigUint::from_bytes_be(&hash(&[salt, &hash(&[material.as_bytes()])]))
     }
 
     /// One exchange of this device: an ephemeral pair derived from `label`, so
@@ -1209,8 +1226,7 @@ impl ClientExchange {
         let prime = prime();
         let server_public = BigUint::parse_bytes(server_public_hex.as_bytes(), 16)
             .expect("SRP_B is served as hexadecimal");
-        let salt =
-            BigUint::parse_bytes(salt_hex.as_bytes(), 16).expect("SALT is served as hexadecimal");
+        let salt = served_salt(salt_hex);
         let scrambler = BigUint::from_bytes_be(&hash(&[
             &padded(&self.public),
             &padded(&server_public),
@@ -1225,6 +1241,21 @@ impl ClientExchange {
             .expect("the expansion serves a key of this size");
         session_key
     }
+}
+
+/// The salt bytes a device folds its password into, read from the hexadecimal
+/// the challenge served it in: the bytes that hexadecimal spells, with a leading
+/// zero byte where the first byte's top bit is set — the padding every value of
+/// this exchange is hashed in ([`padded`]), which a client library applies to the
+/// `SALT` it is served before it derives its secret exponent.
+fn served_salt(salt_hex: &str) -> Vec<u8> {
+    let bytes = hex::decode(salt_hex).expect("SALT is served as hexadecimal");
+    if bytes.first().is_some_and(|first| first & 0x80 != 0) {
+        let mut padded = vec![0_u8];
+        padded.extend_from_slice(&bytes);
+        return padded;
+    }
+    bytes
 }
 
 /// The claim a device signs: the HMAC of its session key over the device group
