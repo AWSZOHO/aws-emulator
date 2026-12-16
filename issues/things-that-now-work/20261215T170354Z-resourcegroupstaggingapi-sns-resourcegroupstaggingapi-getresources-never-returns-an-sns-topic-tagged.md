@@ -9,6 +9,49 @@ Issue-Commit: a32f948afc90d47aa7afdf32746503337ccc1e1b
 
 # resourcegroupstaggingapi: GetResources never returns an SNS topic tagged at CreateTopic, so a TagFilters lookup by key/value yields nothing
 
+## Resolution (cause declined: the reported behaviour does not reproduce; the replay key stays failing for a client-side reason)
+
+The one cause is DECLINED, not implemented: `GetResources` already reports an SNS topic
+tagged through `CreateTopic$Tags`, already selects it by the key and value it carries, and
+already stops selecting it once SNS's `UntagResource` removes the key. The report's premise
+("every page is empty, the ARN never appears") was measured against the emulator and did not
+hold. The measurements, taken by instrumenting the handler to report the state it sees:
+
+* the request's Region is the one the topic's ARN carries, and the SNS store holds the topic
+  with exactly the key and value the filter names — the create's `Tags` are stored, and the
+  handler compares the same bytes;
+* with the projection untouched, the scenario gets PAST its first leg, so the assertion
+  "expected to include the topic" is satisfied by the current code;
+* 40 s in, the scenario is polling its third leg's filter while SNS already holds the topic
+  with an empty tag set — so the first two legs passed and the untag took effect;
+* making that third-leg answer non-empty is wrong: the scenario then fails its own
+  "must not be returned after `UntagResource`" assertion. The empty answer is the right one.
+
+What the 60 s ceiling cuts is the SCENARIO's own waiting, not an emulator answer: its helper
+polls for a NON-EMPTY page, so the two legs whose correct answer is the empty
+`ResourceTagMappingList` each burn their own poll budget (about 10 s, then about 60 s) before
+returning it. No emulator-side change shortens a client-side sleep without making one of
+those two legs answer wrongly. The replay key
+`resourcegroupstaggingapi__sns.get-resources-tag-filter-matches-an-sns-topic-by-value-not-a-different-one|_get_resources#14|Timeout|time.sleep(poll_s)`
+therefore stays failing by construction, and this record is closed as a decline rather than
+as a behaviour change.
+
+Do NOT implement the remedy the report proposes (a second resource-inventory source for SNS
+topics): the projection already reads the owning service's live tag set
+(`src/state/owners.rs` `tagged_resources`, SNS's own `topics_in_region`), Region-scoped by
+`src/state.rs` `resources_in_region` and filtered by `ResourceEntry::matches_tag_filters`; a
+private copy beside it is exactly what that module exists to avoid.
+
+What the resolution added instead is the test that pins the rule:
+`tests/all/sns_tag_filter_selection_sequence.rs` walks ONE topic through the whole sequence —
+discovered by every filter form that names the pair it holds, excluded by every form that
+does not (each asserted to be the modelled success with an empty list and a walk that ends),
+withdrawn from all of them once `UntagResource` removes the key, with SNS's own
+`ListTagsForResource` as the round trip — over a table spanning how the pair reached the
+topic (the create's `Tags`, SNS's tag plane, a create value overwritten through it), how many
+values the filter lists beside the held one, and the spellings a tag key and value admit, all
+in a Region that is not the one the emulator falls back to.
+
 > _Note: this issue was identified against the code base at commit `a32f948afc90d47aa7afdf32746503337ccc1e1b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

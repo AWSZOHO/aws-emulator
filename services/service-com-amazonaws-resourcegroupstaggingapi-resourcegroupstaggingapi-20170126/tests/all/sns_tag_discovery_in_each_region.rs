@@ -68,7 +68,12 @@ fn authorization(region: &str, signing_name: &str) -> String {
 }
 
 /// One tagging-API operation in `region`, over the awsJson wire this API publishes.
-async fn tagging(
+///
+/// `pub(crate)` because the sibling suite that drives the whole client SEQUENCE against one
+/// topic ([`crate::sns_tag_filter_selection_sequence`]) makes the same call, and a second
+/// copy of this harness would be the same code compiled into this crate's one test binary
+/// twice.
+pub(crate) async fn tagging(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,
@@ -124,7 +129,9 @@ async fn sns(
 }
 
 /// One Amazon SNS operation in `region` that must succeed.
-async fn sns_ok(
+///
+/// `pub(crate)` for the same reason [`tagging`] is.
+pub(crate) async fn sns_ok(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -163,7 +170,9 @@ async fn tagged_topic(router: &MultiServiceRouter, row: &Row) -> String {
 /// empty, which is how a client's paginator walks this operation. Every page is asserted to
 /// be the modelled success, so a filter that selects nothing is read as the empty list it is
 /// and not as a refusal.
-async fn index(
+///
+/// `pub(crate)` for the same reason [`tagging`] is.
+pub(crate) async fn index(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
