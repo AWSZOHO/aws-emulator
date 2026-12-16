@@ -8,6 +8,9 @@
 //! * `targetRunStatus` is the run status to move the named task to, so the task a call names
 //!   carries it afterwards, dates the change and names the principal that made it, and the
 //!   tasks the call did not name are untouched;
+//! * an update addressed at ONE task is applied to that task alone, whatever the step
+//!   holding it was last moved to, so the other tasks of the same step keep what they carry
+//!   and the step still describes the update that swept it;
 //! * a task driven to a status its run does not come back out of is ended: `endedAt` is
 //!   stamped with the moment the change was made, and a task the update cannot move is
 //!   skipped rather than refused;
@@ -902,6 +905,129 @@ async fn update_step_reports_each_missing_level_of_the_path_as_that_level() {
             ),
             (Some("READY"), None),
             "expected the refused updates to have changed nothing, got {task}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_task_of_a_held_step_moves_the_addressed_task_alone() {
+    let fixture = Fixture::new("Held step farm").await;
+
+    // The rule generalises over the status a single task is asked for while the step holding
+    // it is held, so each row asks for another value of the modeled `TaskTargetRunStatus`:
+    // the two statuses a waiting task is held at, the three a run ends in, and the status the
+    // task already carries, which moves nothing. Every row's job has three tasks in one step
+    // and the call names the MIDDLE one, so a row also asserts that the tasks of the SAME
+    // step the call did not name keep the hold.
+    let cases: [(&str, &str, bool); 6] = [
+        ("released to ready", "READY", false),
+        ("requeued", "PENDING", false),
+        ("canceled", "CANCELED", true),
+        ("failed", "FAILED", true),
+        ("succeeded", "SUCCEEDED", true),
+        ("already suspended", "SUSPENDED", false),
+    ];
+
+    for (case, target, ends_the_run) in &cases {
+        let job_id = fixture.job(case, 3, 50).await;
+        let step_id = fixture.step_id(case, &job_id).await;
+
+        // Hold the whole step first: every task of it carries SUSPENDED, and the step
+        // describes that step-wide update.
+        let (status, body) = fixture.update_step(&job_id, &step_id, "SUSPENDED").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateStep to answer 200, got {status} with {body}"
+        );
+        let held = fixture.list_tasks(case, &job_id, &step_id).await;
+        assert_eq!(
+            held.len(),
+            3,
+            "case {case:?}: expected one task per declared frame, got {held:?}"
+        );
+        for task in &held {
+            assert_eq!(
+                task.get("runStatus").and_then(Value::as_str),
+                Some("SUSPENDED"),
+                "case {case:?}: expected the step-wide hold on every task, got {task}"
+            );
+        }
+        let named = string_at(&held[1], "taskId");
+        let step_before = fixture.list_steps(case, &job_id).await[0].clone();
+
+        let (status, body) = fixture
+            .update_task(&job_id, &step_id, &named, target)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateTask to answer 200, got {status} with {body}"
+        );
+
+        let task = fixture.get_task(case, &job_id, &step_id, &named).await;
+        assert_eq!(
+            task.get("runStatus").and_then(Value::as_str),
+            Some(*target),
+            "case {case:?}: expected the asked-for run status on the named task, got {task}"
+        );
+        // A task driven to a status its run does not come back out of has ended; one asked
+        // back out of the hold can run again, so it carries no end.
+        assert_eq!(
+            task.get("endedAt").is_some(),
+            *ends_the_run,
+            "case {case:?}: expected endedAt only for a run that has ended, got {task}"
+        );
+        assert_stamped(case, "the named task", &task);
+
+        // Only the addressed task moved: every other task of the same step is exactly as the
+        // step-wide hold left it, status and stamp alike.
+        let after = fixture.list_tasks(case, &job_id, &step_id).await;
+        for (index, listed) in after.iter().enumerate() {
+            if index == 1 {
+                continue;
+            }
+            let before = &held[index];
+            assert_eq!(
+                (
+                    listed.get("runStatus").cloned(),
+                    listed.get("updatedAt").cloned(),
+                    listed.get("updatedBy").cloned(),
+                ),
+                (
+                    before.get("runStatus").cloned(),
+                    before.get("updatedAt").cloned(),
+                    before.get("updatedBy").cloned(),
+                ),
+                "case {case:?}: expected task {index} to keep the hold, got {listed} against \
+                 {before}"
+            );
+        }
+
+        // The step holding the task dates the change, but what it DESCRIBES is still the
+        // step-wide update: a move addressed at one task is not a sweep over the step.
+        let step_after = fixture.list_steps(case, &job_id).await[0].clone();
+        assert_eq!(
+            step_after.get("lifecycleStatusMessage"),
+            step_before.get("lifecycleStatusMessage"),
+            "case {case:?}: expected the step to still describe the step-wide update, got \
+             {step_after} against {step_before}"
+        );
+        assert_stamped(case, "the step holding the task", &step_after);
+
+        // Asking the task for the status it now carries moves nothing, so a retry of the
+        // same call leaves the task exactly as the call that moved it left it.
+        let (status, body) = fixture
+            .update_task(&job_id, &step_id, &named, target)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the repeated UpdateTask to answer 200, got {status} with \
+             {body}"
+        );
+        let retried = fixture.get_task(case, &job_id, &step_id, &named).await;
+        assert_eq!(
+            retried, task,
+            "case {case:?}: expected the repeated update to write nothing, got {retried} \
+             against {task}"
         );
     }
 }
