@@ -17,7 +17,9 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::{Assets, CloudWatchLog, DocumentInfo, ReportDestination, ThreatModel};
+use crate::ops::types::{
+    Assets, CloudWatchLog, DocumentInfo, ReportDestination, ThreatModel, ThreatModelSummary,
+};
 
 use super::{assets_entry_violation, timestamp, AgentSpaceRecord};
 
@@ -227,6 +229,25 @@ impl ThreatModelRecord {
             report_destination: self.report_destination.clone(),
             created_at: Some(timestamp(self.created_at)),
             updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
+
+    /// This threat model projected onto the [`ThreatModelSummary`] shape a listing of an
+    /// agent space's threat models carries: the five members that shape declares
+    /// (`smithy_query(query="shape",shape="ThreatModelSummary")`), every one of them read
+    /// off the stored record.
+    ///
+    /// A summary is the SAME record [`Self::modelled`] projects, narrowed to the members
+    /// the summary shape declares, so a listing and a batch read of one threat model can
+    /// never disagree about its id, the space that holds it, its title or its timestamps.
+    pub fn summary(&self) -> ThreatModelSummary {
+        let modelled = self.modelled();
+        ThreatModelSummary {
+            threat_model_id: modelled.threat_model_id,
+            agent_space_id: modelled.agent_space_id,
+            title: modelled.title,
+            created_at: modelled.created_at,
+            updated_at: modelled.updated_at,
         }
     }
 }

@@ -688,9 +688,15 @@ const AGENT_SPACE_PAGE_TOKEN_PREFIX: &str = "agentspace-v1:";
 /// key space and carries its own prefix.
 const REQUIREMENT_PAGE_TOKEN_PREFIX: &str = "srq-v1:";
 
-/// What separates the pack from the requirement name inside a `ListSecurityRequirements`
-/// cursor: the ASCII unit separator, which no `packId` carries.
-const REQUIREMENT_CURSOR_SEPARATOR: char = '\u{1f}';
+/// The same, for `ListThreatModels`: its cursor names the `threatModelId` the next page
+/// resumes at, within the agent space the request names, so it is its own key space and
+/// carries its own prefix.
+const THREAT_MODEL_PAGE_TOKEN_PREFIX: &str = "tm-v1:";
+
+/// What separates the parent a scoped cursor was minted for from the record it resumes at
+/// (see [`encode_scoped_cursor`]): the ASCII unit separator, which no identifier of this
+/// service carries.
+const CURSOR_SCOPE_SEPARATOR: char = '\u{1f}';
 
 /// The IAM Identity Center instance id an `idcInstanceArn` that names none falls back
 /// to, so the minted `idcApplicationArn` is always well formed.
@@ -2669,6 +2675,30 @@ impl ComAmazonawsSecurityagentSecurityagentState {
             .filter(|model| model.agent_space_id == agent_space_id)
     }
 
+    /// Every threat model the agent space `agent_space_id` holds, in `threatModelId`
+    /// order, starting at the one `resume_from` names rather than at the space's first
+    /// when a page resumes.
+    ///
+    /// A threat model is reachable only through the space that holds it, so another
+    /// space's record is not in this walk even though both live in the one store. The
+    /// order is the store's own key order, one stable order, which is what lets a cursor
+    /// resume where the previous page ended; a resume point past every record of the space
+    /// yields nothing.
+    pub fn threat_models_from<'a>(
+        &'a self,
+        agent_space_id: &'a str,
+        resume_from: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a ThreatModelRecord> {
+        let start = match resume_from {
+            Some(threat_model_id) => ::std::ops::Bound::Included(threat_model_id),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        self.threat_models
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
+            .map(|(_, model)| model)
+            .filter(move |model| model.agent_space_id == agent_space_id)
+    }
+
     /// Drop the threat model `threat_model_id` names IN the agent space `agent_space_id`,
     /// handing back the record that was removed, or `None` when that space holds no such
     /// threat model.
@@ -3095,26 +3125,53 @@ pub fn decode_artifact_page_token(token: &str) -> Option<u64> {
     u64::from_str_radix(&body, 16).ok()
 }
 
-/// Encode the pack and the security requirement name a `ListSecurityRequirements` page
-/// resumes at as an opaque `nextToken`, on [`encode_page_token`]'s resume-AT rule.
+/// Encode the record a page of a listing OF ONE PARENT resumes at as an opaque
+/// `nextToken` under `prefix`, on [`encode_page_token`]'s resume-AT rule.
 ///
-/// A requirement name is a resume point only INSIDE one pack — the same name names a
-/// different requirement in another pack — so the cursor carries the pack it was minted
-/// for and [`decode_requirement_page_token`] refuses it against any other.
+/// A record id is a resume point only inside the parent whose listing minted it — the
+/// pack a security requirement belongs to, the agent space a threat model belongs to — so
+/// the cursor carries that parent and [`decode_scoped_cursor`] refuses it against any
+/// other, rather than resuming one parent's walk at another parent's record.
+fn encode_scoped_cursor(prefix: &str, scope: &str, record_id: &str) -> String {
+    encode_cursor(prefix, &format!("{scope}{CURSOR_SCOPE_SEPARATOR}{record_id}"))
+}
+
+/// The record a cursor minted under `prefix` resumes at inside `scope`, or `None` when
+/// the token is not one that listing minted FOR THAT PARENT.
+fn decode_scoped_cursor(prefix: &str, token: &str, scope: &str) -> Option<String> {
+    let body = decode_cursor(prefix, token)?;
+    let (minted_for, record_id) = body.split_once(CURSOR_SCOPE_SEPARATOR)?;
+    (minted_for == scope && !record_id.is_empty()).then(|| record_id.to_string())
+}
+
+/// Encode the pack and the security requirement name a `ListSecurityRequirements` page
+/// resumes at as an opaque `nextToken`.
 pub fn encode_requirement_page_token(pack_id: &str, name: &str) -> String {
-    encode_cursor(
-        REQUIREMENT_PAGE_TOKEN_PREFIX,
-        &format!("{pack_id}{REQUIREMENT_CURSOR_SEPARATOR}{name}"),
-    )
+    encode_scoped_cursor(REQUIREMENT_PAGE_TOKEN_PREFIX, pack_id, name)
 }
 
 /// The security requirement name a `ListSecurityRequirements` `nextToken` resumes at
 /// inside `pack_id`, or `None` when the token is not one this listing minted FOR THAT
 /// PACK.
 pub fn decode_requirement_page_token(token: &str, pack_id: &str) -> Option<String> {
-    let body = decode_cursor(REQUIREMENT_PAGE_TOKEN_PREFIX, token)?;
-    let (minted_for, name) = body.split_once(REQUIREMENT_CURSOR_SEPARATOR)?;
-    (minted_for == pack_id && !name.is_empty()).then(|| name.to_string())
+    decode_scoped_cursor(REQUIREMENT_PAGE_TOKEN_PREFIX, token, pack_id)
+}
+
+/// Encode the agent space and the `threatModelId` a `ListThreatModels` page resumes at as
+/// an opaque `nextToken`.
+pub fn encode_threat_model_page_token(agent_space_id: &str, threat_model_id: &str) -> String {
+    encode_scoped_cursor(
+        THREAT_MODEL_PAGE_TOKEN_PREFIX,
+        agent_space_id,
+        threat_model_id,
+    )
+}
+
+/// The `threatModelId` a `ListThreatModels` `nextToken` resumes at inside
+/// `agent_space_id`, or `None` when the token is not one this listing minted FOR THAT
+/// AGENT SPACE.
+pub fn decode_threat_model_page_token(token: &str, agent_space_id: &str) -> Option<String> {
+    decode_scoped_cursor(THREAT_MODEL_PAGE_TOKEN_PREFIX, token, agent_space_id)
 }
 
 /// The region this request was signed for, from its SigV4 credential scope;
