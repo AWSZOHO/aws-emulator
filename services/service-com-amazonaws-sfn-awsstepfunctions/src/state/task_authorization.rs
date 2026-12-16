@@ -129,8 +129,8 @@ use ::std::sync::Arc;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
 use super::integration::{
-    access_requests, Activities, Addressing, Api, Call, Denied, ExpressMachines, Failed, Handovers,
-    LoggedExecutionData, MapRuns, RoleGate, SdkClient, TASK_FAILED_ERROR,
+    access_context, access_requests, Activities, Addressing, Api, Call, Denied, ExpressMachines,
+    Failed, Handovers, LoggedExecutionData, MapRuns, RoleGate, SdkClient, TASK_FAILED_ERROR,
 };
 use super::task_credentials::ActingAs;
 
@@ -522,6 +522,12 @@ pub fn role_gate<Eng: Send + Sync + 'static>(
             })
             .collect();
         let (code, status) = denied_answer(call.api, targets.denied);
+        // The condition keys this call DETERMINES, which the access request carries: a
+        // grant narrowed by a key the invoked operation publishes is decided on the value
+        // the request states for it ([`super::integration::access_context`]), rather than
+        // left undecided — an undecided clause grants nothing, so a call AWS admits under
+        // such a grant would otherwise be withheld here.
+        let context = access_context(call, request, &region);
         for (action, resource) in &asked {
             // The sentence reports the action as the INVOKED service's own refusal spells
             // it; IAM compares action names without regard to case, so the decision is
@@ -537,9 +543,12 @@ pub fn role_gate<Eng: Send + Sync + 'static>(
                     role_arn: &role_arn,
                     session_name: &session_name,
                 },
-                &action,
-                resource,
-                target_policy.as_deref(),
+                Asks {
+                    action: &action,
+                    resource,
+                    target_policy: target_policy.as_deref(),
+                    context: &context,
+                },
                 Answered {
                     api: call.api,
                     client: call.client(),
@@ -913,10 +922,12 @@ fn assume_denied<Eng: Send + Sync + 'static>(
     let because = withheld(
         &iam.lock(),
         acts,
-        ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
-        target,
-        trust.as_deref(),
-        &context,
+        Asks {
+            action: ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
+            resource: target,
+            target_policy: trust.as_deref(),
+            context: &context,
+        },
         // The assume is a call to the token service, which decides the same request
         // itself: the documents are read as that service reads them.
         Evidence::Documents,
@@ -1014,13 +1025,18 @@ fn role_trust_policy<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -
 /// starting call's refusal is.
 ///
 /// The poll is a call of its own, made under a session of its own
-/// ([`new_session_name`]).
+/// ([`new_session_name`]). `request` is the document that poll carries and `region` the
+/// Region it is made in, which is what the condition keys it determines are read from
+/// ([`super::integration::access_context`]): the pattern's own calls are narrowed by the
+/// same keys the starting call is.
 ///
 /// Call it with no store of this service locked: it takes the IAM store's own.
 pub fn job_report_denial<Eng: Send + Sync + 'static>(
     engine: &Eng,
     role_arn: &str,
     call: &Call,
+    request: &::serde_json::Value,
+    region: &str,
     resource: &str,
 ) -> Option<Failed> {
     if role_arn.is_empty() {
@@ -1039,9 +1055,12 @@ pub fn job_report_denial<Eng: Send + Sync + 'static>(
             role_arn,
             session_name: &new_session_name(),
         },
-        &call.api.refused_action(&call.action()),
-        resource,
-        target_policy.as_deref(),
+        Asks {
+            action: &call.api.refused_action(&call.action()),
+            resource,
+            target_policy: target_policy.as_deref(),
+            context: &access_context(call, request, region),
+        },
         Answered {
             api: call.api,
             client: call.client(),
@@ -1110,11 +1129,13 @@ pub fn connection_credentials_withheld<Eng: Send + Sync + 'static>(
             role_arn,
             session_name,
         },
-        RETRIEVE_CONNECTION_CREDENTIALS_ACTION,
-        connection_arn,
-        target_policy.as_deref(),
-        // The retrieval states no condition key this emulator determines.
-        &[],
+        Asks {
+            action: RETRIEVE_CONNECTION_CREDENTIALS_ACTION,
+            resource: connection_arn,
+            target_policy: target_policy.as_deref(),
+            // The retrieval states no condition key this emulator determines.
+            context: &[],
+        },
         // The retrieval is a call to EventBridge, which answers the same request itself:
         // the documents are read as that service reads them, implicit deny included.
         Evidence::Documents,
@@ -1171,11 +1192,13 @@ pub fn role_is_denied<Eng: Send + Sync + 'static>(
                 // is worded by the caller rather than blamed on a session of it.
                 session_name: "",
             },
-            action,
-            resource,
-            target_policy.as_deref(),
-            // The capability states no condition key this emulator determines.
-            &[],
+            Asks {
+                action,
+                resource,
+                target_policy: target_policy.as_deref(),
+                // The capability states no condition key this emulator determines.
+                context: &[],
+            },
             // The capability is one the role's documents have to state: this reading
             // answers a call this service makes to another service's API on the role's
             // behalf, so a role carrying no document states nothing that allows it.
@@ -1198,8 +1221,29 @@ struct Acts<'a> {
     session_name: &'a str,
 }
 
+/// WHAT a call asks for: the IAM action it is taken under, the resource it is taken on,
+/// the resource-based policy in force on that resource, and the condition keys the request
+/// determines.
+///
+/// The four travel together because one access request is all of them: the decision reads
+/// every one, and a reading that dropped any of them would answer about another call.
+#[derive(Debug, Clone, Copy)]
+struct Asks<'a> {
+    /// The action, as the INVOKED service's own refusal spells it.
+    action: &'a str,
+    /// The ARN of the resource the action is taken on.
+    resource: &'a str,
+    /// The resource-based policy in force on it, where this emulator holds one
+    /// ([`super::target_resource_policy`]).
+    target_policy: Option<&'a str>,
+    /// The condition keys the REQUEST carries a value for
+    /// ([`super::integration::access_context`]), empty for a call whose keys this emulator
+    /// does not determine.
+    context: &'a [(String, String)],
+}
+
 /// The sentence the invoked service refuses the call with when the identity `acts`
-/// may not perform `action` on `resource`, or `None` when nothing of the kind can be
+/// may not make the call `asks` describes, or `None` when nothing of the kind can be
 /// shown (see the module docs for the cases that show nothing).
 ///
 /// It is the refusal AS THE SDK REPORTS IT to the state: the service's own
@@ -1218,13 +1262,11 @@ struct Acts<'a> {
 fn refusal(
     iam: &IamState,
     acts: Acts<'_>,
-    action: &str,
-    resource: &str,
-    target_policy: Option<&str>,
+    asks: Asks<'_>,
     answered: Answered<'_>,
     evidence: Evidence,
 ) -> Option<String> {
-    let sentence = not_authorized(iam, acts, action, resource, target_policy, evidence)?;
+    let sentence = not_authorized(iam, acts, asks, evidence)?;
     Some(super::integration::sdk_exception_message(
         answered.api,
         answered.client,
@@ -1252,8 +1294,8 @@ struct Answered<'a> {
     status: u16,
 }
 
-/// IAM's own not-authorized sentence for the identity `acts` performing `action` on
-/// `resource`, or `None` when nothing of the kind can be shown (see the module docs for
+/// IAM's own not-authorized sentence for the identity `acts` making the call `asks`
+/// describes, or `None` when nothing of the kind can be shown (see the module docs for
 /// the cases that show nothing).
 ///
 /// The principal it blames is the SESSION, which is the identity the call was really made
@@ -1263,26 +1305,24 @@ struct Answered<'a> {
 fn not_authorized(
     iam: &IamState,
     acts: Acts<'_>,
-    action: &str,
-    resource: &str,
-    target_policy: Option<&str>,
+    asks: Asks<'_>,
     evidence: Evidence,
 ) -> Option<String> {
-    let because = withheld(iam, acts, action, resource, target_policy, &[], evidence)?;
+    let because = withheld(iam, acts, asks, evidence)?;
     let principal = acting_principal(acts.role_arn, acts.session_name);
+    let (action, resource) = (asks.action, asks.resource);
     Some(format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
          {because}"
     ))
 }
 
-/// WHY the documents in force withhold `action` on `resource` from the identity `acts` —
+/// WHY the documents in force withhold the call `asks` describes from the identity `acts` —
 /// the clause IAM's own sentence ends with — or `None` where they allow it, and wherever
 /// nothing of the kind can be shown (see the module docs for the cases that show nothing).
 ///
-/// `target_policy` is the resource-based policy in force on `resource`, where this
-/// emulator holds one ([`super::target_resource_policy`]): a call on a resource of the
-/// same account is allowed when EITHER that policy or the role's own identity-based
+/// A call on a resource of the same account is allowed when EITHER the resource-based
+/// policy in force on it ([`Asks::target_policy`]) or the role's own identity-based
 /// documents allow it, and an explicit `Deny` in either refuses it.
 ///
 /// The ONE decision about a state machine's role in this crate: whatever the refusal is
@@ -1291,18 +1331,20 @@ fn not_authorized(
 ///
 /// `evidence` is what the decision may rest on ([`Evidence`]): every caller but the
 /// service's own child-workflow start reads the documents as the INVOKED service does,
-/// implicit deny included. `context` is the condition keys the REQUEST carries, which is
-/// empty for every call whose keys this emulator does not determine: a clause over a key
-/// the request does not state cannot be decided, so it grants nothing.
+/// implicit deny included. A clause over a condition key [`Asks::context`] states no value
+/// for cannot be decided, so it grants nothing.
 fn withheld(
     iam: &IamState,
     acts: Acts<'_>,
-    action: &str,
-    resource: &str,
-    target_policy: Option<&str>,
-    context: &[(String, String)],
+    asks: Asks<'_>,
     evidence: Evidence,
 ) -> Option<String> {
+    let Asks {
+        action,
+        resource,
+        target_policy,
+        context,
+    } = asks;
     let role_arn = acts.role_arn;
     iam.roles.values().find(|role| role.arn == role_arn)?;
     // The documents in force on the role. The collection is bounded by IAM's own

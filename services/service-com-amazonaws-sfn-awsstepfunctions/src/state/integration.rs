@@ -3977,15 +3977,16 @@ const TYPE_DISCRIMINATOR: &str = "__type";
 /// its `Resource` named.
 ///
 /// A `Resource` naming an INTEGRATION reports the invoked operation's response
-/// document, read in the integration's own convention ([`task_result`]). A `Resource`
-/// naming a LAMBDA FUNCTION reports what that function RETURNED — its own document,
-/// which is a caller's data and not an operation's members — so it is reported exactly
-/// as the function wrote it, keys and all.
+/// document, read in the integration's own convention ([`task_result_of`], which re-spells
+/// every level of the answers whose members are the operation's own throughout). A
+/// `Resource` naming a LAMBDA FUNCTION reports what that function RETURNED — its own
+/// document, which is a caller's data and not an operation's members — so it is reported
+/// exactly as the function wrote it, keys and all.
 #[must_use]
 pub fn reported_result(call: &Call, answer: &Value) -> Value {
     match call.invokes {
         Some(_) => answer.clone(),
-        None => task_result(answer),
+        None => task_result_of(call.targets.map(|targets| targets.integration), answer),
     }
 }
 
@@ -4913,6 +4914,11 @@ use idempotency_tokens::*;
 /// request over it the execution role is judged by.
 mod target_resources;
 pub use target_resources::*;
+
+/// WHICH levels of an integration's answer carry the invoked model's own members, and so
+/// are re-spelled into the convention a `Task` state reads its result in.
+mod result_members;
+pub use result_members::*;
 
 /// Which members of its request an integration's own API requires, which a definition
 /// building that request is judged against at create time.

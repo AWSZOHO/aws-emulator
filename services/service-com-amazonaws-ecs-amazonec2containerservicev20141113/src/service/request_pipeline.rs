@@ -50,9 +50,16 @@ use crate::service::refusal_wording::{RefusedShape, WordedRefusal};
 /// The error code the model pins on `AccessDeniedException`, which is also its shape name.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 
-/// The status the model pins on `AccessDeniedException`: `@httpError 403`
-/// (`smithy_query(query="operation",operation="CreateCluster",…)`).
-const ACCESS_DENIED_STATUS: u16 = 403;
+/// The status the IAM-layer authorization refusal of a call to this service carries.
+///
+/// RECORDED: a request no identity-based policy allows is refused as a CLIENT ERROR —
+/// `Status Code: 400` in the envelope this service's SDK renders for it — which is the
+/// status its front door answers every client error of this protocol with. The
+/// `@httpError 403` the model pins on the `AccessDeniedException` SHAPE is the status a
+/// denial the service itself authors carries (the entitlement and agent-plane refusals of
+/// [`super::refusal_wording`] and of the handlers, each stated at its own status); the
+/// decision taken AHEAD of every handler is answered by that front door instead.
+const ACCESS_DENIED_STATUS: u16 = 400;
 
 /// The error code the model pins on `InvalidParameterException`, which is also its shape
 /// name — the one error this service declares for a request whose parameters it will not
@@ -133,9 +140,13 @@ impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
         // A resource ARN names a resource of one Region, so it is built in the Region the
         // request is signed for — the same key every handler reads.
         let region = crate::state::request_region(ctx);
+        // The condition keys this request determines, which travel with the access request:
+        // a grant narrowed by a key this service publishes for the action is decided on the
+        // value the request carries for it ([`super::authorization::judged_context`]).
+        let context = super::authorization::judged_context(key, protocol, req, &region);
         let denied = super::authorization::judged_resource(&*self.engine, key, protocol, req, &region)
             .and_then(|resource| {
-                super::authorization::authorize(&*self.engine, ctx, key, &resource).err()
+                super::authorization::authorize(&*self.engine, ctx, key, &resource, &context).err()
             })
             .or_else(|| {
                 super::pass_role::pass_role_refusal(&*self.engine, ctx, key, protocol, req)

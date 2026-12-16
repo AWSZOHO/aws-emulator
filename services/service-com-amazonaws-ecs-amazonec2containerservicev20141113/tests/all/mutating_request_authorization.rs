@@ -11,8 +11,9 @@
 //! the task-definition family for a registration, the ARN the caller supplied for a tagging
 //! call, and no resource at all for an action IAM publishes no resource type for. A request
 //! an explicit `Deny` covers, or one no statement allows (IAM's default deny), is answered
-//! HTTP 403 `AccessDeniedException` naming the principal, the action and that resource; it
-//! writes nothing, EVEN WHEN what it names does not exist. A request a matching `Allow`
+//! the recorded status of this front door's authorization refusal ([`DENIED_STATUS`])
+//! carrying `AccessDeniedException` and naming the principal, the action and that resource;
+//! it writes nothing, EVEN WHEN what it names does not exist. A request a matching `Allow`
 //! covers reaches the operation's own answer.
 //!
 //! The role, its inline policy and the session are made the way a client makes them —
@@ -34,12 +35,14 @@ use std::sync::Arc;
 
 use crate::ecs_wire::{iam, list, ok, xml_element, ACCOUNT, SIGNED_REGION};
 
-/// The error code an authorization refusal carries (`AccessDeniedException`, `@httpError
-/// 403`).
+/// The error code an authorization refusal carries, which is also that error's shape name.
 pub(crate) const ACCESS_DENIED: &str = "AccessDeniedException";
 
-/// The status that error is answered with.
-pub(crate) const FORBIDDEN: u16 = 403;
+/// The status that refusal is answered with: RECORDED, a request no identity-based policy
+/// allows is refused as a CLIENT ERROR by this service's front door, which is what the
+/// envelope its SDK renders reports (`Status Code: 400`). The `@httpError 403` the model
+/// pins on the shape is the status a denial the SERVICE itself authors carries.
+pub(crate) const DENIED_STATUS: u16 = 400;
 
 /// The access key id of the account's own published credential — the key every other suite
 /// of this crate signs with, which neither STS nor IAM holds a record for: the position AWS
@@ -380,8 +383,8 @@ async fn an_explicit_deny_refuses_the_mutating_call_it_names_and_writes_nothing(
         )
         .await;
         assert_eq!(
-            status, FORBIDDEN,
-            "case {row_case:?}: expected {} to answer {FORBIDDEN}, got {status} with \
+            status, DENIED_STATUS,
+            "case {row_case:?}: expected {} to answer {DENIED_STATUS}, got {status} with \
              {answered}",
             row.operation
         );
@@ -481,8 +484,8 @@ async fn a_grant_decides_the_resource_the_request_addresses_and_nothing_else() {
     for (row_case, operation, body, resource) in rows {
         let (status, answered) = ecs_as(&router, &session.access_key_id, operation, body).await;
         assert_eq!(
-            status, FORBIDDEN,
-            "case {row_case:?}: expected {operation} to answer {FORBIDDEN}, got {status} \
+            status, DENIED_STATUS,
+            "case {row_case:?}: expected {operation} to answer {DENIED_STATUS}, got {status} \
              with {answered}"
         );
         assert_eq!(
@@ -507,8 +510,8 @@ async fn a_session_with_no_policy_is_refused_and_the_accounts_own_credential_is_
     )
     .await;
     assert_eq!(
-        status, FORBIDDEN,
-        "case {case:?}: expected {FORBIDDEN}, got {status} with {answered}"
+        status, DENIED_STATUS,
+        "case {case:?}: expected {DENIED_STATUS}, got {status} with {answered}"
     );
     assert_eq!(
         answered["message"].as_str().unwrap_or_default(),

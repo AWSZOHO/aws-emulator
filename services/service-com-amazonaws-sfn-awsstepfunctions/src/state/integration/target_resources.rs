@@ -904,18 +904,46 @@ pub(super) const ECS_TASK_DEFINITION: TargetNaming = TargetNaming::Named {
     prefix: "task-definition/",
 };
 
-/// The refusal every Amazon ECS operation this emulator calls models for a call its
-/// caller is not authorized to make: `AccessDeniedException`, "you don't have
-/// authorization to perform the requested action", answered with HTTP 403 — declared by
-/// each of `RunTask`, `DescribeTasks` and `StopTask`
+/// An Amazon ECS cluster, named by the `cluster` a placement and the calls that report
+/// and stop its task take as the cluster's short name or as its own ARN — which that
+/// service writes under the `cluster` resource type (`Cluster$clusterArn`, "the Amazon
+/// Resource Name (ARN) that identifies the cluster", minted as `cluster/<name>`).
+pub(super) const ECS_CLUSTER: TargetNaming = TargetNaming::Named {
+    service: "ecs",
+    prefix: "cluster/",
+};
+
+/// The condition key Amazon ECS publishes for an action taken IN a cluster, whose value
+/// is that cluster's ARN ([`TARGET_CONTEXTS`]).
+pub(super) const ECS_CLUSTER_CONDITION_KEY: &str = "ecs:cluster";
+
+/// The member of an Amazon ECS request that names that cluster, in the integration's own
+/// PascalCase ([`TargetResource::member`]).
+pub(super) const ECS_CLUSTER_MEMBER: &str = "Cluster";
+
+/// The cluster a request naming none is taken in: "if you do not specify a cluster, the
+/// default cluster is assumed" (`RunTaskRequest$cluster`), the cluster every account
+/// carries under that name.
+pub(super) const ECS_DEFAULT_CLUSTER: &str = "default";
+
+/// The refusal every Amazon ECS operation this emulator calls answers a call its caller is
+/// not authorized to make with: `AccessDeniedException`, the class each of `RunTask`,
+/// `DescribeTasks` and `StopTask` declares for one
 /// (`smithy_query(query="operation",operation="RunTask,DescribeTasks,StopTask",
 /// model_path="services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/
 /// smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json")`), whose
 /// protocol names an error class by its shape.
+///
+/// RECORDED status: the refusal of a call no identity-based policy allows arrives as a
+/// CLIENT ERROR — `Status Code: 400` in the envelope the Amazon ECS SDK renders — so that
+/// is what a task reports for it. The `httpError 403` those operations pin on the shape is
+/// the status a denial the SERVICE itself authors carries; the authorization failure
+/// standing in front of the operation is answered by that front door, which states every
+/// client error of this service as a bad request ([`TARGET_CLIENT_ERROR_STATUS`]).
 pub(super) const ECS_ACCESS_DENIED: Denied = Denied {
     exception: "AccessDeniedException",
     code: "AccessDeniedException",
-    status: TARGET_FORBIDDEN_STATUS,
+    status: TARGET_CLIENT_ERROR_STATUS,
 };
 
 /// A DynamoDB table, named by the table name one of its item-level operations takes.
@@ -993,52 +1021,160 @@ impl TargetResource {
             return vec![EVERY_RESOURCE.to_string()];
         }
         let path: Vec<&str> = self.member.split(MEMBER_PATH_SEPARATOR).collect();
-        self.named_at(request, &path)
+        named_at(request, &path, self.default)
     }
+}
 
-    /// The resources the member path `path` names inside `document`: the leaf's own text
-    /// where the path runs out, every element's where a LIST is reached, and the
-    /// documented default where the object `path` reads does not carry its last segment.
-    ///
-    /// The walk descends only along `path`, which the entry fixes, so its depth is that
-    /// path's length whatever the document a caller built nests inside itself: the
-    /// elements of a list are read one by one ([`TargetResource::member_at`]) rather than
-    /// walked into again.
-    fn named_at(&self, document: &Value, path: &[&str]) -> Vec<String> {
-        let Some((member, rest)) = path.split_first() else {
-            // The leaf: a text value names the resource, and anything else names none.
-            return document.as_str().map(str::to_string).into_iter().collect();
-        };
-        // A list carries one unit of work per element, each naming a resource of its own,
-        // so the member is read in every one of them.
-        if let Some(elements) = document.as_array() {
-            return elements
-                .iter()
-                .flat_map(|element| self.member_at(element, member, rest))
-                .collect();
-        }
-        self.member_at(document, member, rest)
+/// The values the member path `path` names inside `document`: the leaf's own text where
+/// the path runs out, every element's where a LIST is reached, and `default` where the
+/// object `path` reads does not carry its last segment.
+///
+/// The walk descends only along `path`, which the table fixes, so its depth is that path's
+/// length whatever the document a caller built nests inside itself: the elements of a list
+/// are read one by one ([`member_at`]) rather than walked into again.
+///
+/// ONE reader for every member these tables name — the resource an access request is over
+/// ([`TargetResource::every_named_in`]) and the value a condition key carries
+/// ([`TargetContext::every_named_in`]) — so a member is read one way wherever a decision
+/// about the call reads it.
+fn named_at(document: &Value, path: &[&str], default: Option<&str>) -> Vec<String> {
+    let Some((member, rest)) = path.split_first() else {
+        // The leaf: a text value names the resource, and anything else names none.
+        return document.as_str().map(str::to_string).into_iter().collect();
+    };
+    // A list carries one unit of work per element, each naming a resource of its own,
+    // so the member is read in every one of them.
+    if let Some(elements) = document.as_array() {
+        return elements
+            .iter()
+            .flat_map(|element| member_at(element, member, rest, default))
+            .collect();
     }
+    member_at(document, member, rest, default)
+}
 
-    /// The resources the member `member` of `document`, and the `rest` of the path below
-    /// it, name.
-    ///
-    /// A document carrying no such member — and one that is not an object at all, which
-    /// carries no member of any name — names the default the invoked operation documents
-    /// for that member, where the member is the one the path ENDS at: that is the request
-    /// omitting it. A path that stops short of its last segment reached no such member at
-    /// all, so nothing stands in for it.
-    fn member_at(&self, document: &Value, member: &str, rest: &[&str]) -> Vec<String> {
-        let named = document.as_object().and_then(|members| {
-            members
-                .iter()
-                .find(|(written, _)| written.eq_ignore_ascii_case(member))
-                .map(|(_, value)| value)
-        });
-        match named {
-            Some(named) => self.named_at(named, rest),
-            None if rest.is_empty() => self.default.map(str::to_string).into_iter().collect(),
-            None => Vec::new(),
+/// The values the member `member` of `document`, and the `rest` of the path below it,
+/// name.
+///
+/// A document carrying no such member — and one that is not an object at all, which
+/// carries no member of any name — names `default`, the value the invoked operation
+/// documents for that member, where the member is the one the path ENDS at: that is the
+/// request omitting it. A path that stops short of its last segment reached no such member
+/// at all, so nothing stands in for it.
+fn member_at(document: &Value, member: &str, rest: &[&str], default: Option<&str>) -> Vec<String> {
+    let named = document.as_object().and_then(|members| {
+        members
+            .iter()
+            .find(|(written, _)| written.eq_ignore_ascii_case(member))
+            .map(|(_, value)| value)
+    });
+    match named {
+        Some(named) => named_at(named, rest, default),
+        None if rest.is_empty() => default.map(str::to_string).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// A CONDITION KEY one integration's request determines the value of, which the access
+/// request its call is decided against carries.
+///
+/// An IAM grant may be narrowed by a condition key the invoked service publishes for its
+/// actions, and such a clause is decided against the value the REQUEST carries for that
+/// key. A request that states no value for a key a clause tests leaves the statement
+/// UNDECIDED, and an undecided clause grants nothing, so a call whose key this emulator
+/// can read has to carry it — otherwise a grant the invoked service admits the call under
+/// withholds it here.
+///
+/// One entry per `(integration, key)` pair, and only for a key the invoked operation
+/// publishes whose value the request determines in full: a key whose value this emulator
+/// cannot read stays unstated, as every key did before. Where the value names a RESOURCE
+/// the key is over that resource's ARN, read by the same [`TargetNaming`] the resource of
+/// an access request is read by.
+#[derive(Debug)]
+pub struct TargetContext {
+    /// The `<namespace>:<action>` the OPTIMIZED family names the integration by, as
+    /// [`TargetResource::integration`] names it — so every call of that integration, the
+    /// ones a run-a-job pattern makes for itself included, carries the key.
+    pub integration: &'static str,
+    /// The condition key, as the invoked service publishes it.
+    pub key: &'static str,
+    /// The member of the request whose value the key carries, named the way
+    /// [`TargetResource::member`] names one — a path for a member that sits inside the
+    /// request.
+    pub member: &'static str,
+    /// The value the key carries when the request OMITS that member, for an operation
+    /// that documents a default for it; `None` where it documents none, and the key is
+    /// then unstated for a request that omits the member.
+    pub default: Option<&'static str>,
+    /// How that member spells the value ([`TargetNaming`]).
+    pub named: TargetNaming,
+}
+
+/// The condition keys each integration's request determines ([`TargetContext`]).
+pub const TARGET_CONTEXTS: &[TargetContext] = &[
+    // An Amazon ECS placement, and the calls that report and stop the task it placed, are
+    // taken IN a cluster: "the short name or full Amazon Resource Name (ARN) of the
+    // cluster to run your task on. If you do not specify a cluster, the default cluster is
+    // assumed" (`RunTaskRequest$cluster`,
+    // `smithy_query(query="operation",operation="RunTask",model_path="services/
+    // service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/
+    // com-amazonaws-ecs-amazonec2containerservicev20141113.json")`). Amazon ECS publishes
+    // that cluster as a condition key of those actions ([`ECS_CLUSTER_CONDITION_KEY`];
+    // "Actions defined by Amazon Elastic Container Service", IAM Service Authorization
+    // Reference, which lists it for `ecs:RunTask` beside the task-definition resource type
+    // the action is taken ON), so a grant of the placement may be narrowed to the clusters
+    // an account means a role to run tasks in. The key's value is the cluster's ARN
+    // ([`ECS_CLUSTER`]), and the member takes the cluster's NAME or that ARN, so a name is
+    // minted into one exactly as a target named that way is.
+    TargetContext {
+        integration: ECS_RUN_TASK_INTEGRATION,
+        key: ECS_CLUSTER_CONDITION_KEY,
+        member: ECS_CLUSTER_MEMBER,
+        default: Some(ECS_DEFAULT_CLUSTER),
+        named: ECS_CLUSTER,
+    },
+];
+
+impl TargetContext {
+    /// Every value `request` states for this key, in the order the request writes them —
+    /// through the ONE reader of a member these tables name ([`named_at`]).
+    #[must_use]
+    fn every_named_in(&self, request: &Value) -> Vec<String> {
+        let path: Vec<&str> = self.member.split(MEMBER_PATH_SEPARATOR).collect();
+        named_at(request, &path, self.default)
+    }
+}
+
+/// The condition keys the access request `call` is decided against carries: each key a
+/// [`TARGET_CONTEXTS`] entry for this integration names, with the value this request
+/// determines for it, as addressed in the Region `region` the call is made in.
+///
+/// EMPTY for a call whose integration carries no entry, and for one whose request states
+/// none of the values those entries read — nothing is invented for a key the request does
+/// not determine, because a clause over a key with no value grants nothing either way.
+///
+/// Read off the invoked operation's own input ([`Call::operation_input`]), exactly as the
+/// access request itself is ([`access_requests`]), so one decision reads one request.
+#[must_use]
+pub fn access_context(call: &Call, request: &Value, region: &str) -> Vec<(String, String)> {
+    let Some(targets) = call.targets else {
+        return Vec::new();
+    };
+    let input = call.operation_input(request);
+    let mut carried: Vec<(String, String)> = Vec::new();
+    for entry in TARGET_CONTEXTS
+        .iter()
+        .filter(|entry| entry.integration == targets.integration)
+    {
+        for named in entry.every_named_in(&input) {
+            let Some(value) = entry.named.arn_of(&named, region) else {
+                continue;
+            };
+            let carries = (entry.key.to_string(), value);
+            if !carried.contains(&carries) {
+                carried.push(carries);
+            }
         }
     }
+    carried
 }

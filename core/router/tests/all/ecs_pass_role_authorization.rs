@@ -9,8 +9,8 @@
 //! service lets Amazon ECS reach its load balancer with (`CreateService$role`) — hands that
 //! role over, which is its own IAM action granted on the role being handed over. So a
 //! principal whose policies allow the Amazon ECS action but not `iam:PassRole` on that role is
-//! refused the modelled `AccessDeniedException` (`@httpError 403`,
-//! `smithy_query(query="operation",operation="RegisterTaskDefinition")`) naming the principal,
+//! refused the `AccessDeniedException` this service's front door answers an authorization
+//! failure with, naming the principal,
 //! `iam:PassRole`, the ARN of the role the request named and which of IAM's rules withheld the
 //! grant — and nothing it asked for is written: the family of a refused registration stays
 //! absent from `ListTaskDefinitionFamilies`.
@@ -65,9 +65,13 @@ const CAPACITY_INSTANCE_ID: &str = "i-0a1b2c3d4e5f60718";
 /// holds a record for: the position AWS account root credentials are in.
 const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
 
-/// The error code an authorization refusal carries, and the status the model pins on it.
+/// The error code an authorization refusal carries, and the status this service's front
+/// door answers one with: RECORDED, a call no identity-based policy allows is refused as a
+/// CLIENT ERROR (`Status Code: 400` in the envelope its SDK renders), while the
+/// `@httpError 403` the model pins on the shape is what a denial the SERVICE itself authors
+/// carries.
 const ACCESS_DENIED: &str = "AccessDeniedException";
-const FORBIDDEN: u16 = 403;
+const DENIED_STATUS: u16 = 400;
 
 /// The action that hands a role to a service.
 const PASS_ROLE: &str = "iam:PassRole";
@@ -529,8 +533,9 @@ async fn a_call_handing_ecs_a_role_the_caller_may_not_pass_is_refused_and_writes
         )
         .await;
         assert_eq!(
-            status, FORBIDDEN,
-            "case {row_case:?}: expected {} to answer {FORBIDDEN}, got {status} with {answered}",
+            status, DENIED_STATUS,
+            "case {row_case:?}: expected {} to answer {DENIED_STATUS}, got {status} with \
+             {answered}",
             row.operation
         );
         assert_eq!(
@@ -648,7 +653,7 @@ async fn the_grant_in_force_decides_which_role_the_caller_may_hand_over() {
     )
     .await;
     assert_eq!(
-        status, FORBIDDEN,
+        status, DENIED_STATUS,
         "case {case:?}: expected the role the grant does not name to be refused, got {status} \
          with {refused}"
     );
@@ -679,7 +684,7 @@ async fn the_grant_in_force_decides_which_role_the_caller_may_hand_over() {
     )
     .await;
     assert_eq!(
-        status, FORBIDDEN,
+        status, DENIED_STATUS,
         "case {case:?}: expected the denied role to be refused, got {status} with {refused}"
     );
     assert_eq!(

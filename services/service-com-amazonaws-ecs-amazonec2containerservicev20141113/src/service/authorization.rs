@@ -56,6 +56,14 @@
 //! the revision is resolved from this account's registrations first and the decision is
 //! taken on it ([`judged_task_definition`]).
 //!
+//! ## The condition context
+//!
+//! A statement may be narrowed by a condition key this service publishes for the action,
+//! and such a clause is decided against the value the REQUEST carries for that key. The
+//! keys the request determines travel with the access request ([`judged_context`]): a
+//! clause over a key the request states no value for cannot be decided at all, which grants
+//! nothing — so a grant AWS admits the call under would otherwise refuse it here.
+//!
 //! ## Which operations this decides, and why only those
 //!
 //! The operations that MUTATE this account's Amazon ECS resources, and whose addressed
@@ -110,6 +118,13 @@ pub const ACTION_PREFIX: &str = "ecs";
 /// The resource an action IAM publishes no resource type for is judged against, as IAM
 /// writes it for such a request: every resource.
 pub const EVERY_RESOURCE: &str = "*";
+
+/// The condition key naming the CLUSTER a call acts IN, which this service publishes for
+/// the actions taken on a resource that lives in one ("Actions defined by Amazon Elastic
+/// Container Service", IAM Service Authorization Reference, which lists it for
+/// `ecs:RunTask` beside the task-definition resource type that action is taken ON). Its
+/// value is the cluster's ARN, the form `Cluster$clusterArn` carries.
+pub const CLUSTER_CONDITION_KEY: &str = "ecs:cluster";
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -399,6 +414,99 @@ fn judged_task_definition<Eng: Send + Sync + 'static>(
     Some(crate::state::task_definition_arn(region, &family, revision))
 }
 
+/// The condition keys the request `operation` names DETERMINES the value of, which travel
+/// with the access request (see the module docs).
+///
+/// The one key so far is [`CLUSTER_CONDITION_KEY`], the cluster a call acts IN: it is
+/// published for the actions taken on a resource that LIVES in a cluster — a task the
+/// request places or acts on, a service, a task set, a container instance — whose `cluster`
+/// member "the short name or full Amazon Resource Name (ARN) of the cluster" names, and
+/// whose value is that cluster's ARN. A call addressed to the CLUSTER ITSELF carries none:
+/// the cluster is then the resource the action is taken on, which the statement's
+/// `Resource` element is what narrows.
+///
+/// Every identifier is read out of the request through the same [`read_input`] walk
+/// [`judged_resource`] reads it with, so the decision reads ONE request; a request this
+/// cannot read determines no key, exactly as it determines no resource.
+pub fn judged_context(
+    operation: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    region: &str,
+) -> Vec<(String, String)> {
+    let cluster = |reference: Option<&str>| {
+        vec![(
+            CLUSTER_CONDITION_KEY.to_string(),
+            crate::state::cluster_arn(region, &crate::state::cluster_name_from_reference(reference)),
+        )]
+    };
+    let carried = match operation {
+        // A placement acts on the task-definition revision it runs, IN the cluster it
+        // places into.
+        "RunTask" => read_input::<RunTaskInput>(protocol, RUN_TASK_INPUT_SCHEMA, req)
+            .map(|input| cluster(input.cluster.as_deref())),
+        "StartTask" => read_input::<StartTaskInput>(protocol, START_TASK_INPUT_SCHEMA, req)
+            .map(|input| cluster(input.cluster.as_deref())),
+        // A call addressed to a TASK acts in the cluster "that hosts the task".
+        "StopTask" => read_input::<StopTaskInput>(protocol, STOP_TASK_INPUT_SCHEMA, req)
+            .map(|input| cluster(input.cluster.as_deref())),
+        "ExecuteCommand" => {
+            read_input::<ExecuteCommandInput>(protocol, EXECUTE_COMMAND_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        // A call addressed to a SERVICE, or to one of its task sets, acts in the cluster
+        // that holds the service.
+        "CreateService" => {
+            read_input::<CreateServiceInput>(protocol, CREATE_SERVICE_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        "UpdateService" => {
+            read_input::<UpdateServiceInput>(protocol, UPDATE_SERVICE_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        "DeleteService" => {
+            read_input::<DeleteServiceInput>(protocol, DELETE_SERVICE_INPUT_SCHEMA, req)
+                .map(|input| cluster(input.cluster.as_deref()))
+        }
+        "CreateTaskSet" => {
+            read_input::<CreateTaskSetInput>(protocol, CREATE_TASK_SET_INPUT_SCHEMA, req)
+                .map(|input| cluster(Some(&input.cluster)))
+        }
+        "UpdateTaskSet" => {
+            read_input::<UpdateTaskSetInput>(protocol, UPDATE_TASK_SET_INPUT_SCHEMA, req)
+                .map(|input| cluster(Some(&input.cluster)))
+        }
+        "DeleteTaskSet" => {
+            read_input::<DeleteTaskSetInput>(protocol, DELETE_TASK_SET_INPUT_SCHEMA, req)
+                .map(|input| cluster(Some(&input.cluster)))
+        }
+        "UpdateServicePrimaryTaskSet" => read_input::<UpdateServicePrimaryTaskSetInput>(
+            protocol,
+            UPDATE_SERVICE_PRIMARY_TASK_SET_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster(Some(&input.cluster))),
+        // A call addressed to a CONTAINER INSTANCE acts in the cluster it is registered
+        // with.
+        "DeregisterContainerInstance" => read_input::<DeregisterContainerInstanceInput>(
+            protocol,
+            DEREGISTER_CONTAINER_INSTANCE_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster(input.cluster.as_deref())),
+        "UpdateContainerAgent" => read_input::<UpdateContainerAgentInput>(
+            protocol,
+            UPDATE_CONTAINER_AGENT_INPUT_SCHEMA,
+            req,
+        )
+        .map(|input| cluster(input.cluster.as_deref())),
+        // Every other operation either acts on the cluster itself or names none, so the
+        // request determines no key of this service's (see the module docs).
+        _ => None,
+    };
+    carried.unwrap_or_default()
+}
+
 /// Whether IAM lets this request perform `operation`'s action on `resource`.
 ///
 /// `Ok(())` for a request IAM permits and for every caller this gate does not bound (see the
@@ -413,12 +521,14 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> Result<(), AccessDeniedException> {
     authorize_action(
         engine,
         ctx,
         &format!("{ACTION_PREFIX}:{operation}"),
         resource,
+        context,
     )
 }
 
@@ -437,7 +547,10 @@ pub fn permits_action<Eng: Send + Sync + 'static>(
     action: &str,
     resource: &str,
 ) -> bool {
-    decide(engine, ctx, action, resource).is_ok()
+    // The caller states no condition key of its own: such a decision is about the action
+    // and the resource alone, and a clause over a key nothing states grants nothing either
+    // way (see the module docs).
+    decide(engine, ctx, action, resource, &[]).is_ok()
 }
 
 /// Whether IAM lets this request perform `action` — named IN FULL, this service's own or
@@ -452,8 +565,9 @@ pub fn authorize_action<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> Result<(), AccessDeniedException> {
-    decide(engine, ctx, action, resource)
+    decide(engine, ctx, action, resource, context)
         .map_err(|refused| not_authorized(&refused.principal, action, resource, &refused.reason))
 }
 
@@ -469,11 +583,16 @@ struct Refused {
 /// IAM's decision about `action` on `resource` for this request: `Ok(())` for a request the
 /// policies in force permit and for every caller this gate does not bound (see the module
 /// docs), and the refusal otherwise.
+///
+/// `context` is the condition keys the request determines ([`judged_context`]), which the
+/// access request carries: a clause over one of them is decided on that value, and one over
+/// a key nothing states cannot be decided at all.
 fn decide<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> Result<(), Refused> {
     let caller = caller(engine, ctx);
     let refused = |reason: String| {
@@ -484,7 +603,10 @@ fn decide<Eng: Send + Sync + 'static>(
     };
     // An identity-based document states no `Principal` element, so the decision rests on the
     // action and the resource the request addressed.
-    let said = iam::identity_decision(&caller.documents, &iam::Request::new(action, resource, &[]));
+    let said = iam::identity_decision(
+        &caller.documents,
+        &iam::Request::new(action, resource, &[]).with_context(context),
+    );
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
     // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
@@ -503,7 +625,7 @@ fn decide<Eng: Send + Sync + 'static>(
     };
     let reason = match iam::identity_decision(
         ::std::slice::from_ref(boundary),
-        &iam::Request::new(action, resource, &[]),
+        &iam::Request::new(action, resource, &[]).with_context(context),
     ) {
         Decision::Allowed => return Ok(()),
         // An explicit deny is a fact about the boundary document, so the refusal names it; a

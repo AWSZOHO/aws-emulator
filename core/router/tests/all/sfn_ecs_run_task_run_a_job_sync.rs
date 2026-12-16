@@ -79,6 +79,18 @@ const ECS_ACCESS_DENIED: &str = "ECS.AccessDeniedException";
 /// The IAM action an Amazon ECS placement is taken under, which a refusal names.
 const RUN_TASK_ACTION: &str = "ecs:RunTask";
 
+/// The condition key Amazon ECS publishes for an action taken IN a cluster, whose value a
+/// placement's own request determines ("Actions defined by Amazon Elastic Container
+/// Service", IAM Service Authorization Reference, which lists it for `ecs:RunTask`). Its
+/// value is the cluster's ARN.
+const CLUSTER_CONDITION_KEY: &str = "ecs:cluster";
+
+/// The history event types this suite polls for and asserts on
+/// (`smithy_query(query="shape",shape="HistoryEventType")`).
+const TASK_SUBMITTED_EVENT: &str = "TaskSubmitted";
+const TASK_FAILED_EVENT: &str = "TaskFailed";
+const EXECUTION_FAILED_EVENT: &str = "ExecutionFailed";
+
 /// The cluster every row's task runs in.
 const CLUSTER: &str = "sfn-ecs-sync";
 
@@ -761,6 +773,225 @@ async fn a_sync_task_whose_role_may_not_run_the_task_starts_nothing() {
          ({revision}), got {cause}"
     );
 }
+
+/// The ARN of the cluster every row's task runs in, as Amazon ECS mints one.
+fn cluster_arn() -> String {
+    format!("arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{CLUSTER}")
+}
+
+/// The history of `execution_arn` once it holds an event of one of `types`, or a panic
+/// naming the case and every event type the history held when the deadline passed.
+///
+/// Looks again for the CONDITION rather than waiting a span: each loop stops the instant
+/// one of those events is recorded.
+async fn history_holding(
+    router: &MultiServiceRouter,
+    case: &str,
+    execution_arn: &str,
+    types: &[&str],
+) -> Vec<Value> {
+    let began = Instant::now();
+    loop {
+        let events = history(router, case, execution_arn).await;
+        if types.iter().any(|kind| !events_of(&events, kind).is_empty()) {
+            return events;
+        }
+        assert!(
+            began.elapsed() < PATIENCE,
+            "case {case:?}: expected one of {types:?} within {PATIENCE:?}, got {:?}",
+            events
+                .iter()
+                .filter_map(|event| event["type"].as_str())
+                .collect::<Vec<_>>()
+        );
+        ::tokio::time::sleep(POLL).await;
+    }
+}
+
+/// One row of the condition-key table: the clause the execution role's grant of the
+/// placement carries, and whether the documents in force then admit the run.
+struct ConditionRow {
+    case: &'static str,
+    /// The condition operator the clause is written with.
+    operator: &'static str,
+    /// What the clause states for [`CLUSTER_CONDITION_KEY`], `{cluster}` standing for the
+    /// ARN of the cluster every row places into.
+    states: &'static str,
+    /// Whether the placement happens: the grant covers the run when the clause holds for
+    /// the cluster the request names.
+    admitted: bool,
+}
+
+/// The table spans what the rule generalises over: the operator the clause compares with
+/// (an ARN comparison, its wildcard form, and the string comparison of the same value),
+/// and whether the cluster the clause names is the one the request places into.
+const CONDITION_ROWS: &[ConditionRow] = &[
+    ConditionRow {
+        case: "a grant narrowed to the cluster the run places into",
+        operator: "ArnEquals",
+        states: "{cluster}",
+        admitted: true,
+    },
+    ConditionRow {
+        case: "a grant narrowed by a wildcard the cluster matches",
+        operator: "ArnLike",
+        states: "arn:aws:ecs:*:*:cluster/sfn-ecs-*",
+        admitted: true,
+    },
+    ConditionRow {
+        case: "the same value compared as a string",
+        operator: "StringEquals",
+        states: "{cluster}",
+        admitted: true,
+    },
+    ConditionRow {
+        case: "a grant narrowed to another cluster entirely",
+        operator: "ArnEquals",
+        states: "arn:aws:ecs:us-west-2:000000000000:cluster/elsewhere",
+        admitted: false,
+    },
+];
+
+/// RULE: the access request a `Task` state's call is decided against carries the condition
+/// keys the invoked operation publishes and the request itself determines — for an Amazon
+/// ECS placement, the cluster it runs in — so a grant narrowed by such a key is decided on
+/// the value the call carries: it admits the call whose value the clause holds for, and
+/// withholds the one it does not.
+///
+/// And a placement the documents in force withhold is reported to the state as the SDK
+/// envelope Amazon ECS answers an authorization failure with, whose status is the one a
+/// client error of that front door carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_narrowed_by_the_cluster_key_is_decided_on_the_cluster_the_run_names() {
+    for (index, row) in CONDITION_ROWS.iter().enumerate() {
+        let case = row.case;
+        // A fresh emulator per row, so one row's documents cannot decide another's.
+        let router = build_router();
+        ecs(&router, case, "CreateCluster", &json!({ "clusterName": CLUSTER })).await;
+        let family = format!("sfn-ecs-condition-{index}");
+        // The program answers for nothing here: what a row is about is whether the
+        // placement was admitted at all.
+        register(&router, case, &family, "true").await;
+        let states = row.states.replace("{cluster}", &cluster_arn());
+        let role_arn = role(
+            &router,
+            case,
+            &format!("sfn-ecs-condition-role-{index}"),
+            json!([
+                {
+                    "Effect": "Allow",
+                    "Action": RUN_TASK_ACTION,
+                    "Resource": "*",
+                    "Condition": { row.operator: { CLUSTER_CONDITION_KEY: states } },
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["ecs:DescribeTasks", "ecs:StopTask"],
+                    "Resource": "*",
+                },
+            ]),
+        )
+        .await;
+        let machine = sfn(
+            &router,
+            case,
+            "CreateStateMachine",
+            &json!({
+                "name": format!("sfn-ecs-condition-{index}"),
+                "definition": definition(".sync", &family).to_string(),
+                "roleArn": role_arn,
+            }),
+        )
+        .await;
+        let machine_arn = member(case, &machine, "/stateMachineArn");
+        let started = sfn(
+            &router,
+            case,
+            "StartExecution",
+            &json!({
+                "stateMachineArn": machine_arn,
+                "name": format!("condition-{index}"),
+                "input": json!({ "marker": "narrowed" }).to_string(),
+            }),
+        )
+        .await;
+        let execution_arn = member(case, &started, "/executionArn");
+        let events = history_holding(
+            &router,
+            case,
+            &execution_arn,
+            &[TASK_SUBMITTED_EVENT, TASK_FAILED_EVENT, EXECUTION_FAILED_EVENT],
+        )
+        .await;
+        let submitted = events_of(&events, TASK_SUBMITTED_EVENT);
+        match row.admitted {
+            // The call was MADE: Amazon ECS holds the task it started, and the submission
+            // the history records carries the answer that named it.
+            true => {
+                assert_eq!(
+                    submitted.len(),
+                    1,
+                    "case {case:?}: expected the one submission of the task the state \
+                     started, got {:?}",
+                    events
+                        .iter()
+                        .filter_map(|event| event["type"].as_str())
+                        .collect::<Vec<_>>()
+                );
+                let task_arn = placed_task(&router, case).await;
+                let reported = member(case, submitted[0], "/taskSubmittedEventDetails/output");
+                let output: Value = serde_json::from_str(&reported).unwrap_or_else(|why| {
+                    panic!("case {case:?}: the submission's output must be a JSON document, got \
+                            {reported} ({why})")
+                });
+                assert_eq!(
+                    output.pointer("/Tasks/0/TaskArn").and_then(Value::as_str),
+                    Some(task_arn.as_str()),
+                    "case {case:?}: expected the submission to report the task Amazon ECS holds \
+                     under the integration's own spelling, got {output}"
+                );
+            }
+            // And a clause the request's own value does not satisfy withholds the grant:
+            // nothing is submitted, Amazon ECS holds no task, and the task reports the
+            // refusal as that service's own answer.
+            false => {
+                assert!(
+                    submitted.is_empty(),
+                    "case {case:?}: a withheld placement submits nothing, got {submitted:?}"
+                );
+                let settled = settled(&router, case, &execution_arn).await;
+                assert_eq!(
+                    settled.get("error").and_then(Value::as_str),
+                    Some(ECS_ACCESS_DENIED),
+                    "case {case:?}: expected {ECS_ACCESS_DENIED}, got {settled}"
+                );
+                let cause = member(case, &settled, "/cause");
+                assert!(
+                    cause.contains(ECS_REFUSAL_METADATA) && cause.ends_with(REFUSAL_CLOSING),
+                    "case {case:?}: expected the refusal's envelope to read \
+                     {ECS_REFUSAL_METADATA:?} and to close {REFUSAL_CLOSING:?}, got {cause}"
+                );
+                let arns = listed(&router, case).await;
+                assert!(
+                    arns.is_empty(),
+                    "case {case:?}: a withheld placement starts no task, got {arns:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: the refusal of an unauthorized Amazon ECS call reaches the state as that
+/// service's own SDK envelope, whose status is the one its front door answers a client
+/// error with — the status recorded for the identity-policy refusal of a placement.
+///
+/// Asserted on the one refusal every row of this suite's denial tables earns, so the
+/// envelope is pinned where it is rendered rather than per row.
+const ECS_REFUSAL_METADATA: &str =
+    " (Service: AmazonECS; Status Code: 400; Error Code: AccessDeniedException; Request ID: ";
+
+/// What every SDK exception message closes with.
+const REFUSAL_CLOSING: &str = "; Proxy: null)";
 
 /// RULE: a placement's access request is over the REVISION the `taskDefinition` reference
 /// resolves to — "a change was made to resolve the task definition revision before

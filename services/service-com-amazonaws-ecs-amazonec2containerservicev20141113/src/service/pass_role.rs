@@ -299,7 +299,11 @@ pub fn pass_role_refusal<Eng: Send + Sync + 'static>(
     passed_roles(operation, protocol, req)
         .into_iter()
         .find_map(|role| {
-            super::authorization::authorize_action(engine, ctx, PASS_ROLE_ACTION, &role).err()
+            // The hand-over's own condition key names the SERVICE each role is handed to,
+            // which is a fact of the reference rather than of the request's members, so
+            // this decision states none: a clause over a key nothing states grants nothing
+            // either way ([`super::authorization::judged_context`]).
+            super::authorization::authorize_action(engine, ctx, PASS_ROLE_ACTION, &role, &[]).err()
         })
 }
 

@@ -14,7 +14,8 @@
 //! authorization. When a task definition revision is not specified, authorization will occur
 //! using the latest revision of a task definition." So a statement scoped to one revision
 //! decides a call that names only its family, a request an explicit `Deny` covers or one no
-//! statement allows is answered HTTP 403 `AccessDeniedException` naming that revision and
+//! statement allows is answered the recorded status of this front door's authorization
+//! refusal (`AccessDeniedException` as a client error) naming that revision and
 //! writes nothing, and a reference that resolves to no revision at all is answered by the
 //! operation's own refusal rather than by this gate.
 //!
@@ -39,7 +40,7 @@ use crate::ecs_wire::{
 };
 use crate::mutating_request_authorization::{
     allow_all_but, assumed_role, default_deny_message, ecs_as, emulator, error_code,
-    explicit_deny_message, Session, ACCESS_DENIED, FORBIDDEN,
+    explicit_deny_message, Session, ACCESS_DENIED, DENIED_STATUS,
 };
 
 /// The cluster every launch below places into.
@@ -255,8 +256,8 @@ async fn a_grant_scoped_to_one_revision_decides_the_revision_the_reference_resol
         let (status, answered) =
             ecs_as(&router, &session.access_key_id, row.operation, body).await;
         assert_eq!(
-            status, FORBIDDEN,
-            "case {row_case:?}: expected {} to answer {FORBIDDEN}, got {status} with \
+            status, DENIED_STATUS,
+            "case {row_case:?}: expected {} to answer {DENIED_STATUS}, got {status} with \
              {answered}",
             row.operation
         );
@@ -342,8 +343,8 @@ async fn an_explicit_deny_refuses_the_call_addressed_to_the_revision_and_writes_
         let (status, answered) =
             ecs_as(&router, &session.access_key_id, row.operation, body).await;
         assert_eq!(
-            status, FORBIDDEN,
-            "case {row_case:?}: expected {} to answer {FORBIDDEN}, got {status} with \
+            status, DENIED_STATUS,
+            "case {row_case:?}: expected {} to answer {DENIED_STATUS}, got {status} with \
              {answered}",
             row.operation
         );
@@ -409,14 +410,10 @@ async fn a_reference_resolving_to_no_revision_is_answered_by_the_operation_not_b
     )
     .await;
     assert_ne!(
-        status, FORBIDDEN,
-        "case {case:?}: expected the operation's own refusal rather than an authorization \
-         one, got {status} with {answered}"
-    );
-    assert_ne!(
         error_code(&answered),
         ACCESS_DENIED,
-        "case {case:?}: expected the operation's own refusal class, got {answered}"
+        "case {case:?}: expected the operation's own refusal class rather than an \
+         authorization one, got {status} with {answered}"
     );
 
     // And nothing was placed either, so the unresolved reference is refused rather than run.

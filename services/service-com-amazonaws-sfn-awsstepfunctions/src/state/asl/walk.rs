@@ -2930,9 +2930,12 @@ impl Interpreter<'_> {
                             call.parsed_output,
                             me.tasks.logs_execution_data(me.state_machine_arn()),
                         ) {
-                            Some(Ok(report)) => {
-                                Ok(super::super::integration::task_result(&report))
-                            }
+                            Some(Ok(report)) => Ok(
+                                super::super::integration::task_result_of(
+                                    Some(job.starts),
+                                    &report,
+                                ),
+                            ),
                             Some(Err(cause)) => Err(Failure {
                                 error: Some(TASK_FAILED_ERROR.to_string()),
                                 cause: Some(cause),

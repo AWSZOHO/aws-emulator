@@ -48,6 +48,10 @@ type AccessRow = (
     Option<(&'static str, String)>,
 );
 
+/// One row of the condition-context table: the case, the `Resource`, the request the state
+/// built, and the condition keys the access request carries for it.
+type ContextRow = (&'static str, &'static str, Value, Vec<(String, String)>);
+
 /// One row of the envelope table: the case, the document the operation answered,
 /// and the headers its answer carried.
 type EnvelopeRow = (&'static str, Value, Vec<(&'static str, &'static str)>);
@@ -2607,5 +2611,131 @@ fn a_form_request_spreads_a_list_member_over_its_numbered_entries() {
                 panic!("case {case:?}: expected {fields:?}, got the refusal {why:?}")
             }
         }
+    }
+}
+
+/// RULE: the access request a call is decided against carries the condition keys the
+/// invoked operation publishes and the REQUEST determines — for an Amazon ECS task call,
+/// the cluster it acts in, as that cluster's ARN — and nothing for a key the request states
+/// no value for.
+///
+/// The rows span what the rule generalises over: a cluster named by name, one named by its
+/// own ARN, a request that names none (the documented default), a cluster of another Region
+/// named by ARN, and an integration whose table carries no key at all.
+#[test]
+fn an_access_request_carries_the_condition_keys_its_request_determines() {
+    let region = "us-west-2";
+    let placed = ::engine::emulator_arn("ecs", region, "cluster/batch");
+    // (case, the `Resource`, the request the state built, the keys the call carries)
+    let rows: [ContextRow; 5] = [
+        (
+            "a cluster named by its short name",
+            "arn:aws:states:::ecs:runTask.sync",
+            ::serde_json::json!({ "Cluster": "batch", "TaskDefinition": "app" }),
+            vec![("ecs:cluster".to_string(), placed.clone())],
+        ),
+        (
+            "a cluster named by its own ARN",
+            "arn:aws:states:::ecs:runTask.sync",
+            ::serde_json::json!({ "Cluster": placed, "TaskDefinition": "app" }),
+            vec![("ecs:cluster".to_string(), placed.clone())],
+        ),
+        (
+            "a request naming no cluster, which is taken in the default one",
+            "arn:aws:states:::ecs:runTask",
+            ::serde_json::json!({ "TaskDefinition": "app" }),
+            vec![(
+                "ecs:cluster".to_string(),
+                ::engine::emulator_arn("ecs", region, "cluster/default"),
+            )],
+        ),
+        (
+            "a cluster whose own ARN names another Region",
+            "arn:aws:states:::ecs:runTask",
+            ::serde_json::json!({
+                "Cluster": "arn:aws:ecs:eu-west-1:000000000000:cluster/batch",
+                "TaskDefinition": "app",
+            }),
+            vec![(
+                "ecs:cluster".to_string(),
+                "arn:aws:ecs:eu-west-1:000000000000:cluster/batch".to_string(),
+            )],
+        ),
+        (
+            "an integration whose request determines no key of the invoked service's",
+            "arn:aws:states:::sqs:sendMessage",
+            ::serde_json::json!({ "QueueUrl": "https://example/000000000000/orders" }),
+            Vec::new(),
+        ),
+    ];
+
+    for (case, resource, request, expected) in rows {
+        let call = read(resource).expect("every row names a call");
+        let carried = access_context(&call, &request, region);
+        assert_eq!(
+            carried, expected,
+            "case {case:?}: expected {expected:?}, got {carried:?}"
+        );
+    }
+}
+
+/// RULE: the result a `Task` state reports is the invoked operation's answer under the
+/// integration's own convention (PascalCase) — at EVERY level for an integration whose
+/// answer carries that model's members throughout, and at the top level beside the
+/// structures the wire marks for every other one, a caller's own data never being
+/// re-spelled.
+///
+/// The rows span what the rule generalises over: a top-level member, a structure inside a
+/// LIST, a structure nested in one, a scalar, the same document read for an integration
+/// whose answers carry data below the top level, and a call no integration named.
+#[test]
+fn a_result_is_respelled_at_every_level_the_invoked_operation_owns() {
+    let answered = ::serde_json::json!({
+        "tasks": [{
+            "taskArn": "arn:aws:ecs:us-west-2:000000000000:task/batch/1",
+            "lastStatus": "STOPPED",
+            "containers": [{ "name": "worker", "exitCode": 0 }],
+            "overrides": { "containerOverrides": [{ "name": "worker" }] },
+        }],
+        "failures": [],
+    });
+    let top_level_only = ::serde_json::json!({
+        "Tasks": [{
+            "taskArn": "arn:aws:ecs:us-west-2:000000000000:task/batch/1",
+            "lastStatus": "STOPPED",
+            "containers": [{ "name": "worker", "exitCode": 0 }],
+            "overrides": { "containerOverrides": [{ "name": "worker" }] },
+        }],
+        "Failures": [],
+    });
+    // (case, the integration the answer came from, the result reported for it)
+    let rows: [(&str, Option<&str>, Value); 3] = [
+        (
+            "an integration whose answer is the operation's members throughout",
+            Some("ecs:runTask"),
+            ::serde_json::json!({
+                "Tasks": [{
+                    "TaskArn": "arn:aws:ecs:us-west-2:000000000000:task/batch/1",
+                    "LastStatus": "STOPPED",
+                    "Containers": [{ "Name": "worker", "ExitCode": 0 }],
+                    "Overrides": { "ContainerOverrides": [{ "Name": "worker" }] },
+                }],
+                "Failures": [],
+            }),
+        ),
+        (
+            "an integration whose answer carries data below its top level",
+            Some("dynamodb:getItem"),
+            top_level_only.clone(),
+        ),
+        ("a call no integration named at all", None, top_level_only),
+    ];
+
+    for (case, integration, expected) in rows {
+        let reported = task_result_of(integration, &answered);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected}, got {reported}"
+        );
     }
 }

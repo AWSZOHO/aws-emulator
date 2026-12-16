@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::integration::{
-    describing, read, stopping, task_result, Api, DidItsWork, Family, JobNaming, RunAJob,
+    describing, read, stopping, task_result_of, Api, DidItsWork, Family, JobNaming, RunAJob,
     RUN_A_JOB,
 };
 use service_com_amazonaws_sfn_awsstepfunctions::state::EVENT_TASK_SUBMITTED;
@@ -347,7 +347,9 @@ fn a_sync_task_reports_the_document_the_service_carries_the_job_in() {
                         (Ok(result), true) => (result, expected.clone()),
                         // A failure's cause IS that same document, written in the
                         // convention a service integration's result is read in
-                        // ([`task_result`]), because `cause` is a string a `Catch` reads.
+                        // ([`task_result_of`], which re-spells every level of the answers
+                        // whose members are the invoked operation's own throughout),
+                        // because `cause` is a string a `Catch` reads.
                         (Err(cause), false) => (
                             serde_json::from_str::<Value>(&cause).unwrap_or_else(|_| {
                                 panic!(
@@ -355,7 +357,7 @@ fn a_sync_task_reports_the_document_the_service_carries_the_job_in() {
                                      {cause:?}"
                                 )
                             }),
-                            task_result(&expected),
+                            task_result_of(Some(entry.starts), &expected),
                         ),
                         (outcome, _) => panic!(
                             "case {label:?}: {status} must end the task the way the catalogue \

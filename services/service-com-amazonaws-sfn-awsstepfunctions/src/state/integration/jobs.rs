@@ -378,7 +378,7 @@ impl RunAJob {
                     true => reported,
                     false => self.redacted(reported),
                 };
-                Some(Err(task_result(&cause).to_string()))
+                Some(Err(task_result_of(Some(self.starts), &cause).to_string()))
             }
         }
     }

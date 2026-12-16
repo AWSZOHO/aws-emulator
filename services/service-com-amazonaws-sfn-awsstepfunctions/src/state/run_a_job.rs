@@ -180,7 +180,14 @@ async fn poll<Eng: Send + Sync + 'static>(
         // settle above that ends any other parked job's. Decided with no store of this
         // service locked.
         let denied = task.acts_on.as_deref().and_then(|resource| {
-            super::task_authorization::job_report_denial(&**engine, &role_arn, &call, resource)
+            super::task_authorization::job_report_denial(
+                &**engine,
+                &role_arn,
+                &call,
+                &request,
+                &task.region,
+                resource,
+            )
         });
         if let Some(refusal) = denied {
             if task.job.report_denial == integration::ReportDenial::FailsTheTask {
@@ -197,7 +204,9 @@ async fn poll<Eng: Send + Sync + 'static>(
                 // The job is still doing its work, so the task is not finished and
                 // the execution is still running: nothing is written.
                 None => continue,
-                Some(Ok(report)) => Ok(integration::task_result(&report)),
+                Some(Ok(report)) => {
+                    Ok(integration::task_result_of(Some(task.job.starts), &report))
+                }
                 // The job ended without doing its work, which is the task's own
                 // failure: the ASL error name for a failed task, carrying the reason
                 // the invoked service gave.
