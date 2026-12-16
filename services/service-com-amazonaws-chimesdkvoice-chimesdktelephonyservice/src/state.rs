@@ -515,6 +515,49 @@ pub fn voice_connector_item_priority_rejected() -> BadRequestException {
     ))
 }
 
+/// The `CallDistributionType` whose group spreads inbound calls EVENLY over the Voice
+/// Connectors it routes to: the `LoadBalancedDistribution` value of the model's enum
+/// (`smithy_query(query="shape", shape="CallDistributionType")`, whose other value is
+/// `PriorityWeightedDistribution`).
+///
+/// Named here because it is the one value that leaves an item's routing PRIORITY nothing to
+/// say: a group whose calls are spread evenly has no order for a priority to state
+/// ([`names_priorities_for_load_balanced_distribution`]).
+pub const LOAD_BALANCED_DISTRIBUTION: &str = "LoadBalancedDistribution";
+
+/// Whether a group write pairs that distribution type with per-item routing priorities:
+/// `call_distribution_type` is the type the REQUEST names (`None` when it names none) and
+/// `items` are the `VoiceConnectorItems` it carries, read before the modelled default fills
+/// a priority in, so a STATED priority is told apart from an absent one.
+///
+/// The ONE place that question is answered, so the two operations that write a group's
+/// routing — its create and its update — cannot let into one store a configuration the other
+/// refuses.
+#[must_use]
+pub fn names_priorities_for_load_balanced_distribution(
+    call_distribution_type: Option<&str>,
+    items: &[VoiceConnectorItem],
+) -> bool {
+    call_distribution_type == Some(LOAD_BALANCED_DISTRIBUTION)
+        && items.iter().any(|item| item.priority.is_some())
+}
+
+/// `BadRequestException`'s payload for that pairing: the write is refused and the group's
+/// stored name, routing and distribution type are left exactly as they were.
+///
+/// The sentence is the one the wire states for exactly this refusal, recorded in the
+/// `chime-sdk-voice-voice-connector-group-member-lifecycle` trace of the
+/// `simparity-wire-aws-v1` corpus, and it has NO variable part: it names neither the items
+/// nor the priorities the request carried. The `Code` is the generic [`BAD_REQUEST_CODE`],
+/// like every other `BadRequestException` of this service whose recording shows no `Code` of
+/// its own.
+pub fn voice_connector_item_priorities_rejected() -> BadRequestException {
+    bad_request(
+        "VoiceConnectorItems can not include priorities for a Load Balanced Call \
+         Distribution Type",
+    )
+}
+
 /// `BadRequestException`'s payload for a delete of a Voice Connector group that something
 /// is still attached to: the group names the resources it routes to, and those have to be
 /// removed before the group is.

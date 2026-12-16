@@ -40,13 +40,16 @@ const PAGE_SIZES: [usize; 4] = [1, 2, 3, 100];
 
 /// The body of the `n`th seeded group: the routing it carries cycles through none, one item
 /// with a defaulted priority, two items with stated priorities and the three the model
-/// documents as the per-group maximum, so the listing is asked to project every form.
+/// documents as the per-group maximum, so the listing is asked to project every form. The
+/// load-balanced distribution type goes on the group whose item states no priority, because
+/// an evenly distributed group's items carry none.
 fn seed_group_body(n: usize, connectors: &[String]) -> Value {
     let name = format!("listed-group-{n}");
     match n % 4 {
         0 => json!({ "Name": name }),
         1 => json!({
             "Name": name,
+            "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
             "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[0] }],
         }),
         2 => json!({
@@ -59,7 +62,7 @@ fn seed_group_body(n: usize, connectors: &[String]) -> Value {
         }),
         _ => json!({
             "Name": name,
-            "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
+            "CallDistributionType": CALL_DISTRIBUTION_TYPES[0],
             "VoiceConnectorItems": [
                 { "VoiceConnectorId": connectors[0], "Priority": 3 },
                 { "VoiceConnectorId": connectors[1], "Priority": 2 },

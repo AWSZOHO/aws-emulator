@@ -389,7 +389,7 @@ async fn a_group_whose_references_resolve_is_created_and_reads_back() {
             "three items with stated priorities and a distribution type".to_string(),
             json!({
                 "Name": "group-three-items",
-                "CallDistributionType": CALL_DISTRIBUTION_TYPES[0],
+                "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
                 "VoiceConnectorItems": [
                     { "VoiceConnectorId": connectors[0], "Priority": 1 },
                     { "VoiceConnectorId": connectors[1], "Priority": 2 },

@@ -2,17 +2,20 @@
 
 //! Rewriting a Voice Connector GROUP's routing, end to end over the wire.
 //!
-//! One rule: an update REPLACES the group's writable members — its name, the Voice
-//! Connectors it routes to and the way calls are distributed over them — with what the
-//! request carries, leaves the members the input does not carry (the group's id, its ARN and
-//! its creation time) as they stand, and persists the result, so every later read reports
-//! exactly that. The group has to exist, and so does every connector the new routing
-//! references.
+//! One rule: an update REPLACES the group's `@required` writable members — its name and the
+//! Voice Connectors it routes to — with what the request carries, leaves the members the
+//! input does not carry (the group's id, its ARN and its creation time) as they stand, and
+//! persists the result, so every later read reports exactly that. Its one OPTIONAL written
+//! member, the way calls are distributed over the group, is replaced when the request names
+//! one and left as it stands when it does not. The group has to exist, and so does every
+//! connector the new routing references.
 //!
 //! The rows differ along the dimensions the rule generalises over: how many connectors the
 //! routing names before and after the write (fewer, more, the same, none at all), whether
 //! the priorities are stated or defaulted, the order the references are given in, whether a
-//! distribution type is named, cleared or changed, and the name's form.
+//! distribution type is named, restated or left unnamed, and the name's form.
+//! (`crate::voice_connector_group_call_distribution` is the suite that pins the distribution
+//! type's own rules over the whole set of types.)
 //!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared
 //! engine, the service, and the router dispatching signed restJson1 requests to it, so
@@ -97,7 +100,7 @@ async fn an_update_replaces_the_routing_and_reads_back() {
             "the maximum shrinks to one, references re-ordered".to_string(),
             json!({
                 "Name": "group-shrinking",
-                "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
+                "CallDistributionType": CALL_DISTRIBUTION_TYPES[0],
                 "VoiceConnectorItems": [
                     { "VoiceConnectorId": connectors[0], "Priority": 1 },
                     { "VoiceConnectorId": connectors[1], "Priority": 2 },
@@ -121,20 +124,20 @@ async fn an_update_replaces_the_routing_and_reads_back() {
                 "Name": "group-redistributed",
                 "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
                 "VoiceConnectorItems": [
-                    { "VoiceConnectorId": connectors[1], "Priority": 2 },
+                    { "VoiceConnectorId": connectors[1] },
                     { "VoiceConnectorId": connectors[0] },
                 ],
             }),
         ),
         (
-            "the distribution type is dropped".to_string(),
+            "the distribution type is not restated".to_string(),
             json!({
                 "Name": "group-with-a-type",
                 "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
                 "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[0] }],
             }),
             json!({
-                "Name": "group-without-a-type",
+                "Name": "group-keeping-its-type",
                 "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[0] }],
             }),
         ),
@@ -160,7 +163,7 @@ async fn an_update_replaces_the_routing_and_reads_back() {
     ];
 
     for (case, created_body, update_body) in rows {
-        let (id, created) = create_group(&router, &case, created_body).await;
+        let (id, created) = create_group(&router, &case, created_body.clone()).await;
 
         let reply = call(
             &router,
@@ -186,13 +189,16 @@ async fn an_update_replaces_the_routing_and_reads_back() {
             expected_items(&update_body["VoiceConnectorItems"]),
             "case {case:?}: expected the items the request named, got {updated}"
         );
+        // The one OPTIONAL written member: the type the request names, or the stored one when
+        // the request names none.
+        let expected_type = update_body
+            .get("CallDistributionType")
+            .or_else(|| created_body.get("CallDistributionType"))
+            .cloned()
+            .unwrap_or(Value::Null);
         assert_eq!(
-            updated["CallDistributionType"],
-            update_body
-                .get("CallDistributionType")
-                .cloned()
-                .unwrap_or(Value::Null),
-            "case {case:?}: expected the submitted CallDistributionType, got {updated}"
+            updated["CallDistributionType"], expected_type,
+            "case {case:?}: expected the CallDistributionType {expected_type}, got {updated}"
         );
         // Identity and creation time are the group's, not the request's.
         assert_eq!(

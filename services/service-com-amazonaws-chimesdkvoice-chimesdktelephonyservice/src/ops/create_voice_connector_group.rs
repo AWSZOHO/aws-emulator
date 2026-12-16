@@ -6,7 +6,8 @@
 //! `VoiceConnectorItems` entry naming a connector no record holds is an unresolved
 //! reference (404), not a malformed request, so the group is created only when every
 //! connector it routes to exists. A routing priority outside the range a group's positions
-//! span is a `BadRequestException` (400), and nothing is created for it.
+//! span — or a priority stated for a group whose calls are spread evenly — is a
+//! `BadRequestException` (400), and nothing is created for it.
 //!
 //! ## Shape of an operation
 //!
@@ -184,13 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved first, in the same order as the seam that answers them ahead of the
         // modelled walk (`crate::service`'s `referenced_connectors`), so the two layers
         // cannot answer one request differently.
-        let items: Vec<(String, i32)> = input
-            .voice_connector_items
-            .unwrap_or_default()
-            .into_iter()
+        let requested_items = input.voice_connector_items.unwrap_or_default();
+        let items: Vec<(String, i32)> = requested_items
+            .iter()
             .map(|item| {
                 (
-                    item.voice_connector_id,
+                    item.voice_connector_id.clone(),
                     item.priority.unwrap_or(DEFAULT_ITEM_PRIORITY),
                 )
             })
@@ -207,6 +207,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if items.len() > crate::state::MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP {
             return Err(CreateVoiceConnectorGroupErrorModeled::ResourceLimitExceededException(
                 crate::state::voice_connector_items_limit_reached(items.len()),
+            )
+            .into());
+        }
+        // Calls reach the members of a LOAD-BALANCED group evenly, so an item's priority
+        // would state an order that group does not have: a write naming that distribution
+        // type while any of its items carries a priority is refused and no group is created.
+        // Judged on the type the REQUEST names and on whether a priority was STATED, which is
+        // why it reads the items as they arrived rather than the defaulted pairs above. The
+        // same rule, from the same place, as the group's update.
+        if crate::state::names_priorities_for_load_balanced_distribution(
+            input.call_distribution_type.as_deref(),
+            &requested_items,
+        ) {
+            return Err(CreateVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_item_priorities_rejected(),
             )
             .into());
         }

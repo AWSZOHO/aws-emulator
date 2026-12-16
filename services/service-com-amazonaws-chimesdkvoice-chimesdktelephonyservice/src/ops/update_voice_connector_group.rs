@@ -6,8 +6,10 @@
 //! stands. The members the input does not carry — the group's id, its ARN and its creation
 //! time — survive the write; `UpdatedTimestamp` moves. A group id no record holds is a
 //! `NotFoundException` (404), a routing reference no connector holds is the unresolved
-//! reference (404), and more references than one group may route to — or a routing priority
-//! outside the range a group's positions span — is a `BadRequestException` (400).
+//! reference (404), and more references than one group may route to — a routing priority
+//! outside the range a group's positions span, or a priority stated for a group whose calls
+//! are spread evenly — is a `BadRequestException` (400). The one OPTIONAL written member,
+//! `CallDistributionType`, is left as it stands when the request does not name it.
 //!
 //! ## Shape of an operation
 //!
@@ -181,12 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // connector the NEW routing references has to exist, and one group routes to at most
         // `MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP` of them. The references are resolved in the
         // same order, and through the same store question, as the group's create.
-        let items: Vec<(String, i32)> = input
-            .voice_connector_items
-            .into_iter()
+        let requested_items = input.voice_connector_items;
+        let items: Vec<(String, i32)> = requested_items
+            .iter()
             .map(|item| {
                 (
-                    item.voice_connector_id,
+                    item.voice_connector_id.clone(),
                     item.priority.unwrap_or(DEFAULT_ITEM_PRIORITY),
                 )
             })
@@ -221,6 +223,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // Calls reach the members of a LOAD-BALANCED group evenly, so an item's priority
+        // would state an order that group does not have: a write naming that distribution
+        // type while any of its items carries a priority is refused, and the stored group —
+        // its name, its routing and its distribution type — is left as it was. Judged on the
+        // type the REQUEST names and on whether a priority was STATED, which is why it reads
+        // the items as they arrived rather than the defaulted pairs above. Ahead of the range
+        // rule below, because for such a group no priority is admissible at all. The same
+        // rule, from the same place, as the group's create.
+        if crate::state::names_priorities_for_load_balanced_distribution(
+            input.call_distribution_type.as_deref(),
+            &requested_items,
+        ) {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_item_priorities_rejected(),
+            )
+            .into());
+        }
         // A priority ORDERS the connectors a group routes to, so it names one of the group's
         // own positions: a value outside that range is refused and the stored routing — the
         // priorities a later read reports among them — is left as it was. The same rule, from
@@ -252,12 +271,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The input declares only `Name`, `VoiceConnectorItems` and `CallDistributionType`
         // (`smithy_query(query="operation", operation="UpdateVoiceConnectorGroup")`), so the
         // stored group's id, its ARN and its creation time survive the write and are reported
-        // as they stand. The three written members are REPLACED by what the request carries,
-        // the optional one included: an update that names no distribution type is a group
-        // with none.
+        // as they stand. `Name` and `VoiceConnectorItems` are @required, so every update
+        // carries them and every update REPLACES them.
         record.name = input.name;
         record.voice_connector_items = items;
-        record.call_distribution_type = input.call_distribution_type;
+        // `CallDistributionType` is the one OPTIONAL written member: an update that does not
+        // name one says nothing about how the group distributes calls, so the stored value
+        // stays rather than being cleared — a caller rewriting only a group's name or its
+        // membership does not change its distribution mode.
+        if let Some(call_distribution_type) = input.call_distribution_type {
+            record.call_distribution_type = Some(call_distribution_type);
+        }
         record.updated_timestamp = updated;
         let voice_connector_group = record.to_shape();
         drop(store);

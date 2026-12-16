@@ -142,13 +142,16 @@ fn assert_still_associated(reply: &Reply, case: &str, group_id: &str) {
     );
 }
 
-/// One row of the "still associated" table: a group body and a label.
+/// One row of the "still associated" table: a group body and a label. The load-balanced
+/// distribution type goes on the group whose item states no priority, because an evenly
+/// distributed group's items carry none.
 fn associated_rows(connectors: &[String]) -> Vec<(String, Value)> {
     vec![
         (
             "one item, priority defaulted".to_string(),
             json!({
                 "Name": "group-one-item",
+                "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
                 "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[0] }],
             }),
         ),
@@ -167,7 +170,7 @@ fn associated_rows(connectors: &[String]) -> Vec<(String, Value)> {
             "three items, the documented per-group maximum".to_string(),
             json!({
                 "Name": "group-three-items",
-                "CallDistributionType": CALL_DISTRIBUTION_TYPES[1],
+                "CallDistributionType": CALL_DISTRIBUTION_TYPES[0],
                 "VoiceConnectorItems": [
                     { "VoiceConnectorId": connectors[0], "Priority": 3 },
                     { "VoiceConnectorId": connectors[1], "Priority": 2 },
