@@ -13,14 +13,18 @@
 //! It is a FORM test only, and the two answers are deliberately different: a value this
 //! module rejects could name nothing in any account, while one it admits is an ARN whose
 //! resource the account either holds or does not — which the store is what answers
-//! ([`super::ComAmazonawsOpensearchAmazonopensearchserviceState::tagged_resource`]).
+//! ([`super::ComAmazonawsOpensearchAmazonopensearchserviceState::tagged_resource`]). WHICH
+//! refusal that second answer is depends on the resource the ARN NAMES
+//! ([`absent_tagged_resource`]): each of the three resources has its own surface, and a miss
+//! on one of them is stated the way that surface states one rather than as a miss on a
+//! domain whatever the ARN named.
 //!
 //! Nothing here reaches the clock or the store: each rule is a pure function of the value a
 //! request carried, so the same value decides the same way twice.
 
 use ::service_common::arn;
 
-use crate::ops::types::ValidationException;
+use crate::ops::types::{ResourceNotFoundException, ValidationException};
 
 /// The resource types the three tagging operations' `ARN` can name: the resources this
 /// service tags, as the ARN each of them is addressed by spells its type —
@@ -83,4 +87,71 @@ pub fn malformed_tagging_arn_refusal(value: &str) -> Option<ValidationException>
     Some(ValidationException {
         message: Some(MALFORMED_TAGGING_ARN.to_string()),
     })
+}
+
+/// What a tagging operation answers for an ARN it CAN read whose resource this account does
+/// not hold: the refusal the surface of the resource that ARN names states for a miss on it.
+///
+/// Which resource an ARN names is a fact of its resource field ([`TAGGED_RESOURCE_TYPES`]),
+/// and each of those resources has its own answer to "this account holds no such resource" —
+/// the domain surface's, the application surface's, the direct query data source surface's.
+/// A tagging ARN resolving to nothing is a miss on the resource it NAMES, so it is answered
+/// the way that resource's own surface answers one, rather than as a miss on a domain
+/// whatever the ARN named.
+#[derive(Debug)]
+pub enum AbsentTaggedResource {
+    /// The missing-resource error shape, which the reader models and the two writers do not:
+    /// what the APPLICATION surface answers an id naming no application of this account with
+    /// ([`super::application_not_found`]).
+    NotFound(ResourceNotFoundException),
+    /// The client-input error shape every tagging operation models: what the DOMAIN surface
+    /// ([`super::tagged_resource_absent`]) and the direct query data source surface
+    /// ([`super::direct_query_data_source_absent`]) answer a miss with.
+    Invalid(ValidationException),
+}
+
+impl AbsentTaggedResource {
+    /// The sentence this refusal states, whatever shape it travels in — so an operation
+    /// that models only one of the two shapes states the same sentence in the shape it has.
+    #[must_use]
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::NotFound(error) => error.message.clone(),
+            Self::Invalid(error) => error.message.clone(),
+        }
+    }
+}
+
+/// The refusal for a readable tagging `ARN` whose resource the account does not hold, keyed
+/// by the resource the ARN names.
+///
+/// An ARN naming none of the resources this service tags never reaches here: that is a fact
+/// of the value, answered by [`malformed_tagging_arn_refusal`] before any resource is
+/// resolved. The domain's answer is the fallback for a value read this far, so every path
+/// states something.
+#[must_use]
+pub fn absent_tagged_resource(value: &str) -> AbsentTaggedResource {
+    match arn::parse(value).map(|parsed| parsed.resource_type()) {
+        // "Application does not exist": the sentence the application's own CRUD surface
+        // states, which names no id — the ARN is the one the request is about.
+        Some("application") => AbsentTaggedResource::NotFound(super::application_not_found()),
+        // The direct query data source surface's own sentence for a name resolving to none.
+        Some("datasource") => {
+            AbsentTaggedResource::Invalid(super::direct_query_data_source_absent())
+        }
+        _ => AbsentTaggedResource::Invalid(super::tagged_resource_absent()),
+    }
+}
+
+/// The same refusal in the ONE shape a tagging WRITER models: `AddTags` and `RemoveTags`
+/// declare no missing-resource error at all, so the sentence the resource's own surface
+/// states travels in their client-input shape instead.
+#[must_use]
+pub fn absent_tagged_resource_as_validation(value: &str) -> ValidationException {
+    match absent_tagged_resource(value) {
+        AbsentTaggedResource::Invalid(error) => error,
+        absent => ValidationException {
+            message: absent.message(),
+        },
+    }
 }

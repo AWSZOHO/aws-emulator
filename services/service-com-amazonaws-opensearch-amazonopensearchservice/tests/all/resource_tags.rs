@@ -24,16 +24,19 @@
 //!   named twice;
 //! * tags belong to the resource the ARN names: a call on one domain never changes
 //!   another domain's set, and a deleted domain's ARN no longer resolves;
-//! * an ARN that names no resource of this account is refused by all three with the
-//!   modelled `ValidationException` and ONE wording, over a table of ways an ARN
-//!   can resolve to nothing, and a value that is no ARN at all is refused as a
-//!   malformed request by all three;
+//! * an ARN that names no resource of this account is refused by all three as the surface
+//!   of the resource that ARN NAMES refuses a miss on it — the domain surface's one wording
+//!   over a table of ways a domain ARN can resolve to nothing, the application surface's for
+//!   an application and the data source surface's for a data source — and a value that is no
+//!   ARN at all is refused as a malformed request by all three;
 //! * a resource carries at most the documented number of tags: attaching more is
 //!   refused with the modelled `LimitExceededException` and leaves the stored set
 //!   exactly as it was, both through `AddTags` and through a create's `TagList`.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::TAG_QUOTA;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    APPLICATION_DOES_NOT_EXIST, TAG_QUOTA,
+};
 
 use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
@@ -500,17 +503,14 @@ async fn an_arn_that_names_no_resource_is_refused_by_every_tagging_operation() {
         ("a deleted domain", deleted.as_str()),
         ("a domain that was never created", never_created.as_str()),
         ("the same name in another Region", other_region.as_str()),
-        ("an application", application.as_str()),
-        ("a data source", data_source.as_str()),
     ];
 
     for (what, arn) in unresolvable {
         let case = format!("{what}: {arn}");
 
-        // `ValidationException` is the only not-found refusal all three tagging
-        // operations model — the two writers declare no `ResourceNotFoundException`
-        // at all — so the reader and the writers of one tag set answer a miss on it
-        // identically, down to the wording.
+        // A DOMAIN ARN resolving to nothing is stated by the domain surface's own
+        // sentence, in the `ValidationException` all three tagging operations model, so
+        // the reader and the writers of one tag set answer that miss identically.
         for (operation, answer) in [
             (
                 "AddTags",
@@ -534,6 +534,62 @@ async fn an_arn_that_names_no_resource_is_refused_by_every_tagging_operation() {
                 error_message(&answer),
                 UNRESOLVABLE_ARN,
                 "case {operation}({case}): expected the unresolvable-ARN wording, got {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // An ARN naming one of the OTHER resources this service tags is answered as THAT
+    // resource's own surface answers a miss on it: the resource type the ARN names is what
+    // decides the refusal, so a caller is told which resource is absent rather than that a
+    // domain is.
+    //
+    // (case, the ARN, the sentence that resource's surface states, the status and code the
+    // tag READER answers — the one tagging operation that models the missing-resource shape;
+    // the two WRITERS state the same sentence in the only shape they model.)
+    let by_resource = [
+        (
+            "an application",
+            application.as_str(),
+            APPLICATION_DOES_NOT_EXIST,
+            (RECORDED_NOT_FOUND_STATUS, "ResourceNotFoundException"),
+        ),
+        (
+            "a direct query data source",
+            data_source.as_str(),
+            "Data source not found",
+            (400, "ValidationException"),
+        ),
+    ];
+    for (what, arn, sentence, (read_status, read_code)) in by_resource {
+        let case = format!("{what}: {arn}");
+        for (operation, answer, expected) in [
+            (
+                "AddTags",
+                add_tags(&emulator, arn, wire_tags(&[tag("env", "prod")])).await,
+                (400, "ValidationException"),
+            ),
+            (
+                "RemoveTags",
+                remove_tags(&emulator, arn, &["env"]).await,
+                (400, "ValidationException"),
+            ),
+            (
+                "ListTags",
+                list_tags(&emulator, arn).await,
+                (read_status, read_code),
+            ),
+        ] {
+            assert_eq!(
+                (answer.status, error_code(&answer).as_str()),
+                expected,
+                "case {operation}({case}): expected {expected:?}, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                error_message(&answer),
+                sentence,
+                "case {operation}({case}): expected that resource's own sentence, got {:?}",
                 answer.body
             );
         }

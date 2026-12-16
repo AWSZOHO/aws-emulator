@@ -47,7 +47,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     CONNECTION_MODE_DIRECT, CONNECTION_MODE_VPC_ENDPOINT, CONNECTION_QUOTA,
     CONNECTION_STATUS_PENDING_ACCEPTANCE, CONNECTION_STATUS_VALIDATING,
-    CONNECTION_STATUS_VALIDATION_FAILED, CONNECTION_STORE_QUOTA, SKIP_UNAVAILABLE_ENABLED,
+    CONNECTION_STATUS_VALIDATION_FAILED, CONNECTION_STORE_QUOTA, INVALID_INPUT_FILTERS,
+    SKIP_UNAVAILABLE_ENABLED,
 };
 
 use super::domain_lifecycle::{error_code, poll_until, Answer, Emulator, PREFIX, SETTLE_WAIT};
@@ -840,13 +841,6 @@ async fn the_report_is_narrowed_by_every_documented_filter_name() {
             json!({ "Filters": [{ "Name": "connection-id", "Values": ["cc-nosuchconnection"] }] }),
             vec![],
         ),
-        // A name this operation does not filter on is a property no connection has a
-        // value for, so it selects nothing.
-        (
-            "an undocumented filter name",
-            json!({ "Filters": [{ "Name": "connection-alias", "Values": ["to-one"] }] }),
-            vec![],
-        ),
     ];
 
     for (case, request, expected_rows) in cases {
@@ -866,6 +860,52 @@ async fn the_report_is_narrowed_by_every_documented_filter_name() {
         assert_eq!(
             reported, expected,
             "case DescribeOutboundConnections({case}): expected {expected:?}, got {reported:?}"
+        );
+    }
+
+    // A filter this report cannot apply — a name it does not narrow by, a name the INBOUND
+    // report narrows by instead, or no value to match against — is refused rather than
+    // answered with a listing, because a listing narrowed by nothing hands the caller
+    // connections it would read as matches of the filter it asked for.
+    let inapplicable = [
+        (
+            "an undocumented filter name",
+            json!({ "Filters": [{ "Name": "connection-alias", "Values": ["to-one"] }] }),
+        ),
+        (
+            "a filter name of the inbound report only",
+            json!({ "Filters": [{ "Name": "local-domain-info.owner-id", "Values": [ACCOUNT] }] }),
+        ),
+        (
+            "a filter carrying no values",
+            json!({ "Filters": [{ "Name": "connection-id" }] }),
+        ),
+        (
+            "an applicable filter beside one that is not",
+            json!({ "Filters": [
+                { "Name": "local-domain-info.domain-name", "Values": ["src-alpha"] },
+                { "Name": "connection-alias", "Values": ["to-one"] },
+            ] }),
+        ),
+    ];
+    for (case, request) in inapplicable {
+        let answer = describe_connections(&emulator, request).await;
+        assert_eq!(
+            answer.status, 400,
+            "case DescribeOutboundConnections({case}): expected 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case DescribeOutboundConnections({case}): expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body["message"].as_str(),
+            Some(INVALID_INPUT_FILTERS),
+            "case DescribeOutboundConnections({case}): expected the fixed sentence, got {:?}",
+            answer.body
         );
     }
 }

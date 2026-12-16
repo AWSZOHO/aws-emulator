@@ -19,9 +19,9 @@
 //!   FORM with `ValidationException` (HTTP 400) and the service's fixed `Invalid ARN format.`
 //!   — one wording for the whole class, over a table of ways a value fails to be such an ARN;
 //! * that refusal is DISTINCT from the one for an ARN that IS one of this service's and
-//!   names no resource the account holds, which keeps its own fixed sentence — so a caller
-//!   can tell "this is not an ARN of this service" from "this account holds no such
-//!   resource";
+//!   names no resource the account holds, which keeps the sentence the surface of the
+//!   resource that ARN NAMES states for a miss on it — so a caller can tell "this is not an
+//!   ARN of this service" from "this account holds no such resource";
 //! * both are stated by all three operations identically, so a reader and the two writers of
 //!   one tag set cannot disagree about a value;
 //! * the tag ceiling is stated with the service's fixed sentence, which carries no variable
@@ -33,7 +33,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     MALFORMED_TAGGING_ARN, TAG_QUOTA, TAG_QUOTA_EXCEEDED,
 };
 
-use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX};
+use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS};
 use super::resource_tags::{
     add_tags, domain_arn, error_message, list_tags, stored_tags, tag, wire_tags,
 };
@@ -174,10 +174,18 @@ async fn a_value_that_is_no_arn_of_this_service_is_refused_for_its_form() {
             let case = format!("{operation}({what}: {value})");
             let code = error_code(&answer);
             let message = error_message(&answer);
+            // The reader is the one tagging operation that models the missing-resource
+            // shape, and an ARN naming an APPLICATION the account does not hold is answered
+            // with it; every other pairing of operation and resource keeps the client-input
+            // shape, which is the only one the two WRITERS model.
+            let expected = match (operation, value.contains(":application/")) {
+                ("ListTags", true) => (RECORDED_NOT_FOUND_STATUS, "ResourceNotFoundException"),
+                _ => (400, "ValidationException"),
+            };
             assert_eq!(
                 (answer.status, code.as_str()),
-                (400, "ValidationException"),
-                "case {case}: expected a 400 ValidationException, got {} / {code}",
+                expected,
+                "case {case}: expected {expected:?}, got {} / {code}",
                 answer.status
             );
             assert_ne!(

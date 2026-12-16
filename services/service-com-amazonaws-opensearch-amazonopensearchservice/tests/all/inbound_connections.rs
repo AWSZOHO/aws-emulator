@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     CONNECTION_MODE_DIRECT, CONNECTION_MODE_VPC_ENDPOINT, CONNECTION_STATUS_PENDING_ACCEPTANCE,
-    CONNECTION_STATUS_VALIDATING, CONNECTION_STATUS_VALIDATION_FAILED,
+    CONNECTION_STATUS_VALIDATING, CONNECTION_STATUS_VALIDATION_FAILED, INVALID_INPUT_FILTERS,
 };
 
 use super::cross_cluster_connections::{
@@ -500,20 +500,6 @@ async fn the_inbound_report_is_narrowed_by_every_documented_filter_name() {
             json!({ "Filters": [{ "Name": "connection-id", "Values": ["cc-nosuchconnection"] }] }),
             vec![],
         ),
-        // A name this operation does not filter on is a property no connection has a
-        // value for, so it selects nothing. The alias and the destination account are
-        // among them: the inbound report narrows by the SOURCE side's account and
-        // Region, not the destination's.
-        (
-            "an undocumented filter name",
-            json!({ "Filters": [{ "Name": "connection-alias", "Values": ["to-one"] }] }),
-            vec![],
-        ),
-        (
-            "a filter name of the outbound report only",
-            json!({ "Filters": [{ "Name": "remote-domain-info.owner-id", "Values": [ACCOUNT] }] }),
-            vec![],
-        ),
     ];
 
     for (case, request, expected_rows) in cases {
@@ -530,6 +516,52 @@ async fn the_inbound_report_is_narrowed_by_every_documented_filter_name() {
         assert_eq!(
             got, expected,
             "case DescribeInboundConnections({case}): expected {expected:?}, got {got:?}"
+        );
+    }
+
+    // A filter this report cannot apply is refused rather than answered with a listing: a
+    // name it does not narrow by, a name the OUTBOUND report narrows by instead — the inbound
+    // report narrows by the SOURCE side's account and Region, not the destination's — or a
+    // filter with no value to match against.
+    let inapplicable = [
+        (
+            "an undocumented filter name",
+            json!({ "Filters": [{ "Name": "connection-alias", "Values": ["to-one"] }] }),
+        ),
+        (
+            "a filter name of the outbound report only",
+            json!({ "Filters": [{ "Name": "remote-domain-info.owner-id", "Values": [ACCOUNT] }] }),
+        ),
+        (
+            "a filter carrying no values",
+            json!({ "Filters": [{ "Name": "connection-id" }] }),
+        ),
+        (
+            "an applicable filter beside one that is not",
+            json!({ "Filters": [
+                { "Name": "local-domain-info.domain-name", "Values": ["flt-source-a"] },
+                { "Name": "connection-alias", "Values": ["to-one"] },
+            ] }),
+        ),
+    ];
+    for (case, request) in inapplicable {
+        let answer = describe_inbound(&emulator, request).await;
+        assert_eq!(
+            answer.status, 400,
+            "case DescribeInboundConnections({case}): expected 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case DescribeInboundConnections({case}): expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body["message"].as_str(),
+            Some(INVALID_INPUT_FILTERS),
+            "case DescribeInboundConnections({case}): expected the fixed sentence, got {:?}",
+            answer.body
         );
     }
 }

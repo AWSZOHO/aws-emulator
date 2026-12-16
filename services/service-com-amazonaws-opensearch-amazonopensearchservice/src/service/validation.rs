@@ -135,6 +135,13 @@ use service_common::validation_message::{
 };
 use smithy_server_runtime::{Refusal, Refused};
 
+/// The surface a DATA SOURCE's IAM role ARN is held to, which this model declares on one of
+/// the shapes a role ARN member targets and not on the others, and the refusal of a value
+/// outside it — run by [`crate::service`] over the request BODY, before the boundary reports
+/// on the constraints this model does declare.
+pub(crate) mod data_source_role_arn;
+
+
 /// The error code AWS answers a constraint refusal with on the JSON protocols, and the
 /// code the framework's own default picks there — named so a chosen message always
 /// travels with its matching code.
@@ -230,7 +237,13 @@ const VPC_ENDPOINT_ID_PATTERN: &str = r"^aos-[a-zA-Z0-9]*$";
 ///
 /// A shape absent from here is published without the pair, which is every other shape of
 /// this model whose expression carries no anchor of its own.
-const PUBLISHED_AS_DECLARED: &[&str] = &[VPC_ENDPOINT_ID_PATTERN];
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    VPC_ENDPOINT_ID_PATTERN,
+    // The grammar a data source's IAM ROLE ARN is held to is published whole: the refusals
+    // recorded for a role ARN outside it quote the expression with the pair, the way the
+    // `Pattern` the API reference documents for that member writes it.
+    data_source_role_arn::PATTERN,
+];
 
 /// How this API quotes a `@pattern` requirement: the expression the SERVICE publishes for
 /// the member's shape.
@@ -586,12 +599,22 @@ const ROLE_ARN_MEMBER: &str = "roleArn";
 
 /// The role ARN a request carried, when what the boundary refused is that this value
 /// cannot be read as an IAM role ARN at all.
+///
+/// Only a value that cannot be READ as one: a role ARN this service can read, refused for
+/// being outside the surface it publishes for a data source's role ARN, earns the constraint
+/// report naming that member instead ([`data_source_role_arn`], which runs over the request
+/// body before this seam is reached and is where both answers are decided; what reaches here
+/// is a role ARN that surface ADMITS and a member's own modelled constraint then refused).
 fn unreadable_role_arn(violations: &[Violation]) -> Option<&str> {
     violations
         .iter()
-        .find(|violation| leaf_member(&violation.path) == ROLE_ARN_MEMBER)?
-        .value
-        .as_deref()
+        .filter(|violation| leaf_member(&violation.path) == ROLE_ARN_MEMBER)
+        .find_map(|violation| {
+            violation
+                .value
+                .as_deref()
+                .filter(|value| !::service_common::arn::IAM_ROLE.admits(value))
+        })
 }
 
 /// The last segment of a validation path: the member a clause is about, inside whatever
@@ -606,9 +629,9 @@ fn leaf_member(path: &str) -> &str {
 /// input's constraints, so a value no role ARN can be parsed out of is refused by that
 /// step: the answer names the ARN the request carried and states no constraint report at
 /// all — not even for the other members of the same request, which that step never got
-/// past.
+/// past. The sentence is [`data_source_role_arn`]'s, the one home of that step's wording.
 fn invalid_role_arn(role_arn: &str) -> String {
-    format!("Invalid Role Arn : {role_arn}")
+    data_source_role_arn::invalid_role_arn(role_arn)
 }
 
 /// The members this model types as a DOMAIN ARN, as the validation path spells them.
@@ -1225,6 +1248,22 @@ pub(crate) fn stated_report(violations: &[Violation]) -> Option<Refused> {
         violations.iter().map(restated).collect(),
         &members_stated_without_their_value(violations),
     )
+}
+
+/// The refusal for violations of a SURFACE this service publishes for a member whose own
+/// shape the model declares that surface nowhere on
+/// ([`data_source_role_arn`] is the one that states one), with the value ECHOED in every
+/// clause.
+///
+/// The clauses, their order and the envelope are [`worded`]'s, so a caller cannot tell this
+/// report from a boundary one. What it decides is the value half: the rule that states a
+/// member's clauses WITHOUT the value once there are several of them
+/// ([`members_stated_without_their_value`]) is read off the violations the validating WALK
+/// reported about that member, and these are not the walk's — they are the requirements of a
+/// surface this service states for itself, which its recorded refusals echo the value in
+/// each of, the way the clauses [`STATED`] adds do.
+pub(crate) fn published_surface_report(violations: &[Violation]) -> Option<Refused> {
+    worded(violations.iter().map(restated).collect(), &BTreeSet::new())
 }
 
 /// The `ValidationException` message for ONE constraint a HANDLER found broken whose

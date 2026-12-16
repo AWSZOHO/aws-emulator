@@ -2,8 +2,10 @@
 
 //! @op ListTags
 //! IMPLEMENTED: reports the tag set of the resource the request's `ARN` names — the
-//! ONE set `AddTags` writes and `RemoveTags` removes from — and refuses an `ARN`
-//! that resolves to no resource of this account exactly as those two writers do.
+//! ONE set `AddTags` writes and `RemoveTags` removes from — and refuses an `ARN` that
+//! resolves to no resource of this account as the surface of the resource that ARN NAMES
+//! refuses a miss on it ([`crate::state::absent_tagged_resource`]), which for an application
+//! is the missing-resource refusal this reader is the one tagging operation to model.
 //!
 //! ## Shape of an operation
 //!
@@ -157,13 +159,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A pure read: the stored tag set is projected onto the response and nothing
         // about it changes, so the next caller sees what this one saw.
         //
-        // An ARN that resolves to no resource of this account is refused the way the
-        // two tag writers refuse it: `ValidationException`, the only not-found error
-        // all three tagging operations model, so a reader and a writer of one tag set
-        // cannot disagree about what a miss on it is.
+        // An ARN that resolves to no resource of this account is refused as the surface of
+        // the resource it NAMES refuses a miss on that resource
+        // ([`crate::state::absent_tagged_resource`]): an ARN naming an application the
+        // account does not hold is the application surface's missing-resource refusal, which
+        // this reader is the one tagging operation to model, and one naming a domain or a
+        // direct query data source keeps that surface's own client-input refusal.
         let store = state.lock();
         let tags = store.tagged_resource(&input.arn).ok_or_else(|| {
-            ListTagsErrorModeled::ValidationException(crate::state::tagged_resource_absent())
+            match crate::state::absent_tagged_resource(&input.arn) {
+                crate::state::AbsentTaggedResource::NotFound(absent) => {
+                    ListTagsErrorModeled::ResourceNotFoundException(absent)
+                }
+                crate::state::AbsentTaggedResource::Invalid(absent) => {
+                    ListTagsErrorModeled::ValidationException(absent)
+                }
+            }
         })?;
 
         Ok(ListTagsOutput {

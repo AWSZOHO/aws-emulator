@@ -10,8 +10,63 @@
 //!
 //! The status values and the quotas the record is judged by live in [`crate::state`]
 //! itself, beside the other catalogs and bounds every part of the store reads.
+//!
+//! The `Filters` both reports take are judged here too
+//! ([`inapplicable_connection_filters`]): a filter a report cannot apply is a fact of the
+//! request rather than of any stored record, and both reports judge one the same way.
 
 use super::*;
+
+use crate::ops::types::Filter;
+
+/// How a connection report states that the `Filters` it was handed cannot be applied: one
+/// fixed sentence, naming neither the filter nor the value.
+///
+/// A report NARROWS its answer by the filters it is given, so a filter it cannot apply has no
+/// narrowing to make: the request asked for connections matching something the report does
+/// not know about, and answering the unnarrowed set would hand the caller connections it
+/// would read as matches. The answer is therefore about the input, and it names nothing of
+/// it — what a caller has to fix is which filter it asked for.
+pub const INVALID_INPUT_FILTERS: &str = "Invalid input filters provided";
+
+/// The `ValidationException` payload carrying that sentence.
+pub fn invalid_input_filters() -> ValidationException {
+    ValidationException {
+        message: Some(INVALID_INPUT_FILTERS.to_string()),
+    }
+}
+
+/// The refusal of `filters` for a report that narrows by `properties`, or `None` when every
+/// filter given can be applied.
+///
+/// A filter can be applied when it names one of the properties the report narrows by AND
+/// carries at least one value to match against — "a cross-cluster connection must match at
+/// least one of the specified values for it to be returned" (`Filter`'s own documentation),
+/// so a filter with no values states no requirement for a connection to match. Which
+/// properties those are belongs to each report, which is why they are passed in: the two
+/// directions narrow by opposite sides of the same connection.
+///
+/// Nothing here reads the store: whether a filter can be applied is a fact of the request,
+/// so the same request is judged the same way whatever the account holds.
+pub fn inapplicable_connection_filters(
+    filters: &[Filter],
+    properties: &[&str],
+) -> Option<ValidationException> {
+    let applicable = |filter: &Filter| {
+        filter
+            .name
+            .as_deref()
+            .is_some_and(|name| properties.contains(&name))
+            && filter
+                .values
+                .as_deref()
+                .is_some_and(|values| !values.is_empty())
+    };
+    match filters.iter().all(applicable) {
+        true => None,
+        false => Some(invalid_input_filters()),
+    }
+}
 
 /// One cross-cluster connection between a source (local) domain and a destination
 /// (remote) domain, as this emulator persists it.

@@ -527,17 +527,18 @@ async fn a_removed_application_releases_its_name_and_its_tags() {
         assert_gone(&emulator, &id, case).await;
 
         // The tag set went with the record, so its ARN names no resource of this account
-        // for the tagging paths either.
+        // for the tagging paths either — refused as the application's own surface refuses a
+        // miss on one, which the tag READER is the one tagging operation to model.
         let orphaned = list_tags(&emulator, &arn).await;
         assert_eq!(
-            orphaned.status, 400,
+            orphaned.status, RECORDED_NOT_FOUND_STATUS,
             "case {case}: the ARN of a removed application resolves for nobody, got {} with {:?}",
             orphaned.status, orphaned.body
         );
         assert_eq!(
             error_code(&orphaned),
-            "ValidationException",
-            "case {case}: the tagging paths refuse an unresolvable ARN, got {:?}",
+            "ResourceNotFoundException",
+            "case {case}: the tagging read refuses an absent application as absent, got {:?}",
             orphaned.body
         );
 

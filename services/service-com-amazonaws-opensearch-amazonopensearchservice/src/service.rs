@@ -157,6 +157,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// reason as the data plane: `override_operation` hands back a reference borrowed from
     /// `&self`.
     stated_start_migration: StatedInputOperation,
+    /// The four operations that take a DATA SOURCE's IAM role ARN, each with the validation
+    /// of that ARN run first ([`StatedInputOperation`] over
+    /// [`validation::data_source_role_arn`]): the surface a role ARN is held to is the
+    /// service's rather than the one every branch's member declares, and the answer to a
+    /// request outside it is about the ARN rather than about the resource the request names,
+    /// so it is stated before the boundary reports on anything and before any handler
+    /// resolves a domain, an application or a data source.
+    stated_data_source_role_arn: [StatedInputOperation; 4],
     /// The request-DESERIALIZATION layer ([`request_layer`]): the answer to a request
     /// whose body carries a value the modelled member it is bound to cannot be read from.
     /// Held in a field for the same reason as the two above, and because it carries this
@@ -285,8 +293,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 // The generated operation's own name, so this can never name a routing
                 // key the generated table does not hold.
                 routing_key: <crate::ops::start_migration::StartMigration<Eng> as Operation>::NAME,
-                violations: crate::ops::start_migration::stated_input_violations,
+                refusal: start_migration_refusal,
             },
+            // The four operations whose input carries a data source's role ARN, each named
+            // by the generated operation's own name for the same reason.
+            stated_data_source_role_arn: [
+                <crate::ops::add_data_source::AddDataSource<Eng> as Operation>::NAME,
+                <crate::ops::update_data_source::UpdateDataSource<Eng> as Operation>::NAME,
+                <crate::ops::add_direct_query_data_source::AddDirectQueryDataSource<Eng> as Operation>::NAME,
+                <crate::ops::update_direct_query_data_source::UpdateDirectQueryDataSource<Eng> as Operation>::NAME,
+            ]
+            .map(|routing_key| StatedInputOperation {
+                routing_key,
+                refusal: validation::data_source_role_arn::refusal,
+            }),
             unreadable_body: request_layer::UnreadableBody::new::<Eng>(),
             engine,
         }
@@ -296,14 +316,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// An operation with its OWN validation of the request's input run BEFORE the request
 /// boundary reports on the constraints this model declares.
 ///
-/// WHY a seam and not the handler: such an operation states ONE constraint report over
-/// every member of its input it refuses, and some of those members carry no constraint
-/// trait in this model at all — so the boundary, which reports only the traits and answers
-/// before any handler runs, can neither state those clauses nor let a handler state them.
-/// What the report SAYS is the operation's own rule
-/// ([`crate::ops::start_migration::stated_input_violations`]); this type only runs it
-/// first, and hands every request it refuses nothing in to the generated operation
-/// unchanged.
+/// WHY a seam and not the handler: such an operation states ONE refusal over every member of
+/// its input it refuses, and what it holds those members to is not what this model declares
+/// about them — a member it carries no constraint trait for at all
+/// (`crate::ops::start_migration`), or a member whose published surface is tighter than the
+/// shape its branch targets ([`validation::data_source_role_arn`]) — so the boundary, which
+/// reports only the traits and answers before any handler runs, can neither state those
+/// clauses nor let a handler state them, and a refusal that REPLACES the constraint report
+/// has to be stated before that report is. What the refusal SAYS is the operation's own
+/// rule; this type only runs it first, and hands every request it refuses nothing in to the
+/// generated operation unchanged.
 ///
 /// An operation whose own check is of a VALUE rather than of a constraint the live service
 /// declares states it from its handler instead, which the framework reaches only once the
@@ -312,8 +334,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 struct StatedInputOperation {
     /// The routing key the generated operation is wired under.
     routing_key: &'static str,
-    /// That operation's own validation of the request's body.
-    violations: fn(&[u8]) -> Vec<::aws_smithy_schema_server::Violation>,
+    /// That operation's own refusal of the request's body — `None` for a body it refuses
+    /// nothing in.
+    refusal: fn(&[u8]) -> Option<Refused>,
+}
+
+/// `StartMigration`'s own refusal of a body: its constraint report over the three members it
+/// validates ([`crate::ops::start_migration::stated_input_violations`]), worded by the one
+/// path every refusal of this service is worded by.
+fn start_migration_refusal(body: &[u8]) -> Option<Refused> {
+    validation::stated_report(&crate::ops::start_migration::stated_input_violations(body))
 }
 
 impl ErasedOperation for StatedInputOperation {
@@ -329,13 +359,13 @@ impl ErasedOperation for StatedInputOperation {
             // operation — where the boundary refuses it for the members the model
             // requires. Nothing is accepted that would otherwise have been refused.
             let body = req.body().bytes().unwrap_or_default();
-            let violations = (self.violations)(body);
-            if let Some(refused) = validation::stated_report(&violations) {
+            if let Some(refused) = (self.refusal)(body) {
                 // The clauses, the envelope and the code are the ones every other refusal
                 // of this service states; the status and the error envelope are the
-                // protocol's own for a refused input.
+                // protocol's own for a refused input, which is the class this refusal is
+                // rendered under whatever the operation's own rule stated.
                 return svc.definition().refusal_response(
-                    aws_smithy_schema_server::ProtocolError::Invalid(violations),
+                    aws_smithy_schema_server::ProtocolError::Invalid(Vec::new()),
                     Some(refused),
                     req,
                 );
@@ -454,12 +484,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(&self.unreadable_body);
         }
         // `StartMigration` is served through the seam that runs the operation's own
-        // validation of the input first (see [`StatedInputOperation`]). WHICH request that is
-        // comes from the model: the protocol resolves a request's routing key off the method
+        // validation of the input first (see [`StatedInputOperation`]), and so is each
+        // operation that takes a data source's IAM role ARN. WHICH request that is comes
+        // from the model: the protocol resolves a request's routing key off the method
         // and the URI pattern the model declares, so this names no path of its own.
         let routing_key = self.entry.protocol().routing_key(req).ok();
         [&self.stated_start_migration]
             .into_iter()
+            .chain(self.stated_data_source_role_arn.iter())
             .find(|stated| routing_key == Some(stated.routing_key))
             .map(|stated| stated as &dyn ErasedOperation)
     }

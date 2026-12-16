@@ -178,8 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let arn = input.arn;
+        // An ARN that resolves to no resource of this account is refused as the surface of
+        // the resource it NAMES refuses a miss, in the ONE shape this writer models
+        // ([`crate::state::absent_tagged_resource_as_validation`]): the sentence belongs to
+        // the resource the ARN named, the shape to the operation stating it.
         let tags = store.tagged_resource_mut(&arn).ok_or_else(|| {
-            AddTagsErrorModeled::ValidationException(crate::state::tagged_resource_absent())
+            AddTagsErrorModeled::ValidationException(
+                crate::state::absent_tagged_resource_as_validation(&arn),
+            )
         })?;
 
         // The tag set is keyed by tag key, so attaching a key the resource already

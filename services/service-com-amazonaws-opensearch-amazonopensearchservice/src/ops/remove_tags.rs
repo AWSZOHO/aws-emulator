@@ -174,8 +174,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let arn = input.arn;
+        // An ARN that resolves to no resource of this account is refused as the surface of
+        // the resource it NAMES refuses a miss, in the ONE shape this writer models
+        // ([`crate::state::absent_tagged_resource_as_validation`]), exactly as the other tag
+        // writer states it.
         let tags = store.tagged_resource_mut(&arn).ok_or_else(|| {
-            RemoveTagsErrorModeled::ValidationException(crate::state::tagged_resource_absent())
+            RemoveTagsErrorModeled::ValidationException(
+                crate::state::absent_tagged_resource_as_validation(&arn),
+            )
         })?;
 
         // Removal is by KEY and the set holds one value per key, so a key the

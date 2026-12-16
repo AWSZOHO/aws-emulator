@@ -6,6 +6,9 @@
 //! the same records `CreateOutboundConnection` minted — narrowed by the request's
 //! filters and answered one page at a time.
 //!
+//! A filter this report cannot apply is refused before anything is read, exactly as the
+//! INBOUND report refuses one ([`crate::state::inapplicable_connection_filters`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -72,6 +75,9 @@
 //!   access an unsupported operation.
 //! * `InvalidPaginationTokenException` (HTTP 400) — Request processing failed because you
 //!   provided an invalid pagination token.
+//! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below), exactly
+//!   as the INBOUND report widens it: the SERVICE models it and this operation needs it for a
+//!   `Filters` it cannot apply, which its own `errors` list omits.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -104,6 +110,16 @@ const FILTER_REMOTE_OWNER_ID: &str = "remote-domain-info.owner-id";
 /// `Filter$Name` for the Region the destination (remote) domain is in.
 const FILTER_REMOTE_REGION: &str = "remote-domain-info.region";
 
+/// Every property this report narrows by: the set above, which is the set a filter's `Name`
+/// may name. A filter naming anything else is one this report cannot apply.
+const FILTERED_ON: &[&str] = &[
+    FILTER_CONNECTION_ID,
+    FILTER_LOCAL_DOMAIN_NAME,
+    FILTER_REMOTE_DOMAIN_NAME,
+    FILTER_REMOTE_OWNER_ID,
+    FILTER_REMOTE_REGION,
+];
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -115,11 +131,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopense
 // here — hence the `DescribeOutboundConnectionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.opensearch#DescribeOutboundConnections")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.opensearch#DescribeOutboundConnections",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum DescribeOutboundConnectionsErrorModeled {
     DisabledOperationException(DisabledOperationException),
     InvalidPaginationTokenException(InvalidPaginationTokenException),
+    // Widened in through `extra_errors`, exactly as the INBOUND report widens it: the
+    // SERVICE models `ValidationException` and this operation needs it for a `Filters` it
+    // cannot apply, which its own `errors` list omits.
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -179,6 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let filters = input.filters.unwrap_or_default();
+
+        // A filter this report cannot apply — one naming a property it does not narrow by,
+        // or one carrying no value to match against — is refused before anything is read,
+        // exactly as the INBOUND report refuses one
+        // ([`crate::state::inapplicable_connection_filters`]).
+        if let Some(refusal) = crate::state::inapplicable_connection_filters(&filters, FILTERED_ON)
+        {
+            return Err(
+                DescribeOutboundConnectionsErrorModeled::ValidationException(refusal).into(),
+            );
+        }
 
         let mut store = state.lock();
         // The ONLY write this report makes, and it writes only what the clock already
@@ -244,9 +278,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// A connection must match EVERY filter given, and "must match at least one of the
 /// specified values" of each (`Filter`'s own documentation), so the values within one
-/// filter are alternatives and the filters themselves are cumulative. A filter naming
-/// a property a connection has no value for — including a name this operation does
-/// not filter on — matches nothing.
+/// filter are alternatives and the filters themselves are cumulative. Every filter that
+/// reaches here names a property this report narrows by ([`FILTERED_ON`], enforced before
+/// the listing runs), so a filter a connection has no value for selects nothing.
 fn matches_every_filter(connection: &Connection, filters: &[Filter]) -> bool {
     filters.iter().all(|filter| {
         let values = filter.values.as_deref().unwrap_or_default();
