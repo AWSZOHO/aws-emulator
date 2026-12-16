@@ -23,10 +23,29 @@
 //! resolves through the generated routing table exactly as before — a body the service cannot
 //! parse at all included, which is refused for being unparseable rather than for the member
 //! nobody could read out of it.
+//!
+//! # The FORM this refusal names its error shape in
+//!
+//! This refusal is NOT the request walk's: it is answered ahead of it, in the envelope this
+//! surface words itself — the capitalised `Message` key below among its marks. Its
+//! `x-amzn-errortype` is marked the same way: the shape NAME, a ':' and the LOCATOR of the
+//! namespace this service's wire declares its shapes under, the qualified form
+//! `service_common::error_type_locator` writes
+//! ([`service_common::error_type_locator::with_error_type_locator`]), rather than the bare name
+//! the framework's renderers write. The body keeps naming the bare shape in its discriminator,
+//! which is what the framework's own renderers put there and what every reader of the body
+//! resolves the shape from.
+//!
+//! Only this refusal carries it: a request of the same surface that DOES provide a name is
+//! served through the walk and the handler behind it, and whatever either of them answers keeps
+//! the bare name they rendered it with.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
+use service_common::error_type_locator::{
+    namespace_locator, with_error_type_locator, ERROR_TYPE_HEADER, SHAPE_DISCRIMINATOR,
+};
 use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// The modelled URIs of the three operations of this surface (source:
@@ -57,14 +76,15 @@ const UNAUTHORIZED_STATUS: u16 = 401;
 /// sentence from. AWS SDKs accept either spelling, so the recorded one is served.
 const MESSAGE_KEY: &str = "Message";
 
-/// The type name a `restJson1` error body states itself by, beside the header that carries it.
-const TYPE_KEY: &str = "__type";
-
-/// See [`TYPE_KEY`].
-const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
-
 /// The media type this service's error envelope is served as.
 const JSON_MEDIA_TYPE: &str = "application/json";
+
+/// The namespace this service's WIRE declares its error shapes under, which the locator the
+/// qualified header value carries is built from. RECORDED: it is not the namespace this
+/// service's Smithy model carries (`com.amazonaws.bedrockagentcore`) — the recorded refusals of
+/// this service name their shapes under the namespace below, so the locator is stated here
+/// rather than derived from the model's own shape id.
+const WIRE_SHAPE_NAMESPACE: &str = "com.amazon.bedrock.agentcore.common";
 
 /// The method all three of them bind, so a request of any other method on one of these paths
 /// is left to the routing table to answer as it answers an unbound route.
@@ -127,9 +147,11 @@ impl ErasedOperation for CredentialProviderNameRequired {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        // Nothing of the request is read: the refusal names the requirement and no value.
+        // Nothing of the request is read: the refusal names the requirement and no value, and
+        // the locator its error shape is qualified with is this service's wire fact rather than
+        // anything of the call.
         let _ = (svc, req, ctx);
-        Box::pin(async move { unauthorized_response() })
+        Box::pin(async move { unauthorized_response(&namespace_locator(WIRE_SHAPE_NAMESPACE)) })
     }
 
     // No override: `None` defers to the auth schemes the model gives the operation the
@@ -138,10 +160,15 @@ impl ErasedOperation for CredentialProviderNameRequired {
 }
 
 /// The whole answer: the modelled 401, the error type on the header `restJson1` resolves an
-/// error shape from, and the sentence in the body.
-fn unauthorized_response() -> RtResponse {
+/// error shape from — qualified by `locator`, the form this surface marks its own refusals
+/// with (see the module docs) — and the sentence in the body, which keeps naming the bare
+/// shape in its discriminator.
+fn unauthorized_response(locator: &str) -> RtResponse {
     let mut body = serde_json::Map::new();
-    body.insert(TYPE_KEY.to_string(), Value::from(UNAUTHORIZED_EXCEPTION));
+    body.insert(
+        SHAPE_DISCRIMINATOR.to_string(),
+        Value::from(UNAUTHORIZED_EXCEPTION),
+    );
     body.insert(
         MESSAGE_KEY.to_string(),
         Value::from(PROVIDER_NAME_REQUIRED_MESSAGE),
@@ -155,7 +182,7 @@ fn unauthorized_response() -> RtResponse {
     let headers = response.headers_mut();
     headers.insert("content-type", JSON_MEDIA_TYPE);
     headers.insert(ERROR_TYPE_HEADER, UNAUTHORIZED_EXCEPTION);
-    response
+    with_error_type_locator(response, locator)
 }
 
 #[cfg(test)]
@@ -211,33 +238,49 @@ mod tests {
         }
     }
 
-    /// RULE: the refusal is the modelled 401 of this surface, naming the requirement.
+    /// RULE: the refusal is the modelled 401 of this surface, naming the requirement, with its
+    /// error shape QUALIFIED by the locator on the header and bare in the body.
+    ///
+    /// The rows differ along the namespace the locator names, so the answer is read as "the
+    /// shape, then whatever locator was built" rather than as one namespace's value: this
+    /// service's wire namespace, another namespace entirely, and a namespace stated with
+    /// surrounding space.
     #[test]
     fn the_refusal_is_the_modelled_unauthorized_answer() {
-        let response = unauthorized_response();
-        assert_eq!(
-            response.status().as_u16(),
-            UNAUTHORIZED_STATUS,
-            "expected HTTP {UNAUTHORIZED_STATUS}, got {}",
-            response.status().as_u16()
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get(ERROR_TYPE_HEADER)
-                .and_then(|value| value.split(':').next()),
-            Some(UNAUTHORIZED_EXCEPTION),
-            "expected the error shape on the header, got {:?}",
-            response.headers().get(ERROR_TYPE_HEADER)
-        );
-        let body: Value = serde_json::from_slice(
-            response.body().bytes().expect("an in-memory body"),
-        )
-        .expect("the refusal body is JSON");
-        assert_eq!(
-            body.get(MESSAGE_KEY).and_then(Value::as_str),
-            Some(PROVIDER_NAME_REQUIRED_MESSAGE),
-            "expected the requirement under {MESSAGE_KEY:?}, got {body:?}"
-        );
+        // (case, the namespace the locator names)
+        let rows: [(&str, &str); 3] = [
+            ("this service's own wire namespace", WIRE_SHAPE_NAMESPACE),
+            ("another namespace entirely", "com.amazon.example.service"),
+            ("a namespace stated with space around it", "  com.amazon.spaced  "),
+        ];
+        for (case, namespace) in rows {
+            let locator = namespace_locator(namespace);
+            let response = unauthorized_response(&locator);
+            assert_eq!(
+                response.status().as_u16(),
+                UNAUTHORIZED_STATUS,
+                "case {case:?}: expected HTTP {UNAUTHORIZED_STATUS}, got {}",
+                response.status().as_u16()
+            );
+            assert_eq!(
+                response.headers().get(ERROR_TYPE_HEADER),
+                Some(format!("{UNAUTHORIZED_EXCEPTION}{locator}").as_str()),
+                "case {case:?}: expected the error shape qualified by {locator:?}, got {:?}",
+                response.headers().get(ERROR_TYPE_HEADER)
+            );
+            let body: Value =
+                serde_json::from_slice(response.body().bytes().expect("an in-memory body"))
+                    .expect("the refusal body is JSON");
+            assert_eq!(
+                body.get(SHAPE_DISCRIMINATOR).and_then(Value::as_str),
+                Some(UNAUTHORIZED_EXCEPTION),
+                "case {case:?}: the body names the bare shape, got {body:?}"
+            );
+            assert_eq!(
+                body.get(MESSAGE_KEY).and_then(Value::as_str),
+                Some(PROVIDER_NAME_REQUIRED_MESSAGE),
+                "case {case:?}: expected the requirement under {MESSAGE_KEY:?}, got {body:?}"
+            );
+        }
     }
 }
