@@ -1340,7 +1340,7 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
         collaboration_with_membership(&router, REGION, "cancel-address").await;
     let (_, sibling_membership) =
         collaboration_with_membership(&router, REGION, "cancel-address-sibling").await;
-    let (_, membership_elsewhere) =
+    let (collaboration_elsewhere, membership_elsewhere) =
         collaboration_with_membership(&router, OTHER_REGION, "cancel-address-elsewhere").await;
 
     let arn = seed(
@@ -1372,7 +1372,10 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
             path_arn: never_started.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Trained Model Inference Job: {never_started} does not exist."),
+            sentence: format!(
+                "Trained Model Inference Job: {never_started} not found in collaboration \
+                 {collaboration}."
+            ),
         },
         Refusal {
             case: "a membership this endpoint holds none of",
@@ -1400,7 +1403,8 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
             status: 404,
             code: "ResourceNotFoundException",
             sentence: format!(
-                "Trained Model Inference Job: {never_started_elsewhere} does not exist."
+                "Trained Model Inference Job: {never_started_elsewhere} not found in \
+                 collaboration {collaboration_elsewhere}."
             ),
         },
     ];
@@ -1453,24 +1457,33 @@ fn job_arn_in(partition: &str, region: &str, account: &str, membership: &str, id
     )
 }
 
-/// The not-found refusal is worded for the KIND of resource that could not be resolved,
-/// and the trained-model-inference-job kind's recorded sentence puts a COLON after the
-/// kind: `Trained Model Inference Job: <identifier> does not exist.`
+/// The not-found refusal is worded for the KIND of resource that could not be resolved, and
+/// the trained-model-inference-job kind's recorded sentence puts a COLON after the kind and
+/// names the collaboration the lookup was scoped to:
+/// `Trained Model Inference Job: <identifier> not found in collaboration <collaborationId>.`
+/// The collaboration is the one the ADDRESSED membership belongs to, read from state — not
+/// anything the request carried.
 ///
-/// The sentence follows the kind rather than the operation, so the same cancel that words
-/// an unresolvable job this way words an unresolvable MEMBERSHIP in the membership kind's
-/// own sentence — no colon — and the identifier in each is the one the request carried for
-/// the kind that was looked for.
+/// The sentence follows the kind rather than the operation, so EVERY call that resolves a
+/// job inside a membership — the read and the cancel — states it, while the same call words
+/// an unresolvable MEMBERSHIP in the membership kind's own sentence — no colon, no
+/// collaboration — and the identifier in each is the one the request carried for the kind
+/// that was looked for.
 ///
 /// The rows differ along what the rule generalises over: the shape of the job id the ARN
 /// carries (a UUID, the dots and slashes and underscores its pattern admits, a single
-/// character, the shortest and a long id), the ARN's partition, region and account, and
-/// which kind the call cannot resolve.
+/// character, the shortest and a long id), the ARN's partition, region and account, the
+/// membership (and so the collaboration) the lookup is scoped to, the operation that
+/// resolved the job, and which kind the call cannot resolve.
 #[tokio::test]
-async fn an_unresolvable_inference_job_is_refused_with_a_colon_after_the_kind() {
+async fn an_unresolvable_inference_job_is_refused_in_the_collaboration_it_was_sought_in() {
     let (router, engine) = emulator_with_memberships();
     let (collaboration, membership) =
         collaboration_with_membership(&router, REGION, "cancel-wording").await;
+    // A second membership of a DIFFERENT collaboration, so the collaboration the sentence
+    // names is the one of the membership the request addressed rather than a constant.
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "cancel-wording-other").await;
     // One real job exists under the membership, so every miss below is a miss on a store
     // that holds records rather than on an empty one.
     let seeded = seed(
@@ -1478,10 +1491,13 @@ async fn an_unresolvable_inference_job_is_refused_with_a_colon_after_the_kind() 
         inference_job(&collaboration, &membership, REGION, "wording-0"),
     );
 
-    // (case, the ARN the request carries for a job this endpoint holds none for)
-    let unresolvable_jobs: Vec<(&str, String)> = vec![
+    // (case, the membership the request addresses, the collaboration it belongs to, the ARN
+    //  the request carries for a job this endpoint holds none for)
+    let unresolvable_jobs: Vec<(&str, &String, &String, String)> = vec![
         (
             "a job id that is a UUID",
+            &membership,
+            &collaboration,
             trained_model_inference_job_arn(
                 &membership,
                 "3f0a1c25-7b64-4d08-9a51-2c6e8f40b7d9",
@@ -1490,18 +1506,26 @@ async fn an_unresolvable_inference_job_is_refused_with_a_colon_after_the_kind() 
         ),
         (
             "a job id carrying the dots, slashes and underscores its pattern admits",
+            &membership,
+            &collaboration,
             trained_model_inference_job_arn(&membership, "team.ml/jobs/nightly_run.v2", REGION),
         ),
         (
             "a one-character job id",
+            &membership,
+            &collaboration,
             trained_model_inference_job_arn(&membership, "j", REGION),
         ),
         (
             "a long job id",
+            &membership,
+            &collaboration,
             trained_model_inference_job_arn(&membership, &"z".repeat(200), REGION),
         ),
         (
             "an ARN of another partition",
+            &membership,
+            &collaboration,
             job_arn_in(
                 "aws-us-gov",
                 REGION,
@@ -1512,6 +1536,8 @@ async fn an_unresolvable_inference_job_is_refused_with_a_colon_after_the_kind() 
         ),
         (
             "an ARN naming another region and another account",
+            &membership,
+            &collaboration,
             job_arn_in(
                 "aws",
                 OTHER_REGION,
@@ -1520,27 +1546,49 @@ async fn an_unresolvable_inference_job_is_refused_with_a_colon_after_the_kind() 
                 "elsewhere/job-9",
             ),
         ),
+        (
+            "a membership of another collaboration",
+            &other_membership,
+            &other_collaboration,
+            trained_model_inference_job_arn(&other_membership, "never-started", REGION),
+        ),
     ];
 
-    for (case, arn) in &unresolvable_jobs {
-        let answer = cancel(&router, REGION, &membership, arn).await;
-        let expected = format!("Trained Model Inference Job: {arn} does not exist.");
-        assert_eq!(
-            answer.status, 404,
-            "case {case:?}: expected HTTP 404, got {} with {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {:?}",
-            answer.body
-        );
-        let message = answer.at("message").as_str().unwrap_or_default().to_string();
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
-        );
+    for (case, path_membership, scope, arn) in &unresolvable_jobs {
+        let expected =
+            format!("Trained Model Inference Job: {arn} not found in collaboration {scope}.");
+        // The sentence belongs to the KIND, so both calls that resolve a job under a
+        // membership state it.
+        let answers = [
+            (
+                "GetTrainedModelInferenceJob",
+                get_job(&router, REGION, path_membership, arn).await,
+            ),
+            (
+                "CancelTrainedModelInferenceJob",
+                cancel(&router, REGION, path_membership, arn).await,
+            ),
+        ];
+        for (operation, answer) in &answers {
+            assert_eq!(
+                answer.status, 404,
+                "case {case:?} through {operation}: expected HTTP 404, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?} through {operation}: expected ResourceNotFoundException, got \
+                 {:?}",
+                answer.body
+            );
+            let message = answer.at("message").as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                message, expected,
+                "case {case:?} through {operation}: expected the refusal to say {expected:?}, \
+                 got {message:?}"
+            );
+        }
     }
 
     // The same operation, a different KIND: a membership this endpoint holds none of is
@@ -3064,7 +3112,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
         collaboration_with_membership(&router, REGION, "get-address").await;
     let (_, sibling_membership) =
         collaboration_with_membership(&router, REGION, "get-address-sibling").await;
-    let (_, membership_elsewhere) =
+    let (collaboration_elsewhere, membership_elsewhere) =
         collaboration_with_membership(&router, OTHER_REGION, "get-address-elsewhere").await;
 
     let arn = seed(
@@ -3094,7 +3142,10 @@ async fn a_job_is_readable_only_under_its_own_address() {
             path_arn: never_started.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Trained Model Inference Job: {never_started} does not exist."),
+            sentence: format!(
+                "Trained Model Inference Job: {never_started} not found in collaboration \
+                 {collaboration}."
+            ),
         },
         Refusal {
             case: "an ARN whose job id carries the dots, slashes and underscores its pattern \
@@ -3104,7 +3155,10 @@ async fn a_job_is_readable_only_under_its_own_address() {
             path_arn: dotted.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Trained Model Inference Job: {dotted} does not exist."),
+            sentence: format!(
+                "Trained Model Inference Job: {dotted} not found in collaboration \
+                 {collaboration}."
+            ),
         },
         Refusal {
             case: "a membership this endpoint holds none of",
@@ -3132,7 +3186,8 @@ async fn a_job_is_readable_only_under_its_own_address() {
             status: 404,
             code: "ResourceNotFoundException",
             sentence: format!(
-                "Trained Model Inference Job: {never_started_elsewhere} does not exist."
+                "Trained Model Inference Job: {never_started_elsewhere} not found in \
+                 collaboration {collaboration_elsewhere}."
             ),
         },
     ];

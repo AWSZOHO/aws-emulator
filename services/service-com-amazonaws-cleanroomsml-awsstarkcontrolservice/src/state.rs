@@ -2109,26 +2109,63 @@ pub const KIND_ML_CONFIGURATION: &str = "ML Configuration";
 /// not-found refusal ([`NOT_FOUND_SENTENCES`]) — so a new kind brings the
 /// wording recorded for it rather than inheriting one.
 pub fn resource_not_found(kind: &str, identifier: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: not_found_message(kind, identifier, None),
+    }
+}
+
+/// The `ResourceNotFoundException` payload for an identifier that names no resource of
+/// `kind` inside the collaboration the lookup was SCOPED to.
+///
+/// A resource addressed under a membership is looked for in the scope that membership's
+/// collaboration gives it, and the refusal of a kind worded for that scope names the
+/// collaboration beside the identifier: a caller told only that the resource is not there
+/// cannot tell one that exists nowhere from one its own scope does not reach. The
+/// collaboration is the one the ADDRESSED membership belongs to, read from the service
+/// that owns it ([`membership_collaboration`]) rather than taken from the request.
+pub fn resource_not_found_in_collaboration(
+    kind: &str,
+    identifier: &str,
+    collaboration_identifier: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: not_found_message(kind, identifier, Some(collaboration_identifier)),
+    }
+}
+
+/// The sentence [`resource_not_found`] and [`resource_not_found_in_collaboration`] both
+/// state, worded for `kind`; `collaboration_identifier` is the scope the lookup was made
+/// in, which only a kind whose wording names one uses.
+fn not_found_message(
+    kind: &str,
+    identifier: &str,
+    collaboration_identifier: Option<&str>,
+) -> String {
     let sentence = NOT_FOUND_SENTENCES
         .iter()
         .find_map(|(worded, sentence)| (*worded == kind).then_some(*sentence))
         .unwrap_or(NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: false,
             closing: CLOSING_DOES_NOT_EXIST,
+            names_collaboration: false,
         });
-    let message = match sentence {
+    match sentence {
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind,
             closing,
+            names_collaboration,
         } => {
             let separator = if colon_after_kind { ":" } else { "" };
-            format!("{kind}{separator} {identifier} {closing}.")
+            let scope = match collaboration_identifier.filter(|_| names_collaboration) {
+                Some(collaboration) => format!(" in collaboration {collaboration}"),
+                None => String::new(),
+            };
+            format!("{kind}{separator} {identifier} {closing}{scope}.")
         }
         NotFoundSentence::NotFoundForMembershipId => {
             format!("{kind} not found for membership ID: {identifier}.")
         }
-    };
-    ResourceNotFoundException { message }
+    }
 }
 
 /// The clause that closes a kind-first not-found sentence: the resource was looked for
@@ -2139,18 +2176,21 @@ const CLOSING_NOT_FOUND: &str = "not found";
 
 /// The sentence one kind's control plane states a not-found refusal in.
 ///
-/// A kind-first sentence varies along TWO independent parts — whether a colon separates
-/// the kind from the identifier, and which clause closes the sentence — so a kind's
-/// recorded wording is any COMBINATION of the two rather than one of a fixed pair of
-/// whole sentences.
+/// A kind-first sentence varies along THREE independent parts — whether a colon separates
+/// the kind from the identifier, which clause closes the sentence, and whether that clause
+/// names the collaboration the lookup was scoped to — so a kind's recorded wording is any
+/// COMBINATION of them rather than one of a fixed set of whole sentences.
 #[derive(Debug, Clone, Copy)]
 enum NotFoundSentence {
-    /// `<kind>[:] <identifier> <closing>.`
+    /// `<kind>[:] <identifier> <closing>[ in collaboration <collaborationId>].`
     KindBeforeIdentifier {
         /// Whether a colon follows the kind.
         colon_after_kind: bool,
         /// The clause between the identifier and the closing period.
         closing: &'static str,
+        /// Whether the closing clause names the collaboration the resource was looked
+        /// for in, which only a kind addressed under a membership can have.
+        names_collaboration: bool,
     },
     /// `<kind> not found for membership ID: <identifier>.` — the wording of a kind whose
     /// resource is addressed by the MEMBERSHIP it belongs to rather than by an identifier
@@ -2165,8 +2205,9 @@ enum NotFoundSentence {
 /// `<kind>: <identifier> not found.` wherever one is resolved — both on a read of the
 /// algorithm itself and on a create that references one — its ASSOCIATION answers that same
 /// sentence on the read of one the endpoint no longer holds, the trained model inference job
-/// answers `<kind>: <identifier> does not exist.`, which is the colon of the one kind with
-/// the closing clause of the other, the TRAINED MODEL answers `<kind>: <identifier> not
+/// is resolved inside the membership it was started under and answers
+/// `<kind>: <identifier> not found in collaboration <collaborationId>.`, naming the scope the
+/// lookup was made in, the TRAINED MODEL answers `<kind>: <identifier> not
 /// found.` for an ARN that names none of the ones a call may reach, and the ML configuration
 /// of a membership answers `<kind> not found for membership ID: <identifier>.` on both the
 /// read and the delete that resolve one.
@@ -2176,6 +2217,7 @@ const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,
+            names_collaboration: false,
         },
     ),
     (
@@ -2183,6 +2225,7 @@ const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,
+            names_collaboration: false,
         },
     ),
     (
@@ -2190,13 +2233,15 @@ const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,
+            names_collaboration: false,
         },
     ),
     (
         KIND_TRAINED_MODEL_INFERENCE_JOB,
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
-            closing: CLOSING_DOES_NOT_EXIST,
+            closing: CLOSING_NOT_FOUND,
+            names_collaboration: true,
         },
     ),
     (
