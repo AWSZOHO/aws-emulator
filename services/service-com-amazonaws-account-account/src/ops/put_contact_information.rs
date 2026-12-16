@@ -223,7 +223,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One primary contact per account: the put replaces the whole structure,
         // so a member the request leaves out is absent afterwards rather than
         // carried over from an earlier put or from the contact the record was
-        // created with.
+        // created with. The structure is stored as the request carried it, which
+        // is what `GetContactInformation` reports back member for member; what
+        // the account's phone-number verification is keyed by is the NUMBER the
+        // stored value names rather than those bytes
+        // (`state::normalized_phone_number`), so re-storing the same number with
+        // other spacing replaces the contact without touching the verification
+        // of that number.
         account.contact_information = input.contact_information;
 
         Ok(PutContactInformationOutput)

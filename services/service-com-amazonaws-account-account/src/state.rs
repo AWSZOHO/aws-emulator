@@ -1012,6 +1012,36 @@ impl PhoneNumberVerificationState {
     }
 }
 
+/// The phone number `value` names: the submitted value with the whitespace it
+/// carries removed.
+///
+/// The expression this service's model declares for the primary contact's phone
+/// number admits whitespace ANYWHERE after the leading `+`
+/// (`^[+][\s0-9()-]+$`, whose `\s` sits inside the repeated character class),
+/// so a submitted value may carry whitespace around and between the groups of
+/// the number it names — and that whitespace is no part of that number: spacing
+/// a number with it names the same number as the number alone. Two values
+/// differing only in it are therefore ONE number, and the number every
+/// verification is keyed by is the normalised one, which is what keeps the
+/// question of whether a verification still speaks for the primary contact's
+/// number a question about the number rather than about the bytes one caller
+/// happened to send — the same rule [`normalized_email_address`] states for the
+/// other member whose own expression admits whitespace the value it names is no
+/// part of.
+///
+/// `char::is_whitespace` (the Unicode whitespace property) matches exactly what
+/// that expression's `\s` matches, so this strips the spacing the expression
+/// admits and nothing else: the leading `+`, the digits, and the parentheses and
+/// hyphens that group them, all stay, and a value carrying anything else is
+/// outside the expression, which refuses it.
+///
+/// Only the KEY is normalised, not the stored structure: `PutContactInformation`
+/// replaces the whole `ContactInformation` with what the request carried, which
+/// is what `GetContactInformation` reports back member for member.
+pub fn normalized_phone_number(value: &str) -> String {
+    value.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 /// The phone-number verification of one account, as
 /// `SendPhoneNumberVerification` recorded it and `VerifyPhoneNumber` advanced
 /// it.
@@ -1019,12 +1049,15 @@ impl PhoneNumberVerificationState {
 /// A verification is ABOUT a phone number, not about an account: AWS sends the
 /// passcode to "the phone number in the primary contact information", so the
 /// number it was sent to is stored with it and a record only speaks for the
-/// number it names. Replace the primary contact's phone number and the stored
-/// record no longer applies to it — see
+/// number it names. Replace the primary contact's phone number with ANOTHER
+/// number and the stored record no longer applies to it — see
 /// [`Account::phone_number_verification_status`].
 #[derive(Debug, Clone)]
 pub struct PhoneNumberVerification {
-    /// The primary-contact phone number the passcode was sent to.
+    /// The primary-contact phone number the passcode was sent to, as the NUMBER
+    /// it names ([`normalized_phone_number`]) — the form this record is keyed
+    /// by, so re-storing the same number written with other spacing still
+    /// reaches it.
     pub phone_number: String,
     /// How far that number got.
     pub state: PhoneNumberVerificationState,
@@ -1035,9 +1068,13 @@ pub struct PhoneNumberVerification {
 impl PhoneNumberVerification {
     /// The record `SendPhoneNumberVerification` writes at `now`: a passcode is
     /// outstanding for `phone_number`, so the number is `PENDING`.
-    pub fn sent(phone_number: String, otp: String, now: SystemTime) -> Self {
+    ///
+    /// The number is keyed as the number it NAMES ([`normalized_phone_number`]),
+    /// so a caller hands this the primary contact's value as stored and the
+    /// record is reachable from every spelling of that same number.
+    pub fn sent(phone_number: &str, otp: String, now: SystemTime) -> Self {
         Self {
-            phone_number,
+            phone_number: normalized_phone_number(phone_number),
             state: PhoneNumberVerificationState::Pending { otp },
             updated_at: now,
         }
@@ -1235,20 +1272,30 @@ impl Account {
         self.contact_information.phone_number.as_str()
     }
 
+    /// The phone number in this account's primary contact information as the
+    /// NUMBER it names ([`normalized_phone_number`]) — the identity a
+    /// phone-number verification is keyed by, so the same number re-stored with
+    /// other spacing is still that number.
+    pub fn primary_phone_number_identity(&self) -> String {
+        normalized_phone_number(self.primary_phone_number())
+    }
+
     /// The `PhoneNumberVerificationStatus` this account reports for the phone
     /// number currently in its primary contact information.
     ///
     /// A verification speaks only for the number it was sent to, so a stored
     /// record is honoured only while that number is still the primary contact's
     /// — otherwise, and with no record at all, the number is
-    /// [`UNVERIFIED_PHONE_NUMBER`]. A pure function of the record: a reporting
+    /// [`UNVERIFIED_PHONE_NUMBER`]. Whether it is still that number is a
+    /// question about the NUMBER and not about the bytes a put happened to carry
+    /// ([`normalized_phone_number`]). A pure function of the record: a reporting
     /// operation answers from it without writing anything.
     ///
     /// `NOT_SUPPORTED` ("phone number verification isn't available for this
     /// account") is never reported: every account this emulator holds can run
     /// the passcode flow.
     pub fn phone_number_verification_status(&self) -> &'static str {
-        let phone_number = self.primary_phone_number();
+        let phone_number = self.primary_phone_number_identity();
         match &self.phone_verification {
             Some(verification) if verification.phone_number == phone_number => {
                 verification.state.as_wire()
@@ -1259,9 +1306,12 @@ impl Account {
 
     /// This account's verification record, but only while it speaks for the
     /// phone number currently in the primary contact information — what
-    /// `VerifyPhoneNumber` checks a submitted passcode against.
+    /// `VerifyPhoneNumber` checks a submitted passcode against. The same
+    /// number-rather-than-bytes question
+    /// [`phone_number_verification_status`](Self::phone_number_verification_status)
+    /// reports by.
     pub fn current_phone_verification_mut(&mut self) -> Option<&mut PhoneNumberVerification> {
-        let phone_number = self.primary_phone_number().to_string();
+        let phone_number = self.primary_phone_number_identity();
         self.phone_verification
             .as_mut()
             .filter(|verification| verification.phone_number == phone_number)

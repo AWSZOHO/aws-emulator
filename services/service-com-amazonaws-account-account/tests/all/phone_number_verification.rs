@@ -991,3 +991,173 @@ async fn a_send_naming_a_malformed_account_id_is_refused() {
     let sent = emulator.send_phone_number_verification(json!({})).await;
     assert_status("a well-formed request after the refusals", &sent, PENDING);
 }
+
+/// Pairs of values that are ONE phone number written with different whitespace:
+/// the value stored first, then the value a later put re-stores.
+///
+/// `ContactInformationPhoneNumber`'s own expression is `^[+][\s0-9()-]+$` with
+/// `@length(min: 1, max: 20)` (`smithy_query(query="shape",
+/// shape="ContactInformation")`), and its `\s` sits INSIDE the repeated
+/// character class — so whitespace is admitted anywhere after the leading `+`,
+/// and every value below is one the request boundary lets through. The rows
+/// differ along where that whitespace sits (at the end, between the groups of
+/// the number, regrouped), what it is (a space, two spaces, a tab), which of the
+/// two spellings is stored first, and how long the value is (up to the length
+/// bound itself).
+const SAME_NUMBER_RESPACED: [(&str, &str, &str); 8] = [
+    ("a trailing space", "+12065550100", "+12065550100 "),
+    ("two trailing spaces", "+12065550100", "+12065550100  "),
+    ("a trailing tab", "+12065550100", "+12065550100\t"),
+    (
+        "the compact number stored, the grouped one re-put",
+        "+12065550100",
+        "+1 206 555 0100",
+    ),
+    (
+        "the grouped number stored, the compact one re-put",
+        "+1 206 555 0100",
+        "+12065550100",
+    ),
+    (
+        "the same digits grouped differently",
+        "+1 206 5550100",
+        "+120 655 50100",
+    ),
+    (
+        "a hyphenated number with a trailing space",
+        "+1-206-555-0100",
+        "+1-206-555-0100 ",
+    ),
+    (
+        "a value spaced out to the length bound",
+        "+111111111111111111",
+        "+111111111111111111 ",
+    ),
+];
+
+/// Pairs of values that are DIFFERENT phone numbers: the digits themselves
+/// differ, so the second names another number than the first and no whitespace
+/// rule can make them one.
+const DIFFERENT_NUMBERS: [(&str, &str, &str); 4] = [
+    ("one digit changed", "+12065550100", "+12065550101"),
+    ("a digit dropped", "+12065550100", "+1206555010"),
+    ("a digit inserted", "+12065550100", "+120655501000"),
+    (
+        "another country's number",
+        "+12065550100",
+        "+44 20 7123 4567",
+    ),
+];
+
+/// Store `phone_number` as the primary contact's number of the caller's own
+/// account, asserting the put is accepted.
+async fn store_phone_number(case: &str, emulator: &Emulator, phone_number: &str) {
+    let put = emulator
+        .put_contact_information(json!({"ContactInformation": contact_with(phone_number)}))
+        .await;
+    assert_eq!(
+        put.status, 200,
+        "case {case:?}: PutContactInformation must answer 200 for {phone_number:?}, got {} \
+         with {:?}",
+        put.status, put.body
+    );
+}
+
+/// Send a passcode to the stored number and answer the passcode it minted,
+/// asserting the number is then `PENDING`.
+async fn send_passcode(case: &str, emulator: &Emulator, account_id: &str) -> String {
+    let sent = emulator.send_phone_number_verification(json!({})).await;
+    assert_status(case, &sent, PENDING);
+    emulator
+        .outstanding_passcode(account_id)
+        .unwrap_or_else(|| panic!("case {case:?}: sending a passcode must store one"))
+}
+
+/// Assert `GetContactInformation` reports the primary contact's `PhoneNumber`
+/// exactly as the last put carried it: a put replaces the whole structure with
+/// what the request sent, so what the number is COMPARED as changes nothing
+/// about what is stored and reported.
+async fn assert_reported_phone_number(case: &str, emulator: &Emulator, expected: &str) {
+    let answer = emulator.get_contact_information(json!({})).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: GetContactInformation must answer 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let reported = answer.body["ContactInformation"]["PhoneNumber"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        reported, expected,
+        "case {case:?}: expected the stored PhoneNumber {expected:?}, got {reported:?}"
+    );
+}
+
+/// A verification is keyed by the NUMBER the primary contact names, not by the
+/// bytes a put happened to carry: re-storing the same number written with other
+/// whitespace keeps a `VERIFIED` status, and keeps an outstanding passcode
+/// waiting to be submitted for it.
+#[tokio::test]
+async fn a_re_put_of_the_same_number_keeps_its_verification_whatever_its_spacing() {
+    for (case, stored, restored) in SAME_NUMBER_RESPACED {
+        // A verified number, re-stored with other whitespace: still that number,
+        // so still VERIFIED.
+        let emulator = Emulator::new();
+        let own = default_account_id().to_string();
+        store_phone_number(case, &emulator, stored).await;
+        let passcode = send_passcode(case, &emulator, &own).await;
+        let verified = emulator.verify_phone_number(json!({"Otp": passcode})).await;
+        assert_status(case, &verified, VERIFIED);
+
+        store_phone_number(case, &emulator, restored).await;
+        let row = format!("{case}, verified then re-put");
+        assert_reported_status(&row, &emulator, json!({}), VERIFIED).await;
+        assert_reported_phone_number(&row, &emulator, restored).await;
+
+        // The same re-put while a passcode is still outstanding: the passcode is
+        // still waiting for that number, so it still verifies it.
+        let emulator = Emulator::new();
+        store_phone_number(case, &emulator, stored).await;
+        let passcode = send_passcode(case, &emulator, &own).await;
+        store_phone_number(case, &emulator, restored).await;
+        let row = format!("{case}, re-put while PENDING");
+        assert_reported_status(&row, &emulator, json!({}), PENDING).await;
+        assert_eq!(
+            emulator.outstanding_passcode(&own).as_deref(),
+            Some(passcode.as_str()),
+            "case {row:?}: re-storing the same number must not discard the passcode \
+             outstanding for it"
+        );
+        let verified = emulator.verify_phone_number(json!({"Otp": passcode})).await;
+        assert_status(&row, &verified, VERIFIED);
+        assert_reported_status(&row, &emulator, json!({}), VERIFIED).await;
+    }
+}
+
+/// The same rule in the other direction: a put that stores a number whose DIGITS
+/// differ stores another number, so the verification of the first no longer
+/// speaks for it — the status falls back to `UNVERIFIED` and a passcode
+/// outstanding for the first number verifies nothing.
+#[tokio::test]
+async fn a_put_of_another_number_drops_the_verification_of_the_first() {
+    for (case, stored, replacement) in DIFFERENT_NUMBERS {
+        let emulator = Emulator::new();
+        let own = default_account_id().to_string();
+        store_phone_number(case, &emulator, stored).await;
+        let passcode = send_passcode(case, &emulator, &own).await;
+        let verified = emulator
+            .verify_phone_number(json!({"Otp": passcode.clone()}))
+            .await;
+        assert_status(case, &verified, VERIFIED);
+
+        store_phone_number(case, &emulator, replacement).await;
+        let row = format!("{case}, another number stored");
+        assert_reported_status(&row, &emulator, json!({}), UNVERIFIED).await;
+        assert_reported_phone_number(&row, &emulator, replacement).await;
+
+        // Sending to the first number verified nothing about this one, so there
+        // is no passcode waiting to be submitted for it.
+        let stale = emulator.verify_phone_number(json!({"Otp": passcode})).await;
+        assert_refused(&row, &stale, 409, "ConflictException");
+    }
+}

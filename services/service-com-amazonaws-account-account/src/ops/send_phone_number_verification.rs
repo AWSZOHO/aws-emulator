@@ -195,7 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The passcode goes to "the phone number in the primary contact
         // information": every account record carries a complete primary contact,
-        // so there is always a number to send it to.
+        // so there is always a number to send it to. The record is keyed by the
+        // NUMBER that value names rather than by its bytes
+        // (`state::normalized_phone_number`, applied by
+        // `state::PhoneNumberVerification::sent`), so a later put that re-stores
+        // the same number with other spacing still reaches it.
         let phone_number = account.primary_phone_number().to_string();
 
         // Sending REPLACES any earlier verification of that number: the passcode
@@ -203,8 +207,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before it and the status after this call is `PENDING` — "a one-time
         // passcode has been sent and is waiting to be submitted" — whatever the
         // number's status was before.
-        let verification =
-            crate::state::PhoneNumberVerification::sent(phone_number, crate::state::new_otp(), now);
+        let verification = crate::state::PhoneNumberVerification::sent(
+            &phone_number,
+            crate::state::new_otp(),
+            now,
+        );
         let status = verification.state.as_wire();
         account.phone_verification = Some(verification);
 

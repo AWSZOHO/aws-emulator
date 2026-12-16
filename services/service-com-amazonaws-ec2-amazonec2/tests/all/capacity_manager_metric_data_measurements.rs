@@ -221,14 +221,23 @@ async fn reserve(router: &MultiServiceRouter, fixture: &Reserved) {
     );
 }
 
-/// An emulator with Capacity Manager on and every [`RESERVED`] fixture reserved.
-async fn account_with_reservations(case: &str) -> MultiServiceRouter {
+/// An emulator with Capacity Manager on and every [`RESERVED`] fixture reserved, and the
+/// [`Window`] a case over that capacity asks about.
+///
+/// The window is read from the clock BEFORE any capacity is created, so every second of capacity
+/// the account holds falls inside the window's measured period however long the setup takes. A
+/// window read AFTERWARDS starts its measured period at that reading, which leaves the capacity
+/// created before it in the period before the measured one — a datapoint of its own, reported as
+/// soon as a whole second of capacity fell in that earlier period. What the read then answers
+/// would depend on how fast the host ran the setup rather than on the capacity the account holds.
+async fn account_with_reservations(case: &str) -> (MultiServiceRouter, Window) {
+    let window = window(SystemTime::now());
     let router = emulator();
     enable(&router, case).await;
     for fixture in &RESERVED {
         reserve(&router, fixture).await;
     }
-    router
+    (router, window)
 }
 
 /// Launch one on-demand instance of `instance_type`, answering its id.
@@ -493,8 +502,7 @@ async fn served_counting_every_reservation(
 #[tokio::test]
 async fn each_metric_value_is_a_measurement_of_the_capacity_the_combination_holds() {
     let case = "three reservations grouped by instance type";
-    let router = account_with_reservations(case).await;
-    let window = window(SystemTime::now());
+    let (router, window) = account_with_reservations(case).await;
 
     let metrics = [
         metric("reservation-total-count"),
@@ -645,8 +653,7 @@ async fn the_grouping_decides_which_combinations_are_measured() {
     ];
 
     for (case, group_by, member, grouped_by) in rows {
-        let router = account_with_reservations(case).await;
-        let window = window(SystemTime::now());
+        let (router, window) = account_with_reservations(case).await;
         let mut params = query(&[metric("reservation-total-count")], &window);
         params.extend(indexed("GroupBy", group_by));
 
@@ -692,8 +699,7 @@ async fn the_grouping_decides_which_combinations_are_measured() {
     // A request that groups by nothing measures the whole account in one datapoint, which no
     // dimension value identifies.
     let case = "grouped by nothing";
-    let router = account_with_reservations(case).await;
-    let window = window(SystemTime::now());
+    let (router, window) = account_with_reservations(case).await;
     let params = query(&[metric("reservation-total-count")], &window);
     // Every reservation of the account measures the period before the count is read: they were
     // created an instant apart, so what is waited for is the account's own count holding them.
@@ -753,8 +759,7 @@ async fn a_filter_condition_narrows_the_capacity_measured() {
     ];
 
     for (case, comparison, values, expected) in rows {
-        let router = account_with_reservations(case).await;
-        let window = window(SystemTime::now());
+        let (router, window) = account_with_reservations(case).await;
         let mut params = query(&[metric("reservation-total-count")], &window);
         params.extend(indexed("GroupBy", &["instance-type"]));
         params.push(p("FilterBy.1.DimensionCondition.Dimension", "instance-type"));
@@ -811,12 +816,11 @@ async fn a_filter_condition_narrows_the_capacity_measured() {
 #[tokio::test]
 async fn each_metric_is_measured_over_the_capacity_it_names() {
     let case = "a reservation and an on-demand instance of another type";
-    let router = account_with_reservations(case).await;
+    let (router, window) = account_with_reservations(case).await;
     // An instance of a type the account reserved none of, so the two kinds of capacity never
     // share a combination.
     let instance_type = "t3.micro";
     launch(&router, instance_type, "us-east-1a").await;
-    let window = window(SystemTime::now());
 
     let reservation_metric = metric("reservation-total-count");
     let usage_metric = metric("unreserved-total-usage-hrs-inst");
@@ -883,8 +887,7 @@ async fn each_metric_is_measured_over_the_capacity_it_names() {
 #[tokio::test]
 async fn a_metric_this_emulator_measures_nothing_for_reports_no_value() {
     let case = "measured and unmeasurable metrics in one request";
-    let router = account_with_reservations(case).await;
-    let window = window(SystemTime::now());
+    let (router, window) = account_with_reservations(case).await;
 
     // Each names a quantity nothing in this emulator holds: the capacity a fleet asked for and
     // how much of it was fulfilled, the interruptions of a Spot instance, and a reservation's
@@ -935,8 +938,7 @@ async fn a_metric_this_emulator_measures_nothing_for_reports_no_value() {
 #[tokio::test]
 async fn the_datapoints_are_paged_in_one_stable_order() {
     let case = "a page of one datapoint at a time";
-    let router = account_with_reservations(case).await;
-    let window = window(SystemTime::now());
+    let (router, window) = account_with_reservations(case).await;
     let mut params = query(&[metric("reservation-total-count")], &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
 
@@ -1026,8 +1028,7 @@ async fn the_datapoints_are_paged_in_one_stable_order() {
 #[tokio::test]
 async fn the_attributes_read_bounds_the_data_the_metric_read_answers_from() {
     let case = "an account whose capacity has been measured";
-    let router = account_with_reservations(case).await;
-    let window = window(SystemTime::now());
+    let (router, window) = account_with_reservations(case).await;
     let mut params = query(&[metric("reservation-total-count")], &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
 
