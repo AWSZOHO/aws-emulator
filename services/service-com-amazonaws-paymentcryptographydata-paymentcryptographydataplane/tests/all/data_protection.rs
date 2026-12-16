@@ -93,6 +93,12 @@ mod card_data_families;
 #[path = "data_protection/pin_block_inputs.rs"]
 mod pin_block_inputs;
 
+/// Verifying a PIN by comparing two PIN blocks, which runs over this suite's emulator,
+/// its control-plane `CreateKey` and its PIN helpers for the same reason the modules
+/// above do.
+#[path = "data_protection/stored_pin_block.rs"]
+mod stored_pin_block;
+
 /// The DK (ZKA) session key derivation, which runs over this suite's emulator, its
 /// control-plane `CreateKey` and its PIN helpers for the same reason the modules above do.
 #[path = "data_protection/dk_zka_session_keys.rs"]
@@ -277,12 +283,12 @@ fn generate_verify() -> Value {
 }
 
 /// The one sentence this service states when the modes of use a key carries do not permit
-/// the operation.
+/// the operation, and the one it states when that key's `KeyUsage` does not.
 ///
 /// Declared once for the whole test binary, in the suite whose subject is refusal wording
 /// (`tests/all/refusal_fidelity.rs`), and re-exported here so this suite and its own
-/// sub-modules reach it as `super::invalid_key_modes`.
-pub(crate) use crate::refusal_fidelity::invalid_key_modes;
+/// sub-modules reach them as `super::invalid_key_modes` and `super::invalid_key_usage`.
+pub(crate) use crate::refusal_fidelity::{invalid_key_modes, invalid_key_usage};
 
 /// The one sentence this service states when a PIN block does not read as a PIN: fixed
 /// text about the block itself, naming neither the format nor the key.

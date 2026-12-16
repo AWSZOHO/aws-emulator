@@ -1159,7 +1159,7 @@ const ISSUER_MASTER_KEY_ALIAS: &str = "alias/refusal-fidelity-imk";
 
 /// The one sentence this service refuses a key whose `KeyUsage` the operation does not
 /// accept with, over the key the refusal names.
-fn invalid_key_usage(key_arn: &str) -> String {
+pub(crate) fn invalid_key_usage(key_arn: &str) -> String {
     format!("KeyUsage of the input key {key_arn} is invalid for the operation.")
 }
 

@@ -9,11 +9,16 @@
 //! under.
 //!
 //! This is the reading half of the pair `GeneratePinData` writes: the PIN comes out of
-//! the ISO 9564 block the request carries, the derived value is recomputed from it by
-//! the same published computation ([`crate::state::crypto::pin`]) over the verification
-//! key's own working material, and the two are compared. A value that does not match is
-//! the modelled `VerificationFailedException`, which names the PIN as the datum that
-//! failed and quotes neither the PIN, the block nor the value back.
+//! the ISO 9564 block the request carries, and what it is compared against is whatever
+//! the `VerificationAttributes` name the issuer holds for that card — for the two
+//! DERIVED-VALUE methods a Visa PIN verification value or an IBM 3624 PIN offset, each
+//! recomputed by the same published computation ([`crate::state::crypto::pin`]) over the
+//! verification key's own working material, and for `StoredPinBlock` the PIN read out of
+//! a SECOND PIN BLOCK under that key. Either way what is compared is PINs rather than
+//! ciphertexts, so a stored block written in another ISO format or under another PIN
+//! encryption key still compares. A PIN that does not match is the modelled
+//! `VerificationFailedException`, which names the PIN as the datum that failed and quotes
+//! neither the PIN, the blocks nor the value back.
 //!
 //! Nothing is written: the comparison is a function of the request and the two keys'
 //! stored material, so verifying a PIN leaves what a later caller sees unchanged.
@@ -21,7 +26,9 @@
 //! `DukptAttributes` names a PIN block encrypted under a key derived per transaction
 //! from a base derivation key, and `EncryptionWrappedKey` one established by ECDH key
 //! exchange. Neither key is one this service's key store holds, so a request carrying
-//! either answers 501 rather than a verdict reached under a key nothing derived.
+//! either answers 501 rather than a verdict reached under a key nothing derived — except
+//! where the verification method itself admits no such key, which is a fact about the
+//! request and so a modelled refusal.
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +198,46 @@ impl From<VerifyPinDataErrorModeled> for VerifyPinDataError {
 /// presented PIN, of the block it came in or of either key.
 const VERIFICATION_FAILED_MESSAGE: &str = "Pin block verification failed.";
 
+/// How this operation states that a request names something the method that COMPARES TWO
+/// PIN BLOCKS does not admit: the member or value that cannot be served with it, and the
+/// method, since what a caller has to change is one of the two.
+///
+/// One sentence for each of that method's own restrictions — the derived key it admits
+/// none of, and the formats a stored block is written in — so a caller reads the same form
+/// whichever of them it ran into.
+fn not_valid_for_stored_pin_block(subject: &str) -> String {
+    format!("{subject} is not valid for the StoredPinBlock verification method.")
+}
+
+/// How this operation states that the method that compares two PIN blocks was named
+/// without the account number it requires.
+///
+/// "To use the StoredPinBlock verification method, you must specify the PAN"
+/// (`VerifyPinData$PrimaryAccountNumber`): the requirement belongs to the METHOD and not
+/// to the PIN block format, which is why the sentence names the method — a request naming
+/// a format that binds no account number of its own still needs one here. Fixed text,
+/// taking nothing from the request.
+const STORED_PIN_BLOCK_REQUIRES_PAN: &str =
+    "PrimaryAccountNumber is required for the StoredPinBlock verification method.";
+
+/// The ISO 9564 format the STORED PIN block was written in, or the reason it names none
+/// a stored block is written in.
+///
+/// "Must be `ISO_FORMAT_0`, `ISO_FORMAT_3`, or `ISO_FORMAT_4`"
+/// (`StoredPinBlockVerification$PinBlockFormat`): the comparison binds the account number
+/// into both of its blocks, and ISO format 1 is the one modelled format whose block binds
+/// none, so a stored block declared in it is refused rather than compared.
+fn stored_pin_block_format(name: &str) -> Result<pin::PinBlockFormat, VerifyPinDataError> {
+    let format = pin::PinBlockFormat::parse(name).map_err(refused_pin)?;
+    if !format.binds_account_number() {
+        return Err(invalid(not_valid_for_stored_pin_block(&format!(
+            "PinBlockFormat {}",
+            format.name()
+        ))));
+    }
+    Ok(format)
+}
+
 /// The `VerifyPinData` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -237,7 +284,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, identifier)
                 .map_err(denied)?;
         }
+        // Which verification method the request names: the one that COMPARES TWO PIN
+        // BLOCKS asks different things of the verification key and of the request than
+        // the two that recompute a derived value, so it is read before either is judged.
+        let compares_pin_blocks = matches!(
+            input.verification_attributes,
+            PinVerificationAttributes::StoredPinBlock(_)
+        );
         if input.dukpt_attributes.is_some() {
+            // "You can't use DUKPT with this method" (`StoredPinBlockVerification`): both
+            // of that method's blocks are read under a PIN encryption key the key store
+            // holds, so naming a key derived per transaction is a request the service
+            // serves no reading of rather than one this slice has yet to implement.
+            if compares_pin_blocks {
+                return Err(invalid(not_valid_for_stored_pin_block("DukptAttributes")));
+            }
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "VerifyPinData with a PIN block encrypted under a DUKPT derived key",
             ));
@@ -278,6 +339,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PinVerificationAttributes::Ibm3624Pin(_) => {
                 crate::state::KEY_USAGE_IBM3624_PIN_VERIFICATION
             }
+            // "Both the VerificationKeyIdentifier and EncryptionKeyIdentifier must be PIN
+            // Encryption Keys (PEKs)" (`StoredPinBlockVerification`): what this method
+            // compares against is a PIN BLOCK rather than a value derived under a PIN
+            // verification key, so the key it names is the PEK that block travels under.
+            PinVerificationAttributes::StoredPinBlock(_) => {
+                crate::state::KEY_USAGE_PIN_ENCRYPTION
+            }
         };
         if verification_key.key_usage != required_usage {
             return Err(invalid(crate::state::invalid_key_usage(
@@ -285,8 +353,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         // What this operation does with that key is VERIFY pin data, which is the mode
-        // its half of the pair requires; `GeneratePinData` requires Generate.
-        if !verification_key.modes.verify() {
+        // its half of the pair requires; `GeneratePinData` requires Generate. The method
+        // that compares two PIN blocks instead READS the stored block under that key,
+        // which is the Decrypt mode every reading of a PIN block here requires of the key
+        // it is read under.
+        let holds_required_mode = if compares_pin_blocks {
+            verification_key.modes.decrypt()
+        } else {
+            verification_key.modes.verify()
+        };
+        if !holds_required_mode {
             return Err(invalid(crate::state::missing_mode(
                 &verification_key.key_arn,
             )));
@@ -314,7 +390,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The length of PIN being verified" (`PinDataLength`): every modelled PIN block
         // format carries the PIN's own length in its second nibble, so a request naming
         // a different one names a PIN this block does not carry.
-        if let Some(claimed) = input.pin_data_length {
+        // "The StoredPinBlock verification method doesn't use this parameter and always
+        // compares the whole PIN" (`VerifyPinData$PinDataLength`), so that method's
+        // verdict is the whole PIN's whatever length a request names.
+        if let Some(claimed) = input.pin_data_length.filter(|_| !compares_pin_blocks) {
             let read = i32::try_from(presented.chars().count()).unwrap_or_default();
             if claimed != read {
                 return Err(verification_failed());
@@ -359,6 +438,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let expected = pin::ibm3624_pin_from_offset(&natural, &attributes.pin_offset)
                     .map_err(refused_pin)?;
                 expected == presented
+            }
+            PinVerificationAttributes::StoredPinBlock(attributes) => {
+                // "To use the StoredPinBlock verification method, you must specify the
+                // PAN" (`VerifyPinData$PrimaryAccountNumber`): both blocks of the
+                // comparison bind the account number, so one is required whatever format
+                // the request's own block is in.
+                let pan = pan.ok_or_else(|| invalid(STORED_PIN_BLOCK_REQUIRES_PAN.to_string()))?;
+                // The PIN the issuer stores, read out of the STORED block under the
+                // verification key and under that block's own format, which "can differ
+                // from the PinBlockFormat value specified in the VerifyPinData request"
+                // (`StoredPinBlockVerification$PinBlockFormat`) — and under the same
+                // account number, which both blocks bind.
+                let stored = pin::decrypt_pin_block(
+                    stored_pin_block_format(&attributes.pin_block_format)?,
+                    &verification_key.key_algorithm,
+                    verification_key.material(),
+                    &attributes.encrypted_pin_block,
+                    Some(pan),
+                )
+                .map_err(refused_pin)?;
+                stored == presented
             }
         };
         if !matches {

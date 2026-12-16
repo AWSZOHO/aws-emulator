@@ -31,6 +31,7 @@ pub struct VerifyPinDataInput {
 pub enum PinVerificationAttributes {
     VisaPin(VisaPinVerification),
     Ibm3624Pin(Ibm3624PinVerification),
+    StoredPinBlock(StoredPinBlockVerification),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#VisaPinVerification")]
@@ -47,6 +48,13 @@ pub struct Ibm3624PinVerification {
     pub pin_validation_data_pad_character: String,
     pub pin_validation_data: String,
     pub pin_offset: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#StoredPinBlockVerification")]
+#[derive(Debug, Clone, Default)]
+pub struct StoredPinBlockVerification {
+    pub encrypted_pin_block: String,
+    pub pin_block_format: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.paymentcryptographydata#DukptAttributes")]
