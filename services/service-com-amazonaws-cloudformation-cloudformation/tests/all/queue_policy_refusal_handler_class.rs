@@ -17,13 +17,13 @@
 //! under the wrong class sends every retry and triage decision down the wrong branch.
 //!
 //! The rows differ along what the rule generalises over: WHICH value of the declared document
-//! Amazon SQS refused and under WHICH code — a partial wildcard, a batch action, an unknown
-//! name, the bare wildcard of IAM's grammar and another service's prefix are each refused as a
+//! Amazon SQS refused and under WHICH code — a partial wildcard at either end, a batch action, an
+//! unknown name and another service's prefix are each refused as a
 //! parameter VALUE by the request-validation layer in front of that service (a class no
 //! operation of its model declares), while an `Action` element naming no action at all is
 //! refused as the attribute value its model DOES declare — and over both policy types the one
 //! provider family serves, `AWS::SQS::QueuePolicy` and `AWS::SQS::QueueInlinePolicy`. The
-//! accepted control deploys the same template with the one wildcard a statement may state, so
+//! accepted control deploys the same template with a wildcard a statement may state, so
 //! the rows differ from it in the action value alone.
 //!
 //! Nothing here waits out a span: every case waits for the CONDITION — the stack settled, the
@@ -123,8 +123,9 @@ struct Row {
 /// The values a queue policy's `Action` may state are Amazon SQS's own published policy
 /// actions, which that service validates every statement against before storing the document
 /// (`services/service-com-amazonaws-sqs-amazonsqs/src/state/authorization.rs`,
-/// `names_an_action`): only `sqs:*` and a published action name spelled exactly, compared
-/// case-insensitively. Each refused row below is one CLASS of value outside that set, and none
+/// `names_an_action`): a published action name spelled exactly and compared case-insensitively,
+/// and the two values that name a SET rather than a spelling — `sqs:*` and IAM's bare `*`. Each
+/// refused row below is one CLASS of value outside that set, and none
 /// of them is a value this suite's rule was first observed on.
 fn rows() -> Vec<Row> {
     let refused: Vec<(&'static str, &'static str, &'static str, &'static str)> = vec![
@@ -151,12 +152,6 @@ fn rows() -> Vec<Row> {
             "queuepolicy-action-unknown",
             QUEUE_POLICY,
             "sqs:Bogus",
-        ),
-        (
-            "the bare wildcard of IAM's grammar",
-            "queuepolicy-action-bare-wildcard",
-            QUEUE_POLICY,
-            "*",
         ),
         (
             "an action under another service's prefix",

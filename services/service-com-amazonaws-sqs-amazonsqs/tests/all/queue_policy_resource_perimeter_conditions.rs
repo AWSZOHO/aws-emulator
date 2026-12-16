@@ -448,8 +448,8 @@ async fn a_resource_organization_perimeter_admits_every_operation_of_the_owning_
                 {
                     "Effect": "Deny",
                     "Principal": "*",
-                    // The whole-service wildcard, which is the pattern an SQS queue policy
-                    // may name: the bare `*` of IAM's grammar is no published action name.
+                    // The whole-service wildcard, which names every action of this service
+                    // as a set.
                     "Action": "sqs:*",
                     "Resource": arn,
                     "Condition": {

@@ -4,10 +4,10 @@
 //! policy action NAMES at the moment the document is written, wherever a `Policy` attribute is
 //! written.
 //!
-//! The rule under test: a statement may state `sqs:*`, the whole-service wildcard, or
-//! `sqs:<name>` where `<name>` is one of this service's published policy action names compared
-//! case-insensitively the way IAM compares action names; any other value — a partial wildcard,
-//! the bare wildcard of IAM's grammar, a batch name (which its single-message sibling grants),
+//! The rule under test: a statement may state `*`, IAM's name for every action; `sqs:*`, the
+//! whole-service wildcard; or `sqs:<name>` where `<name>` is one of this service's published
+//! policy action names compared case-insensitively the way IAM compares action names; any other
+//! value — a partial wildcard, a batch name (which its single-message sibling grants),
 //! an unknown name, a name under another service's prefix, a name with no prefix at all —
 //! refuses the WHOLE call with `InvalidParameterValue` at HTTP 400, naming the offending value
 //! back, and the call has no effect: the attribute keeps the document it held, which keeps
@@ -73,11 +73,6 @@ fn unacceptable_values() -> Vec<(&'static str, Value, String)> {
             "a wildcard inside a name",
             json!("sqs:Send*age"),
             "sqs:Send*age".to_string(),
-        ),
-        (
-            "the bare wildcard of IAM's grammar",
-            json!("*"),
-            "*".to_string(),
         ),
         (
             // A batch name is granted by its single-message sibling, so no statement states it.
@@ -175,6 +170,10 @@ fn acceptable_values() -> Vec<(&'static str, Value, bool)> {
         // The one pattern a statement may state: it names this service's actions as a SET
         // rather than by matching their spellings.
         ("the whole-service wildcard", json!("sqs:*"), true),
+        // IAM's bare wildcard is the other value that names a SET rather than a spelling: it
+        // names EVERY action, this service's among them, which is what every document written
+        // over more than one service states.
+        ("the bare wildcard of IAM's grammar", json!("*"), true),
         // Every published name is one a policy may state; how far the grant REACHES is the
         // evaluator's question at call time, so a statement about another action grants no send.
         (

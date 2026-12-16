@@ -91,9 +91,8 @@ fn rows() -> Vec<Row> {
                         "Sid": "EnforceTheOrganizationPerimeter",
                         "Effect": "Deny",
                         "Principal": "*",
-                        // The whole-SERVICE wildcard, which is the pattern an SQS queue
-                        // policy may name: the bare `*` of IAM's grammar is no published
-                        // action name, so the write refuses it.
+                        // The whole-SERVICE wildcard, which names every action of this
+                        // service as a set.
                         "Action": "sqs:*",
                         "Resource": arn,
                         "Condition": {

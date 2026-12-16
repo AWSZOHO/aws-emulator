@@ -63,9 +63,13 @@
 //! resource it addressed. A grant the identity's own documents make still has to pass the two
 //! things that CAP them, each named by the refusal of a request it withholds, because each
 //! needs a different fix: the permissions boundary in force on that identity, and the scope
-//! the credential was minted with. A grant the BUCKET's own policy makes is capped by the
-//! scope alone — a boundary bounds "the maximum permissions that an identity-based policy can
-//! grant" and this grant is the resource owner's.
+//! the credential was minted with. Those two caps bound what an IDENTITY may do, so they bound
+//! a grant the BUCKET's own policy makes to an identity as well — to the ROLE behind an
+//! assumed-role session, say — and the one grant they do not bound is the one made to the
+//! PRINCIPAL THAT SIGNED, named by the ARN this credential speaks for: "a permissions boundary
+//! does not limit the permissions granted to the entity by a resource-based policy that names
+//! it as a principal", and the scope caps the identity's documents the same way, so a
+//! statement naming the requester itself stands whatever either of them withholds.
 //!
 //! A statement may be CONDITIONED, and a condition is decided against the keys the request
 //! carries values for — the request's own members, the global keys this gate answers for
@@ -882,6 +886,47 @@ pub fn denial(
     // Whether the scope leaves the request to the documents in force on the identity: a
     // credential scoped by nothing readable is in that position for every request.
     let within_scope = scoped.contains(&Decision::Allowed);
+    // A grant the BUCKET's own policy — or the access point's — makes to the PRINCIPAL THAT
+    // SIGNED, the one ARN this credential speaks for, is a permission neither cap on the
+    // identity behind it bounds. A permissions boundary and a session policy both bound what
+    // the identity's OWN documents may grant ("a permissions boundary does not limit the
+    // permissions granted to the entity by a resource-based policy that names it as a
+    // principal"; "the resulting session's permissions are the intersection of the role's
+    // identity-based policies and the session policies"), and this grant is the resource
+    // owner's, made to this principal by name. A statement naming the ROLE behind an
+    // assumed-role session names ANOTHER identity of the account rather than the requester, so
+    // it is a grant to that identity and stays bounded by both caps — which is why this is
+    // decided over the signing ARN alone and not over every spelling
+    // ([`Caller::principals`] holds the role's as well).
+    //
+    // That exemption is for a statement that NAMES the requester, so the question asked of the
+    // document is whether its grant DEPENDS on the signing ARN being named: a statement
+    // covering the request by omission (`NotPrincipal`) or by naming every principal there is
+    // covers a request that offers no spelling at all just as well, and names this principal
+    // by nothing, so it is a grant like any other and stays bounded.
+    //
+    // One reading of "does this document allow this request for these principal spellings",
+    // asked of each resource the request addresses, so the three legs below cannot drift.
+    let allows = |document: &iam::PreparedDocument, principals: &[String]| {
+        addressed.iter().any(|resource| {
+            iam::resource_outcome_prepared(
+                document,
+                &request_over(action, resource, principals, conditions, published),
+            )
+            .decision
+                == Decision::Allowed
+        })
+    };
+    let signing_principal = ::std::slice::from_ref(&caller.arn);
+    let unnamed: &[String] = &[];
+    let names_the_signer = |document: &iam::PreparedDocument| {
+        allows(document, signing_principal) && !allows(document, unnamed)
+    };
+    if prepared.as_ref().is_some_and(names_the_signer)
+        || access_point_policy.as_ref().is_some_and(names_the_signer)
+    {
+        return None;
+    }
     let identity_allows = identity_said
         .iter()
         .any(|said| said.decision == Decision::Allowed)
@@ -893,22 +938,17 @@ pub fn denial(
             refusal(&iam::no_session_policy_allows(action))
         };
     }
-    // A grant in the BUCKET's own policy — or in the policy of the access point the request
-    // came through — names this principal directly, which is a permission of its own (see
-    // the module docs). It is also a grant no permissions boundary caps: a boundary bounds
-    // what the identity's OWN documents may grant ("the maximum permissions that an
-    // identity-based policy can grant"), and this one is the resource owner's.
-    let granted = |document: &iam::PreparedDocument| {
-        addressed.iter().any(|resource| {
-            iam::resource_outcome_prepared(
-                document,
-                &request_over(action, resource, &caller.principals, conditions, published),
-            )
-            .decision
-                == Decision::Allowed
-        })
-    };
+    // A grant the BUCKET's own policy — or the policy of the access point the request
+    // came through — makes to ANOTHER identity of this account that this credential is also
+    // named by: the ROLE behind an assumed-role session. That is a permission of that
+    // identity, so the two things that bound what the identity may do still bound it (see the
+    // signing-principal grant above, the one grant neither of them bounds), and the refusal
+    // names whichever of them withheld it, because each needs a different fix.
+    let granted = |document: &iam::PreparedDocument| allows(document, &caller.principals);
     if prepared.as_ref().is_some_and(granted) || access_point_policy.as_ref().is_some_and(granted) {
+        if !within_boundary {
+            return refusal(&iam::no_permissions_boundary_allows(action));
+        }
         return if within_scope {
             None
         } else {
