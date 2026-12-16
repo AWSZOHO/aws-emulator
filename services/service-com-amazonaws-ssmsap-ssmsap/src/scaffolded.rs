@@ -46,19 +46,23 @@ use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use smithy_server_runtime::OperationError;
 
-/// The `message` member of the synthetic `NotImplemented` error shape.
+/// The `Message` member of the synthetic `NotImplemented` error shape.
 ///
-/// `with_xml_name("Message")` matches the casing the restXml / awsQuery error
-/// envelopes use, so the same value renders correctly on the XML protocols and as
-/// lowercase `message` on the JSON/CBOR ones.
+/// Spelled `Message`, as every error shape this service's model declares spells it
+/// (`smithy_query(query="shape", shape="ValidationException,ConflictException,
+/// ResourceNotFoundException,InternalServerException,UnauthorizedException")` reports the
+/// member `Message` for each), so a client reads one member name whichever refusal of this
+/// service it got. The spelling has to be the MEMBER name, not just the XML one: this
+/// service speaks restJson1, which keys a member by its own name, and `with_xml_name` only
+/// redirects the XML protocols.
 static NOT_IMPLEMENTED_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#NotImplemented$message",
+        "smithy.framework#NotImplemented$Message",
         "smithy.framework",
-        "message",
+        "Message",
     ),
     ShapeType::String,
-    "message",
+    "Message",
     0,
 )
 .with_xml_name("Message");
@@ -115,15 +119,18 @@ impl SerializableStruct for NotImplemented {
     }
 }
 
-/// The `message` member of the synthetic `ValidationException` error shape.
+/// The `Message` member of the synthetic `ValidationException` error shape.
+///
+/// Spelled `Message` for the reason [`NOT_IMPLEMENTED_MESSAGE`] states: one member name for
+/// every refusal this service answers, whichever channel it arrives on.
 static VALIDATION_EXCEPTION_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#ValidationException$message",
+        "smithy.framework#ValidationException$Message",
         "smithy.framework",
-        "message",
+        "Message",
     ),
     ShapeType::String,
-    "message",
+    "Message",
     0,
 )
 .with_xml_name("Message");
@@ -178,15 +185,18 @@ impl SerializableStruct for ValidationException {
     }
 }
 
-/// The `message` member of the synthetic `InternalFailure` error shape.
+/// The `Message` member of the synthetic `InternalFailure` error shape.
+///
+/// Spelled `Message` for the reason [`NOT_IMPLEMENTED_MESSAGE`] states: one member name for
+/// every refusal this service answers, whichever channel it arrives on.
 static INTERNAL_FAILURE_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
-        "smithy.framework#InternalFailure$message",
+        "smithy.framework#InternalFailure$Message",
         "smithy.framework",
-        "message",
+        "Message",
     ),
     ShapeType::String,
-    "message",
+    "Message",
     0,
 )
 .with_xml_name("Message");
@@ -245,7 +255,8 @@ impl SerializableStruct for InternalFailure {
 ///
 /// Spelled `Message`, as every error shape this service's model declares spells it
 /// (`smithy_query(query="shape", shape="ResourceNotFoundException")`), so a client reads
-/// one member name whichever refusal of this service it got.
+/// one member name whichever refusal of this service it got — the same reason
+/// [`NOT_IMPLEMENTED_MESSAGE`] carries that spelling.
 static NOT_FOUND_EXCEPTION_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
         "smithy.framework#NotFoundException$Message",
@@ -491,6 +502,49 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotFound(_) => None,
             Self::ValidationException(_) => None,
             Self::InternalFailure(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The member name every error shape this service's model declares states its text
+    /// under (`smithy_query(query="shape", shape="ValidationException,ConflictException,
+    /// ResourceNotFoundException,InternalServerException,UnauthorizedException")`: the
+    /// single member `Message` on every one of them).
+    const MODELLED_MESSAGE_MEMBER: &str = "Message";
+
+    /// RULE: every synthetic error shape of this crate states its text under the member
+    /// name the model declares on its own error shapes, so a client reads one member name
+    /// whichever refusal of this service it got.
+    ///
+    /// The rows are every synthetic shape in this file. Two of them are also pinned over
+    /// the wire (`tests/all/error_message_member_name.rs`); the other two have no handler
+    /// reaching them today, and this is what keeps their spelling from drifting until one
+    /// does.
+    #[test]
+    fn every_synthetic_error_shape_spells_its_message_member_as_the_model_does() {
+        let rows: &[(&str, &Schema)] = &[
+            ("NotImplemented", &NOT_IMPLEMENTED_SCHEMA),
+            ("ValidationException", &VALIDATION_EXCEPTION_SCHEMA),
+            ("InternalFailure", &INTERNAL_FAILURE_SCHEMA),
+            (NOT_FOUND_CODE, &NOT_FOUND_EXCEPTION_SCHEMA),
+        ];
+
+        for (shape, schema) in rows {
+            let members: Vec<&str> = schema
+                .members()
+                .iter()
+                .map(|member| member.member_name().unwrap_or_default())
+                .collect();
+            assert_eq!(
+                members,
+                vec![MODELLED_MESSAGE_MEMBER],
+                "case {shape:?}: expected the single member {MODELLED_MESSAGE_MEMBER:?}, \
+                 got {members:?}"
+            );
         }
     }
 }

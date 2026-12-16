@@ -76,12 +76,16 @@ const CODES_THESE_OPERATIONS_NEVER_ANSWER: &[&str] =
 /// operation="ListTagsForResource,TagResource,UntagResource")`: `GET`, `POST` and
 /// `DELETE` on `/tags/{resourceArn}`, with `tags` in the body of the `POST` and `tagKeys`
 /// in the query string of the `DELETE`).
-struct Tagging {
+///
+/// `pub(crate)` because `tests/all/error_message_member_name.rs` drives the SAME three
+/// routes to read the member name their refusal bodies carry: one table of the routes for
+/// both suites, so they cannot drift on how a call of each is addressed.
+pub(crate) struct Tagging {
     /// How an assertion names the operation.
-    operation: &'static str,
-    method: &'static str,
+    pub(crate) operation: &'static str,
+    pub(crate) method: &'static str,
     /// The URI and body a call of this operation carries for one resource ARN.
-    request: fn(&str) -> (String, Option<Value>),
+    pub(crate) request: fn(&str) -> (String, Option<Value>),
 }
 
 /// `ListTagsForResource`: every member is bound to the URI, so the call carries no body.
@@ -104,7 +108,7 @@ fn untag_request(resource_arn: &str) -> (String, Option<Value>) {
 
 /// The rows: every operation of this service whose modelled errors carry no server
 /// fault.
-const TAGGING_OPERATIONS: &[Tagging] = &[
+pub(crate) const TAGGING_OPERATIONS: &[Tagging] = &[
     Tagging {
         operation: "ListTagsForResource",
         method: "GET",
@@ -133,7 +137,7 @@ struct StorelessEngine;
 
 /// The service mounted on [`StorelessEngine`], reached over the same wire as any other
 /// suite.
-fn storeless_router() -> MultiServiceRouter {
+pub(crate) fn storeless_router() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.register_service(EmulatedService::new(std::sync::Arc::new(StorelessEngine)));
     router
