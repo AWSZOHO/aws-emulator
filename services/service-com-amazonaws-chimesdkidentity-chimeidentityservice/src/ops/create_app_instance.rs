@@ -275,16 +275,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // directory holds no tags for it yet and the merge is refused only by a request
         // bigger than the maximum itself; the outcome is read here because a create may not
         // report stored tags the directory turned away, whichever way the ARN was formed.)
-        let mut tag_directory = tag_directory.lock();
-        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
-            // Nothing else has been written for this instance yet — the token below is
-            // recorded only once the create stands — so this is the whole of it. The
-            // removal is the raw one: an instance this create never handed out was
-            // never deleted, so nothing is withdrawn for its ARN.
-            let _refused = state.app_instances.remove(&arn);
-            // And out of the shared directory with it — WITHOUT a withdrawal, because
-            // an instance this create never handed out was never deleted either.
-            let _unpublished = instance_directory.lock().forget(&arn);
+        //
+        // LOCK ORDER: the write goes through the one statement every create of this service
+        // makes it through ([`crate::state::write_create_time_tags`]), which holds the shared
+        // tag directory for the write ALONE and releases it before the rollback below runs.
+        // The rollback takes a SECOND shared directory, and both directories state that no
+        // caller holds one of them while taking another store, so the rollback may not be
+        // nested under the tag guard.
+        let written = crate::state::write_create_time_tags(
+            &tag_directory,
+            &arn,
+            tags,
+            // An instance ARN carries a freshly minted uuid, so no earlier delete can have
+            // withdrawn it and there is no withdrawal to release.
+            crate::state::MintedArn::FreshlyGenerated,
+            || {
+                // Nothing else has been written for this instance yet — the token below is
+                // recorded only once the create stands — so this is the whole of it. The
+                // removal is the raw one: an instance this create never handed out was
+                // never deleted, so nothing is withdrawn for its ARN.
+                let _refused = state.app_instances.remove(&arn);
+                // And out of the shared directory with it — WITHOUT a withdrawal, because
+                // an instance this create never handed out was never deleted either.
+                let _unpublished = instance_directory.lock().forget(&arn);
+            },
+        );
+        if let Err(refusal) = written {
             return Err(
                 CreateAppInstanceErrorModeled::ResourceLimitExceededException(
                     ResourceLimitExceededException {
@@ -295,7 +311,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        drop(tag_directory);
         // The instance is stored either way; at the structural token ceiling the token
         // is simply not recorded, so the map cannot grow past it.
         let _recorded = state.record_idempotency(
@@ -308,5 +323,189 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(CreateAppInstanceOutput {
             app_instance_arn: Some(arn),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `CreateAppInstance` under contention for the family's shared directories, driven
+    //! through the same `MultiServiceRouter` the production front door dispatches through.
+    //!
+    //! The RULE pinned here: this create holds at most ONE of the family's shared directories
+    //! at a time. Each of those directories states that a writer takes this service's own
+    //! store first and the directory second, and that no caller holds one of them while
+    //! taking another store — which is what makes the order between any two of them
+    //! un-invertible. So a create kept waiting for the shared TAG directory must by then have
+    //! released the shared APP-INSTANCE directory it published its instance in, and a create
+    //! that stands publishes that instance for a sibling to resolve and reports it back
+    //! through `DescribeAppInstance`.
+    //!
+    //! The rollback half of the same rule — a refused create's tag write releases the
+    //! directory before the rollback that takes the app-instance directory runs, which is the
+    //! half this crate had wrong — cannot be driven through this handler at all: the modelled
+    //! `Tags` bound refuses the only request that earns that refusal before the handler runs.
+    //! It is pinned where the write itself is stated, in `crate::state::tagging_arn`. What
+    //! this suite pins is the half the handler can reach: the publish takes the app-instance
+    //! directory for the publish ALONE, so the create waiting for the tag directory holds none
+    //! of it, and the instance the create stands on is state a reader gets back.
+
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+    use service_common::chime_app_instances::ChimeAppInstanceDirectory;
+    use service_common::chime_tags::ChimeTagDirectory;
+
+    use crate::service::test_support::{call, emulator_on, uri_component};
+
+    /// How long the observer keeps looking at the shared app-instance directory while the
+    /// create under test waits for the shared tag directory.
+    ///
+    /// A bound on LOOKING, not a measurement: nothing here asserts on elapsed time, and an
+    /// observer that cannot take the directory at all is the rule BROKEN rather than a slow
+    /// host.
+    const OBSERVER_WINDOW: Duration = Duration::from_secs(2);
+
+    /// How long the observer waits between two looks, so a directory that stays free is seen
+    /// without spinning on the lock.
+    const OBSERVER_POLL: Duration = Duration::from_millis(5);
+
+    /// How long this suite waits for the observer's report: generously longer than
+    /// [`OBSERVER_WINDOW`], which is when an observer that CAN take the directory reports at
+    /// the latest, so only an observer blocked on a directory the create holds reaches this
+    /// deadline.
+    const REPORT_DEADLINE: Duration = Duration::from_secs(60);
+
+    /// How long this suite waits for the call under test to report itself in flight.
+    /// Generous: it covers nothing but a task of this runtime starting to run.
+    const IN_FLIGHT_DEADLINE: Duration = Duration::from_secs(60);
+
+    /// Take and release the shared app-instance directory, from a thread of its own, until a
+    /// look cannot start at all or [`OBSERVER_WINDOW`] passes — reporting only in the second
+    /// case.
+    ///
+    /// A thread and a channel rather than a plain call, because a look may never be able to
+    /// start: a directory the create holds blocks the asking thread for good, and this suite
+    /// has to stay free to report that instead of blocking behind the call it is observing.
+    fn watch_for_a_free_directory(
+        directory: &::engine::ServiceState<ChimeAppInstanceDirectory>,
+    ) -> mpsc::Receiver<()> {
+        let directory = directory.clone();
+        let (report, reports) = mpsc::channel();
+        thread::spawn(move || {
+            let until = Instant::now() + OBSERVER_WINDOW;
+            loop {
+                drop(directory.lock());
+                if Instant::now() >= until {
+                    let _ = report.send(());
+                    return;
+                }
+                thread::sleep(OBSERVER_POLL);
+            }
+        });
+        reports
+    }
+
+    /// RULE: the create holds at most one of the family's shared directories at a time — a
+    /// create waiting for the shared tag directory has released the shared app-instance
+    /// directory — and the instance it mints is published there and reported back by
+    /// `DescribeAppInstance`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_create_holds_one_shared_directory_at_a_time() {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let router = Arc::new(emulator_on(&engine));
+        let tag_directory = engine.state::<ChimeTagDirectory>();
+        let instance_directory = engine.state::<ChimeAppInstanceDirectory>();
+
+        let serving = {
+            // The shared tag directory, held the way the member serving one of the family's
+            // tagging calls holds it, so the create has to wait for it. The guard lives in a
+            // block of its own, which holds no `await`: the call under test runs on a task
+            // and the observation is a blocking receive, so nothing here needs the runtime
+            // while a lock of the emulator's state is held.
+            let _held = tag_directory.lock();
+
+            let (in_flight, reported) = mpsc::channel();
+            let serving = tokio::spawn({
+                let worker = Arc::clone(&router);
+                async move {
+                    // In flight: from here the call is inside the router, so a directory that
+                    // is still free says something about the rule rather than about task
+                    // start-up.
+                    let _ = in_flight.send(());
+                    call(
+                        &worker,
+                        "POST",
+                        "/app-instances",
+                        Some(json!({
+                            "Name": "lock-order",
+                            "ClientRequestToken": "tok-lock-order",
+                            "Tags": [{ "Key": "env", "Value": "dev" }],
+                        })),
+                    )
+                    .await
+                }
+            });
+            reported
+                .recv_timeout(IN_FLIGHT_DEADLINE)
+                .unwrap_or_else(|error| panic!("the create never started: {error:?}"));
+
+            match watch_for_a_free_directory(&instance_directory).recv_timeout(REPORT_DEADLINE) {
+                // The directory stayed takeable for the whole window, so the create is
+                // waiting for the tag directory holding none of it.
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout) => panic!(
+                    "case \"a create carrying Tags, waiting for the shared tag directory\": the \
+                     shared app-instance directory could not be taken for the whole window, so \
+                     this create holds one shared directory while taking another and the order \
+                     between the two can invert"
+                ),
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the observer ended without reporting")
+                }
+            }
+            serving
+        };
+
+        let (status, body) = serving.await.expect("the create answered");
+        assert_eq!(
+            status, 201,
+            "expected the create to answer 201 once the shared tag directory was free, got \
+             {status} {body:?}"
+        );
+        let arn = body["AppInstanceArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the create reported no AppInstanceArn: {body:?}"))
+            .to_string();
+
+        assert!(
+            instance_directory.lock().holds(&arn),
+            "expected the create to publish {arn} in the shared app-instance directory"
+        );
+        assert_eq!(
+            tag_directory.lock().tags_of(&arn),
+            vec![("env".to_string(), "dev".to_string())],
+            "expected the create's Tags to be the tags state holds for {arn}"
+        );
+
+        let (status, described) = call(
+            &router,
+            "GET",
+            &format!("/app-instances/{}", uri_component(&arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                described["AppInstance"]["AppInstanceArn"].as_str(),
+                described["AppInstance"]["Name"].as_str(),
+            ),
+            (200, Some(arn.as_str()), Some("lock-order")),
+            "expected DescribeAppInstance to report the instance the create minted, got \
+             {status} {described:?}"
+        );
     }
 }

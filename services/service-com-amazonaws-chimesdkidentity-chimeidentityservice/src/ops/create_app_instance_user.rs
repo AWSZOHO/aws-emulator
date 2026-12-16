@@ -334,11 +334,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource-limit error this operation models, and the user this create had just
         // stored is taken back out, so a refused create leaves nothing behind: the id is free
         // and no token was spent on it.
-        let mut tag_directory = tag_directory.lock();
-        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
-            // The user this create had just stored, taken back out: nothing else has
-            // been written for it yet, so this is the whole of the create.
-            let _refused = state.remove_user(&arn);
+        //
+        // LOCK ORDER: the write goes through the one statement every create of this service
+        // makes it through ([`crate::state::write_create_time_tags`]), which holds the shared
+        // tag directory for the write ALONE and releases it before the rollback runs, so no
+        // create holds one of the family's shared directories while taking another store.
+        let written = crate::state::write_create_time_tags(
+            &tag_directory,
+            &arn,
+            tags,
+            // The user ARN carries the id the caller chose, so this create can mint an ARN a
+            // delete of the same id earlier WITHDREW in the shared directory. The resource
+            // that ARN names exists again, so the withdrawal is released with the write —
+            // without that, a sibling serving one of the family's shared tagging routes would
+            // keep refusing a tagging call for a live user.
+            crate::state::MintedArn::FromCallerIdentifiers,
+            || {
+                // The user this create had just stored, taken back out: nothing else has
+                // been written for it yet, so this is the whole of the create.
+                let _refused = state.remove_user(&arn);
+            },
+        );
+        if let Err(refusal) = written {
             return Err(
                 CreateAppInstanceUserErrorModeled::ResourceLimitExceededException(
                     ResourceLimitExceededException {
@@ -349,14 +366,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // The user ARN carries the id the caller chose, so this create can mint an ARN a
-        // delete of the same id earlier WITHDREW in the shared directory. The resource that
-        // ARN names exists again, so the withdrawal is released here — without that, a
-        // sibling serving one of the family's shared tagging routes would keep refusing a
-        // tagging call for a live user.
-        tag_directory.readmit(&arn);
-        drop(tag_directory);
-
         // The user is stored either way; at the structural token ceiling the token is
         // simply not recorded, so the map cannot grow past it.
         let _recorded = state.record_idempotency(

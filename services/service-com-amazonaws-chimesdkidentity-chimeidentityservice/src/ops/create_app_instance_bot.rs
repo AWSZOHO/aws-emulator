@@ -318,11 +318,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tags for it yet and the merge is refused only by a request bigger than the maximum
         // itself; the outcome is read here because a create may not report stored tags the
         // directory turned away, whichever way the ARN was formed.)
-        let mut tag_directory = tag_directory.lock();
-        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
-            // Nothing else has been written for this bot yet, so this is the whole of
-            // the create.
-            let _refused = state.remove_bot(&arn);
+        //
+        // LOCK ORDER: the write goes through the one statement every create of this service
+        // makes it through ([`crate::state::write_create_time_tags`]), which holds the shared
+        // tag directory for the write ALONE and releases it before the rollback runs, so no
+        // create holds one of the family's shared directories while taking another store.
+        let written = crate::state::write_create_time_tags(
+            &tag_directory,
+            &arn,
+            tags,
+            // A bot ARN carries a freshly minted uuid, so no earlier delete can have
+            // withdrawn it and there is no withdrawal to release.
+            crate::state::MintedArn::FreshlyGenerated,
+            || {
+                // Nothing else has been written for this bot yet, so this is the whole of
+                // the create.
+                let _refused = state.remove_bot(&arn);
+            },
+        );
+        if let Err(refusal) = written {
             return Err(
                 CreateAppInstanceBotErrorModeled::ResourceLimitExceededException(
                     ResourceLimitExceededException {
@@ -333,7 +347,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        drop(tag_directory);
 
         // The bot is stored either way; at the structural token ceiling the token is
         // simply not recorded, so the map cannot grow past it.

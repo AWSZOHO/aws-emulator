@@ -225,77 +225,15 @@ mod tests {
     //! an `AppInstanceBot`).
 
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
-    use bytes::Bytes;
     use serde_json::{json, Value};
     use smithy_server_runtime::MultiServiceRouter;
 
-    /// The region every request below signs for, which the minted ARNs are scoped to.
-    const REGION: &str = "us-west-2";
+    use crate::service::test_support::{call, emulator, uri_component};
 
     /// A well-formed Amazon Lex V2 bot-alias ARN, which `Configuration.Lex.LexBotAliasArn`
     /// is pattern-bound to (`smithy_query(query="shape",shape="LexConfiguration")`).
     const LEX_BOT_ALIAS_ARN: &str = "arn:aws:lex:us-west-2:123456789012:bot-alias/BOTIDAAAAA/ALIASAAAAA";
-
-    /// This service mounted on one shared engine, behind the production router.
-    /// Request authentication is switched off, so the signature itself is never checked.
-    fn emulator() -> MultiServiceRouter {
-        let engine = Arc::new(::engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.set_request_authentication(false);
-        router.register_service(crate::EmulatedService::new(engine));
-        router
-    }
-
-    /// One caller value as the single URI component it occupies, through the maintained
-    /// coder for that encoding: an ARN carries `:` and `/`, which a query value escapes.
-    fn uri_component(value: &str) -> String {
-        ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
-            .to_string()
-    }
-
-    /// One buffered request in, the status and the parsed body out.
-    async fn call(
-        router: &MultiServiceRouter,
-        method: &str,
-        path_and_query: &str,
-        body: Option<Value>,
-    ) -> (u16, Value) {
-        let payload = body
-            .map(|body| Bytes::from(serde_json::to_vec(&body).expect("a serializable body")))
-            .unwrap_or_default();
-        let host = format!("identity-chime.{REGION}.amazonaws.com");
-        let request = ::http::Request::builder()
-            .method(method)
-            .uri(format!("https://{host}{path_and_query}"))
-            .header("host", host.clone())
-            .header("content-type", "application/json")
-            // A SigV4 `Authorization` header is how a request names the service it is for
-            // and the region it addressed.
-            .header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/chime/aws4_request, \
-                     SignedHeaders=host, Signature=00"
-                ),
-            )
-            .body(payload)
-            .expect("a well-formed request");
-        let answer = router.dispatch(request).await;
-        let status = answer.status().as_u16();
-        let raw = answer.into_body();
-        if raw.is_empty() {
-            return (status, Value::Null);
-        }
-        let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| {
-            panic!(
-                "{method} {path_and_query} answered {status} with a non-JSON body: {:?}",
-                String::from_utf8_lossy(&raw)
-            )
-        });
-        (status, parsed)
-    }
 
     /// The pairs as the modelled `TagList` carries them.
     fn tag_list(pairs: &[(&str, &str)]) -> Value {

@@ -37,7 +37,11 @@
 //!
 //! The WRITE itself is made in one place as well ([`write_tags`]), so the one refusal it can
 //! earn is reported where the outcome is read rather than at each route that asks for the
-//! write.
+//! write. A CREATE's write is made through one more statement on top of it
+//! ([`write_create_time_tags`]), which holds the shared directory for the write alone and
+//! releases it before the rollback a refused create owes: that rollback reaches other stores,
+//! and every shared directory of this family states that no caller holds one of them while
+//! taking another store.
 //!
 //! The wording of the other refusal a tag WRITE earns — the pairs would take the resource
 //! past the tag count the family's `TagList` bounds it by, so the shared directory stores
@@ -202,6 +206,71 @@ pub fn write_tags(
             message: too_many_tags_message(requested, resource_arn),
         }),
     }
+}
+
+/// Whether the ARN a create has just minted is one an earlier delete can have WITHDRAWN in
+/// the family's shared tag directory.
+///
+/// Read by [`write_create_time_tags`], which releases such a withdrawal once the create's tag
+/// write stands: the resource that ARN names exists again, so the record of the earlier
+/// deletion must not outlive it and have a sibling refuse a tagging call for a live resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MintedArn {
+    /// The create minted the ARN from identifiers the CALLER chose, so the same ARN can have
+    /// been handed out — and deleted — before.
+    FromCallerIdentifiers,
+    /// The create minted the ARN around a freshly generated id, which no earlier delete can
+    /// have named, so the directory holds no withdrawal to release.
+    FreshlyGenerated,
+}
+
+/// A create's tag WRITE and the ROLLBACK a refused one owes, made in the order the family's
+/// shared directories document: the directory's guard is taken for the WRITE ALONE and
+/// RELEASED before `roll_back` runs.
+///
+/// Every shared directory of this family states that a writer takes this service's own store
+/// first and the directory second, and that no caller holds one of them while taking another
+/// store — which is what makes the order between any two of them un-invertible. A refused
+/// create has to reach other stores to undo itself: its own record out of this service's
+/// store, and, for a create that also PUBLISHED its resource in another shared directory,
+/// that directory too. So the rollback must run with this directory released, and the write
+/// is made here, under a guard that cannot outlive the call, rather than under one a handler
+/// holds across its rollback — a handler that held it would establish an order between two
+/// shared directories that nothing at its call site states, and a later writer taking those
+/// two the other way round would deadlock.
+///
+/// One function because all three creates of this service that carry `Tags` make the same
+/// write and owe the same discipline (`smithy_query(query="digest")`: `CreateAppInstance`,
+/// `CreateAppInstanceUser` and `CreateAppInstanceBot`), and a copy that nested its rollback
+/// under the guard would be invisible at the call site that has to be audited for it.
+///
+/// `minted` says whether a withdrawal can stand against the ARN this create minted; it is
+/// released under the same guard as the write it belongs to, so no reader sees the tags of a
+/// resource whose ARN still reads as withdrawn. A refused write releases nothing: the create
+/// does not stand.
+pub fn write_create_time_tags<R: FnOnce()>(
+    directory: &::engine::ServiceState<ChimeTagDirectory>,
+    resource_arn: &str,
+    pairs: Vec<(String, String)>,
+    minted: MintedArn,
+    roll_back: R,
+) -> Result<(), TooManyTagsRefusal> {
+    // The guard lives in this block and nowhere else: whatever the caller's `roll_back` has
+    // to lock, it cannot be nested under this directory.
+    let refusal = {
+        let mut directory = directory.lock();
+        match write_tags(&mut directory, resource_arn, pairs) {
+            Ok(()) => {
+                if minted == MintedArn::FromCallerIdentifiers {
+                    let _readmitted = directory.readmit(resource_arn);
+                }
+                return Ok(());
+            }
+            Err(refusal) => refusal,
+        }
+    };
+    roll_back();
+    Err(refusal)
 }
 
 /// Which of the two client-error shapes every tagging operation of this model declares the
@@ -369,4 +438,254 @@ pub fn tagging_arn_refusal(
             WithdrawnClass::Forbidden => TaggingArnRefusal::Forbidden { code, message },
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    //! The create-time tag WRITE of this service, and the lock discipline its ROLLBACK owes.
+    //!
+    //! The RULE pinned here: a create holds the family's shared tag directory for the WRITE
+    //! ALONE. The write is a merge the directory refuses — storing nothing — when it would
+    //! take the resource past the tag count the family's `TagList` bounds it by, and the
+    //! create that earns that refusal has to undo itself across OTHER stores, so the
+    //! directory's guard is released before that rollback runs. Every shared directory of
+    //! this family states that no caller holds one of them while taking another store, which
+    //! is what makes the order between any two of them un-invertible; a create whose rollback
+    //! ran under the tag guard would establish an order between two of them that nothing at
+    //! its call site states.
+    //!
+    //! The rows span what the rule generalises over: how many pairs the write carries (none,
+    //! one, the per-resource maximum, one key past it, far past it), whether the pairs merge
+    //! onto tags the ARN already carries, and which kind of ARN the create minted — one built
+    //! from identifiers the caller chose, which an earlier delete can have withdrawn, and one
+    //! carrying a freshly generated id, which it cannot.
+
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// An ARN of this service's own app-instance space, which the rule does not read: the
+    /// write and its rollback discipline are the same for every ARN a create mints.
+    const ARN: &str = "arn:aws:chime:us-east-1:000000000000:app-instance/11111111-1111-1111-1111-111111111111";
+
+    /// How long a row waits for another party to take the shared tag directory.
+    ///
+    /// Generous, and a bound on WAITING rather than a measurement: a directory nothing holds
+    /// is taken at once, so only a guard still held reaches this deadline, and nothing here
+    /// asserts on how long anything took.
+    const TAKEN_DEADLINE: Duration = Duration::from_secs(30);
+
+    /// Whether another party can take the shared tag directory while this call runs.
+    ///
+    /// A thread of its own and a channel, because a guard still held blocks the asking thread
+    /// for good: that the directory cannot be taken is the answer the row reads, not a reason
+    /// to leave the test hanging.
+    fn another_party_can_take(directory: &::engine::ServiceState<ChimeTagDirectory>) -> bool {
+        let handle = directory.clone();
+        let (took, reports) = mpsc::channel();
+        thread::spawn(move || {
+            drop(handle.lock());
+            let _ = took.send(());
+        });
+        reports.recv_timeout(TAKEN_DEADLINE).is_ok()
+    }
+
+    /// `count` pairs under `prefix`, so a row's own keys cannot collide with the keys another
+    /// part of the same row wrote.
+    fn pairs(prefix: &str, count: usize) -> Vec<(String, String)> {
+        (0..count)
+            .map(|index| (format!("{prefix}{index:03}"), "v".to_string()))
+            .collect()
+    }
+
+    /// One row: the tags the ARN already carries, the pairs the create's `Tags` asks for, the
+    /// kind of ARN the create minted, and the count a refused merge would have reached.
+    struct WriteCase {
+        case: &'static str,
+        held: usize,
+        requested: usize,
+        minted: MintedArn,
+        /// `Some(count)` when the merge is past the per-resource maximum, which is the one
+        /// refusal this write can earn; `None` when the directory takes it.
+        refused: Option<usize>,
+    }
+
+    /// RULE: a create's tag write holds the shared tag directory for the write alone — the
+    /// guard is released before the rollback a refused write owes runs — and a refused write
+    /// stores nothing, releases no withdrawal and reports the family's one resource-limit
+    /// refusal.
+    #[test]
+    fn a_create_time_tag_write_releases_the_shared_directory_before_its_rollback() {
+        // The per-resource maximum the family's `TagList` bounds a resource by
+        // (`::service_common::chime_tags::MAX_TAGS_PER_RESOURCE`).
+        let max = ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE;
+
+        let rows = [
+            WriteCase {
+                case: "a create carrying no Tags at all",
+                held: 0,
+                requested: 0,
+                minted: MintedArn::FreshlyGenerated,
+                refused: None,
+            },
+            WriteCase {
+                case: "one pair, on an ARN carrying none",
+                held: 0,
+                requested: 1,
+                minted: MintedArn::FreshlyGenerated,
+                refused: None,
+            },
+            WriteCase {
+                case: "the whole TagList, which is the per-resource maximum",
+                held: 0,
+                requested: max,
+                minted: MintedArn::FreshlyGenerated,
+                refused: None,
+            },
+            WriteCase {
+                case: "one key past the maximum",
+                held: 0,
+                requested: max + 1,
+                minted: MintedArn::FreshlyGenerated,
+                refused: Some(max + 1),
+            },
+            WriteCase {
+                case: "twice the maximum",
+                held: 0,
+                requested: max * 2,
+                minted: MintedArn::FreshlyGenerated,
+                refused: Some(max * 2),
+            },
+            WriteCase {
+                case: "a merge one key past the maximum over tags the ARN already carries",
+                held: max,
+                requested: 1,
+                minted: MintedArn::FromCallerIdentifiers,
+                refused: Some(max + 1),
+            },
+            WriteCase {
+                case: "one pair on an ARN built from identifiers the caller chose",
+                held: 0,
+                requested: 1,
+                minted: MintedArn::FromCallerIdentifiers,
+                refused: None,
+            },
+            WriteCase {
+                case: "a merge that stays at the maximum, on a caller-named ARN",
+                held: max - 1,
+                requested: 1,
+                minted: MintedArn::FromCallerIdentifiers,
+                refused: None,
+            },
+        ];
+
+        for row in rows {
+            let WriteCase {
+                case,
+                held,
+                requested,
+                minted,
+                refused,
+            } = row;
+            let engine = ::engine::InMemoryEngine::new();
+            let directory = engine.state::<ChimeTagDirectory>();
+
+            // A withdrawal standing against the ARN, so whether the write RELEASES it is
+            // observable: it is recorded first because recording one drops the tags held for
+            // the ARN.
+            directory.lock().withdraw(
+                ARN,
+                Withdrawal::new(WithdrawnClass::InvalidRequest, "NotFound", "gone"),
+            );
+            let already_held = pairs("held", held);
+            if !already_held.is_empty() {
+                assert_eq!(
+                    directory.lock().tag(ARN, already_held.clone()),
+                    Tagged::Stored,
+                    "case {case:?}: expected the {held} tags the row starts from to be stored"
+                );
+            }
+
+            let mut rollbacks = 0_usize;
+            let mut free_during_rollback = None;
+            let outcome = write_create_time_tags(
+                &directory,
+                ARN,
+                pairs("new", requested),
+                minted,
+                || {
+                    rollbacks += 1;
+                    // The rollback of a real create takes a SECOND shared directory, so what
+                    // the rule requires here is that this directory is no longer held.
+                    free_during_rollback = Some(another_party_can_take(&directory));
+                },
+            );
+
+            let left = directory.lock().tags_of(ARN);
+            let withdrawn = directory.lock().withdrawn_refusal(ARN).is_some();
+            match refused {
+                Some(count) => {
+                    let expected = TooManyTagsRefusal {
+                        code: RESOURCE_LIMIT_EXCEEDED_CODE.to_string(),
+                        message: too_many_tags_message(count, ARN),
+                    };
+                    assert_eq!(
+                        outcome.as_ref().err(),
+                        Some(&expected),
+                        "case {case:?}: expected the family's one resource-limit refusal, got \
+                         {outcome:?}"
+                    );
+                    assert_eq!(
+                        rollbacks, 1,
+                        "case {case:?}: expected a refused write to run the caller's rollback \
+                         exactly once, got {rollbacks}"
+                    );
+                    assert_eq!(
+                        free_during_rollback,
+                        Some(true),
+                        "case {case:?}: expected the shared tag directory to be free while the \
+                         rollback ran, so the rollback's own second shared directory cannot \
+                         nest under it"
+                    );
+                    assert_eq!(
+                        left, already_held,
+                        "case {case:?}: expected a refused write to leave the tags as they \
+                         were, got {left:?}"
+                    );
+                    assert!(
+                        withdrawn,
+                        "case {case:?}: expected a refused write to leave the withdrawal \
+                         standing, because the create does not stand"
+                    );
+                }
+                None => {
+                    assert!(
+                        outcome.is_ok(),
+                        "case {case:?}: expected the directory to take the write, got {outcome:?}"
+                    );
+                    assert_eq!(
+                        rollbacks, 0,
+                        "case {case:?}: expected no rollback for a write the directory took, \
+                         got {rollbacks}"
+                    );
+                    let mut expected = already_held.clone();
+                    expected.extend(pairs("new", requested));
+                    expected.sort();
+                    assert_eq!(
+                        left, expected,
+                        "case {case:?}: expected the merged pairs, got {left:?}"
+                    );
+                    assert_eq!(
+                        withdrawn,
+                        minted == MintedArn::FreshlyGenerated,
+                        "case {case:?}: expected a withdrawal against a caller-named ARN to be \
+                         released by a write that stands, and one against a freshly generated \
+                         ARN to be left alone"
+                    );
+                }
+            }
+        }
+    }
 }

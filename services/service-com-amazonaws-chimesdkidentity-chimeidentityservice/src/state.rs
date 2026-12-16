@@ -77,7 +77,8 @@ pub mod user_expiration;
 pub use tagging_arn::{
     create_time_tag_pairs, lock_store_and_tag_directory, persisted_tag_pairs,
     tagged_request_fingerprint, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
-    write_tags, TaggingArnRefusal, TooManyTagsRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
+    write_create_time_tags, write_tags, MintedArn, TaggingArnRefusal, TooManyTagsRefusal,
+    RESOURCE_LIMIT_EXCEEDED_CODE,
 };
 
 pub use page_token::{

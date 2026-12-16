@@ -59,6 +59,11 @@ use service_common::query_error_envelope::{
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
+/// This service mounted behind the production router, which every unit test of this crate
+/// that drives an operation end to end goes through rather than wiring the front door again.
+#[cfg(test)]
+pub mod test_support;
+
 /// The member this service's JSON error bodies name the request they answer in.
 ///
 /// Capitalized, beside the `Code` and `Message` the model declares capitalized
