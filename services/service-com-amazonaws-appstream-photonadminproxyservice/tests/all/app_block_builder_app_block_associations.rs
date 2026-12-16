@@ -39,7 +39,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::refusal_messages::{not_found_sentence, refusal};
+use crate::refusal_messages::{
+    not_found_sentence, pattern_violation_sentence, refusal, APP_BLOCK_ARN_PATTERN,
+};
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 
 /// The account every emulator ARN names.
@@ -390,13 +392,12 @@ async fn an_endpoint_this_account_does_not_hold_is_not_found() {
         );
     }
 
-    // Rows: ARNs wrong in the name, the Region, the account and the resource type, so the
-    // lookup matches the stored ARN in full.
+    // Rows: ARNs that satisfy the modelled `AppBlockArn` pattern and are wrong in the
+    // name, the Region or the account, so the lookup matches the stored ARN in full.
     for arn in [
         app_block_arn("absent-block"),
         format!("arn:aws:appstream:eu-west-1:{ACCOUNT}:app-block/stored-block"),
         format!("arn:aws:appstream:{REGION}:210987654321:app-block/stored-block"),
-        format!("arn:aws:appstream:{REGION}:{ACCOUNT}:application/stored-block"),
     ] {
         let message = refusal(
             &emulator,
@@ -410,6 +411,29 @@ async fn an_endpoint_this_account_does_not_hold_is_not_found() {
         assert_eq!(
             message,
             app_block_not_found_sentence(&arn),
+            "case {case:?} ({arn}): unexpected sentence {message:?}"
+        );
+    }
+
+    // Rows: ARNs of another resource type and of another service, which the member's
+    // modelled pattern does not admit at all, so they are refused by the constraint walk
+    // rather than looked up.
+    for arn in [
+        format!("arn:aws:appstream:{REGION}:{ACCOUNT}:application/stored-block"),
+        "arn:aws:s3:::app-packages/stored-block".to_string(),
+    ] {
+        let message = refusal(
+            &emulator,
+            case,
+            "AssociateAppBlockBuilderAppBlock",
+            json!({ "AppBlockBuilderName": "stored-builder", "AppBlockArn": arn }),
+            400,
+            "ValidationException",
+        )
+        .await;
+        assert_eq!(
+            message,
+            pattern_violation_sentence(&arn, "appBlockArn", APP_BLOCK_ARN_PATTERN),
             "case {case:?} ({arn}): unexpected sentence {message:?}"
         );
     }
@@ -1145,13 +1169,12 @@ async fn disassociating_an_endpoint_this_account_does_not_hold_is_not_found() {
         );
     }
 
-    // Rows: ARNs wrong in the name, the Region, the account and the resource type, so the
-    // lookup matches the stored ARN in full.
+    // Rows: ARNs that satisfy the modelled `AppBlockArn` pattern and are wrong in the
+    // name, the Region or the account, so the lookup matches the stored ARN in full.
     for arn in [
         app_block_arn("absent-block"),
         format!("arn:aws:appstream:eu-west-1:{ACCOUNT}:app-block/stored-block"),
         format!("arn:aws:appstream:{REGION}:210987654321:app-block/stored-block"),
-        format!("arn:aws:appstream:{REGION}:{ACCOUNT}:application/stored-block"),
     ] {
         let message = refusal(
             &emulator,
@@ -1165,6 +1188,29 @@ async fn disassociating_an_endpoint_this_account_does_not_hold_is_not_found() {
         assert_eq!(
             message,
             app_block_not_found_sentence(&arn),
+            "case {case:?} ({arn}): unexpected sentence {message:?}"
+        );
+    }
+
+    // Rows: ARNs of another resource type and of another service, which the member's
+    // modelled pattern does not admit at all, so they are refused by the constraint walk
+    // rather than looked up.
+    for arn in [
+        format!("arn:aws:appstream:{REGION}:{ACCOUNT}:application/stored-block"),
+        "arn:aws:s3:::app-packages/stored-block".to_string(),
+    ] {
+        let message = refusal(
+            &emulator,
+            case,
+            "DisassociateAppBlockBuilderAppBlock",
+            json!({ "AppBlockBuilderName": "stored-builder", "AppBlockArn": arn }),
+            400,
+            "ValidationException",
+        )
+        .await;
+        assert_eq!(
+            message,
+            pattern_violation_sentence(&arn, "appBlockArn", APP_BLOCK_ARN_PATTERN),
             "case {case:?} ({arn}): unexpected sentence {message:?}"
         );
     }

@@ -90,6 +90,12 @@ pub struct UserStackAssociationError {
     pub error_message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.appstream#RequestLimitExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct RequestLimitExceededException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#ResourceAlreadyExistsException")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceAlreadyExistsException {
@@ -193,12 +199,6 @@ pub struct AppBlockBuilderStateChangeReason {
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#InvalidRoleException")]
 #[derive(Debug, Clone, Default)]
 pub struct InvalidRoleException {
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.appstream#RequestLimitExceededException")]
-#[derive(Debug, Clone, Default)]
-pub struct RequestLimitExceededException {
     pub message: Option<String>,
 }
 
@@ -327,8 +327,8 @@ pub struct Fleet {
     pub usb_device_filter_strings: Option<Vec<String>>,
     pub session_script_s3_location: Option<S3Location>,
     pub max_sessions_per_instance: Option<i32>,
-    pub root_volume_config: Option<VolumeConfig>,
     pub disable_imdsv1: Option<bool>,
+    pub root_volume_config: Option<VolumeConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#ComputeCapacityStatus")]
@@ -394,8 +394,8 @@ pub struct ImageBuilder {
     pub appstream_agent_version: Option<String>,
     pub access_endpoints: Option<Vec<AccessEndpoint>>,
     pub root_volume_config: Option<VolumeConfig>,
-    pub latest_appstream_agent_version: Option<String>,
     pub disable_imdsv1: Option<bool>,
+    pub latest_appstream_agent_version: Option<String>,
     pub agent_access_config: Option<ImageBuilderAgentAccessConfig>,
 }
 
@@ -414,10 +414,9 @@ pub struct NetworkAccessConfiguration {
     pub eni_id: Option<String>,
 }
 
-// `Image` is NOT declared here, although every operation that reports an image reaches
-// it: AppStream answers with members of it the on-disk model does not declare, which the
-// derive cannot admit, so the shape is written out by hand in `super::image_wire` and
-// re-exported from `types` in this one's place.
+// `Image` is NOT declared here: the wire carries members the on-disk model does not
+// declare, which the derive cannot express, so the shape is declared by hand in
+// `super::image_wire` and re-exported by `types/mod.rs` like any other shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#ImageStateChangeReason")]
 #[derive(Debug, Clone, Default)]
@@ -503,10 +502,15 @@ pub struct AgentAccessConfig {
     pub user_control_mode: Option<String>,
 }
 
-// `Stack` is NOT declared here, although every operation that reports a stack reaches it:
-// AppStream answers with a member of it the on-disk model does not declare, which the
-// derive cannot admit, so the shape is written out by hand in `super::stack_wire` and
-// re-exported from `types` in this one's place.
+#[smithy_macros::smithy(shape = "com.amazonaws.appstream#NetworkOptimizerConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkOptimizerConfiguration {
+    pub status: String,
+}
+
+// `Stack` is NOT declared here: the wire carries a member the on-disk model does not
+// declare, which the derive cannot express, so the shape is declared by hand in
+// `super::stack_wire` and re-exported by `types/mod.rs` like any other shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#StackError")]
 #[derive(Debug, Clone, Default)]
@@ -530,10 +534,9 @@ pub struct ThemeFooterLink {
     pub footer_link_url: Option<String>,
 }
 
-// `Theme` is NOT declared here, although every operation that reports a stack's branding
-// reaches it: AppStream answers with members of it the on-disk model does not declare,
-// which the derive cannot admit, so the shape is written out by hand in
-// `super::theme_wire` and re-exported from `types` in this one's place.
+// `Theme` is NOT declared here: the wire carries members the on-disk model does not
+// declare, which the derive cannot express, so the shape is declared by hand in
+// `super::theme_wire` and re-exported by `types/mod.rs` like any other shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#ResourceInUseException")]
 #[derive(Debug, Clone, Default)]
@@ -606,7 +609,7 @@ pub const FLEET_ATTRIBUTE_VALUES: &[&str] = &["DOMAIN_JOIN_INFO", "IAM_ROLE_ARN"
 
 
 /// The values `FleetErrorCode` accepts on the wire.
-pub const FLEET_ERROR_CODE_VALUES: &[&str] = &["DOMAIN_JOIN_ERROR_ACCESS_DENIED", "DOMAIN_JOIN_ERROR_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED", "DOMAIN_JOIN_ERROR_FILE_NOT_FOUND", "DOMAIN_JOIN_ERROR_INVALID_PARAMETER", "DOMAIN_JOIN_ERROR_LOGON_FAILURE", "DOMAIN_JOIN_ERROR_MORE_DATA", "DOMAIN_JOIN_ERROR_NOT_SUPPORTED", "DOMAIN_JOIN_ERROR_NO_SUCH_DOMAIN", "DOMAIN_JOIN_INTERNAL_SERVICE_ERROR", "DOMAIN_JOIN_NERR_INVALID_WORKGROUP_NAME", "DOMAIN_JOIN_NERR_PASSWORD_EXPIRED", "DOMAIN_JOIN_NERR_WORKSTATION_NOT_STARTED", "FLEET_INSTANCE_PROVISIONING_FAILURE", "FLEET_STOPPED", "IAM_SERVICE_ROLE_IS_MISSING", "IAM_SERVICE_ROLE_MISSING_DESCRIBE_SECURITY_GROUPS_ACTION", "IAM_SERVICE_ROLE_MISSING_DESCRIBE_SUBNET_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_CREATE_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_DELETE_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_DESCRIBE_ACTION", "IGW_NOT_ATTACHED", "IMAGE_NOT_FOUND", "INTERNAL_SERVICE_ERROR", "INVALID_SUBNET_CONFIGURATION", "MACHINE_ROLE_IS_MISSING", "NETWORK_INTERFACE_LIMIT_EXCEEDED", "SECURITY_GROUPS_NOT_FOUND", "STS_DISABLED_IN_REGION", "SUBNET_HAS_INSUFFICIENT_IP_ADDRESSES", "SUBNET_NOT_FOUND", "VALIDATION_ERROR"];
+pub const FLEET_ERROR_CODE_VALUES: &[&str] = &["DOMAIN_JOIN_ERROR_ACCESS_DENIED", "DOMAIN_JOIN_ERROR_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED", "DOMAIN_JOIN_ERROR_FILE_NOT_FOUND", "DOMAIN_JOIN_ERROR_INVALID_PARAMETER", "DOMAIN_JOIN_ERROR_LOGON_FAILURE", "DOMAIN_JOIN_ERROR_MORE_DATA", "DOMAIN_JOIN_ERROR_NOT_SUPPORTED", "DOMAIN_JOIN_ERROR_NO_SUCH_DOMAIN", "DOMAIN_JOIN_INTERNAL_SERVICE_ERROR", "DOMAIN_JOIN_NERR_INVALID_WORKGROUP_NAME", "DOMAIN_JOIN_NERR_PASSWORD_EXPIRED", "DOMAIN_JOIN_NERR_WORKSTATION_NOT_STARTED", "FLEET_INSTANCE_PROVISIONING_FAILURE", "FLEET_STOPPED", "IAM_SERVICE_ROLE_IS_MISSING", "IAM_SERVICE_ROLE_MISSING_DESCRIBE_SECURITY_GROUPS_ACTION", "IAM_SERVICE_ROLE_MISSING_DESCRIBE_SUBNET_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_CREATE_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_DELETE_ACTION", "IAM_SERVICE_ROLE_MISSING_ENI_DESCRIBE_ACTION", "IGW_NOT_ATTACHED", "IMAGE_NOT_FOUND", "INSUFFICIENT_CAPACITY_ERROR_FLEET_AZ", "INTERNAL_SERVICE_ERROR", "INVALID_SUBNET_CONFIGURATION", "MACHINE_ROLE_IS_MISSING", "NETWORK_INTERFACE_LIMIT_EXCEEDED", "ON_DEMAND_FLEET_SESSION_RESERVATION_ERROR", "SECURITY_GROUPS_NOT_FOUND", "STS_DISABLED_IN_REGION", "SUBNET_HAS_INSUFFICIENT_IP_ADDRESSES", "SUBNET_NOT_FOUND", "VALIDATION_ERROR"];
 
 
 /// The values `FleetState` accepts on the wire.
@@ -657,6 +660,10 @@ pub const LATEST_APPSTREAM_AGENT_VERSION_VALUES: &[&str] = &["FALSE", "TRUE"];
 pub const MESSAGE_ACTION_VALUES: &[&str] = &["RESEND", "SUPPRESS"];
 
 
+/// The values `NetworkOptimizerStatus` accepts on the wire.
+pub const NETWORK_OPTIMIZER_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
 /// The values `PackagingType` accepts on the wire.
 pub const PACKAGING_TYPE_VALUES: &[&str] = &["APPSTREAM2", "CUSTOM"];
 
@@ -694,7 +701,7 @@ pub const SOFTWARE_DEPLOYMENT_STATUS_VALUES: &[&str] = &["FAILED_TO_INSTALL", "F
 
 
 /// The values `StackAttribute` accepts on the wire.
-pub const STACK_ATTRIBUTE_VALUES: &[&str] = &["ACCESS_ENDPOINTS", "AGENT_ACCESS_CONFIG", "AGENT_ACCESS_CONFIG_KMS_KEY_ARN", "CONTENT_REDIRECTION", "EMBED_HOST_DOMAINS", "FEEDBACK_URL", "IAM_ROLE_ARN", "REDIRECT_URL", "STORAGE_CONNECTORS", "STORAGE_CONNECTOR_AUTHENTICATION", "STORAGE_CONNECTOR_GOOGLE_DRIVE", "STORAGE_CONNECTOR_HOMEFOLDERS", "STORAGE_CONNECTOR_ONE_DRIVE", "STREAMING_EXPERIENCE_SETTINGS", "THEME_NAME", "USER_SETTINGS", "WEB_AUTHN_REDIRECTION"];
+pub const STACK_ATTRIBUTE_VALUES: &[&str] = &["ACCESS_ENDPOINTS", "AGENT_ACCESS_CONFIG", "AGENT_ACCESS_CONFIG_KMS_KEY_ARN", "CONTENT_REDIRECTION", "EMBED_HOST_DOMAINS", "FEEDBACK_URL", "IAM_ROLE_ARN", "NETWORK_OPTIMIZER_CONFIGURATION", "REDIRECT_URL", "STORAGE_CONNECTORS", "STORAGE_CONNECTOR_AUTHENTICATION", "STORAGE_CONNECTOR_GOOGLE_DRIVE", "STORAGE_CONNECTOR_HOMEFOLDERS", "STORAGE_CONNECTOR_ONE_DRIVE", "STREAMING_EXPERIENCE_SETTINGS", "THEME_NAME", "USER_SETTINGS", "WEB_AUTHN_REDIRECTION"];
 
 
 /// The values `StackErrorCode` accepts on the wire.

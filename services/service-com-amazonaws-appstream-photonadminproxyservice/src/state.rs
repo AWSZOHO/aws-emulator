@@ -178,8 +178,9 @@ use crate::ops::types::{
     AppBlockBuilderAppBlockAssociation, AppBlockBuilderStateChangeReason, Application,
     ApplicationFleetAssociation, ApplicationSettingsResponse, ComputeCapacityStatus,
     ContentRedirection, DomainJoinInfo, ErrorDetails, Fleet, FleetError,
-    LastReportGenerationExecutionError, ResourceError, S3Location, ScriptDetails, Session, Stack,
-    StackError, StorageConnector, StreamingExperienceSettings, Theme, ThemeFooterLink,
+    LastReportGenerationExecutionError, NetworkOptimizerConfiguration, ResourceError, S3Location,
+    ScriptDetails, Session, Stack, StackError, StorageConnector, StreamingExperienceSettings,
+    Theme, ThemeFooterLink,
     UsageReportSubscription, User, UserSetting, UserStackAssociation, UserStackAssociationError,
     VolumeConfig, VpcConfig, WebAuthnRedirection,
 };
@@ -870,6 +871,11 @@ pub struct StackRecord {
     pub web_authn_redirection: Option<WebAuthnRedirection>,
     pub agent_access_config: Option<AgentAccessConfig>,
     pub storage_connector_authentication: Option<String>,
+    /// Whether the stack's streaming traffic is routed over the AWS global network. The
+    /// member is reported "only if network optimization is configured for the stack"
+    /// (`smithy_query(query="doc", shape="Stack", member="NetworkOptimizerConfiguration")`),
+    /// so a stack created without one holds `None` and reports no member at all.
+    pub network_optimizer_configuration: Option<NetworkOptimizerConfiguration>,
     /// The lifecycle state this stack reports, written once by the create
     /// ([`stack_defaults::CREATED_STACK_STATE`]) and projected from here, so the create's
     /// own response, every update's response and every read report one state.
@@ -914,6 +920,7 @@ impl StackRecord {
             web_authn_redirection: self.web_authn_redirection.clone(),
             agent_access_config: self.agent_access_config.clone(),
             storage_connector_authentication: self.storage_connector_authentication.clone(),
+            network_optimizer_configuration: self.network_optimizer_configuration.clone(),
             state: Some(self.state.clone()),
         }
     }

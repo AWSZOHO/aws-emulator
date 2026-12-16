@@ -30,6 +30,7 @@ pub struct CreateStackInput {
     pub web_authn_redirection: Option<WebAuthnRedirection>,
     pub agent_access_config: Option<AgentAccessConfig>,
     pub storage_connector_authentication: Option<String>,
+    pub network_optimizer_configuration: Option<NetworkOptimizerConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#CreateStackResult")]

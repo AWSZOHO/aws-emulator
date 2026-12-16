@@ -36,8 +36,8 @@ pub struct CreateFleetInput {
     pub usb_device_filter_strings: Option<Vec<String>>,
     pub session_script_s3_location: Option<S3Location>,
     pub max_sessions_per_instance: Option<i32>,
-    pub root_volume_config: Option<VolumeConfig>,
     pub disable_imdsv1: Option<bool>,
+    pub root_volume_config: Option<VolumeConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.appstream#CreateFleetResult")]

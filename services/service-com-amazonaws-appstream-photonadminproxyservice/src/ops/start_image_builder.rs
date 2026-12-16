@@ -70,6 +70,12 @@
 //!   compatible for updates.
 //! * `InvalidAccountStatusException` (HTTP 400) — The resource cannot be created because your
 //!   AWS account is suspended. For assistance, contact AWS Support.
+//! * `LimitExceededException` (HTTP 400) — The requested limit exceeds the permitted limit
+//!   for an account.
+//! * `OperationNotPermittedException` (HTTP 400) — The attempted operation is not permitted.
+//! * `RequestLimitExceededException` (HTTP 400) — WorkSpaces Applications can’t process the
+//!   request right now because the Describe calls from your AWS account are being throttled
+//!   by Amazon EC2. Try again later.
 //! * `ResourceNotAvailableException` (HTTP 400) — The specified resource exists and is not in
 //!   use, but isn't available.
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found.
@@ -94,6 +100,9 @@ pub enum StartImageBuilderErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     IncompatibleImageException(IncompatibleImageException),
     InvalidAccountStatusException(InvalidAccountStatusException),
+    LimitExceededException(LimitExceededException),
+    OperationNotPermittedException(OperationNotPermittedException),
+    RequestLimitExceededException(RequestLimitExceededException),
     ResourceNotAvailableException(ResourceNotAvailableException),
     ResourceNotFoundException(ResourceNotFoundException),
 }

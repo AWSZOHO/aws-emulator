@@ -80,6 +80,8 @@
 //!
 //! * `InvalidAccountStatusException` (HTTP 400) — The resource cannot be created because your
 //!   AWS account is suspended. For assistance, contact AWS Support.
+//! * `InvalidParameterCombinationException` (HTTP 400) — Indicates an incorrect combination
+//!   of parameters, or a missing parameter.
 //! * `InvalidRoleException` (HTTP 400) — The specified role is invalid.
 //! * `LimitExceededException` (HTTP 400) — The requested limit exceeds the permitted limit
 //!   for an account.
@@ -105,6 +107,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appstream-photonadminpr
 #[derive(Debug)]
 pub enum CreateDirectoryConfigErrorModeled {
     InvalidAccountStatusException(InvalidAccountStatusException),
+    InvalidParameterCombinationException(InvalidParameterCombinationException),
     InvalidRoleException(InvalidRoleException),
     LimitExceededException(LimitExceededException),
     OperationNotPermittedException(OperationNotPermittedException),

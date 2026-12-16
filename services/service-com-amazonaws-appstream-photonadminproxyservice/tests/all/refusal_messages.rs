@@ -72,6 +72,25 @@ pub(crate) fn error_message(payload: &Value) -> String {
         .to_string()
 }
 
+/// The pattern the modelled `AppBlockArn` admits: an ARN whose resource section names an
+/// app block (`smithy_query(query="shape", shape="AppBlockArn")`). A member that targets
+/// that shape refuses anything else from the modelled constraint walk, before a handler
+/// runs.
+///
+/// Shared with the suites that drive an app-block ARN through an operation
+/// (`tests/all/applications.rs`, `tests/all/update_application.rs`,
+/// `tests/all/app_block_builder_app_block_associations.rs`).
+pub(crate) const APP_BLOCK_ARN_PATTERN: &str = r"^arn:aws(?:\-cn|\-iso\-b|\-iso|\-us\-gov)?:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:app-block/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$";
+
+/// AWS's `ValidationException` sentence for one member whose value fails the `@pattern`
+/// its modelled target declares.
+pub(crate) fn pattern_violation_sentence(value: &str, member: &str, pattern: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {pattern}"
+    )
+}
+
 /// Send a request that must be refused with `status` and `code`, and return its message.
 pub(crate) async fn refusal(
     emulator: &Emulator,

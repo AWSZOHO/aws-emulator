@@ -359,6 +359,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(authentication) = input.storage_connector_authentication {
             record.storage_connector_authentication = Some(authentication);
         }
+        // "If you omit this parameter, the current configuration is unchanged. To return the
+        // stack to the AWS default, use AttributesToDelete with the
+        // NETWORK_OPTIMIZER_CONFIGURATION value"
+        // (`UpdateStackRequest$NetworkOptimizerConfiguration`).
+        if let Some(configuration) = input.network_optimizer_configuration {
+            record.network_optimizer_configuration = Some(configuration);
+        }
         if let Some(settings) = input.application_settings {
             // The request carries `ApplicationSettings`; the resource reports the
             // `ApplicationSettingsResponse` form of that same configuration, as
@@ -438,6 +445,10 @@ fn supplied_member(input: &UpdateStackInput, attribute: &str) -> Option<&'static
             "StorageConnectorAuthentication",
             input.storage_connector_authentication.is_some(),
         ),
+        "NETWORK_OPTIMIZER_CONFIGURATION" => (
+            "NetworkOptimizerConfiguration",
+            input.network_optimizer_configuration.is_some(),
+        ),
         _ => return None,
     };
     supplied.then_some(member)
@@ -483,6 +494,9 @@ fn delete_attribute(record: &mut crate::state::StackRecord, attribute: &str) {
             }
         }
         "STORAGE_CONNECTOR_AUTHENTICATION" => record.storage_connector_authentication = None,
+        // Clearing the network optimization configuration returns the stack to the AWS
+        // default, which the stack reports by carrying no member at all.
+        "NETWORK_OPTIMIZER_CONFIGURATION" => record.network_optimizer_configuration = None,
         // THEME_NAME names the stack's theme, a resource of its own
         // (`CreateThemeForStack` / `DeleteThemeForStack`), and IAM_ROLE_ARN names a
         // field the `Stack` shape does not model — neither has a stored stack field

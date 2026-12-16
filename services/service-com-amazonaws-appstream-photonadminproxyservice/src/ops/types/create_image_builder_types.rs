@@ -28,9 +28,9 @@ pub struct CreateImageBuilderInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub access_endpoints: Option<Vec<AccessEndpoint>>,
     pub root_volume_config: Option<VolumeConfig>,
+    pub disable_imdsv1: Option<bool>,
     pub softwares_to_install: Option<Vec<String>>,
     pub softwares_to_uninstall: Option<Vec<String>>,
-    pub disable_imdsv1: Option<bool>,
     pub agent_access_config: Option<ImageBuilderAgentAccessConfig>,
 }
 

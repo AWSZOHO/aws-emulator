@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `Image` every reader of an image answers with, and the seven members of it the
+//! The `Image` every reader of an image answers with, and the six members of it the
 //! on-disk model does not declare.
 //!
 //! WHY THIS MODULE EXISTS. `#[smithy_macros::smithy(shape = ...)]` derives a structure's
@@ -9,9 +9,9 @@
 //! so a member the service really reports but the model omits cannot be declared through
 //! the derive at all. An image reports, beside the members the model declares, the instance
 //! family it runs on, the instance type groups it serves, whether its licence is brought by
-//! the account, the configuration of its root volume, whether its application catalog is
+//! the account, whether its application catalog is
 //! dynamic, and the ARN and the release instant of the published recipe it was built from —
-//! seven members the shape's modelled member list does not mention — so this module emits for `Image` the same items the
+//! six members the shape's modelled member list does not mention — so this module emits for `Image` the same items the
 //! derive emits: one member schema per member (index = its position in the member list),
 //! the struct `SCHEMA` naming them in that order, the `IMAGE_SCHEMA` static and the
 //! `SerializableStruct`/`DeserializableStruct` pair. It is the same arrangement
@@ -129,8 +129,8 @@ impl DeserializableStruct for ImageVolumeConfig {
 
 /// Describes an image, as every operation that reports one answers it.
 ///
-/// The first twenty-four members are `com.amazonaws.appstream#Image`'s, in the model's
-/// member order. The seven after them are the ones AppStream reports beyond the published
+/// The first twenty-five members are `com.amazonaws.appstream#Image`'s, in the model's
+/// member order. The six after them are the ones AppStream reports beyond the published
 /// model.
 #[derive(Debug, Clone, Default)]
 pub struct Image {
@@ -150,21 +150,22 @@ pub struct Image {
     pub public_base_image_released_date: Option<DateTime>,
     pub appstream_agent_version: Option<String>,
     pub image_permissions: Option<ImagePermissions>,
+    /// The configuration of the image's root volume. The member is the model's; the volume
+    /// TYPE inside it is not (see [`ImageVolumeConfig`]).
+    pub root_volume_config: Option<ImageVolumeConfig>,
     pub image_errors: Option<Vec<ResourceError>>,
     pub latest_appstream_agent_version: Option<String>,
     pub supported_instance_families: Option<Vec<String>>,
     pub dynamic_app_providers_enabled: Option<String>,
     pub image_shared_with_others: Option<String>,
-    pub managed_software_included: Option<bool>,
     pub image_type: Option<String>,
     pub image_software_metadata: Option<ImageSoftwareMetadata>,
+    pub managed_software_included: Option<bool>,
     /// The instance family the image runs on, the first of the members the on-disk model
     /// does not declare.
     pub instance_family: Option<String>,
     /// Whether the account brings the image's operating-system licence.
     pub byol: Option<bool>,
-    /// The configuration of the image's root volume.
-    pub root_volume_config: Option<ImageVolumeConfig>,
     /// Whether the image serves a dynamic application catalog.
     pub dynamic_application_catalog_enabled: Option<bool>,
     /// The ARN of the published recipe the image was built from.
@@ -233,25 +234,25 @@ impl Image {
         modelled_member!("AppstreamAgentVersion", ShapeType::String, 14);
     pub const M_IMAGE_PERMISSIONS: Schema =
         modelled_member!("ImagePermissions", ShapeType::Structure, 15);
-    pub const M_IMAGE_ERRORS: Schema = modelled_member!("ImageErrors", ShapeType::List, 16);
+    pub const M_ROOT_VOLUME_CONFIG: Schema =
+        modelled_member!("RootVolumeConfig", ShapeType::Structure, 16);
+    pub const M_IMAGE_ERRORS: Schema = modelled_member!("ImageErrors", ShapeType::List, 17);
     pub const M_LATEST_APPSTREAM_AGENT_VERSION: Schema =
-        modelled_member!("LatestAppstreamAgentVersion", ShapeType::String, 17);
+        modelled_member!("LatestAppstreamAgentVersion", ShapeType::String, 18);
     pub const M_SUPPORTED_INSTANCE_FAMILIES: Schema =
-        modelled_member!("SupportedInstanceFamilies", ShapeType::List, 18);
+        modelled_member!("SupportedInstanceFamilies", ShapeType::List, 19);
     pub const M_DYNAMIC_APP_PROVIDERS_ENABLED: Schema =
-        modelled_member!("DynamicAppProvidersEnabled", ShapeType::String, 19);
+        modelled_member!("DynamicAppProvidersEnabled", ShapeType::String, 20);
     pub const M_IMAGE_SHARED_WITH_OTHERS: Schema =
-        modelled_member!("ImageSharedWithOthers", ShapeType::String, 20);
-    pub const M_MANAGED_SOFTWARE_INCLUDED: Schema =
-        modelled_member!("ManagedSoftwareIncluded", ShapeType::Boolean, 21);
+        modelled_member!("ImageSharedWithOthers", ShapeType::String, 21);
     pub const M_IMAGE_TYPE: Schema = modelled_member!("ImageType", ShapeType::String, 22);
     pub const M_IMAGE_SOFTWARE_METADATA: Schema =
         modelled_member!("ImageSoftwareMetadata", ShapeType::Structure, 23);
+    pub const M_MANAGED_SOFTWARE_INCLUDED: Schema =
+        modelled_member!("ManagedSoftwareIncluded", ShapeType::Boolean, 24);
 
-    pub const M_INSTANCE_FAMILY: Schema = recorded_member!("InstanceFamily", ShapeType::String, 24);
-    pub const M_BYOL: Schema = recorded_member!("Byol", ShapeType::Boolean, 25);
-    pub const M_ROOT_VOLUME_CONFIG: Schema =
-        recorded_member!("RootVolumeConfig", ShapeType::Structure, 26);
+    pub const M_INSTANCE_FAMILY: Schema = recorded_member!("InstanceFamily", ShapeType::String, 25);
+    pub const M_BYOL: Schema = recorded_member!("Byol", ShapeType::Boolean, 26);
     pub const M_DYNAMIC_APPLICATION_CATALOG_ENABLED: Schema =
         recorded_member!("DynamicApplicationCatalogEnabled", ShapeType::Boolean, 27);
     pub const M_APPSTREAM_RECIPE_ARN: Schema =
@@ -285,17 +286,17 @@ impl Image {
             &Self::M_PUBLIC_BASE_IMAGE_RELEASED_DATE,
             &Self::M_APPSTREAM_AGENT_VERSION,
             &Self::M_IMAGE_PERMISSIONS,
+            &Self::M_ROOT_VOLUME_CONFIG,
             &Self::M_IMAGE_ERRORS,
             &Self::M_LATEST_APPSTREAM_AGENT_VERSION,
             &Self::M_SUPPORTED_INSTANCE_FAMILIES,
             &Self::M_DYNAMIC_APP_PROVIDERS_ENABLED,
             &Self::M_IMAGE_SHARED_WITH_OTHERS,
-            &Self::M_MANAGED_SOFTWARE_INCLUDED,
             &Self::M_IMAGE_TYPE,
             &Self::M_IMAGE_SOFTWARE_METADATA,
+            &Self::M_MANAGED_SOFTWARE_INCLUDED,
             &Self::M_INSTANCE_FAMILY,
             &Self::M_BYOL,
-            &Self::M_ROOT_VOLUME_CONFIG,
             &Self::M_DYNAMIC_APPLICATION_CATALOG_ENABLED,
             &Self::M_APPSTREAM_RECIPE_ARN,
             &Self::M_APPSTREAM_RECIPE_RELEASE_TIMESTAMP,
@@ -359,6 +360,9 @@ impl SerializableStruct for Image {
         if let Some(value) = self.image_permissions.as_ref() {
             s.write_struct(&Self::M_IMAGE_PERMISSIONS, value)?;
         }
+        if let Some(value) = self.root_volume_config.as_ref() {
+            s.write_struct(&Self::M_ROOT_VOLUME_CONFIG, value)?;
+        }
         if let Some(value) = self.image_errors.as_ref() {
             s.write_list(&Self::M_IMAGE_ERRORS, &|element| {
                 for error in value.iter() {
@@ -384,23 +388,20 @@ impl SerializableStruct for Image {
         if let Some(value) = self.image_shared_with_others.as_ref() {
             s.write_string(&Self::M_IMAGE_SHARED_WITH_OTHERS, value.as_str())?;
         }
-        if let Some(value) = self.managed_software_included {
-            s.write_boolean(&Self::M_MANAGED_SOFTWARE_INCLUDED, value)?;
-        }
         if let Some(value) = self.image_type.as_ref() {
             s.write_string(&Self::M_IMAGE_TYPE, value.as_str())?;
         }
         if let Some(value) = self.image_software_metadata.as_ref() {
             s.write_struct(&Self::M_IMAGE_SOFTWARE_METADATA, value)?;
         }
+        if let Some(value) = self.managed_software_included {
+            s.write_boolean(&Self::M_MANAGED_SOFTWARE_INCLUDED, value)?;
+        }
         if let Some(value) = self.instance_family.as_ref() {
             s.write_string(&Self::M_INSTANCE_FAMILY, value.as_str())?;
         }
         if let Some(value) = self.byol {
             s.write_boolean(&Self::M_BYOL, value)?;
-        }
-        if let Some(value) = self.root_volume_config.as_ref() {
-            s.write_struct(&Self::M_ROOT_VOLUME_CONFIG, value)?;
         }
         if let Some(value) = self.dynamic_application_catalog_enabled {
             s.write_boolean(&Self::M_DYNAMIC_APPLICATION_CATALOG_ENABLED, value)?;
@@ -465,7 +466,8 @@ impl DeserializableStruct for Image {
                         Some(d.read_string(&Self::M_APPSTREAM_AGENT_VERSION)?)
                 }
                 Some(15) => image.image_permissions = Some(ImagePermissions::deserialize(d)?),
-                Some(16) => {
+                Some(16) => image.root_volume_config = Some(ImageVolumeConfig::deserialize(d)?),
+                Some(17) => {
                     let mut errors: Vec<ResourceError> = Vec::new();
                     d.read_list(&Self::M_IMAGE_ERRORS, &mut |element| {
                         errors.push(ResourceError::deserialize(element)?);
@@ -473,11 +475,11 @@ impl DeserializableStruct for Image {
                     })?;
                     image.image_errors = Some(errors);
                 }
-                Some(17) => {
+                Some(18) => {
                     image.latest_appstream_agent_version =
                         Some(d.read_string(&Self::M_LATEST_APPSTREAM_AGENT_VERSION)?)
                 }
-                Some(18) => {
+                Some(19) => {
                     let mut families: Vec<String> = Vec::new();
                     d.read_list(&Self::M_SUPPORTED_INSTANCE_FAMILIES, &mut |element| {
                         families.push(element.read_string(&Self::M_SUPPORTED_INSTANCE_FAMILIES)?);
@@ -485,25 +487,24 @@ impl DeserializableStruct for Image {
                     })?;
                     image.supported_instance_families = Some(families);
                 }
-                Some(19) => {
+                Some(20) => {
                     image.dynamic_app_providers_enabled =
                         Some(d.read_string(&Self::M_DYNAMIC_APP_PROVIDERS_ENABLED)?)
                 }
-                Some(20) => {
+                Some(21) => {
                     image.image_shared_with_others =
                         Some(d.read_string(&Self::M_IMAGE_SHARED_WITH_OTHERS)?)
-                }
-                Some(21) => {
-                    image.managed_software_included =
-                        Some(d.read_boolean(&Self::M_MANAGED_SOFTWARE_INCLUDED)?)
                 }
                 Some(22) => image.image_type = Some(d.read_string(&Self::M_IMAGE_TYPE)?),
                 Some(23) => {
                     image.image_software_metadata = Some(ImageSoftwareMetadata::deserialize(d)?)
                 }
-                Some(24) => image.instance_family = Some(d.read_string(&Self::M_INSTANCE_FAMILY)?),
-                Some(25) => image.byol = Some(d.read_boolean(&Self::M_BYOL)?),
-                Some(26) => image.root_volume_config = Some(ImageVolumeConfig::deserialize(d)?),
+                Some(24) => {
+                    image.managed_software_included =
+                        Some(d.read_boolean(&Self::M_MANAGED_SOFTWARE_INCLUDED)?)
+                }
+                Some(25) => image.instance_family = Some(d.read_string(&Self::M_INSTANCE_FAMILY)?),
+                Some(26) => image.byol = Some(d.read_boolean(&Self::M_BYOL)?),
                 Some(27) => {
                     image.dynamic_application_catalog_enabled =
                         Some(d.read_boolean(&Self::M_DYNAMIC_APPLICATION_CATALOG_ENABLED)?)

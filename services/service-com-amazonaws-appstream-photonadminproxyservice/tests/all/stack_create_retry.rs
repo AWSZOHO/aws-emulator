@@ -52,7 +52,7 @@ struct RefusedCreate {
 ///
 /// The bounds come from `smithy_query(query="operation", operation="CreateStack")`:
 /// `AccessEndpoints` is `@length min 1 max 4`, `UserSettings` `@length min 1`,
-/// `EmbedHostDomains` `@length min 1 max 20` and `Description` `@length 0..256`.
+/// `EmbedHostDomains` `@length min 1 max 3000` and `Description` `@length 0..256`.
 fn refused_creates() -> Vec<RefusedCreate> {
     vec![
         RefusedCreate {

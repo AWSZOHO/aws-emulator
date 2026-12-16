@@ -80,6 +80,8 @@
 //!   and try again.
 //! * `IncompatibleImageException` (HTTP 400) — The image can't be updated because it's not
 //!   compatible for updates.
+//! * `InvalidParameterCombinationException` (HTTP 400) — Indicates an incorrect combination
+//!   of parameters, or a missing parameter.
 //! * `InvalidRoleException` (HTTP 400) — The specified role is invalid.
 //! * `OperationNotPermittedException` (HTTP 400) — The attempted operation is not permitted.
 //! * `ResourceInUseException` (HTTP 400) — The specified resource is in use.
@@ -104,6 +106,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appstream-photonadminpr
 pub enum UpdateDirectoryConfigErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     IncompatibleImageException(IncompatibleImageException),
+    InvalidParameterCombinationException(InvalidParameterCombinationException),
     InvalidRoleException(InvalidRoleException),
     OperationNotPermittedException(OperationNotPermittedException),
     ResourceInUseException(ResourceInUseException),

@@ -67,6 +67,8 @@
 //! ## Errors
 //!
 //! * `OperationNotPermittedException` (HTTP 400) — The attempted operation is not permitted.
+//! * `ResourceNotAvailableException` (HTTP 400) — The specified resource exists and is not in
+//!   use, but isn't available.
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found.
 
 #[allow(unused_imports)]
@@ -87,6 +89,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appstream-photonadminpr
 #[derive(Debug)]
 pub enum CreateImageBuilderStreamingURLErrorModeled {
     OperationNotPermittedException(OperationNotPermittedException),
+    ResourceNotAvailableException(ResourceNotAvailableException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 

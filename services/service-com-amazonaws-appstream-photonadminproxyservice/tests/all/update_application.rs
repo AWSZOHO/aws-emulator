@@ -29,7 +29,9 @@
 use serde_json::{json, Value};
 
 use crate::applications::{create_app_block, expected_metadata, without_icon_url};
-use crate::refusal_messages::{not_found_sentence, refusal};
+use crate::refusal_messages::{
+    not_found_sentence, pattern_violation_sentence, refusal, APP_BLOCK_ARN_PATTERN,
+};
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 
 /// The account every emulated resource belongs to.
@@ -469,10 +471,9 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
         .await;
     let before = without_icon_url(&created["Application"]);
 
-    // Rows: ARNs that pass the modelled `Arn` pattern and address no app block this
-    // account holds — a name nothing was created under, an app block of another account,
-    // one of another Region, another resource type of this service, and another service's
-    // resource altogether.
+    // Rows: ARNs that pass the modelled `AppBlockArn` pattern and address no app block
+    // this account holds — a name nothing was created under, an app block of another
+    // account and one of another Region.
     for (case, arn) in [
         (
             "a name no app block was created under",
@@ -485,14 +486,6 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
         (
             "an app block of another Region",
             format!("arn:aws:appstream:eu-west-1:{ACCOUNT}:app-block/{APP_BLOCK}"),
-        ),
-        (
-            "another resource type of this service",
-            format!("arn:aws:appstream:{REGION}:{ACCOUNT}:fleet/{APP_BLOCK}"),
-        ),
-        (
-            "another service's resource",
-            format!("arn:aws:s3:::app-packages/{APP_BLOCK}"),
         ),
     ] {
         let message = refusal(
@@ -537,6 +530,56 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
         "case \"positive control\": an update naming a stored app block must be applied, \
          got {updated}"
     );
+}
+
+#[tokio::test]
+async fn an_arn_that_is_not_an_app_block_arn_is_refused_by_the_modelled_pattern() {
+    let emulator = Emulator::new();
+    let app_block_arn = create_app_block(&emulator, "setup", APP_BLOCK).await;
+    let created = emulator
+        .ok(
+            "setup",
+            "CreateApplication",
+            create_request("rebound", &app_block_arn),
+        )
+        .await;
+    let before = without_icon_url(&created["Application"]);
+
+    // Rows: ARNs the member's modelled target does not admit — another resource type of
+    // this service, and another service's resource altogether. The constraint walk refuses
+    // them before the handler runs, so nothing is looked up and nothing is stored.
+    for (case, arn) in [
+        (
+            "another resource type of this service",
+            format!("arn:aws:appstream:{REGION}:{ACCOUNT}:fleet/{APP_BLOCK}"),
+        ),
+        (
+            "another service's resource",
+            format!("arn:aws:s3:::app-packages/{APP_BLOCK}"),
+        ),
+    ] {
+        let message = refusal(
+            &emulator,
+            case,
+            "UpdateApplication",
+            json!({ "Name": "rebound", "AppBlockArn": arn, "Description": "not applied" }),
+            400,
+            "ValidationException",
+        )
+        .await;
+        assert_eq!(
+            message,
+            pattern_violation_sentence(&arn, "appBlockArn", APP_BLOCK_ARN_PATTERN),
+            "case {case:?}: expected AWS's sentence for the member's pattern, got {message:?}"
+        );
+
+        let described = describe_one(&emulator, case, "rebound").await;
+        assert_eq!(
+            without_icon_url(&described),
+            before,
+            "case {case:?}: a refused update must store nothing, got {described}"
+        );
+    }
 }
 
 #[tokio::test]

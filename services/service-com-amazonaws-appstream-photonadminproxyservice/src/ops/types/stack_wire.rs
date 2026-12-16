@@ -36,8 +36,9 @@ use ::aws_smithy_schema_server::DeserializableStruct;
 use ::aws_smithy_types::DateTime;
 
 use super::{
-    AccessEndpoint, AgentAccessConfig, ApplicationSettingsResponse, ContentRedirection, StackError,
-    StorageConnector, StreamingExperienceSettings, UserSetting, WebAuthnRedirection,
+    AccessEndpoint, AgentAccessConfig, ApplicationSettingsResponse, ContentRedirection,
+    NetworkOptimizerConfiguration, StackError, StorageConnector, StreamingExperienceSettings,
+    UserSetting, WebAuthnRedirection,
 };
 
 /// The namespace the member the on-disk model does not declare sits in: NOT this service's
@@ -46,7 +47,7 @@ const RECORDED_NAMESPACE: &str = "com.amazonaws.appstream.recorded";
 
 /// Describes a stack, as every operation that reports one answers it.
 ///
-/// The first eighteen members are `com.amazonaws.appstream#Stack`'s, in the model's member
+/// The first nineteen members are `com.amazonaws.appstream#Stack`'s, in the model's member
 /// order. `state` is the one AppStream reports beyond the published model: the stack's own
 /// lifecycle state.
 #[derive(Debug, Clone, Default)]
@@ -69,6 +70,7 @@ pub struct Stack {
     pub web_authn_redirection: Option<WebAuthnRedirection>,
     pub agent_access_config: Option<AgentAccessConfig>,
     pub storage_connector_authentication: Option<String>,
+    pub network_optimizer_configuration: Option<NetworkOptimizerConfiguration>,
     /// The stack's lifecycle state, the member the on-disk model does not declare.
     pub state: Option<String>,
 }
@@ -119,6 +121,8 @@ impl Stack {
         modelled_member!("AgentAccessConfig", ShapeType::Structure, 16);
     pub const M_STORAGE_CONNECTOR_AUTHENTICATION: Schema =
         modelled_member!("StorageConnectorAuthentication", ShapeType::String, 17);
+    pub const M_NETWORK_OPTIMIZER_CONFIGURATION: Schema =
+        modelled_member!("NetworkOptimizerConfiguration", ShapeType::Structure, 18);
 
     /// The one member the model does not declare, appended last and in
     /// [`RECORDED_NAMESPACE`].
@@ -130,7 +134,7 @@ impl Stack {
         ),
         ShapeType::String,
         "State",
-        18,
+        19,
     );
 
     pub const SCHEMA: Schema = Schema::new_struct(
@@ -159,6 +163,7 @@ impl Stack {
             &Self::M_WEB_AUTHN_REDIRECTION,
             &Self::M_AGENT_ACCESS_CONFIG,
             &Self::M_STORAGE_CONNECTOR_AUTHENTICATION,
+            &Self::M_NETWORK_OPTIMIZER_CONFIGURATION,
             &Self::M_STATE,
         ],
     );
@@ -245,6 +250,9 @@ impl SerializableStruct for Stack {
         if let Some(value) = self.storage_connector_authentication.as_ref() {
             s.write_string(&Self::M_STORAGE_CONNECTOR_AUTHENTICATION, value.as_str())?;
         }
+        if let Some(value) = self.network_optimizer_configuration.as_ref() {
+            s.write_struct(&Self::M_NETWORK_OPTIMIZER_CONFIGURATION, value)?;
+        }
         if let Some(value) = self.state.as_ref() {
             s.write_string(&Self::M_STATE, value.as_str())?;
         }
@@ -326,7 +334,11 @@ impl DeserializableStruct for Stack {
                     stack.storage_connector_authentication =
                         Some(d.read_string(&Self::M_STORAGE_CONNECTOR_AUTHENTICATION)?)
                 }
-                Some(18) => stack.state = Some(d.read_string(&Self::M_STATE)?),
+                Some(18) => {
+                    stack.network_optimizer_configuration =
+                        Some(NetworkOptimizerConfiguration::deserialize(d)?);
+                }
+                Some(19) => stack.state = Some(d.read_string(&Self::M_STATE)?),
                 _ => {}
             }
             Ok(())

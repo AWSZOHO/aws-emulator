@@ -82,10 +82,15 @@
 //!   and try again.
 //! * `InvalidAccountStatusException` (HTTP 400) — The resource cannot be created because your
 //!   AWS account is suspended. For assistance, contact AWS Support.
+//! * `InvalidParameterCombinationException` (HTTP 400) — Indicates an incorrect combination
+//!   of parameters, or a missing parameter.
 //! * `InvalidRoleException` (HTTP 400) — The specified role is invalid.
 //! * `LimitExceededException` (HTTP 400) — The requested limit exceeds the permitted limit
 //!   for an account.
 //! * `OperationNotPermittedException` (HTTP 400) — The attempted operation is not permitted.
+//! * `RequestLimitExceededException` (HTTP 400) — WorkSpaces Applications can’t process the
+//!   request right now because the Describe calls from your AWS account are being throttled
+//!   by Amazon EC2. Try again later.
 //! * `ResourceNotAvailableException` (HTTP 400) — The specified resource exists and is not in
 //!   use, but isn't available.
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found.
@@ -109,9 +114,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appstream-photonadminpr
 pub enum CreateExportImageTaskErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     InvalidAccountStatusException(InvalidAccountStatusException),
+    InvalidParameterCombinationException(InvalidParameterCombinationException),
     InvalidRoleException(InvalidRoleException),
     LimitExceededException(LimitExceededException),
     OperationNotPermittedException(OperationNotPermittedException),
+    RequestLimitExceededException(RequestLimitExceededException),
     ResourceNotAvailableException(ResourceNotAvailableException),
     ResourceNotFoundException(ResourceNotFoundException),
 }

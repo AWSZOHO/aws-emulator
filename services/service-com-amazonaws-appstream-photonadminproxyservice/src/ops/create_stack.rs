@@ -324,6 +324,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             web_authn_redirection: input.web_authn_redirection,
             agent_access_config: input.agent_access_config,
             storage_connector_authentication: input.storage_connector_authentication,
+            // "If you omit this parameter, the AWS default applies"
+            // (`CreateStackRequest$NetworkOptimizerConfiguration`), and a stack reports the
+            // member "only if network optimization is configured" — so a create that names
+            // none stores none and the stack reports none, rather than a value invented here.
+            network_optimizer_configuration: input.network_optimizer_configuration,
             // A created stack is already usable, which is the state it reports from here on
             // ([`crate::state::CREATED_STACK_STATE`]).
             state: crate::state::CREATED_STACK_STATE.to_string(),

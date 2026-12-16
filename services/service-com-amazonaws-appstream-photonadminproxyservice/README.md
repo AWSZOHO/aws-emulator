@@ -72,6 +72,28 @@ impl<Eng: Send + Sync + 'static> smithy_server_runtime::Operation for CreateThin
 }
 ```
 
+## Shapes AWS answers with that the model does not declare
+
+Three of this service's shapes carry members the on-disk model does not declare, which
+`#[smithy_macros::smithy(shape = ...)]` cannot express — it admits exactly the model's
+member list. Each is declared by hand instead, beside the generated shapes and
+re-exported by `src/ops/types/mod.rs` like any other shape:
+
+| Shape   | Declared in                      | Members beyond the model |
+|---------|----------------------------------|--------------------------|
+| `Image` | `src/ops/types/image_wire.rs`    | the instance family, the BYOL flag, the dynamic-catalog flag, the published recipe's ARN and release instant, and the instance type groups |
+| `Stack` | `src/ops/types/stack_wire.rs`    | the stack's lifecycle `State` |
+| `Theme` | `src/ops/types/theme_wire.rs`    | the theme's own name, title text, styling name and properties, and the two asset URLs |
+
+Because the shape is declared there, `src/ops/types/shared_types.rs` must NOT declare it:
+two declarations of one name make it ambiguous wherever `use super::types::*` resolves it
+(`E0659`). A model refresh re-renders `shared_types.rs` from the snapshot and so puts each
+back; the refresh is finished by removing those three declarations again (each place now
+carries a comment saying so) and by moving into the hand-written module every member the
+refreshed snapshot has started to declare — a member the model now declares keeps the
+model's own shape id and its place in the model's member order, and only the members still
+absent from the snapshot are appended after them.
+
 ## State
 
 A handler reaches this service's store through the engine held on `self`

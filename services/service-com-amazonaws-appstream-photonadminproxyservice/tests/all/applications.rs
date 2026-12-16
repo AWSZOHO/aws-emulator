@@ -35,7 +35,10 @@ use serde_json::{json, Value};
 
 use smithy_server_runtime::UNSERVED_URL_BASE;
 
-use crate::refusal_messages::{already_exists_sentence, not_found_sentence, refusal};
+use crate::refusal_messages::{
+    already_exists_sentence, not_found_sentence, pattern_violation_sentence, refusal,
+    APP_BLOCK_ARN_PATTERN,
+};
 use crate::stack_fleet_lifecycle::{assert_error, Emulator};
 use crate::streaming_url::query_field;
 
@@ -554,10 +557,9 @@ async fn a_read_in_another_second_reports_the_same_stored_applications() {
 
 #[tokio::test]
 async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
-    // Rows: ARNs that pass the modelled `Arn` pattern and address no app block this
-    // account holds — a name nothing was created under, an app block of another account,
-    // one of another Region, another resource type of this service, and another service's
-    // resource altogether.
+    // Rows: ARNs that pass the modelled `AppBlockArn` pattern and address no app block this
+    // account holds — a name nothing was created under, an app block of another account and
+    // one of another Region.
     let emulator = Emulator::new();
     let stored = create_app_block(&emulator, "setup", APP_BLOCK).await;
     for (case, arn) in [
@@ -569,14 +571,6 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
         (
             "an app block of another Region",
             format!("arn:aws:appstream:eu-west-1:{ACCOUNT}:app-block/{APP_BLOCK}"),
-        ),
-        (
-            "another resource type of this service",
-            format!("arn:aws:appstream:{REGION}:{ACCOUNT}:fleet/{APP_BLOCK}"),
-        ),
-        (
-            "another service's resource",
-            format!("arn:aws:s3:::app-packages/{APP_BLOCK}"),
         ),
     ] {
         let row = Row {
@@ -626,6 +620,58 @@ async fn an_app_block_arn_that_addresses_no_app_block_is_not_found() {
         1,
         "case \"positive control\": a create against a stored app block must persist it"
     );
+}
+
+#[tokio::test]
+async fn an_arn_that_is_not_an_app_block_arn_is_refused_by_the_modelled_pattern() {
+    // Rows: ARNs the member's modelled target does not admit — another resource type of
+    // this service, and another service's resource altogether. Neither reaches the
+    // handler: the constraint walk refuses them, so the gate never looks one up.
+    let emulator = Emulator::new();
+    create_app_block(&emulator, "setup", APP_BLOCK).await;
+    for (case, arn) in [
+        (
+            "another resource type of this service",
+            format!("arn:aws:appstream:{REGION}:{ACCOUNT}:fleet/{APP_BLOCK}"),
+        ),
+        (
+            "another service's resource",
+            format!("arn:aws:s3:::app-packages/{APP_BLOCK}"),
+        ),
+    ] {
+        let row = Row {
+            case,
+            name: "gated",
+            display_name: None,
+            description: None,
+            launch_path: "C:\\app.exe",
+            launch_parameters: None,
+            working_directory: None,
+            platforms: &["WINDOWS_SERVER_2019"],
+            instance_families: &["GENERAL_PURPOSE"],
+            icon_key: "icon.png",
+        };
+        let message = refusal(
+            &emulator,
+            case,
+            "CreateApplication",
+            create_request(&row, &arn),
+            400,
+            "ValidationException",
+        )
+        .await;
+        assert_eq!(
+            message,
+            pattern_violation_sentence(&arn, "appBlockArn", APP_BLOCK_ARN_PATTERN),
+            "case {case:?}: expected AWS's sentence for the member's pattern, got {message:?}"
+        );
+
+        let applications = catalog(&emulator, case).await;
+        assert!(
+            applications.is_empty(),
+            "case {case:?}: a refused create must persist nothing, got {applications:?}"
+        );
+    }
 }
 
 #[tokio::test]
