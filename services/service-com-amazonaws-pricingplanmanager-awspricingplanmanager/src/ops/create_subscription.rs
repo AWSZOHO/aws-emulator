@@ -3,8 +3,8 @@
 //! @op CreateSubscription
 //!
 //! Mints a subscription, persists it in [`crate::state`] and answers with the stored
-//! record plus its `ETag`. A repeated `clientToken` returns the subscription the first
-//! call minted, never a second one.
+//! record plus its `ETag`. A repeated `clientToken` returns the original response of the
+//! call that minted the subscription, never a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -279,13 +279,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             approval_mode,
         };
 
-        // An `@idempotencyToken` replay answers with the subscription the first call
-        // created, so the same token never yields a second subscription — but only when it
-        // IS a replay of that call: a token reused for a request asking for a different
-        // subscription is the modelled conflict, because answering it with the stored one
-        // would hand the caller a subscription it did not ask for. Which request the token
-        // stands for is the one recorded at the mint, so a retry is still a retry once the
-        // subscription has moved on ([`crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::client_token_replay`]).
+        // An `@idempotencyToken` replay answers with the response the first call served, so
+        // the same token never yields a second subscription — but only when it IS a replay
+        // of that call: a token reused for a request asking for a different subscription is
+        // the modelled conflict, because answering it with the stored one would hand the
+        // caller a subscription it did not ask for. Which request the token stands for, and
+        // what that request was answered with, are both recorded at the mint, so a retry is
+        // still a retry — and still earns the original response — once the subscription has
+        // moved on ([`crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::client_token_replay`]).
         // Neither path writes anything. The guard is taken and DROPPED here: the
         // eligibility gate below asks another service, and no lock of this store may be
         // held across that call.
@@ -432,11 +433,12 @@ fn replay_answer(
     requested: &crate::state::SubscriptionIdentity<'_>,
 ) -> Option<Result<CreateSubscriptionOutput, CreateSubscriptionError>> {
     match store.client_token_replay(client_token, requested)? {
-        // The subscription as the store holds it NOW: that is the subscription the token
-        // minted, and its `ETag` is the one the caller's next call has to carry.
-        crate::state::TokenReplay::Original(record) => Some(Ok(CreateSubscriptionOutput {
-            subscription: record.to_subscription(),
-            e_tag: record.etag(),
+        // "the API returns the original response": the subscription and the `ETag` the
+        // minting call itself answered with, not the record as the store holds it now — a
+        // retry of one request is served one answer however far the subscription has moved.
+        crate::state::TokenReplay::Original(answered) => Some(Ok(CreateSubscriptionOutput {
+            subscription: answered.to_subscription(),
+            e_tag: answered.etag(),
         })),
         crate::state::TokenReplay::OtherRequest(refusal) => Some(Err(
             CreateSubscriptionErrorModeled::ConflictException(refusal).into(),

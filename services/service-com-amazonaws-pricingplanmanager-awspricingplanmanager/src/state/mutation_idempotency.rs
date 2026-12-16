@@ -28,12 +28,12 @@
 //! member belongs to one operation's input: a token given to one operation says nothing
 //! about a call to another.
 //!
-//! Unlike a `CreateSubscription` replay, which answers with the subscription the token
-//! minted as the store holds it NOW ([`super::subscription_identity`]), a replayed change
-//! is answered with the record as the call that made it ANSWERED: the answer of a change
-//! reports the change that call made, so re-reading the record would report some other
-//! writer's change instead — and a change that ended the subscription has no record left
-//! to read.
+//! A replayed change is answered with the record as the call that made it ANSWERED: the
+//! answer of a change reports the change that call made, so re-reading the record would
+//! report some other writer's change instead — and a change that ended the subscription has
+//! no record left to read. It is the same reading a replayed `CreateSubscription` is given
+//! ([`super::subscription_identity`]), which answers with the response its own minting call
+//! served.
 
 use std::collections::{HashMap, VecDeque};
 

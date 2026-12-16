@@ -683,9 +683,10 @@ pub struct ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// resume from.
     pub subscriptions: BTreeMap<String, SubscriptionRecord>,
     /// `clientToken` -> what that token stands for: the subscription the
-    /// `CreateSubscription` call carrying it minted, and the request that call made, so an
-    /// `@idempotencyToken` replay returns the original subscription instead of creating a
-    /// second one, and a different request carrying the same token is told apart from it.
+    /// `CreateSubscription` call carrying it minted, the request that call made and the
+    /// answer it served, so an `@idempotencyToken` replay returns the original response
+    /// instead of creating a second subscription, and a different request carrying the same
+    /// token is told apart from it.
     pub idempotency: HashMap<String, MintedToken>,
     /// The `clientToken` of every call that CHANGED a subscription and has been answered,
     /// held with the request it was given to and the answer it earned, so a retry of that
@@ -723,7 +724,9 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// `minted_for` is the request this call asked for, which is what the token stands for
     /// from here on: the record's own fields move as the subscription is updated, resources
     /// join or leave it and scheduled changes fall due, so they cannot say which request a
-    /// later call carrying the token is a retry of.
+    /// later call carrying the token is a retry of. The record as it enters the store is
+    /// kept with it for the same reason: it is the answer the minting call served, which is
+    /// what a retry of that call is owed.
     ///
     /// The caller must have checked [`Self::at_capacity`] first; this is the one place a
     /// subscription enters the store, so the two maps cannot drift apart.
@@ -734,6 +737,7 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
                 MintedToken {
                     arn: record.arn.clone(),
                     request: minted_for,
+                    answered: record.clone(),
                 },
             );
         }
@@ -747,7 +751,10 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// The request a token stands for is the one recorded at the mint, never the subscription
     /// as it stands now: a retry of the original call is a retry however far the subscription
     /// it minted has moved on since, and a request the caller never made under that token is
-    /// a different request even when the subscription has since been moved to match it.
+    /// a different request even when the subscription has since been moved to match it. What
+    /// the retry is answered with is recorded at the mint for the same reason: "the API
+    /// returns the original response", so the answer is the one that call served rather than
+    /// the record as some later writer or the clock left it.
     ///
     /// A token whose subscription is gone is a token the store no longer holds anything for
     /// ([`Self::remove_subscription`] drops the pair together), so the call is the mint.
@@ -757,9 +764,8 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
         requested: &SubscriptionIdentity<'_>,
     ) -> Option<TokenReplay<'store>> {
         let minted = self.idempotency.get(client_token?)?;
-        let record = self.subscriptions.get(&minted.arn)?;
         if requested.matches(&minted.request) {
-            Some(TokenReplay::Original(record))
+            Some(TokenReplay::Original(&minted.answered))
         } else {
             Some(TokenReplay::OtherRequest(client_token_parameters_differ(
                 &minted.arn,
@@ -1256,6 +1262,174 @@ mod tests {
                 seen.insert(arn.clone()),
                 "case {sequence}: minted a duplicate ARN {arn}"
             );
+        }
+    }
+
+    /// The parts of a `CreateSubscription` answer that a later write to the stored record
+    /// would move, as one comparable value: the subscription members every writer and the
+    /// clock rewrite, and the entity tag the answer carries.
+    fn answered_parts(
+        record: &SubscriptionRecord,
+    ) -> (String, Option<String>, Vec<String>, String, i64, String) {
+        let subscription = record.to_subscription();
+        (
+            subscription.plan_tier,
+            subscription.usage_level,
+            subscription.resource_arns,
+            subscription.status,
+            subscription.updated_at.secs(),
+            record.etag(),
+        )
+    }
+
+    /// RULE: a `clientToken` replay is answered with the ORIGINAL response — the
+    /// subscription and the `ETag` the minting call served — whatever has been written to
+    /// the record since, and the request the token stands for is still the one it was
+    /// minted for. The rows differ along WHICH member of the stored record moved and along
+    /// whether a caller's write or the clock moved it.
+    #[test]
+    fn a_replayed_client_token_answers_the_original_response() {
+        /// The token every row mints under.
+        const TOKEN: &str = "token-original-response";
+
+        let distribution = "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE".to_string();
+        let web_acl = "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl/\
+                       11111111-2222-3333-4444-555555555555"
+            .to_string();
+        let hosted_zone = "arn:aws:route53:::hostedzone/Z1EXAMPLE".to_string();
+        let minted_resources = vec![distribution.clone(), web_acl.clone()];
+        let minted_at = DateTime::from_secs(1_800_000_000);
+        let later = DateTime::from_secs(1_800_000_600);
+        let joining = hosted_zone.clone();
+        let leaving = web_acl.clone();
+
+        // (case, how the stored record moves on after the mint)
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(&str, Box<dyn Fn(&mut SubscriptionRecord)>)> = vec![
+            (
+                "nothing at all",
+                Box::new(|_record: &mut SubscriptionRecord| {}),
+            ),
+            (
+                "an upgrade a caller applied",
+                Box::new(move |record: &mut SubscriptionRecord| {
+                    record.plan_tier = "PREMIUM".to_string();
+                    record.touch(later);
+                }),
+            ),
+            (
+                "a usage level a caller replaced",
+                Box::new(move |record: &mut SubscriptionRecord| {
+                    record.usage_level = Some("LEVEL_2".to_string());
+                    record.touch(later);
+                }),
+            ),
+            (
+                "a resource associated",
+                Box::new(move |record: &mut SubscriptionRecord| {
+                    record.resource_arns.push(joining.clone());
+                    record.begin_sync(later);
+                }),
+            ),
+            (
+                "a resource disassociated",
+                Box::new(move |record: &mut SubscriptionRecord| {
+                    record.resource_arns.retain(|held| *held != leaving);
+                    record.begin_sync(later);
+                }),
+            ),
+            (
+                // The clock owes no revision, so only the reported tier moves here.
+                "a downgrade the clock applied",
+                Box::new(|record: &mut SubscriptionRecord| {
+                    record.plan_tier = "FREE".to_string();
+                    record.usage_level = None;
+                    record.scheduled_change = None;
+                }),
+            ),
+        ];
+
+        for (case, move_on) in rows {
+            let mut store = ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::default();
+            let arn = mint_subscription_arn(store.next_subscription_sequence(), minted_at);
+            let mut record = SubscriptionRecord {
+                arn: arn.clone(),
+                plan_family: CLOUDFRONT_PLAN_FAMILY.to_string(),
+                plan_tier: "PRO".to_string(),
+                usage_level: Some("DEFAULT".to_string()),
+                status: Status::Active,
+                status_reason: None,
+                resource_arns: minted_resources.clone(),
+                scheduled_change: None,
+                created_at: minted_at,
+                updated_at: minted_at,
+                client_token: Some(TOKEN.to_string()),
+                approval_mode: ApprovalMode::Immediate,
+                revision: FIRST_REVISION,
+                sync_completes_at: None,
+            };
+            record.record_initial_activation(minted_at);
+            let original = answered_parts(&record);
+
+            let minting = SubscriptionIdentity {
+                plan_family: CLOUDFRONT_PLAN_FAMILY,
+                plan_tier: "PRO",
+                usage_level: Some("DEFAULT"),
+                resource_arns: &minted_resources,
+                approval_mode: ApprovalMode::Immediate,
+            };
+            store.insert_subscription(record, minting.to_minted_request());
+            move_on(
+                store
+                    .subscriptions
+                    .get_mut(&arn)
+                    .expect("the minted subscription is stored"),
+            );
+
+            match store.client_token_replay(Some(TOKEN), &minting) {
+                Some(TokenReplay::Original(answered)) => {
+                    let actual = answered_parts(answered);
+                    assert_eq!(
+                        actual, original,
+                        "case {case:?}: a retry must be answered with the original response, \
+                         got {actual:?}"
+                    );
+                    assert_eq!(
+                        answered.arn, arn,
+                        "case {case:?}: a retry must answer for the subscription the token \
+                         minted, got {:?}",
+                        answered.arn
+                    );
+                }
+                actual => panic!("case {case:?}: expected the original response, got {actual:?}"),
+            }
+
+            // The record itself still reports what was written to it: the stored answer is
+            // held beside the subscription, not in place of it.
+            let current = store
+                .subscription(&arn)
+                .map(answered_parts)
+                .expect("the subscription outlives the replay");
+            assert_eq!(
+                case == "nothing at all",
+                current == original,
+                "case {case:?}: the row must move the stored record, got {current:?}"
+            );
+
+            // A different request under the same token is still the modelled conflict, and
+            // still names the subscription the token minted.
+            let other = SubscriptionIdentity {
+                resource_arns: &[distribution.clone(), web_acl.clone(), hosted_zone.clone()],
+                ..minting
+            };
+            match store.client_token_replay(Some(TOKEN), &other) {
+                Some(TokenReplay::OtherRequest(refusal)) => assert_eq!(
+                    refusal.resource_id, arn,
+                    "case {case:?}: the conflict must name the subscription the token stands \
+                     for, got {refusal:?}"
+                ),
+                actual => panic!("case {case:?}: expected the modelled conflict, got {actual:?}"),
+            }
         }
     }
 

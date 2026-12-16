@@ -15,7 +15,8 @@
 //! operation moved it:
 //!
 //! 1. a retry of the minting request is still that request however far its subscription has
-//!    moved on, so it is answered with that subscription and creates nothing;
+//!    moved on, so it is answered with the ORIGINAL response — the subscription and the
+//!    `ETag` the minting call served — and creates nothing;
 //! 2. a request the caller never made under that token — the subscription's own current
 //!    parameters, say — is a different request, so it is the modelled `ConflictException`
 //!    (HTTP 409) and writes nothing.
@@ -72,11 +73,11 @@ struct Case {
     moved: Moved,
 }
 
-/// A retry of the request a `clientToken` was minted for is answered with the subscription
-/// that token minted — as the store holds it now — however far that subscription has moved
-/// on since; and the same token carrying the parameters the subscription was MOVED to is a
-/// request that was never made under it, so it earns the modelled conflict and writes
-/// nothing.
+/// A retry of the request a `clientToken` was minted for is answered with the response the
+/// minting call served — the subscription and the `ETag` that call produced — however far
+/// that subscription has moved on since; and the same token carrying the parameters the
+/// subscription was MOVED to is a request that was never made under it, so it earns the
+/// modelled conflict and writes nothing.
 #[tokio::test]
 async fn a_replay_is_weighed_against_the_request_the_token_was_minted_for() {
     let dist = distribution("E1TOKEN");
@@ -154,14 +155,21 @@ async fn a_replay_is_weighed_against_the_request_the_token_was_minted_for() {
             replay.status, replay.body
         );
         assert_eq!(
-            replay.body, current,
-            "case {label:?}: a retry must answer the subscription the token minted, got {:?}",
+            replay.body, created.body,
+            "case {label:?}: a retry must answer the ORIGINAL response, got {:?} against the \
+             subscription as it stands now {current:?}",
             replay.body
         );
         assert_eq!(
             replay.require_etag(label),
-            current_etag,
-            "case {label:?}: a retry creates nothing, so the concurrency token does not move"
+            created_etag,
+            "case {label:?}: a retry must answer with the entity tag the minting call served, \
+             not the one the record carries now ({current_etag})"
+        );
+        assert_ne!(
+            replay.body, current,
+            "case {label:?}: the row moved the subscription, so the original response the \
+             retry earns is not the subscription as it stands now"
         );
 
         // 2. The same token carrying the parameters the subscription was moved to: a

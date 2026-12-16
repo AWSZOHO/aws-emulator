@@ -7,12 +7,19 @@
 //! token, the API returns the original response without creating a duplicate subscription"
 //! (`smithy_query(query="doc",shape="CreateSubscriptionInput",member="clientToken")`). The
 //! promise is about the SAME request: a token is a safe-retry handle on one request, not a
-//! name for whatever the caller sends next. So a replay is answered with the subscription
-//! the token minted only when the request is the same one; a token replayed with different
-//! parameters is a caller mistake — it asked for one subscription and would be handed
-//! another — and is refused with the modelled `ConflictException` (HTTP 409, "The request
-//! conflicts with the current state of the resource"), whose `resourceId` names the
-//! subscription the token already stands for. Nothing is written on either path.
+//! name for whatever the caller sends next. So a replay is answered with the ORIGINAL
+//! response — the subscription and the `ETag` the minting call itself answered with — only
+//! when the request is the same one; a token replayed with different parameters is a caller
+//! mistake — it asked for one subscription and would be handed another — and is refused
+//! with the modelled `ConflictException` (HTTP 409, "The request conflicts with the current
+//! state of the resource"), whose `resourceId` names the subscription the token already
+//! stands for. Nothing is written on either path.
+//!
+//! Answering a retry with the ORIGINAL response, rather than with the record as the store
+//! holds it at replay time, is the same reading every CHANGING call of this service gives
+//! the member ([`super::mutation_idempotency`]): the answer a token stands for is the one
+//! its call produced, so a caller that lost that answer gets it back verbatim however far
+//! the subscription has moved on since.
 //!
 //! WHICH members identify the subscription a request asks for is the whole of what this
 //! module decides: the plan it buys (`planFamily`, `planTier`, `usageLevel`), the resources
@@ -100,13 +107,18 @@ pub struct MintedRequest {
 }
 
 /// What a `clientToken` this store has already seen stands for: the subscription the call
-/// carrying it minted, and the request that call made.
+/// carrying it minted, the request that call made, and the answer it served.
 #[derive(Debug, Clone)]
 pub struct MintedToken {
     /// The `arn` of the subscription the token minted.
     pub arn: String,
     /// The request the token was minted for.
     pub request: MintedRequest,
+    /// The subscription as the minting call answered it — the original response a retry
+    /// earns, `ETag` included. Held beside the live record because the record moves while
+    /// the subscription lives (an update, a resource association, a change the clock
+    /// applied), and the answer a retry is owed is the one the first call produced.
+    pub answered: SubscriptionRecord,
 }
 
 /// How a `CreateSubscription` call carrying a `clientToken` the store has already seen is
@@ -114,8 +126,8 @@ pub struct MintedToken {
 #[derive(Debug)]
 pub enum TokenReplay<'store> {
     /// The token stands for THIS request, so the call is a retry of it: it is answered with
-    /// the subscription that token minted, as the store holds it now — the caller gets the
-    /// subscription and the `ETag` it would read today, and no second subscription.
+    /// the original response — the subscription and the `ETag` the minting call served —
+    /// and no second subscription.
     Original(&'store SubscriptionRecord),
     /// The token stands for a different request, so answering with the stored subscription
     /// would hand the caller a subscription it did not ask for: the modelled conflict.
