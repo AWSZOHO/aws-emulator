@@ -9,12 +9,6 @@
 
 use super::*;
 
-// The structure the `extractionHealth` member of `Memory` and of `MemoryStrategy` targets.
-// The model declares neither the member nor the structure, so both live outside this
-// rendered module tree — see `crate::ops::types_local::memory_extraction_health`, which also
-// carries those two shapes' schemas and codecs.
-use crate::ops::types_local::memory_extraction_health::ExtractionHealth;
-
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AccessDeniedException")]
@@ -413,14 +407,11 @@ pub struct RuntimeMetadataConfiguration {
     pub require_mmdsv2: bool,
 }
 
-/// `AgentRuntime`. Its schema and codec come from [`agentcore_schema_and_codec!`] rather
-/// than `#[smithy_macros::smithy(shape = ...)]` because `lastUpdatedAt` targets
-/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
-/// (`smithy_query(query="shape",shape="AgentRuntime")`), and the derive does not put that
-/// trait on a member schema — see `types/date_time_wire.rs`.
-///
-/// The member list below is the model's, member for member: same wire names, same order,
-/// same shape types, same requiredness.
+// `AgentRuntime` is declared WITHOUT `#[smithy_macros::smithy(shape = ...)]` because its
+// `lastUpdatedAt` targets `DateTimestamp`, which carries `@timestampFormat("date-time")`,
+// and the derive puts no format on a member schema: its schema and codec are written
+// out member for member in `src/ops/types/shared_types_wire.rs` (declared from
+// `src/ops/types_local/mod.rs`, which a model refresh does not rewrite).
 #[derive(Debug, Clone)]
 pub struct AgentRuntime {
     pub agent_runtime_arn: String,
@@ -431,56 +422,6 @@ pub struct AgentRuntime {
     pub last_updated_at: ::aws_smithy_types::DateTime,
     pub status: String,
 }
-
-agentcore_schema_and_codec!(
-    AgentRuntime,
-    AGENT_RUNTIME_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol#AgentRuntime",
-    "com.amazonaws.bedrockagentcorecontrol",
-    "AgentRuntime",
-    (
-        M_AGENT_RUNTIME_ARN,
-        agent_runtime_arn,
-        "agentRuntimeArn",
-        0,
-        req,
-        string
-    ),
-    (
-        M_AGENT_RUNTIME_ID,
-        agent_runtime_id,
-        "agentRuntimeId",
-        1,
-        req,
-        string
-    ),
-    (
-        M_AGENT_RUNTIME_VERSION,
-        agent_runtime_version,
-        "agentRuntimeVersion",
-        2,
-        req,
-        string
-    ),
-    (
-        M_AGENT_RUNTIME_NAME,
-        agent_runtime_name,
-        "agentRuntimeName",
-        3,
-        req,
-        string
-    ),
-    (M_DESCRIPTION, description, "description", 4, req, string),
-    (
-        M_LAST_UPDATED_AT,
-        last_updated_at,
-        "lastUpdatedAt",
-        5,
-        req,
-        date_time
-    ),
-    (M_STATUS, status, "status", 6, req, string),
-);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SecretReference")]
 #[derive(Debug, Clone, Default)]
@@ -740,22 +681,6 @@ pub struct UpdatedDescription {
     pub optional_value: Option<String>,
 }
 
-impl UpdatedDescription {
-    /// The description a resource holds once this wrapper has been applied to the
-    /// description it held before, `current`.
-    ///
-    /// A wrapper carrying a value REPLACES the description with that value. A wrapper
-    /// carrying none carries nothing to apply, so the description the resource already
-    /// held survives the call: this plane answers such an update with the stored
-    /// description, and every later read of the resource reports it too. A request that
-    /// leaves the member out altogether never reaches here and leaves the description
-    /// alone as well, so the only thing that ever changes a description is a value sent
-    /// for it.
-    pub fn patched(&self, current: Option<String>) -> Option<String> {
-        self.optional_value.clone().or(current)
-    }
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CodeInterpreterNetworkConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct CodeInterpreterNetworkConfiguration {
@@ -971,12 +896,8 @@ pub struct RateConfig {
     pub period: String,
 }
 
-/// `GatewayRateLimitDetail`. Its schema and codec come from
-/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
-/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")` — see `types/date_time_wire.rs`.
-///
-/// The member list below is the model's, member for member.
+// Declared without the derive for the same reason as `AgentRuntime` above: `createdAt` and
+// `updatedAt` target `DateTimestamp`. Schema and codec: `types/shared_types_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GatewayRateLimitDetail {
     pub rate_limit_id: String,
@@ -988,36 +909,6 @@ pub struct GatewayRateLimitDetail {
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }
-
-agentcore_schema_and_codec!(
-    GatewayRateLimitDetail,
-    GATEWAY_RATE_LIMIT_DETAIL_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol#GatewayRateLimitDetail",
-    "com.amazonaws.bedrockagentcorecontrol",
-    "GatewayRateLimitDetail",
-    (M_RATE_LIMIT_ID, rate_limit_id, "rateLimitId", 0, req, string),
-    (
-        M_GATEWAY_IDENTIFIER,
-        gateway_identifier,
-        "gatewayIdentifier",
-        1,
-        req,
-        string
-    ),
-    (M_DESCRIPTION, description, "description", 2, opt, string),
-    (
-        M_DIMENSION_KEYS,
-        dimension_keys,
-        "dimensionKeys",
-        3,
-        req,
-        list_of_string
-    ),
-    (M_ENTRIES, entries, "entries", 4, req, list_of_struct(LimitEntry)),
-    (M_STATUS, status, "status", 5, req, string),
-    (M_CREATED_AT, created_at, "createdAt", 6, req, date_time),
-    (M_UPDATED_AT, updated_at, "updatedAt", 7, req, date_time),
-);
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#GatewayProtocolConfiguration")]
 #[allow(clippy::large_enum_variant)]
@@ -1035,6 +926,7 @@ pub struct MCPGatewayConfiguration {
     pub session_configuration: Option<SessionConfiguration>,
     pub streaming_configuration: Option<StreamingConfiguration>,
     pub disable_mcp_list_tools_pagination: Option<bool>,
+    pub listing_failure_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SessionConfiguration")]
@@ -1580,6 +1472,7 @@ pub struct OAuthCredentialProvider {
     pub custom_parameters: Option<std::collections::HashMap<String, String>>,
     pub grant_type: String,
     pub default_return_url: Option<String>,
+    pub enable_scope_discovery: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GatewayApiKeyCredentialProvider")]
@@ -1635,12 +1528,8 @@ pub struct OAuth2AuthorizationData {
     pub user_id: Option<String>,
 }
 
-/// `HarnessEndpoint`. Its schema and codec come from [`agentcore_schema_and_codec!`]
-/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and
-/// `updatedAt` target `DateTimestamp`, which carries `@timestampFormat("date-time")` —
-/// see `types/date_time_wire.rs`.
-///
-/// The member list below is the model's, member for member.
+// Declared without the derive for the same reason as `AgentRuntime` above: `createdAt` and
+// `updatedAt` target `DateTimestamp`. Schema and codec: `types/shared_types_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct HarnessEndpoint {
     pub harness_id: String,
@@ -1655,25 +1544,6 @@ pub struct HarnessEndpoint {
     pub description: Option<String>,
     pub failure_reason: Option<String>,
 }
-
-agentcore_schema_and_codec!(
-    HarnessEndpoint,
-    HARNESS_ENDPOINT_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol#HarnessEndpoint",
-    "com.amazonaws.bedrockagentcorecontrol",
-    "HarnessEndpoint",
-    (M_HARNESS_ID, harness_id, "harnessId", 0, req, string),
-    (M_HARNESS_NAME, harness_name, "harnessName", 1, req, string),
-    (M_ENDPOINT_NAME, endpoint_name, "endpointName", 2, req, string),
-    (M_ARN, arn, "arn", 3, req, string),
-    (M_STATUS, status, "status", 4, req, string),
-    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
-    (M_UPDATED_AT, updated_at, "updatedAt", 6, req, date_time),
-    (M_LIVE_VERSION, live_version, "liveVersion", 7, opt, string),
-    (M_TARGET_VERSION, target_version, "targetVersion", 8, opt, string),
-    (M_DESCRIPTION, description, "description", 9, opt, string),
-    (M_FAILURE_REASON, failure_reason, "failureReason", 10, opt, string),
-);
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#MemoryStrategyInput")]
 #[allow(clippy::large_enum_variant)]
@@ -2006,13 +1876,14 @@ pub struct ContentConfiguration {
     pub level: String,
 }
 
-/// `Memory`. Its schema and codec come from [`agentcore_schema_and_codec!`] rather than
-/// `#[smithy_macros::smithy(shape = ...)]` because the recorded wire carries
-/// `extractionHealth`, which the model declares no member for and the derive therefore
-/// refuses — see `types/memory_extraction_health.rs`, which holds both blocks and the
-/// structure that member targets.
-///
-/// The member list there is the model's, member for member, with the recorded member last.
+// `Memory` and `MemoryStrategy` carry one member the on-disk model declares on neither of
+// them — the `extractionHealth` every answer carrying a memory reports — so they are
+// declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`, which refuses a field that
+// corresponds to no member of the shape it names. Their schema, serializer and deserializer
+// are written out member for member, that member included, in
+// `src/ops/types/memory_extraction_health.rs` (declared from `src/ops/types_local/mod.rs`,
+// which a model update does not rewrite). The two declarations stay HERE, where every
+// rendered `types/<operation>_types.rs` that holds a memory resolves them from.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub arn: String,
@@ -2031,12 +1902,11 @@ pub struct Memory {
     pub namespace_keys: Option<Vec<NamespaceKeyEntry>>,
     pub stream_delivery_resources: Option<StreamDeliveryResources>,
     pub managed_by_resource_arn: Option<String>,
-    /// The member the model does not declare; see `types/memory_extraction_health.rs`.
-    pub extraction_health: Option<ExtractionHealth>,
+    pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
-/// `MemoryStrategy`. Its schema and codec come from [`agentcore_schema_and_codec!`] for the
-/// same reason [`Memory`]'s do: each recorded strategy carries its own `extractionHealth`.
+// Declared without the derive for the same reason as `Memory` above, and with the same
+// member: each element of a memory's `strategies` reports its own extraction health.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStrategy {
     pub strategy_id: String,
@@ -2051,8 +1921,7 @@ pub struct MemoryStrategy {
     pub status: Option<String>,
     pub memory_record_schema: Option<MemoryRecordSchema>,
     pub record_expiry_duration_days: Option<i32>,
-    /// The member the model does not declare; see `types/memory_extraction_health.rs`.
-    pub extraction_health: Option<ExtractionHealth>,
+    pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StrategyConfiguration")]
@@ -3192,6 +3061,10 @@ pub const INTERCEPTOR_PAYLOAD_EXCLUSION_VALUES: &[&str] = &["RESPONSE_BODY"];
 
 /// The values `KeyType` accepts on the wire.
 pub const KEY_TYPE_VALUES: &[&str] = &["CustomerManagedKey", "ServiceManagedKey"];
+
+
+/// The values `ListingFailureMode` accepts on the wire.
+pub const LISTING_FAILURE_MODE_VALUES: &[&str] = &["FAIL_FAST", "SKIP_FAILED"];
 
 
 /// The values `ListingMode` accepts on the wire.

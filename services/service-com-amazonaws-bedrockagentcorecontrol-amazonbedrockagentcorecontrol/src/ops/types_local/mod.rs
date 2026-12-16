@@ -40,6 +40,18 @@ pub mod harness_types;
 #[path = "../types/memory_extraction_health.rs"]
 pub mod memory_extraction_health;
 
+/// The schemas and serializers of the shapes more than one operation reaches whose
+/// timestamps carry `@timestampFormat("date-time")`. Declared after [`date_time_wire`],
+/// whose macros it calls, and outside the rendered `types/` modules because the module
+/// those shapes are declared in is rewritten from the model by every refresh.
+#[path = "../types/shared_types_wire.rs"]
+pub mod shared_types_wire;
+
+/// The PATCH rule the modelled `UpdatedDescription` wrapper carries, as an inherent method
+/// on the rendered shape. Declared here rather than beside the shape because the module the
+/// shape is rendered into is rewritten from the model by every refresh.
+pub mod updated_description;
+
 #[allow(unused_imports)]
 pub use harness_types::*;
 #[allow(unused_imports)]
