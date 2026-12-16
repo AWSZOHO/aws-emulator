@@ -930,36 +930,7 @@ pub async fn call_in_region(
     operation: &str,
     body: &Value,
 ) -> Answer {
-    let request = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", endpoint_host(region))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/ecr/aws4_request, \
-                 SignedHeaders=host, Signature=abc"
-            ),
-        )
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .body(Bytes::from(body.to_string()))
-        .expect("the test request is well formed");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            panic!(
-                "{operation} answered a body that is not JSON ({error}): {:?}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })
-    };
-    Answer { status, body }
+    call_addressed_to(router, &endpoint_host(region), region, operation, body).await
 }
 
 /// The `failureCode` the `failure` member of a `ValidatePullThroughCacheRule` answer carries,
@@ -1008,7 +979,66 @@ pub async fn ok_in_region(
     operation: &str,
     body: &Value,
 ) -> Value {
-    let answer = call_in_region(router, region, operation, body).await;
+    ok_addressed_to(router, case, &endpoint_host(region), region, operation, body).await
+}
+
+/// The same call as [`call_in_region`], ADDRESSED to `host` rather than to this service's own
+/// endpoint host for that Region ([`endpoint_host`]) — the arrival endpoint, which a suite
+/// about what this emulator ANNOUNCES varies, since the address a caller reached this emulator
+/// at is one of the readings an announced address is made on.
+///
+/// The ONE awsJson1_1 request these calls are made with: [`call_in_region`] is this call
+/// addressed to the endpoint host of its Region, so the harness carries no second copy of the
+/// builder and a suite that varies the arrival endpoint hand-builds nothing.
+pub async fn call_addressed_to(
+    router: &MultiServiceRouter,
+    host: &str,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> Answer {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", host)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/ecr/aws4_request, \
+                 SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
+        .body(Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let bytes = response.into_body();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!(
+                "{operation} answered a body that is not JSON ({error}): {:?}",
+                String::from_utf8_lossy(&bytes)
+            )
+        })
+    };
+    Answer { status, body }
+}
+
+/// A successful [`call_addressed_to`], or a panic naming the case and what came back.
+pub async fn ok_addressed_to(
+    router: &MultiServiceRouter,
+    case: &str,
+    host: &str,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let answer = call_addressed_to(router, host, region, operation, body).await;
     assert_eq!(
         answer.status, 200,
         "case {case:?}: expected HTTP 200 from {operation}, got {} with {:?}",
