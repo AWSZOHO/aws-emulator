@@ -2228,7 +2228,12 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   stopped it on. A step the clock has NOT reached has nothing to take out of the
     ///   way yet ([`StepUpdateOutcome::StepNotStarted`]).
     /// * [`StepUpdate::SwitchToUngraceful`] re-points that one step at
-    ///   [`MODE_UNGRACEFUL`], leaving the rest of the execution in the mode it is in.
+    ///   [`MODE_UNGRACEFUL`], leaving the rest of the execution in the mode it is in. One
+    ///   already running that way has nothing to switch.
+    ///
+    /// An action that changes nothing appends no event: nothing happened to record. A
+    /// `comment` the request carries is what the execution reports from then on either
+    /// way, and is recorded on the event an action that DID change something appends.
     ///
     /// Either way a step that has already ended is past updating
     /// ([`StepUpdateOutcome::StepEnded`]): what it did is what it did. An execution the
@@ -2301,6 +2306,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if FINISHED_STEP_STATUSES.contains(&status.as_str()) {
                     return StepUpdateOutcome::StepEnded { status };
                 }
+                // The step already running that way has no mode left to switch: the action
+                // is admitted and changes nothing about the step.
                 let already = self
                     .executions
                     .get(key)
@@ -2308,30 +2315,31 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     .and_then(|step| step.step_mode.clone())
                     .as_deref()
                     == Some(MODE_UNGRACEFUL);
-                // The step already runs that way: the action is admitted and there is
-                // nothing for it to change, so nothing is recorded either.
-                if already {
-                    return StepUpdateOutcome::Applied;
-                }
                 let mut name = None;
                 if let Some(execution) = self.executions.get_mut(key) {
-                    execution.updated_at = at;
+                    if !already || comment.is_some() {
+                        execution.updated_at = at;
+                    }
                     if comment.is_some() {
                         execution.comment = comment.clone();
                     }
-                    if let Some(step) = execution.step_states.get_mut(index) {
-                        step.step_mode = Some(MODE_UNGRACEFUL.to_string());
-                        name = step.name.clone();
+                    if !already {
+                        if let Some(step) = execution.step_states.get_mut(index) {
+                            step.step_mode = Some(MODE_UNGRACEFUL.to_string());
+                            name = step.name.clone();
+                        }
                     }
                 }
-                self.push_detailed_event(
-                    key,
-                    EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL,
-                    name,
-                    comment,
-                    None,
-                    at,
-                );
+                if !already {
+                    self.push_detailed_event(
+                        key,
+                        EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL,
+                        name,
+                        comment,
+                        None,
+                        at,
+                    );
+                }
             }
         }
         StepUpdateOutcome::Applied
