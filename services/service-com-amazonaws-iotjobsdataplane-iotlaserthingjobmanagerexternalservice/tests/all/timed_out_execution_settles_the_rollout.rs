@@ -17,123 +17,15 @@
 //! sleeps or asserts on the wall clock.
 
 use serde_json::{json, Value};
-use service_common::iot_job_executions::{JobExecutionRecord, JobExecutionStore};
 use service_common::iot_job_rollout::{
-    AbortCriterion, RetryCriterion, ABORT_ACTION_CANCEL, FAILURE_TYPE_ALL, FAILURE_TYPE_FAILED,
-    FAILURE_TYPE_TIMED_OUT,
+    AbortCriterion, RetryCriterion, FAILURE_TYPE_ALL, FAILURE_TYPE_FAILED, FAILURE_TYPE_TIMED_OUT,
 };
-use service_common::iot_jobs::{IotJob, IotJobStore, JOB_STATUS_CANCELED, JOB_STATUS_IN_PROGRESS};
+use service_common::iot_jobs::{JOB_STATUS_CANCELED, JOB_STATUS_IN_PROGRESS};
 
-use crate::support::{error_code, job_ids, Emulator, COMMAND_ARN};
-
-/// The job document the seeded job carries, so a further attempt can be read back with it.
-const JOB_DOCUMENT: &str = r#"{"operation":"reboot"}"#;
-
-/// An instant long past, used as the deadline a row's timer already reached.
-const PASSED_DEADLINE: i64 = 1;
-
-/// One stored attempt as these suites assert on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Attempt {
-    execution_number: i64,
-    status: String,
-    retry_attempt: i64,
-}
-
-/// Seed a job that is rolling out to `things` with the criteria the row configures, and
-/// queue one execution of it on each of them — the write `iot:CreateJob` makes.
-fn seed_job(
-    emulator: &Emulator,
-    job_id: &str,
-    things: &[&str],
-    abort: Vec<AbortCriterion>,
-    retry: Vec<RetryCriterion>,
-) {
-    let engine = emulator.engine();
-    {
-        let jobs = engine.state::<IotJobStore>();
-        let mut jobs = jobs.lock();
-        let mut job = IotJob::in_progress(
-            job_id.to_string(),
-            format!("arn:aws:iot:us-east-1:111122223333:job/{job_id}"),
-            10,
-        );
-        job.abort_criteria = abort;
-        job.retry_criteria = retry;
-        jobs.register(job).expect("the job registers");
-    }
-    let executions = engine.state::<JobExecutionStore>();
-    let mut executions = executions.lock();
-    for thing in things {
-        executions
-            .try_insert_execution(JobExecutionRecord::queued(
-                job_id.to_string(),
-                (*thing).to_string(),
-                Some(JOB_DOCUMENT.to_string()),
-                10,
-            ))
-            .expect("the execution is admitted");
-    }
-}
-
-/// Every attempt the device holds of `job_id`, oldest first.
-fn attempts(emulator: &Emulator, thing: &str, job_id: &str) -> Vec<Attempt> {
-    let executions = emulator.engine().state::<JobExecutionStore>();
-    let executions = executions.lock();
-    executions
-        .executions_for(thing)
-        .iter()
-        .filter(|record| record.job_id == job_id)
-        .map(|record| Attempt {
-            execution_number: record.execution_number,
-            status: record.status.clone(),
-            retry_attempt: record.retry_attempt,
-        })
-        .collect()
-}
-
-/// The status the shared jobs store holds for `job_id`.
-fn job_status(emulator: &Emulator, job_id: &str) -> String {
-    let jobs = emulator.engine().state::<IotJobStore>();
-    let jobs = jobs.lock();
-    jobs.job(job_id)
-        .unwrap_or_else(|| panic!("the job {job_id} is stored"))
-        .status
-        .clone()
-}
-
-/// A retry criterion naming `failure_type`.
-fn retry(failure_type: &str, number_of_retries: i64) -> RetryCriterion {
-    RetryCriterion {
-        failure_type: failure_type.to_string(),
-        number_of_retries,
-    }
-}
-
-/// An abort criterion naming `failure_type`, with the bounds the row needs.
-fn abort(failure_type: &str, threshold: f64, minimum: i64) -> AbortCriterion {
-    AbortCriterion {
-        failure_type: failure_type.to_string(),
-        action: ABORT_ACTION_CANCEL.to_string(),
-        threshold_percentage: threshold,
-        min_number_of_executed_things: minimum,
-    }
-}
-
-/// The device takes the work up with a step timer, and that deadline is then put in the
-/// past — the state a live service reaches once the timer expires.
-async fn take_up_and_let_the_deadline_pass(emulator: &Emulator, thing: &str, job_id: &str) {
-    let (status, body) = emulator
-        .start_next(thing, json!({"stepTimeoutInMinutes": 1}))
-        .await;
-    assert_eq!(
-        status, 200,
-        "{thing} must be able to take the work up, got {status} {body}"
-    );
-    emulator.with_stored_execution(thing, job_id, |record| {
-        record.step_timeout_expires_at = Some(PASSED_DEADLINE);
-    });
-}
+use crate::support::{
+    abort, attempts, error_code, job_ids, job_status, retry, seed_job,
+    take_up_and_let_the_deadline_pass, Attempt, Emulator, COMMAND_ARN, JOB_DOCUMENT,
+};
 
 /// Which operation of this plane the row calls after the deadline has passed. Every one of
 /// them materialises the `TIMED_OUT` transition the clock made due, so every one of them

@@ -14,7 +14,12 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_iot_awsiotservice::state::mqtt_jobs::notify_next_topic;
 use service_common::error_type_locator::ERROR_TYPE_HEADER;
+use service_common::iot_job_executions::JobExecutionStore;
+use service_common::iot_job_rollout::{AbortCriterion, RetryCriterion, ABORT_ACTION_CANCEL};
+use service_common::iot_jobs::{IotJob, IotJobStore};
+use service_common::iot_mqtt_broker::{broker_state, MqttSession};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
     command_registry, iot_commands::CommandFacts, service_state, JobExecutionRecord,
 };
@@ -233,6 +238,48 @@ impl Emulator {
         &self.engine
     }
 
+    /// Put a device's MQTT session in the shared broker, subscribed to the one topic its
+    /// jobs announcements arrive on and OFFLINE — a persistent session, so what the
+    /// service published for it is readable from the session itself instead of over a
+    /// socket a suite would have to hold open.
+    pub(crate) fn subscribe_to_announcements(&self, thing: &str) {
+        let session = MqttSession {
+            client_id: thing.to_string(),
+            subscriptions: [(notify_next_topic(thing), 1)].into_iter().collect(),
+            ..MqttSession::default()
+        };
+        broker_state(&*self.engine)
+            .expect("the shared MQTT broker store")
+            .lock()
+            .sessions
+            .insert(thing.to_string(), session);
+    }
+
+    /// What the service has published to that device's session since this was last asked,
+    /// each message as its topic and its parsed body, oldest first.
+    pub(crate) fn announcements(&self, thing: &str) -> Vec<(String, Value)> {
+        let broker = broker_state(&*self.engine).expect("the shared MQTT broker store");
+        let mut broker = broker.lock();
+        let session = broker
+            .sessions
+            .get_mut(thing)
+            .unwrap_or_else(|| panic!("{thing} must hold an MQTT session"));
+        session
+            .queued_messages
+            .drain(..)
+            .map(|message| {
+                let body: Value = serde_json::from_slice(&message.payload).unwrap_or_else(|error| {
+                    panic!(
+                        "the message on {} is not JSON ({error}): {:?}",
+                        message.topic,
+                        String::from_utf8_lossy(&message.payload)
+                    )
+                });
+                (message.topic, body)
+            })
+            .collect()
+    }
+
     /// The status and `lastUpdatedAt` the SHARED store holds — what the IoT control
     /// plane, reading the same record, would report.
     pub(crate) fn stored(&self, thing: &str, job_id: &str) -> (String, i64) {
@@ -309,4 +356,118 @@ pub(crate) fn job_ids(list: &Value) -> Vec<String> {
         .iter()
         .map(|summary| summary["jobId"].as_str().unwrap_or_default().to_string())
         .collect()
+}
+
+/// The job document a seeded job carries, so a further attempt can be read back with it.
+pub(crate) const JOB_DOCUMENT: &str = r#"{"operation":"reboot"}"#;
+
+/// An instant long past, used as the deadline a row's timer already reached.
+pub(crate) const PASSED_DEADLINE: i64 = 1;
+
+/// One stored attempt as the rollout suites assert on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Attempt {
+    pub(crate) execution_number: i64,
+    pub(crate) status: String,
+    pub(crate) retry_attempt: i64,
+}
+
+/// Seed a job that is rolling out to `things` with the criteria a row configures, and
+/// queue one execution of it on each of them — the write `iot:CreateJob` makes.
+pub(crate) fn seed_job(
+    emulator: &Emulator,
+    job_id: &str,
+    things: &[&str],
+    abort: Vec<AbortCriterion>,
+    retry: Vec<RetryCriterion>,
+) {
+    let engine = emulator.engine();
+    {
+        let jobs = engine.state::<IotJobStore>();
+        let mut jobs = jobs.lock();
+        let mut job = IotJob::in_progress(
+            job_id.to_string(),
+            format!("arn:aws:iot:us-east-1:111122223333:job/{job_id}"),
+            10,
+        );
+        job.abort_criteria = abort;
+        job.retry_criteria = retry;
+        jobs.register(job).expect("the job registers");
+    }
+    let executions = engine.state::<JobExecutionStore>();
+    let mut executions = executions.lock();
+    for thing in things {
+        executions
+            .try_insert_execution(JobExecutionRecord::queued(
+                job_id.to_string(),
+                (*thing).to_string(),
+                Some(JOB_DOCUMENT.to_string()),
+                10,
+            ))
+            .expect("the execution is admitted");
+    }
+}
+
+/// Every attempt the device holds of `job_id`, oldest first.
+pub(crate) fn attempts(emulator: &Emulator, thing: &str, job_id: &str) -> Vec<Attempt> {
+    let executions = emulator.engine().state::<JobExecutionStore>();
+    let executions = executions.lock();
+    executions
+        .executions_for(thing)
+        .iter()
+        .filter(|record| record.job_id == job_id)
+        .map(|record| Attempt {
+            execution_number: record.execution_number,
+            status: record.status.clone(),
+            retry_attempt: record.retry_attempt,
+        })
+        .collect()
+}
+
+/// The status the shared jobs store holds for `job_id`.
+pub(crate) fn job_status(emulator: &Emulator, job_id: &str) -> String {
+    let jobs = emulator.engine().state::<IotJobStore>();
+    let jobs = jobs.lock();
+    jobs.job(job_id)
+        .unwrap_or_else(|| panic!("the job {job_id} is stored"))
+        .status
+        .clone()
+}
+
+/// A retry criterion naming `failure_type`.
+pub(crate) fn retry(failure_type: &str, number_of_retries: i64) -> RetryCriterion {
+    RetryCriterion {
+        failure_type: failure_type.to_string(),
+        number_of_retries,
+    }
+}
+
+/// An abort criterion naming `failure_type`, with the bounds a row needs.
+pub(crate) fn abort(failure_type: &str, threshold: f64, minimum: i64) -> AbortCriterion {
+    AbortCriterion {
+        failure_type: failure_type.to_string(),
+        action: ABORT_ACTION_CANCEL.to_string(),
+        threshold_percentage: threshold,
+        min_number_of_executed_things: minimum,
+    }
+}
+
+/// The device takes the work up with a step timer, and that deadline is then put in the
+/// past — the state a live service reaches once the timer expires, without a suite that
+/// sleeps for it.
+pub(crate) async fn take_up_and_let_the_deadline_pass(
+    emulator: &Emulator,
+    thing: &str,
+    job_id: &str,
+) {
+    let (status, body) = emulator
+        .start_next(thing, json!({"stepTimeoutInMinutes": 1}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "{thing} must be able to take the work up, got {status} {body}"
+    );
+    emulator.with_stored_execution(thing, job_id, |record| {
+        record.step_timeout_expires_at = Some(PASSED_DEADLINE);
+    });
 }
