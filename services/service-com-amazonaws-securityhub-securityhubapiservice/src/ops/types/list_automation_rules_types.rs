@@ -47,7 +47,7 @@ pub struct AutomationRulesMetadata {
     pub created_by: Option<String>,
 }
 
-securityhub_schema_and_codec!(
+crate::securityhub_schema_and_codec!(
     AutomationRulesMetadata,
     AUTOMATION_RULES_METADATA_SCHEMA,
     "com.amazonaws.securityhub#AutomationRulesMetadata",

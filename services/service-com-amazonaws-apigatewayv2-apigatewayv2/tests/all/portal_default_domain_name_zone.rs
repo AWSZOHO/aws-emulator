@@ -46,6 +46,13 @@ use crate::portal_lifecycle::{
 /// One row: where the create is addressed, where a later reader is addressed, the Region the
 /// calls are signed for, the domain configuration the create names, and how many portals the
 /// row creates.
+///
+/// A row's loopback endpoints carry a port BELOW the kernel's ephemeral range (`9297`, the
+/// emulator's own data port, and `18887`). That matters because this suite asserts a published
+/// address is NOT the endpoint the call reached, while the port in a published address is the
+/// one the kernel gave that portal's listener out of its ephemeral range: a front-door port
+/// drawn from that same range can be handed to a listener, and the assertion would then fail on
+/// a coincidence rather than on a defect.
 struct Row {
     case: &'static str,
     create_host: &'static str,
@@ -65,7 +72,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the recorded case: a portal created through the emulator's loopback \
                    endpoint, read back on another port of it",
-            create_host: "127.0.0.1:41887",
+            create_host: "127.0.0.1:18887",
             reader_host: "127.0.0.1:9297",
             region: "us-west-2",
             endpoint_configuration: default_domain,
@@ -84,7 +91,7 @@ fn rows() -> Vec<Row> {
             case: "created through one of AWS's own hosts, read at a bracketed IPv6 literal, \
                    in a Region carrying a digit",
             create_host: "apigateway.ap-southeast-4.amazonaws.com",
-            reader_host: "[::1]:41887",
+            reader_host: "[::1]:18887",
             region: "ap-southeast-4",
             endpoint_configuration: default_domain,
             portals: 1,
@@ -93,7 +100,7 @@ fn rows() -> Vec<Row> {
             case: "three portals created at a bracketed IPv6 literal, read at the loopback \
                    NAME on another port, with a domain the account brought",
             create_host: "[::1]:9297",
-            reader_host: "localhost:41887",
+            reader_host: "localhost:18887",
             region: "sa-east-1",
             endpoint_configuration: brought_domain_in,
             portals: 3,

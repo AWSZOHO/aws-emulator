@@ -249,7 +249,7 @@ pub struct FindingHistoryRecord {
     pub next_token: Option<String>,
 }
 
-securityhub_schema_and_codec!(
+crate::securityhub_schema_and_codec!(
     FindingHistoryRecord,
     FINDING_HISTORY_RECORD_SCHEMA,
     "com.amazonaws.securityhub#FindingHistoryRecord",

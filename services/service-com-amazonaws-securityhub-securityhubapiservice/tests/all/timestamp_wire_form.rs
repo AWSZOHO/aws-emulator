@@ -26,7 +26,7 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_securityhub_securityhubapiservice::ops::types::{
     AutomationRulesConfig, AutomationRulesMetadata, ConfigurationPolicyAssociationSummary,
-    FindingHistoryRecord, Invitation, Member,
+    FeatureDetail, FindingHistoryRecord, Invitation, Member,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -395,7 +395,7 @@ type ShapeMembers = (&'static str, &'static [(&'static str, bool)]);
 /// the rule is pinned beyond the reported operations.
 #[test]
 fn every_date_time_member_schema_carries_the_modelled_format() {
-    let shapes: [(ShapeMembers, &[&aws_smithy_schema::Schema]); 6] = [
+    let shapes: [(ShapeMembers, &[&aws_smithy_schema::Schema]); 7] = [
         (
             (
                 "AutomationRulesConfig",
@@ -487,6 +487,13 @@ fn every_date_time_member_schema_carries_the_modelled_format() {
                 ],
             ),
             FindingHistoryRecord::SCHEMA.members(),
+        ),
+        (
+            (
+                "FeatureDetail",
+                &[("FeatureStatus", false), ("UpdatedAt", true)],
+            ),
+            FeatureDetail::SCHEMA.members(),
         ),
     ];
 

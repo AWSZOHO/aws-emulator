@@ -19,6 +19,37 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 use crate::ops::types::{FeatureDetail, FEATURE_NAME_VALUES};
 
+/// `SecurityHubPlan$SECURITYHUB`: "The standard Security Hub plan"
+/// (`smithy_query(query="shape", shape="SecurityHubPlan")`).
+pub const SECURITY_HUB_PLAN_STANDARD: &str = "SECURITYHUB";
+
+/// `SecurityHubPlan$SECURITYHUB_ESSENTIALS`: "The Security Hub Essentials plan, which
+/// includes opt-in capabilities you can use, such as network scanning
+/// (`NETWORK_SCANNING`), that aren't available with the `SECURITYHUB` plan"
+/// (`smithy_query(query="shape", shape="SecurityHubPlan")`).
+pub const SECURITY_HUB_PLAN_ESSENTIALS: &str = "SECURITYHUB_ESSENTIALS";
+
+/// The plan a subscription is created with when `EnableSecurityHubV2` names none: "If you
+/// omit this parameter, the default is `SECURITYHUB_ESSENTIALS`"
+/// (`smithy_query(query="doc", shape="EnableSecurityHubV2Request",
+/// member="SecurityHubPlan")`).
+pub const DEFAULT_SECURITY_HUB_PLAN: &str = SECURITY_HUB_PLAN_ESSENTIALS;
+
+/// Whether `feature_name` is an opt-in capability the Essentials plan carries and the
+/// standard plan does not.
+///
+/// The split is the model's own: the Essentials plan "includes opt-in capabilities you can
+/// use, such as network scanning (`NETWORK_SCANNING`), that aren't available with the
+/// `SECURITYHUB` plan" (`smithy_query(query="shape", shape="SecurityHubPlan")`), and
+/// `FeatureName` — the set of opt-in features this service publishes — is exactly that
+/// capability set (`smithy_query(query="shape", shape="FeatureName")`). So every published
+/// opt-in feature needs the Essentials plan, and this answers off the published set rather
+/// than off a second list written here.
+#[must_use]
+pub fn needs_the_essentials_plan(feature_name: &str) -> bool {
+    FEATURE_NAME_VALUES.contains(&feature_name)
+}
+
 /// The resource part of a hub V2 ARN.
 ///
 /// The ARN's resource TYPE is `hubv2`: the one place an Amazon Web Services document
@@ -63,6 +94,10 @@ pub struct HubV2 {
     pub subscribed_at: String,
     /// The tags `EnableSecurityHubV2`'s `Tags` carried.
     pub tags: HashMap<String, String>,
+    /// `DescribeSecurityHubV2Response$SecurityHubPlan`: the Security Hub plan the account
+    /// uses in this Region — the plan `EnableSecurityHubV2` subscribed it on until
+    /// `UpdateSecurityHubV2` changes it.
+    pub security_hub_plan: String,
     /// Every opt-in feature the model publishes, with the status it currently has for
     /// this account and Region. Ordered so one read never reports the map in a
     /// different order than the next.
@@ -76,13 +111,13 @@ pub fn hub_v2_arn(key: &HubKey) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, &key.1, HUB_V2_RESOURCE)
 }
 
-/// The subscription `EnableSecurityHubV2` creates for `key` with `tags`.
+/// The subscription `EnableSecurityHubV2` creates for `key` with `tags`, on `plan`.
 ///
 /// Every opt-in feature the model declares (`FeatureName`, whose values the generated
 /// [`FEATURE_NAME_VALUES`] carries) starts `DISABLED`: a feature is opt-in, so until
 /// `EnableSecurityHubFeatureV2` turns one on its status was last set when the
 /// subscription itself was created.
-pub fn new_hub_v2(key: &HubKey, tags: HashMap<String, String>) -> HubV2 {
+pub fn new_hub_v2(key: &HubKey, tags: HashMap<String, String>, plan: &str) -> HubV2 {
     let created = now_date_time();
     HubV2 {
         hub_v2_arn: hub_v2_arn(key),
@@ -90,6 +125,7 @@ pub fn new_hub_v2(key: &HubKey, tags: HashMap<String, String>) -> HubV2 {
             .fmt(::aws_smithy_types::date_time::Format::DateTime)
             .unwrap_or_default(),
         tags,
+        security_hub_plan: plan.to_string(),
         features: FEATURE_NAME_VALUES
             .iter()
             .map(|name| {
@@ -120,6 +156,38 @@ pub fn features_view(hub: &HubV2) -> HashMap<String, FeatureDetail> {
             )
         })
         .collect()
+}
+
+/// Move `hub` onto `plan`, answering whether that CHANGED anything.
+///
+/// `UpdateSecurityHubV2` "is idempotent: if the account already uses the plan that you
+/// specify, no change is made" (`smithy_query(query="doc",
+/// shape="UpdateSecurityHubV2")`), so a call naming the plan the subscription already has
+/// leaves the record exactly where it is — feature statuses and their `UpdatedAt`
+/// included.
+///
+/// Moving ONTO the standard plan gives up the opt-in capabilities only the Essentials plan
+/// carries, so the features that need it are turned off as part of the change: "When you
+/// change the plan to `SECURITYHUB`, Security Hub disables these features first"
+/// (`smithy_query(query="doc", shape="UpdateSecurityHubV2")`). The statuses are moved
+/// through [`set_feature_status`], so a feature already off keeps the `UpdatedAt` it had.
+pub fn set_security_hub_plan(hub: &mut HubV2, plan: &str) -> bool {
+    if hub.security_hub_plan == plan {
+        return false;
+    }
+    hub.security_hub_plan = plan.to_string();
+    if plan == SECURITY_HUB_PLAN_STANDARD {
+        let essentials_only: Vec<String> = hub
+            .features
+            .keys()
+            .filter(|name| needs_the_essentials_plan(name))
+            .cloned()
+            .collect();
+        for name in essentials_only {
+            set_feature_status(hub, &name, FEATURE_STATUS_DISABLED);
+        }
+    }
+    true
 }
 
 /// Set `feature_name`'s status on `hub` to `status`, answering whether that CHANGED
@@ -213,6 +281,22 @@ pub fn hub_v2_not_found_message(account_id: &str) -> String {
 /// request stated.
 pub fn hub_v2_not_enabled_message(account_id: &str) -> String {
     format!("Security Hub V2 is not enabled for {account_id}")
+}
+
+/// The message `EnableSecurityHubV2` refuses a caller with when the account is already
+/// subscribed in the request's Region on a plan other than the one the request names.
+///
+/// The documented rule is the sentence this states: "If Security Hub is already enabled
+/// with a different plan, the request fails with a `ConflictException`. To change the plan
+/// of an enabled account, use `UpdateSecurityHubV2`" (`smithy_query(query="doc",
+/// shape="EnableSecurityHubV2Request", member="SecurityHubPlan")`). The variable parts are
+/// the account the call is signed for and the plan the subscription actually holds — read
+/// from the request and from the stored subscription, never from one recorded run.
+pub fn hub_v2_plan_conflict_message(account_id: &str, enabled_plan: &str) -> String {
+    format!(
+        "Security Hub is already enabled with the {enabled_plan} plan for {account_id}. To \
+         change the plan of an enabled account, use UpdateSecurityHubV2"
+    )
 }
 
 /// The message a feature opt-in operation refuses an unknown `FeatureName` with: the

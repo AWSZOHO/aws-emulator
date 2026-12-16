@@ -2,10 +2,11 @@
 
 //! @op DescribeSecurityHubV2
 //! Reports the hub V2 subscription `EnableSecurityHubV2` persisted for the caller's
-//! account/Region: the same `HubV2Arn` and `SubscribedAt` on every call, and every
-//! opt-in feature the model publishes with the status it currently has. An
-//! account/Region with no subscription has no such resource to describe, which is the
-//! modelled `ResourceNotFoundException` (404).
+//! account/Region: the same `HubV2Arn` and `SubscribedAt` on every call, the
+//! `SecurityHubPlan` the account currently uses, and every opt-in feature the model
+//! publishes with the status it currently has. An account/Region with no subscription
+//! has no such resource to describe, which is the modelled
+//! `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -54,6 +55,8 @@
 //! * `HubV2Arn` (NonEmptyString, pattern \S) — The ARN of the service resource.
 //! * `SubscribedAt` (IsoString) — The date and time when the service was enabled in the
 //!   account.
+//! * `SecurityHubPlan` (SecurityHubPlan, one of: SECURITYHUB | SECURITYHUB_ESSENTIALS) — The
+//!   Security Hub plan for the account in the current Amazon Web Services Region.
 //!
 //! ## Errors
 //!
@@ -169,6 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             hub_v2_arn: Some(hub.hub_v2_arn.clone()),
             subscribed_at: Some(hub.subscribed_at.clone()),
             features: Some(crate::state::features_view(hub)),
+            security_hub_plan: Some(hub.security_hub_plan.clone()),
         })
     }
 }

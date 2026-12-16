@@ -14,12 +14,6 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// Where the schema and the codec a `@timestampFormat("date-time")` member needs are
-// declared — see that module's own note. `#[macro_use]`, and declared FIRST, so the macros
-// are in the textual scope of every `*_types` module below.
-#[macro_use]
-pub mod date_time_wire;
-
 pub mod accept_administrator_invitation_types;
 pub mod accept_invitation_types;
 pub mod batch_delete_automation_rules_types;
@@ -146,6 +140,7 @@ pub mod update_insight_types;
 pub mod update_organization_configuration_types;
 pub mod update_security_control_types;
 pub mod update_security_hub_configuration_types;
+pub mod update_security_hub_v2_types;
 pub mod update_standards_control_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -400,6 +395,8 @@ pub use update_organization_configuration_types::*;
 pub use update_security_control_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_security_hub_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_security_hub_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_standards_control_types::*;
 

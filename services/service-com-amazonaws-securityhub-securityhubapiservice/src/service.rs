@@ -78,6 +78,12 @@
 /// sets from here rather than keeping a second copy of them.
 pub mod authorization;
 
+/// The hand-authored type modules of this service, declared from here because
+/// `ops/types/mod.rs` carries `@generated` and a model update rewrites it from the model,
+/// dropping any `mod` line the generator did not render. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// How this service answers a request refused for a value outside a constraint its model
 /// declares.
 mod validation;
@@ -307,6 +313,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_organization_configuration::UpdateOrganizationConfiguration,
             update_security_control::UpdateSecurityControl,
             update_security_hub_configuration::UpdateSecurityHubConfiguration,
+            update_security_hub_v2::UpdateSecurityHubV2,
             update_standards_control::UpdateStandardsControl,
         );
         Self {

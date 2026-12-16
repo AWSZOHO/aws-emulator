@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityhub-securityhub
 #[derive(Debug, Clone, Default)]
 pub struct EnableSecurityHubV2Input {
     pub tags: Option<std::collections::HashMap<String, String>>,
+    pub security_hub_plan: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.securityhub#EnableSecurityHubV2Response")]

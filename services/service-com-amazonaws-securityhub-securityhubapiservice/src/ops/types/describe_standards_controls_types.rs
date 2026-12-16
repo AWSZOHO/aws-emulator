@@ -49,7 +49,7 @@ pub struct StandardsControl {
     pub related_requirements: Option<Vec<String>>,
 }
 
-securityhub_schema_and_codec!(
+crate::securityhub_schema_and_codec!(
     StandardsControl,
     STANDARDS_CONTROL_SCHEMA,
     "com.amazonaws.securityhub#StandardsControl",

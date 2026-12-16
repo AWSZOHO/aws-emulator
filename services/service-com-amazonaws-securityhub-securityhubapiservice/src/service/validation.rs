@@ -207,6 +207,7 @@ const DECLARING_VALIDATION_EXCEPTION: &[&str] = &[
     "UpdateAutomationRuleV2",
     "UpdateConnector",
     "UpdateConnectorV2",
+    "UpdateSecurityHubV2",
 ];
 
 /// The operations whose model declares NEITHER client-input error, so this layer states

@@ -59,14 +59,26 @@
 //! form, so it fails if the format does not reach the wire.
 //!
 //! The structures that need them are spread across this service's per-operation `types/`
-//! modules, where each shape is declared exactly once, so `types/mod.rs` pulls this module
-//! in with `#[macro_use]` — ahead of those modules, which is what puts these macros in
-//! their textual scope. They are NOT `#[macro_export]`ed: `src/ops/mod.rs` reaches `types`
-//! through an `include!`, so a `macro_rules!` declared under it counts as macro-expanded
-//! and cannot be named by an absolute `$crate::` path (rust-lang #52234).
+//! modules, where each shape is declared exactly once, so every macro below is exported to
+//! the crate root and each structure names the one it uses by its absolute `crate::` path.
+//! Textual `#[macro_use]` scope is NOT available to them: the only module that encloses
+//! every `types/` submodule is the `@generated` `types/mod.rs`, which a model update
+//! rewrites from the model, so a `#[macro_use] mod` line there is dropped by the next
+//! refresh and the crate stops building.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`] — a module the generator does not write, declared from
+//! `src/service.rs`, the one file this crate's scaffold emits once and never regenerates.
+//! The export is what makes that possible: a `macro_rules!` is in textual scope only inside
+//! the module that declares it and its children, whereas an exported one is named by path
+//! from anywhere in the crate. `$crate` resolves here because this module is reached
+//! through `src/service.rs` rather than through the `include!` in `src/ops/mod.rs`, under
+//! which a `macro_rules!` counts as macro-expanded and cannot be named by an absolute
+//! `$crate::` path (rust-lang #52234).
 
 /// The `ShapeType` one member kind names. Mirrors the vendored codegen's
 /// `codegen::shape_type_ident`.
+#[macro_export]
 macro_rules! securityhub_shape_type {
     (string) => {
         ::aws_smithy_schema::ShapeType::String
@@ -98,6 +110,7 @@ macro_rules! securityhub_shape_type {
 /// string-encoded), `integer`, `boolean`, `date_time`, `struct_of(T)`, `list_of(T)`
 /// for a list whose element is the structure `T`, or `list_of_strings` for a list of
 /// strings.
+#[macro_export]
 macro_rules! securityhub_member_schema {
     ($ns:literal, $local:literal, $wire:literal, $idx:literal, date_time) => {
         ::aws_smithy_schema::Schema::new_member(
@@ -120,7 +133,7 @@ macro_rules! securityhub_member_schema {
                 $ns,
                 $wire,
             ),
-            securityhub_shape_type!($kind),
+            $crate::securityhub_shape_type!($kind),
             $wire,
             $idx,
         )
@@ -128,6 +141,7 @@ macro_rules! securityhub_member_schema {
 }
 
 /// Write one member, as the vendored codegen's `codegen::emit_write` does for that kind.
+#[macro_export]
 macro_rules! securityhub_write_member {
     ($s:ident, $m:expr, $v:expr, string) => {
         $s.write_string($m, $v.as_str())?;
@@ -171,6 +185,7 @@ macro_rules! securityhub_write_member {
 /// Nesting DEPTH is bounded by the codec itself: the vendored JSON deserializer takes a
 /// depth guard at the entry of its struct, list and map reads and refuses a body nesting
 /// deeper than its maximum, which the protocol boundary renders as a client refusal.
+#[macro_export]
 macro_rules! securityhub_read_member {
     ($d:ident, $m:expr, string) => {
         $d.read_string($m)?
@@ -209,19 +224,21 @@ macro_rules! securityhub_read_member {
 
 /// Write a member only when the value is there: a `@required` member always, an `Option`
 /// one when it is `Some` — the vendored codegen's own `is_option` split.
+#[macro_export]
 macro_rules! securityhub_write_present_member {
     ($s:ident, $this:ident, $m:path, $field:ident, req, $($kind:tt)+) => {
-        securityhub_write_member!($s, &$m, (&$this.$field), $($kind)+);
+        $crate::securityhub_write_member!($s, &$m, (&$this.$field), $($kind)+);
     };
     ($s:ident, $this:ident, $m:path, $field:ident, opt, $($kind:tt)+) => {
         if let ::std::option::Option::Some(__v) = $this.$field.as_ref() {
-            securityhub_write_member!($s, &$m, __v, $($kind)+);
+            $crate::securityhub_write_member!($s, &$m, __v, $($kind)+);
         }
     };
 }
 
 /// The value a read slot contributes to the struct: a `@required` member absent from the
 /// wire is refused by name, an optional one stays `None`.
+#[macro_export]
 macro_rules! securityhub_member_value {
     ($slot:ident, $wire:literal, req) => {
         $slot.ok_or_else(|| ::aws_smithy_schema_server::missing_member($wire))?
@@ -240,6 +257,7 @@ macro_rules! securityhub_member_value {
 /// `Option` one. The entries must be given in the model's member order, which is the order
 /// `smithy_query(query="shape", shape=...)` lists them in and the order each struct declares
 /// its fields in.
+#[macro_export]
 macro_rules! securityhub_schema_and_codec {
     (
         $ty:ident, $schema_static:ident, $shape:literal, $ns:literal, $local:literal,
@@ -249,7 +267,7 @@ macro_rules! securityhub_schema_and_codec {
         impl $ty {
             $(
                 pub const $cname: ::aws_smithy_schema::Schema =
-                    securityhub_member_schema!($ns, $local, $wire, $idx, $($kind)+);
+                    $crate::securityhub_member_schema!($ns, $local, $wire, $idx, $($kind)+);
             )+
 
             pub const SCHEMA: ::aws_smithy_schema::Schema =
@@ -268,7 +286,7 @@ macro_rules! securityhub_schema_and_codec {
                 s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
             ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
                 $(
-                    securityhub_write_present_member!(
+                    $crate::securityhub_write_present_member!(
                         s, self, Self::$cname, $field, $presence, $($kind)+
                     );
                 )+
@@ -286,7 +304,7 @@ macro_rules! securityhub_schema_and_codec {
                         $(
                             ::std::option::Option::Some($idx) => {
                                 $field = ::std::option::Option::Some(
-                                    securityhub_read_member!(d, &Self::$cname, $($kind)+),
+                                    $crate::securityhub_read_member!(d, &Self::$cname, $($kind)+),
                                 );
                             }
                         )+
@@ -295,7 +313,7 @@ macro_rules! securityhub_schema_and_codec {
                     Ok(())
                 })?;
                 Ok(Self {
-                    $( $field: securityhub_member_value!($field, $wire, $presence) ),+
+                    $( $field: $crate::securityhub_member_value!($field, $wire, $presence) ),+
                 })
             }
         }

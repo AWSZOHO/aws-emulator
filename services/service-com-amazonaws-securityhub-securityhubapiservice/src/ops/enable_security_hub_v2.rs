@@ -3,12 +3,15 @@
 //! @op EnableSecurityHubV2
 //! Subscribes the calling account to the service's V2 API family in the request's
 //! Region: it creates the one `hubv2/default` resource that account/Region can hold,
-//! with the `Tags` the request carried and with every opt-in feature the model
-//! publishes still `DISABLED`, and answers that resource's ARN. The model declares no
-//! conflict error for this operation, so enabling an account/Region that is already
-//! subscribed changes nothing and answers the existing resource's ARN. The Region
-//! comes from the caller's own credential scope, so a subscription that would be the
-//! first in a Region past `crate::state::MAX_HUB_V2_REGIONS` is refused instead.
+//! with the `Tags` the request carried, on the `SecurityHubPlan` it named (the
+//! Essentials plan when it named none) and with every opt-in feature the model
+//! publishes still `DISABLED`, and answers that resource's ARN. Enabling an
+//! account/Region that is already subscribed on the SAME plan changes nothing and
+//! answers the existing resource's ARN; on a DIFFERENT one it is refused with the
+//! modelled `ConflictException`, because changing the plan of an enabled account is
+//! `UpdateSecurityHubV2`'s job. The Region comes from the caller's own credential
+//! scope, so a subscription that would be the first in a Region past
+//! `crate::state::MAX_HUB_V2_REGIONS` is refused instead.
 //!
 //! ## Shape of an operation
 //!
@@ -55,6 +58,11 @@
 //!
 //! * `Tags` (TagMap, len 1..50) — The tags to add to the hub V2 resource when you enable
 //!   Security Hub.
+//! * `SecurityHubPlan` (SecurityHubPlan, one of: SECURITYHUB | SECURITYHUB_ESSENTIALS) — The
+//!   Security Hub plan to enable for the account in the current Amazon Web Services Region.
+//!   If you omit this parameter, the default is SECURITYHUB_ESSENTIALS. If Security Hub is
+//!   already enabled with a different plan, the request fails with a ConflictException. To
+//!   change the plan of an enabled account, use UpdateSecurityHubV2.
 //!
 //! ## Output
 //!
@@ -64,6 +72,8 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — You don't have permission to perform the action
 //!   specified in the request.
+//! * `ConflictException` (HTTP 409) — The request causes conflict with the current state of
+//!   the service resource.
 //! * `InternalServerException` (HTTP 500) — The request has failed due to an internal failure
 //!   of the service.
 //! * `ThrottlingException` (HTTP 429) — The limit on the number of requests per second was
@@ -89,6 +99,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityhub-securityhub
 #[derive(Debug)]
 pub enum EnableSecurityHubV2ErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
@@ -171,13 +182,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The plan the subscription is created on: the one the request named, or the
+        // Essentials plan when it named none — "If you omit this parameter, the default is
+        // SECURITYHUB_ESSENTIALS".
+        let plan = input
+            .security_hub_plan
+            .unwrap_or_else(|| crate::state::DEFAULT_SECURITY_HUB_PLAN.to_string());
+        // An account already subscribed on ANOTHER plan is refused: this call enables the
+        // service, and changing the plan of an enabled account is `UpdateSecurityHubV2`'s.
+        if let Some(hub) = store.hubs_v2.get(&key) {
+            if hub.security_hub_plan != plan {
+                return Err(EnableSecurityHubV2ErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::hub_v2_plan_conflict_message(
+                            &key.0,
+                            &hub.security_hub_plan,
+                        )),
+                        code: Some("ConflictException".to_string()),
+                    },
+                )
+                .into());
+            }
+        }
         // One subscription per account/Region: a repeated enable finds the resource
         // already there and leaves it alone — its `SubscribedAt`, its tags and its
         // feature statuses are the first enable's, not this call's.
         let hub = store
             .hubs_v2
             .entry(key.clone())
-            .or_insert_with(|| crate::state::new_hub_v2(&key, tags));
+            .or_insert_with(|| crate::state::new_hub_v2(&key, tags, &plan));
 
         Ok(EnableSecurityHubV2Output {
             hub_v2_arn: Some(hub.hub_v2_arn.clone()),
