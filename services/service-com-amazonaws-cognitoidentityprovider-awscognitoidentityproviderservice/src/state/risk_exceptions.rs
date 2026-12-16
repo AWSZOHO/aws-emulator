@@ -38,16 +38,17 @@ pub enum PresentedAddress<'a> {
 }
 
 /// The message an app-client-facing request carrying a source address its app
-/// client is not configured to propagate is refused with.
+/// client is not configured to propagate is refused with, on a pool whose threat
+/// protection is activated.
 ///
 /// "When `true`, your application can include additional `UserContextData` in
 /// authentication requests… If you don't include this parameter, you can't send
 /// the source IP address to Amazon Cognito threat protection features"
 /// (`EnablePropagateAdditionalUserContextData` in this service's model): sending
-/// one anyway is a request the service does not accept, so it is refused rather
-/// than served with the address ignored. Fixed text, naming the member the address
-/// arrived in and nothing of the value itself — `UserContextDataType` is
-/// `@sensitive`.
+/// one anyway to a pool that HAS those features activated is a request the service
+/// does not accept, so it is refused rather than served with the address fed to
+/// them. Fixed text, naming the member the address arrived in and nothing of the
+/// value itself — `UserContextDataType` is `@sensitive`.
 pub const USER_CONTEXT_ADDRESS_NOT_PROPAGATED_MESSAGE: &str =
     "Cannot use IP Address passed into UserContextData";
 
@@ -61,6 +62,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the whole app-client-facing half of this API judges a propagated address
     /// the one way.
     ///
+    /// The refusal exists because of what a propagated address would FEED:
+    /// `UserContextData` is "contextual data … used for evaluating the risk of an
+    /// unexpected event by Amazon Cognito threat protection"
+    /// (`UserContextDataType`) and the app client's flag is what decides whether
+    /// the application "can send the source IP address to Amazon Cognito threat
+    /// protection features" (`EnablePropagateAdditionalUserContextData`). So both
+    /// halves have to hold: the pool has those features activated at all
+    /// ([`UserPool::add_ons_enabled`] — `UserPoolAddOns` "contains settings for
+    /// activation of threat protection"), and the app client carrying the request
+    /// is not configured to propagate the address to them. On a pool with no
+    /// threat protection there is nothing for the address to reach, so the request
+    /// is served and the contextual data goes unused.
+    ///
     /// A request that carries NO address, or the empty string the member's
     /// `@length` admits, sends none and is served whatever the client is
     /// configured for. An app client this store does not hold is not judged here
@@ -73,8 +87,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         ip_address: Option<&str>,
     ) -> Option<&'static str> {
         ip_address.filter(|address| !address.is_empty())?;
-        let client = self.pool_of_client(client_id)?.clients.get(client_id)?;
-        (!client.enable_propagate_additional_user_context_data)
+        let pool = self.pool_of_client(client_id)?;
+        let client = pool.clients.get(client_id)?;
+        (pool.add_ons_enabled() && !client.enable_propagate_additional_user_context_data)
             .then_some(USER_CONTEXT_ADDRESS_NOT_PROPAGATED_MESSAGE)
     }
 }
@@ -123,8 +138,9 @@ impl UserPool {
     /// * the request presents an address threat protection receives
     ///   ([`PresentedAddress`]) — a `UserContextData` address reaches this
     ///   evaluation only from an app client configured to propagate it, which is
-    ///   what that flag decides: a request carrying one under an app client that
-    ///   does not propagate it is not served at all
+    ///   what that flag decides: on a pool whose threat protection is activated, a
+    ///   request carrying one under an app client that does not propagate it is
+    ///   not served at all
     ///   ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::propagated_address_refusal`]),
     ///   so every address that reaches this evaluation came from a client that
     ///   propagates it;

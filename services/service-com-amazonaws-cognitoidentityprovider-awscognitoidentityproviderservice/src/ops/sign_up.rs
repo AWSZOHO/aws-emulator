@@ -273,7 +273,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A source address the request's app client is not configured to propagate
-        // is a request this service does not accept, whatever else the request
+        // to the pool's activated threat protection is a request this service does
+        // not accept, whatever else the request
         // carries ([`crate::state::user_context_address_refusal`]).
         if let Some(message) = crate::state::user_context_address_refusal(
             &*self.engine,

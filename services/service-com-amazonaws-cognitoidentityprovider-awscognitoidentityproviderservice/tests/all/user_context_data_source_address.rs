@@ -6,29 +6,36 @@
 //!
 //! The rule under test: `UserContextData.IpAddress` is the threat-protection
 //! context a request carries about the user's device — "the source IP address of
-//! your user's device" (`UserContextDataType` in this service's model) — and only
-//! an app client CONFIGURED to propagate it may send one: "when `true`, your
+//! your user's device", "used for evaluating the risk of an unexpected event by
+//! Amazon Cognito threat protection" (`UserContextDataType` in this service's
+//! model) — so the only thing a caller-supplied address is subject to is the
+//! member's own bound (`StringType`, `@length` 0..131072), EXCEPT on a pool that
+//! has threat protection activated, where the request must come through an app
+//! client configured to propagate the address to it: "when `true`, your
 //! application can include additional `UserContextData` in authentication
 //! requests… If you don't include this parameter, you can't send the source IP
 //! address to Amazon Cognito threat protection features"
-//! (`EnablePropagateAdditionalUserContextData`). So a sign-in through such a
-//! client carrying an address inside the member's modelled bound (`StringType`,
-//! `@length` 0..131072) is SERVED, and the access token it hands back resolves the
-//! signing user through `GetUser`; the same request through an app client that does
-//! not propagate it is refused with `InvalidParameterException`. A value past that
-//! maximum is refused as the validation error naming the member and its limit; no
-//! refusal echoes the value itself, because `UserContextDataType` is `@sensitive`.
+//! (`EnablePropagateAdditionalUserContextData`). A pool storing no activated
+//! `UserPoolAddOns` — the member that "contains settings for activation of threat
+//! protection" — has nothing for the address to reach, so it serves the sign-in
+//! and leaves the contextual data unused; an activated pool refuses the request
+//! of a non-propagating app client with `InvalidParameterException`. A value past
+//! the member's maximum is refused as the validation error naming the member and
+//! its limit, whatever the pool and the app client, and no refusal echoes the
+//! value itself, because `UserContextDataType` is `@sensitive`.
 //!
-//! The rows differ along the length and form of the address: the empty string
-//! (the modelled minimum, which sends no address at all), an ordinary IPv4
-//! address, an IPv6 address, a value at the modelled maximum, and one character
-//! past it — each crossed with whether the app client propagates the address.
+//! The rows differ along the pool's add-on mode, along whether the app client
+//! propagates the address, and along the length and form of the address itself:
+//! the empty string (the modelled minimum, which sends no address at all), an
+//! ordinary IPv4 address, an IPv6 address, a value at the modelled maximum, and
+//! one character past it.
 //!
 //! Whether the address may be sent is a question about the REQUEST, so it is
 //! asked of every `AuthFlow` the sign-in may declare, before the flow is served;
-//! and it is asked of the flag the app client CURRENTLY holds, so an update that
+//! it is asked of the flag the app client CURRENTLY holds, so an update that
 //! activates or deactivates propagation changes the answer the very next sign-in
-//! gets.
+//! gets; and it is asked the one way by every entry point whose input models the
+//! member, `SignUp` as much as `InitiateAuth`.
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
@@ -61,14 +68,25 @@ const USERNAME: &str = "context-data-user";
 /// (`smithy_query(query="shape",shape="UserContextDataType")`).
 const IP_ADDRESS_MAX_LENGTH: usize = 131_072;
 
+/// The add-on modes a pool's threat protection can be in
+/// (`smithy_query(query="shape",shape="AdvancedSecurityModeType")`:
+/// OFF | AUDIT | ENFORCED), and the feature plan a pool that acts on what its
+/// threat protection decides must be on: "to activate this setting, your user
+/// pool must be on the Plus tier" (`UserPoolAddOnsType`).
+const ENFORCED: &str = "ENFORCED";
+const AUDIT: &str = "AUDIT";
+const OFF: &str = "OFF";
+const THREAT_PROTECTION_TIER: &str = "PLUS";
+
 /// The status this endpoint answers every refusal of the caller with, whatever
 /// `@httpError` the error shape declares: the error class travels in the body's
 /// `__type`.
 const CLIENT_REFUSAL_STATUS: u16 = 400;
 
 /// The message a request carrying a source address its app client does not
-/// propagate is refused with — spelled out here rather than read off the crate, so
-/// the suite holds the service to the sentence Amazon Cognito answers.
+/// propagate to the pool's activated threat protection is refused with — spelled
+/// out here rather than read off the crate, so the suite holds the service to the
+/// sentence Amazon Cognito answers.
 const NOT_PROPAGATED_MESSAGE: &str = "Cannot use IP Address passed into UserContextData";
 
 /// One emulator with just this service mounted.
@@ -136,10 +154,11 @@ fn error_message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
-/// A pool with two app clients allowing the password sign-in — one that
-/// propagates additional user context data (which "you can only activate … in an
-/// app client that has a client secret", so it holds one) and one that does not —
-/// and one confirmed user holding [`GOOD_PASSWORD`].
+/// A pool in the add-on mode `mode` names — or storing no `UserPoolAddOns` member
+/// at all when `mode` is `None` — with two app clients allowing the password
+/// sign-in: one that propagates additional user context data (which "you can only
+/// activate … in an app client that has a client secret", so it holds one) and one
+/// that does not. It holds one confirmed user with [`GOOD_PASSWORD`].
 struct Fixture {
     user_pool_id: String,
     client_id: String,
@@ -147,8 +166,17 @@ struct Fixture {
     propagating_client_secret: String,
 }
 
-async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
-    let created = ok(router, "CreateUserPool", &json!({ "PoolName": name })).await;
+async fn fixture(router: &MultiServiceRouter, name: &str, mode: Option<&str>) -> Fixture {
+    let mut pool = Map::new();
+    pool.insert("PoolName".to_string(), json!(name));
+    if let Some(mode) = mode {
+        pool.insert(
+            "UserPoolAddOns".to_string(),
+            json!({ "AdvancedSecurityMode": mode }),
+        );
+        pool.insert("UserPoolTier".to_string(), json!(THREAT_PROTECTION_TIER));
+    }
+    let created = ok(router, "CreateUserPool", &Value::Object(pool)).await;
     let user_pool_id = created["UserPool"]["Id"]
         .as_str()
         .unwrap_or_else(|| panic!("a minted pool id: {created}"))
@@ -213,11 +241,7 @@ async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
 /// An `InitiateAuth` password sign-in of [`USERNAME`] through `client_id`,
 /// carrying `address` in `UserContextData` when one is given and the
 /// `SECRET_HASH` of `client_secret` when the app client holds one.
-fn sign_in_request(
-    client_id: &str,
-    client_secret: Option<&str>,
-    address: Option<&str>,
-) -> Value {
+fn sign_in_request(client_id: &str, client_secret: Option<&str>, address: Option<&str>) -> Value {
     let mut parameters = Map::new();
     parameters.insert("USERNAME".to_string(), json!(USERNAME));
     parameters.insert("PASSWORD".to_string(), json!(GOOD_PASSWORD));
@@ -240,23 +264,68 @@ fn sign_in_request(
     Value::Object(body)
 }
 
-#[tokio::test]
-async fn a_propagating_client_signs_in_carrying_a_source_address_inside_its_bound() {
-    let router = router();
-    let fixture = fixture(&router, "context-data-pool").await;
-    let secret = fixture.propagating_client_secret.as_str();
-    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
-
-    for (case, address) in [
+/// Every address form inside the member's bound that a sign-in may carry: no
+/// `UserContextData` at all, the empty string the `@length` minimum admits, the
+/// two address families a device's address can be spelled in, and a value at the
+/// modelled maximum.
+fn addresses_inside_the_bound(at_maximum: &str) -> Vec<(&'static str, Option<&str>)> {
+    vec![
         ("no user context data at all", None),
         ("the empty string, the modelled length minimum", Some("")),
         ("an ordinary IPv4 address", Some("192.0.2.44")),
         ("an IPv6 address", Some("2001:db8::1")),
         (
             "a value at the modelled length maximum 131072",
-            Some(at_maximum.as_str()),
+            Some(at_maximum),
         ),
-    ] {
+    ]
+}
+
+#[tokio::test]
+async fn a_pool_with_no_threat_protection_serves_any_address_inside_its_bound() {
+    let router = router();
+    // A pool that stores no `UserPoolAddOns`, signed in through the app client
+    // that propagates nothing: there is no threat protection for the address to
+    // reach, so the sign-in is served and the contextual data goes unused.
+    let fixture = fixture(&router, "context-data-plain-pool", None).await;
+    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
+
+    for (case, address) in addresses_inside_the_bound(&at_maximum) {
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &sign_in_request(&fixture.client_id, None, address),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a pool with no threat protection serves a sign-in carrying a source \
+             address inside the member's bound, got {status} with {payload}"
+        );
+        let access_token = payload["AuthenticationResult"]["AccessToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the served sign-in issues tokens: {payload}"));
+
+        // The token the sign-in handed back resolves the user it signed in.
+        let read = ok(&router, "GetUser", &json!({ "AccessToken": access_token })).await;
+        assert_eq!(
+            read["Username"],
+            json!(USERNAME),
+            "case {case:?}: the access token resolves the signing user, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_propagating_client_signs_in_carrying_a_source_address_inside_its_bound() {
+    let router = router();
+    // A pool that ACTS on what its threat protection decides, so the address does
+    // reach it — and the app client is configured to propagate it there.
+    let fixture = fixture(&router, "context-data-pool", Some(ENFORCED)).await;
+    let secret = fixture.propagating_client_secret.as_str();
+    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
+
+    for (case, address) in addresses_inside_the_bound(&at_maximum) {
         let (status, payload) = call(
             &router,
             "InitiateAuth",
@@ -283,102 +352,144 @@ async fn a_propagating_client_signs_in_carrying_a_source_address_inside_its_boun
 }
 
 #[tokio::test]
-async fn a_client_that_does_not_propagate_may_not_send_a_source_address() {
+async fn only_a_pool_with_threat_protection_activated_refuses_a_non_propagated_address() {
     let router = router();
-    let fixture = fixture(&router, "context-data-plain-pool").await;
-    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
-
-    // Sending NO address, and sending the empty string the member's `@length`
-    // admits, sends no source address at all: both are served.
-    for (case, address) in [
-        ("no user context data at all", None),
-        ("the empty string, the modelled length minimum", Some("")),
+    // The same app client configuration and the same addresses at each add-on
+    // state the pool can be in: the request is refused only where the pool has
+    // threat protection activated at all.
+    for (mode, refused) in [
+        (None, false),
+        (Some(OFF), false),
+        (Some(AUDIT), true),
+        (Some(ENFORCED), true),
     ] {
-        let (status, payload) = call(
+        let fixture = fixture(
             &router,
-            "InitiateAuth",
-            &sign_in_request(&fixture.client_id, None, address),
+            &format!("context-data-mode-pool-{}", mode.unwrap_or("absent")),
+            mode,
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: a request that sends no source address is served whatever its app \
-             client is configured for, got {status} with {payload}"
-        );
-    }
+        let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
 
-    // Every address it DOES send is refused, whatever its form or length.
-    for (case, address) in [
-        ("an ordinary IPv4 address", "192.0.2.44"),
-        ("an IPv6 address", "2001:db8::1"),
-        (
-            "a value at the modelled length maximum 131072",
-            at_maximum.as_str(),
-        ),
-    ] {
-        let (status, payload) = call(
-            &router,
-            "InitiateAuth",
-            &sign_in_request(&fixture.client_id, None, Some(address)),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&payload), error_message(&payload)),
+        // Sending NO address, and sending the empty string the member's `@length`
+        // admits, sends no source address at all: both are served whatever the
+        // pool and the app client are configured for.
+        for (case, address) in [
+            ("no user context data at all", None),
+            ("the empty string, the modelled length minimum", Some("")),
+        ] {
+            let case = format!("the add-on mode {mode:?}, {case}");
+            let (status, payload) = call(
+                &router,
+                "InitiateAuth",
+                &sign_in_request(&fixture.client_id, None, address),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a request that sends no source address is served, got {status} \
+                 with {payload}"
+            );
+        }
+
+        for (case, address) in [
+            ("an ordinary IPv4 address", "192.0.2.44"),
+            ("an IPv6 address", "2001:db8::1"),
             (
-                CLIENT_REFUSAL_STATUS,
-                "InvalidParameterException",
-                NOT_PROPAGATED_MESSAGE
+                "a value at the modelled length maximum 131072",
+                at_maximum.as_str(),
             ),
-            "case {case:?}: an app client that does not propagate the source address may not \
-             send one, got {status} with {payload}"
-        );
-        assert!(
-            !error_message(&payload).contains(address),
-            "case {case:?}: the refusal echoes no sensitive value, got a message of {} \
-             characters",
-            error_message(&payload).chars().count()
-        );
+        ] {
+            let case = format!("the add-on mode {mode:?}, {case}");
+            let (status, payload) = call(
+                &router,
+                "InitiateAuth",
+                &sign_in_request(&fixture.client_id, None, Some(address)),
+            )
+            .await;
+            if refused {
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (
+                        CLIENT_REFUSAL_STATUS,
+                        "InvalidParameterException",
+                        NOT_PROPAGATED_MESSAGE
+                    ),
+                    "case {case:?}: a pool with threat protection activated refuses a source \
+                     address its app client does not propagate, got {status} with {payload}"
+                );
+                assert!(
+                    !error_message(&payload).contains(address),
+                    "case {case:?}: the refusal echoes no sensitive value, got a message of {} \
+                     characters",
+                    error_message(&payload).chars().count()
+                );
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a pool with no threat protection activated serves the \
+                     sign-in, got {status} with {payload}"
+                );
+                assert!(
+                    payload["AuthenticationResult"]["AccessToken"].is_string(),
+                    "case {case:?}: the served sign-in issues tokens, got {payload}"
+                );
+            }
+        }
     }
 }
 
 #[tokio::test]
 async fn a_source_address_past_its_maximum_is_refused_as_the_members_length_error() {
     let router = router();
-    let fixture = fixture(&router, "context-data-bound-pool").await;
-    // One character past the modelled maximum, sent by the app client that is
-    // allowed to send an address at all: the member's own bound is what refuses
-    // it.
+    let plain = fixture(&router, "context-data-bound-pool", None).await;
+    let protected = fixture(&router, "context-data-bound-protected-pool", Some(ENFORCED)).await;
+    // One character past the modelled maximum: the member's own bound is what
+    // refuses it, whatever the pool's threat protection and whatever the app
+    // client propagates — the bound is decided on the REQUEST, ahead of anything
+    // the pool's configuration says about the address.
     let past_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH + 1);
 
-    let (status, payload) = call(
-        &router,
-        "InitiateAuth",
-        &sign_in_request(
-            &fixture.propagating_client_id,
-            Some(fixture.propagating_client_secret.as_str()),
-            Some(past_maximum.as_str()),
+    for (case, client_id, client_secret) in [
+        (
+            "a pool with no threat protection, a client that propagates nothing",
+            plain.client_id.as_str(),
+            None,
         ),
-    )
-    .await;
-    assert_eq!(
-        (status, error_code(&payload)),
-        (CLIENT_REFUSAL_STATUS, "InvalidParameterException"),
-        "case \"one character past the modelled maximum\": expected the member's length \
-         error, got {status} with {payload}"
-    );
-    let message = error_message(&payload);
-    assert!(
-        message.contains("userContextData.ipAddress")
-            && message.contains(&IP_ADDRESS_MAX_LENGTH.to_string()),
-        "case \"one character past the modelled maximum\": the refusal names the member and \
-         its limit, got {message:?}"
-    );
-    assert!(
-        !message.contains(past_maximum.as_str()),
-        "case \"one character past the modelled maximum\": the refusal echoes no sensitive \
-         value, got a message of {} characters",
-        message.chars().count()
-    );
+        (
+            "a pool with threat protection activated, a client that propagates nothing",
+            protected.client_id.as_str(),
+            None,
+        ),
+        (
+            "a pool with threat protection activated, a client that propagates the address",
+            protected.propagating_client_id.as_str(),
+            Some(protected.propagating_client_secret.as_str()),
+        ),
+    ] {
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &sign_in_request(client_id, client_secret, Some(past_maximum.as_str())),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload)),
+            (CLIENT_REFUSAL_STATUS, "InvalidParameterException"),
+            "case {case:?}: expected the member's length error, got {status} with {payload}"
+        );
+        let message = error_message(&payload);
+        assert!(
+            message.contains("userContextData.ipAddress")
+                && message.contains(&IP_ADDRESS_MAX_LENGTH.to_string()),
+            "case {case:?}: the refusal names the member and its limit, got {message:?}"
+        );
+        assert!(
+            !message.contains(past_maximum.as_str()),
+            "case {case:?}: the refusal echoes no sensitive value, got a message of {} characters",
+            message.chars().count()
+        );
+    }
 }
 
 /// The source address one sign-in carries in the tests below. Its form is
@@ -402,17 +513,18 @@ fn sign_in_request_in_flow(
 #[tokio::test]
 async fn whether_the_address_may_be_sent_is_decided_before_the_declared_flow_is_served() {
     let router = router();
-    let fixture = fixture(&router, "context-data-flow-pool").await;
+    let fixture = fixture(&router, "context-data-flow-pool", Some(ENFORCED)).await;
     let secret = fixture.propagating_client_secret.as_str();
 
     // Every flow a sign-in may declare — the values `AuthFlowType` accepts on the
     // wire, generated from this service's model.
 
     for auth_flow in AUTH_FLOW_TYPE_VALUES {
-        // Sending an address the app client does not propagate is a request this
-        // service does not accept, whatever the request asks for, so the flow it
-        // declares — one this app client allows, one it does not, and one no
-        // app-client-facing sign-in may use at all — changes nothing.
+        // Sending an address the app client does not propagate to the pool's
+        // activated threat protection is a request this service does not accept,
+        // whatever the request asks for, so the flow it declares — one this app
+        // client allows, one it does not, and one no app-client-facing sign-in may
+        // use at all — changes nothing.
         let (status, payload) = call(
             &router,
             "InitiateAuth",
@@ -485,7 +597,7 @@ struct FlagCase<'a> {
 #[tokio::test]
 async fn the_propagation_flag_consulted_is_the_one_the_app_client_currently_holds() {
     let router = router();
-    let fixture = fixture(&router, "context-data-flip-pool").await;
+    let fixture = fixture(&router, "context-data-flip-pool", Some(ENFORCED)).await;
     let flows = json!(["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]);
     // "You can only activate `EnablePropagateAdditionalUserContextData` in an app
     // client that has a client secret", so the app client under test holds one
@@ -597,4 +709,87 @@ async fn the_propagation_flag_consulted_is_the_one_the_app_client_currently_hold
             );
         }
     }
+}
+
+/// A `SignUp` registering `username` through `client_id`, carrying `address` in
+/// `UserContextData` and the `SECRET_HASH` of `client_secret` when the app client
+/// holds one.
+fn sign_up_request(
+    client_id: &str,
+    client_secret: Option<&str>,
+    username: &str,
+    address: &str,
+) -> Value {
+    let mut body = Map::new();
+    body.insert("ClientId".to_string(), json!(client_id));
+    body.insert("Username".to_string(), json!(username));
+    body.insert("Password".to_string(), json!(GOOD_PASSWORD));
+    body.insert(
+        "UserContextData".to_string(),
+        json!({ "IpAddress": address }),
+    );
+    if let Some(secret) = client_secret {
+        body.insert(
+            "SecretHash".to_string(),
+            json!(secret_hash(secret, username, client_id)),
+        );
+    }
+    Value::Object(body)
+}
+
+#[tokio::test]
+async fn a_sibling_entry_point_judges_the_source_address_the_same_way() {
+    // `SignUp` models the same member, so it asks the same question of the same
+    // pool and the same app client: activated threat protection and a
+    // non-propagating client refuse the registration; a pool with none registers
+    // the user and the contextual data goes unused.
+    let router = router();
+    let plain = fixture(&router, "context-data-signup-plain-pool", None).await;
+    let protected = fixture(&router, "context-data-signup-protected-pool", Some(ENFORCED)).await;
+
+    let (status, payload) = call(
+        &router,
+        "SignUp",
+        &sign_up_request(&plain.client_id, None, "signup-plain-user", ONE_ADDRESS),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"SignUp on a pool with no threat protection\": the registration is served, got \
+         {status} with {payload}"
+    );
+    let read = ok(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": plain.user_pool_id, "Username": "signup-plain-user" }),
+    )
+    .await;
+    assert_eq!(
+        read["Username"],
+        json!("signup-plain-user"),
+        "case \"SignUp on a pool with no threat protection\": the registration is stored, got \
+         {read}"
+    );
+
+    let (status, payload) = call(
+        &router,
+        "SignUp",
+        &sign_up_request(
+            &protected.client_id,
+            None,
+            "signup-protected-user",
+            ONE_ADDRESS,
+        ),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload), error_message(&payload)),
+        (
+            CLIENT_REFUSAL_STATUS,
+            "InvalidParameterException",
+            NOT_PROPAGATED_MESSAGE
+        ),
+        "case \"SignUp on a pool with threat protection activated\": a source address the app \
+         client does not propagate is refused, got {status} with {payload}"
+    );
 }

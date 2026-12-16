@@ -13,12 +13,14 @@
 //! mode, the configuration level the ranges are stored at, and whether the
 //! request's address reaches threat protection at all, which for an
 //! app-client-facing call means an app client that propagates additional user
-//! context data. An app client that does NOT propagate it may not send one: "if
-//! you don't include this parameter, you can't send the source IP address to
-//! Amazon Cognito threat protection features"
-//! (`EnablePropagateAdditionalUserContextData`), so a request carrying one under
-//! such a client is refused with `InvalidParameterException` rather than served
-//! with the address ignored.
+//! context data. On a pool whose threat protection is activated an app client
+//! that does NOT propagate it may not send one: "if you don't include this
+//! parameter, you can't send the source IP address to Amazon Cognito threat
+//! protection features" (`EnablePropagateAdditionalUserContextData`), so a
+//! request carrying one under such a client is refused with
+//! `InvalidParameterException` rather than served with the address ignored; a
+//! pool with no threat protection activated has nothing for the address to reach
+//! and serves the request.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! actual value.
@@ -912,73 +914,63 @@ fn user_context_request(
 #[tokio::test]
 async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives() {
     let router = router();
-    // The address is threat-protection CONTEXT, so on a pool that carries no
-    // add-ons at all nothing evaluates it and what is under test is only whether
-    // carrying it changes the answer.
-    let fixture = fixture(&router, "address-member-pool", None).await;
     let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
 
-    // Every operation whose input models `UserContextData`
-    // (`smithy_query(query="digest")`), each driven through an app client that
-    // propagates additional user context data and one that does not, and each
-    // carrying an ordinary address, the empty string (the modelled length
-    // minimum) and a value at the modelled maximum.
-    for operation in [
-        "InitiateAuth",
-        "RespondToAuthChallenge",
-        "SignUp",
-        "ConfirmSignUp",
-        "ForgotPassword",
-        "ConfirmForgotPassword",
-        "ResendConfirmationCode",
+    // The address is threat-protection CONTEXT, so on a pool that carries no
+    // add-ons at all nothing evaluates it: carrying it changes no answer, whatever
+    // the app client is configured to propagate. On a pool whose threat protection
+    // IS activated the address reaches it, so an app client that does not
+    // propagate it may not send one.
+    for (pool_case, mode, refuses_non_propagated) in [
+        ("a pool with no threat protection", None, false),
+        (
+            "a pool whose threat protection is activated",
+            Some(ENFORCED),
+            true,
+        ),
     ] {
-        for (client_index, (client_case, client_id, client_secret, propagates)) in [
-            (
-                "an app client that does not propagate user context data",
-                fixture.client_id.as_str(),
-                None,
-                false,
-            ),
-            (
-                "an app client that propagates user context data",
-                fixture.propagating_client_id.as_str(),
-                Some(fixture.propagating_client_secret.as_str()),
-                true,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // The same request WITHOUT any user context data, which is the
-            // answer every row that SENDS no address has to match. A name a
-            // sign-up claims carries no whitespace, which `UsernameType`'s
-            // pattern excludes, so the nonce is built from indices.
-            let (status, payload) = call(
-                &router,
-                operation,
-                &user_context_request(
-                    operation,
-                    client_id,
-                    client_secret,
-                    None,
-                    &format!("ctx-{client_index}-none"),
-                ),
-            )
-            .await;
-            let baseline = (status, error_code(&payload).to_string());
+        let fixture = fixture(
+            &router,
+            &format!("address-member-pool-{}", mode.unwrap_or("absent")),
+            mode,
+        )
+        .await;
 
-            for (row, (address_case, address)) in [
-                ("an ordinary address", "203.0.113.77"),
-                ("the empty string, the modelled length minimum", ""),
+        // Every operation whose input models `UserContextData`
+        // (`smithy_query(query="digest")`), each driven through an app client that
+        // propagates additional user context data and one that does not, and each
+        // carrying an ordinary address, the empty string (the modelled length
+        // minimum) and a value at the modelled maximum.
+        for operation in [
+            "InitiateAuth",
+            "RespondToAuthChallenge",
+            "SignUp",
+            "ConfirmSignUp",
+            "ForgotPassword",
+            "ConfirmForgotPassword",
+            "ResendConfirmationCode",
+        ] {
+            for (client_index, (client_case, client_id, client_secret, propagates)) in [
                 (
-                    "a value at the modelled length maximum 131072",
-                    at_maximum.as_str(),
+                    "an app client that does not propagate user context data",
+                    fixture.client_id.as_str(),
+                    None,
+                    false,
                 ),
-                ("an IPv6 address", "2001:db8::1"),
+                (
+                    "an app client that propagates user context data",
+                    fixture.propagating_client_id.as_str(),
+                    Some(fixture.propagating_client_secret.as_str()),
+                    true,
+                ),
             ]
             .into_iter()
             .enumerate()
             {
+                // The same request WITHOUT any user context data, which is the
+                // answer every row that SENDS no address has to match. A name a
+                // sign-up claims carries no whitespace, which `UsernameType`'s
+                // pattern excludes, so the nonce is built from indices.
                 let (status, payload) = call(
                     &router,
                     operation,
@@ -986,26 +978,56 @@ async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives(
                         operation,
                         client_id,
                         client_secret,
-                        Some(address),
-                        &format!("ctx-{client_index}-{row}"),
+                        None,
+                        &format!("ctx-{client_index}-none"),
                     ),
                 )
                 .await;
-                let case = format!("{operation:?} on {client_case:?} carrying {address_case:?}");
-                // An app client that does not propagate the address is not
-                // allowed to send one at all, so every row that SENDS one is
-                // refused with that sentence; the empty string the member's
-                // `@length` admits sends none.
-                if !propagates && !address.is_empty() {
-                    assert_not_propagated(&case, status, &payload);
-                    continue;
+                let baseline = (status, error_code(&payload).to_string());
+
+                for (row, (address_case, address)) in [
+                    ("an ordinary address", "203.0.113.77"),
+                    ("the empty string, the modelled length minimum", ""),
+                    (
+                        "a value at the modelled length maximum 131072",
+                        at_maximum.as_str(),
+                    ),
+                    ("an IPv6 address", "2001:db8::1"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (status, payload) = call(
+                        &router,
+                        operation,
+                        &user_context_request(
+                            operation,
+                            client_id,
+                            client_secret,
+                            Some(address),
+                            &format!("ctx-{client_index}-{row}"),
+                        ),
+                    )
+                    .await;
+                    let case = format!(
+                        "{pool_case}, {operation:?} on {client_case:?} carrying {address_case:?}"
+                    );
+                    // Where the pool HAS threat protection activated, an app
+                    // client that does not propagate the address is not allowed to
+                    // send one at all, so every row that SENDS one is refused with
+                    // that sentence; the empty string the member's `@length`
+                    // admits sends none.
+                    if refuses_non_propagated && !propagates && !address.is_empty() {
+                        assert_not_propagated(&case, status, &payload);
+                        continue;
+                    }
+                    assert_eq!(
+                        (status, error_code(&payload).to_string()),
+                        baseline,
+                        "case {case}: a source address inside its bound changes no answer, \
+                         expected {baseline:?}, got {status} with {payload}"
+                    );
                 }
-                assert_eq!(
-                    (status, error_code(&payload).to_string()),
-                    baseline,
-                    "case {case}: a source address inside its bound changes no answer, \
-                     expected {baseline:?}, got {status} with {payload}"
-                );
             }
         }
     }
