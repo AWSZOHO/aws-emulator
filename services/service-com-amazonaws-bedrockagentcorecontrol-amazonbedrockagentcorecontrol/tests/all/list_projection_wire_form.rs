@@ -182,7 +182,11 @@ fn error_code(body: &Value) -> String {
 /// An API key credential provider ARN inside
 /// `PolicyInformationProviderApiKeyCredentialProvider$arn`'s grammar, which a third-party
 /// provider is registered with.
-fn api_key_credential_provider(region: &str) -> Value {
+///
+/// One copy for the whole test binary: `crate::provider_capability_catalog_order` registers
+/// third-party providers too, and the two suites must not drift apart over how a provider of
+/// this account is credentialled.
+pub(crate) fn api_key_credential_provider(region: &str) -> Value {
     json!({"apiKey": {"arn": format!(
         "arn:aws:bedrock-agentcore:{region}:000000000000:token-vault/default/\
          apikeycredentialprovider/guardrails"

@@ -27,17 +27,28 @@
 //! * the PAGE SHAPE, since the fault this pins showed on every element of a multi-engine page:
 //!   a page holding one engine and a page holding three, and a listing walked one engine per
 //!   page so that an engine is read off a continuation page as well as off the first one;
-//! * the REGION the engine was created in, which the catalogue does not vary with.
+//! * the REGION the engine was created in, which the catalogue does not vary with;
+//! * what ELSE the engine carries, since the provider map a read reports is a keyed container
+//!   holding the built-in provider beside every third-party one the engine's own requests
+//!   registered: an engine with no third-party provider, one keyed before the built-in key,
+//!   one keyed after it, and three at once;
+//! * how many times the engine is READ, since a sequence derived from an unordered container
+//!   can differ between two reads of one engine even when a single read looks right.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
+
+// The credential a third-party provider is registered with, in the one copy this test binary
+// holds (only the built-in provider uses IAM credentials,
+// `smithy_query(query="shape",shape="PolicyInformationProviderCredentialProvider")`).
+use crate::list_projection_wire_form::api_key_credential_provider;
 
 /// The provider ID the built-in guardrail provider is keyed by in the map every read of a
 /// policy engine reports.
@@ -404,6 +415,112 @@ async fn every_page_of_a_walked_listing_reports_the_published_field_order() {
         seen, engines,
         "case walked listing: expected {engines} engines across the pages, got {seen}"
     );
+}
+
+/// The third-party providers one row registers on its engine, each with the URL the engine will
+/// call it at, or `None` where the provider publishes a default.
+///
+/// Source: `smithy_query(query="doc",
+/// shape="CreatePolicyInformationProviderConfiguration",member="url")` — "If you omit it,
+/// `CheckPoint`, `PromptSecurity`, and `Zscaler` use their default URL", so those may be
+/// registered with no URL while any other id must carry one. A provider id is any
+/// `PolicyInformationProviderTemplateId` (`^[A-Za-z][A-Za-z0-9_]*$`,
+/// `smithy_query(query="shape",shape="PolicyInformationProviderTemplateId")`), so the rows
+/// below key one provider BEFORE the built-in `BedrockGuardrails` key and one after it: a
+/// catalogue whose positions came from the provider map's own keying would move with them.
+const OTHER_PROVIDER_ROWS: [&[(&str, Option<&str>)]; 4] = [
+    &[],
+    &[("Acme", Some("https://guardrails.acme.example"))],
+    &[("Zscaler", None)],
+    &[
+        ("Acme", Some("https://guardrails.acme.example")),
+        ("CheckPoint", None),
+        ("Zscaler", None),
+    ],
+];
+
+/// The published order does not vary with what else the engine carries, nor between two reads
+/// of one engine: the sequence is the provider's own property, so neither the third-party
+/// providers keyed beside the built-in one nor the order a keyed container happens to yield
+/// them in can reach it.
+#[tokio::test]
+async fn the_published_field_order_does_not_vary_with_the_engines_other_providers() {
+    let region = "us-east-1";
+    for (row, others) in OTHER_PROVIDER_ROWS.iter().enumerate() {
+        let case = format!(
+            "an engine carrying the provider(s) {:?}",
+            others
+                .iter()
+                .map(|(provider, _)| *provider)
+                .collect::<Vec<&str>>()
+        );
+        let router = router();
+
+        let mut registered = Map::new();
+        for (provider, url) in others.iter() {
+            let mut entry = json!({ "credentialProvider": api_key_credential_provider(region) });
+            if let Some(url) = url {
+                entry["url"] = json!(url);
+            }
+            registered.insert((*provider).to_string(), entry);
+        }
+        // A request that registers none omits the member rather than carrying an empty map,
+        // which the modelled length of the request's own map refuses.
+        let mut body = json!({ "name": format!("OtherProvidersEngine{row}") });
+        if !registered.is_empty() {
+            body["policyInformationProviderConfiguration"] = Value::Object(registered);
+        }
+        let created = ok(&router, "POST", "/policy-engines", region, Some(&body)).await;
+        let id = created
+            .get("policyEngineId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: the create reports no id, got {created}"))
+            .to_string();
+
+        // The row says nothing unless the providers really were registered beside the built-in
+        // one, so the map the create answers with has to name each of them.
+        let reported: BTreeSet<String> = created
+            .pointer("/policyInformationProviderConfiguration")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("case {case:?}: no provider map in {created}"))
+            .keys()
+            .cloned()
+            .collect();
+        let mut expected: BTreeSet<String> = others
+            .iter()
+            .map(|(provider, _)| (*provider).to_string())
+            .collect();
+        expected.insert(BUILT_IN_PROVIDER.to_string());
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the built-in provider beside every registered one \
+             {expected:?}, got {reported:?}"
+        );
+
+        assert_published_order(&format!("CreatePolicyEngine, {case}"), &created);
+
+        let read = ok(
+            &router,
+            "GET",
+            &format!("/policy-engines/{id}"),
+            region,
+            None,
+        )
+        .await;
+        assert_published_order(&format!("GetPolicyEngine, {case}"), &read);
+
+        // Read a second time: the sequence is the provider's own, so it holds on every read
+        // of one engine and not only on the first.
+        let again = ok(
+            &router,
+            "GET",
+            &format!("/policy-engines/{id}"),
+            region,
+            None,
+        )
+        .await;
+        assert_published_order(&format!("GetPolicyEngine read again, {case}"), &again);
+    }
 }
 
 /// The update answers with the published order too, so the catalogue a client read before a
