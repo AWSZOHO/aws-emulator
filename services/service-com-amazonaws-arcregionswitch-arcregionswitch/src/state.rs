@@ -1997,6 +1997,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// the plan is released — a paused execution included, which then has nothing left to
     /// resume to. [`STEP_CANCELED`] stays what it says — a step stopped from outside
     /// itself rather than by an outcome of its own.
+    ///
+    /// A `comment` the request carries is what the execution reports from then on, either
+    /// decision alike, and is recorded on the event the decision appends — the same as for
+    /// every other operator call on an execution.
     pub fn apply_approval(
         &mut self,
         key: &(String, String),
@@ -2041,6 +2045,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.updated_at = at;
+                if comment.is_some() {
+                    execution.comment = comment.clone();
+                }
                 if held_by_operator {
                     // The decision is recorded, and the pause still holds: the step it
                     // interrupted is decided, so the resume puts the execution between
@@ -2074,6 +2081,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 // A paused execution that ends has nothing left to resume to.
                 execution.resumes_to = None;
                 execution.owed_on_resume = None;
+                if comment.is_some() {
+                    execution.comment = comment.clone();
+                }
             }
             self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, name, comment, None, at);
             self.finish_execution(key);
