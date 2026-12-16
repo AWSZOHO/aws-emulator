@@ -21,6 +21,11 @@
 //! unknown, and an unknown membership is reported as a per-item failure rather than as a
 //! guessed `PRESENT` or `ABSENT`.
 //!
+//! `LastComputedAt` is reported only when a computation of this segment's membership has
+//! actually been recorded on the definition: deriving the answers this call returns is not
+//! such a computation, so for a definition nothing has computed the optional member is left
+//! out entirely rather than filled with the time of the read.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -193,9 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(&input.segment_definition_name)
                 .cloned()
                 .ok_or_else(|| {
-                    not_found(crate::state::membership_segment_definition_not_found(
-                        &input.segment_definition_name,
-                    ))
+                    not_found(crate::state::membership_segment_definition_not_found())
                 })?;
             let mut seen = ::std::collections::HashSet::with_capacity(input.profile_ids.len());
             let mut requested = Vec::with_capacity(input.profile_ids.len());
@@ -261,8 +264,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             profiles: Some(profiles),
             failures: Some(failures),
             // "The timestamp indicating when the segment membership was last computed or
-            // updated": this call is what computed it, from the state as it stands now.
-            last_computed_at: Some(crate::state::to_date_time(::std::time::SystemTime::now())),
+            // updated": the instant a computation of this segment's membership was last
+            // recorded on the definition, and NOTHING when none has been — deriving the
+            // answers above for the ids this request named is not such a computation, and
+            // the optional member stays unset rather than reporting the time of this read as
+            // a computation that never ran
+            // ([`crate::state::StoredSegmentDefinition::reported_last_computed_at`]).
+            last_computed_at: definition.reported_last_computed_at(),
         })
     }
 }

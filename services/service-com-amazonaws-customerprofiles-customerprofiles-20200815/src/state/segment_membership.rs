@@ -98,9 +98,11 @@ const PROFILE_REFERENCE_PREFIX: &str = "_profile.";
 /// (`GetSegmentMembershipRequest$SegmentDefinitionName`) — and words that absence its own
 /// way, so it is not the sentence the definition surface itself answers with
 /// ([`super::segment_definition_not_found`]), exactly as the snapshot surface has its own
-/// ([`super::snapshot_segment_definition_not_found`]).
-pub fn membership_segment_definition_not_found(segment_definition_name: &str) -> String {
-    format!("SegmentDefinition {segment_definition_name} is not found")
+/// ([`super::snapshot_segment_definition_not_found`]). This surface's sentence is FIXED and
+/// has no variable part: the request named the definition it addressed, so the refusal does
+/// not echo the name back.
+pub fn membership_segment_definition_not_found() -> String {
+    "Segment Definition not found.".to_string()
 }
 
 /// The handlebar prefix a `Values` entry references a CALCULATED attribute by.

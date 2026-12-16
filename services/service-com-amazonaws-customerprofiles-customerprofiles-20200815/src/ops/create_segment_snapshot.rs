@@ -281,6 +281,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&region, &input.domain_name)
             .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        // The members above were COMPUTED from the definition's criteria and the domain's
+        // profiles, which is what the definition's computation time records: a later
+        // membership answer reports it as `LastComputedAt`. A definition dropped between
+        // the reading and this write has no computation time to carry.
+        if let Some(definition) = domain
+            .segment_definitions
+            .get_mut(&input.segment_definition_name)
+        {
+            definition.last_membership_computed_at = Some(now);
+        }
         domain.segment_snapshots.insert(
             snapshot_id.clone(),
             crate::state::StoredSegmentSnapshot {

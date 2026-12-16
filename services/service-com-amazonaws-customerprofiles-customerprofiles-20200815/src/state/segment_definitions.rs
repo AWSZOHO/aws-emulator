@@ -60,6 +60,17 @@ pub struct StoredSegmentDefinition {
     /// `CreatedAt`: generated once, when the definition was created, and never
     /// recomputed.
     pub created_at: SystemTime,
+    /// When this definition's segment membership was last COMPUTED over the domain's
+    /// profiles, or `None` for a definition no computation has been performed for yet.
+    ///
+    /// `GetSegmentMembershipResponse$LastComputedAt` ("[t]he timestamp indicating when the
+    /// segment membership was last computed or updated") is optional, and this field is
+    /// what decides whether it is reported: a definition acquires a computation time only
+    /// once a call has actually computed the segment's membership, so a definition nothing
+    /// has computed carries none and the member is left unset rather than defaulted to the
+    /// time of the read. Deriving ONE requested profile's membership on a read is not such
+    /// a computation and does not set it.
+    pub last_membership_computed_at: Option<SystemTime>,
 }
 
 impl StoredSegmentDefinition {
@@ -84,6 +95,14 @@ impl StoredSegmentDefinition {
     /// tell "this definition carries no tags" from "tags were not reported".
     pub fn reported_tags(&self) -> Option<HashMap<String, String>> {
         Some(self.tags.clone().unwrap_or_default())
+    }
+
+    /// `LastComputedAt` as a membership answer reports it: the instant the segment's
+    /// membership was last computed, and NOTHING when no computation has been performed
+    /// for this definition — the absence is the signal a client reads "this segment's
+    /// membership has not been computed yet" off.
+    pub fn reported_last_computed_at(&self) -> Option<::aws_smithy_types::DateTime> {
+        self.last_membership_computed_at.map(super::to_date_time)
     }
 
     /// This definition as one item of a listing: every member of the stored record that

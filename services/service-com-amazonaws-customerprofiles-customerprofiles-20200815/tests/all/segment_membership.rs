@@ -521,8 +521,8 @@ async fn membership_follows_the_segment_criteria() {
             "case {case:?}: expected no failures, got {body:?}"
         );
         assert!(
-            body.get("LastComputedAt").is_some(),
-            "case {case:?}: expected LastComputedAt reported, got {body:?}"
+            body.get("LastComputedAt").is_none(),
+            "case {case:?}: expected no LastComputedAt before any computation, got {body:?}"
         );
         let answered = present(case, &body, &ids);
         assert_eq!(
@@ -1036,7 +1036,7 @@ async fn an_absent_domain_or_definition_is_not_found() {
             "a definition the domain does not hold",
             domain,
             "no-such-segment",
-            service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::membership_segment_definition_not_found("no-such-segment"),
+            service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::membership_segment_definition_not_found(),
         ),
     ];
 
@@ -1132,4 +1132,281 @@ async fn the_query_reads_state_and_reflects_later_writes() {
         vec![ALAN],
         "expected the membership the updated attributes imply, got {after:?}"
     );
+}
+
+/// The destination and the role a snapshot create names. Nothing in this assembly answers
+/// the export or the trust-policy question, so the create is served and what the assertions
+/// below are about is the membership computation it performs.
+const SNAPSHOT_DESTINATION: &str = "s3://segment-exports/out";
+const SNAPSHOT_ROLE: &str = "arn:aws:iam::000000000000:role/segment-export";
+
+/// `CreateSegmentSnapshot` over the wire, asserting it succeeded: the call that computes one
+/// segment definition's membership over the profiles the domain holds.
+async fn compute_membership(emulator: &Emulator, domain: &str, name: &str) {
+    let (status, body) = emulator
+        .post(
+            &format!("/domains/{domain}/segments/{name}/snapshots"),
+            json!({
+                "DataFormat": "CSV",
+                "DestinationUri": SNAPSHOT_DESTINATION,
+                "RoleArn": SNAPSHOT_ROLE,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected CreateSegmentSnapshot 200, got {status} {body:?}"
+    );
+}
+
+/// `CreateSegmentDefinition` over the wire with whatever criteria the row names, asserting it
+/// succeeded.
+async fn define_segment_with(emulator: &Emulator, domain: &str, name: &str, criteria: Value) {
+    let mut body = criteria;
+    body["DisplayName"] = json!(name);
+    let (status, answered) = emulator
+        .post(&format!("/domains/{domain}/segment-definitions/{name}"), body)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected CreateSegmentDefinition 200, got {status} {answered:?}"
+    );
+}
+
+/// RULE: `LastComputedAt` is optional and reports a computation of the segment's membership
+/// the service actually recorded, so it is ABSENT from the answer for a definition no
+/// computation has been performed for — deriving the answers one query asks for records no
+/// computation, however many times it is asked.
+///
+/// The rows differ along what the rule generalises over: which criteria the definition
+/// carries (criteria that hold of a requested profile, criteria that hold of none, criteria
+/// this service cannot evaluate at all), how many ids the query names and whether the domain
+/// holds a profile for them, and how often the query is repeated.
+#[tokio::test]
+async fn last_computed_at_is_absent_until_a_computation_is_recorded() {
+    let emulator = Emulator::new();
+    let domain = "membership-uncomputed";
+    emulator.create_domain(domain, 30).await;
+    let ids = create_profiles(&emulator, domain).await;
+    let requested: Vec<&str> = ids.iter().map(|(_, id)| id.as_str()).collect();
+    let first = vec![requested[0]];
+
+    let cases: Vec<(&str, Value, Vec<&str>, usize)> = vec![
+        (
+            "criteria that hold of a requested profile",
+            json!({
+                "SegmentGroups": one_group(
+                    "ALL",
+                    "ALL",
+                    vec![profile_dimension(json!({ "FirstName": condition("INCLUSIVE", &["Ada"]) }))],
+                ),
+            }),
+            requested.clone(),
+            1,
+        ),
+        (
+            "criteria that hold of none of the requested profiles",
+            json!({
+                "SegmentGroups": one_group(
+                    "ALL",
+                    "ALL",
+                    vec![profile_dimension(
+                        json!({ "FirstName": condition("INCLUSIVE", &["Grace"]) }),
+                    )],
+                ),
+            }),
+            requested.clone(),
+            1,
+        ),
+        (
+            "one id, queried twice",
+            json!({
+                "SegmentGroups": one_group(
+                    "ALL",
+                    "ALL",
+                    vec![profile_dimension(json!({ "LastName": condition("INCLUSIVE", &["Turing"]) }))],
+                ),
+            }),
+            first.clone(),
+            2,
+        ),
+        (
+            "an id the domain holds no profile for",
+            json!({
+                "SegmentGroups": one_group(
+                    "ALL",
+                    "ALL",
+                    vec![profile_dimension(json!({ "FirstName": condition("INCLUSIVE", &["Ada"]) }))],
+                ),
+            }),
+            vec!["0123456789abcdef0123456789abcdef"],
+            1,
+        ),
+        (
+            "criteria this service cannot evaluate from a stored profile",
+            json!({ "SegmentSqlQuery": "select * from profiles" }),
+            requested.clone(),
+            1,
+        ),
+    ];
+
+    for (index, (case, criteria, queried, reads)) in cases.iter().enumerate() {
+        let name = format!("uncomputed-{index}");
+        define_segment_with(&emulator, domain, &name, criteria.clone()).await;
+        for read in 0..*reads {
+            let (status, body) = membership(&emulator, domain, &name, queried).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} read {read}: expected GetSegmentMembership 200, got {status} {body:?}"
+            );
+            assert_eq!(
+                body.get("LastComputedAt"),
+                None,
+                "case {case:?} read {read}: expected no LastComputedAt before any computation, \
+                 got {body:?}"
+            );
+        }
+    }
+}
+
+/// RULE: once the segment's membership HAS been computed, `LastComputedAt` reports the
+/// instant of that recorded computation — the same instant to every later read, since a read
+/// records none of its own, and only for the definition whose membership was computed.
+#[tokio::test]
+async fn last_computed_at_reports_the_recorded_computation() {
+    let emulator = Emulator::new();
+    let domain = "membership-computed-at";
+    emulator.create_domain(domain, 30).await;
+    let ids = create_profiles(&emulator, domain).await;
+    let requested: Vec<&str> = ids.iter().map(|(_, id)| id.as_str()).collect();
+    for name in ["computed", "untouched"] {
+        define_segment(
+            &emulator,
+            domain,
+            name,
+            one_group(
+                "ALL",
+                "ALL",
+                vec![profile_dimension(
+                    json!({ "FirstName": condition("INCLUSIVE", &["Ada"]) }),
+                )],
+            ),
+        )
+        .await;
+    }
+
+    compute_membership(&emulator, domain, "computed").await;
+
+    let (status, body) = membership(&emulator, domain, "computed", &requested).await;
+    assert_eq!(
+        status, 200,
+        "case \"computed\": expected GetSegmentMembership 200, got {status} {body:?}"
+    );
+    let computed = body
+        .get("LastComputedAt")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| {
+            panic!("case \"computed\": expected the computation reported, got {body:?}")
+        });
+    assert!(
+        computed > 0.0,
+        "case \"computed\": expected an instant of the epoch, got {computed:?}"
+    );
+
+    let (_, again) = membership(&emulator, domain, "computed", &requested).await;
+    assert_eq!(
+        again.get("LastComputedAt").and_then(Value::as_f64),
+        Some(computed),
+        "case \"computed, read again\": expected the same computation, got {again:?}"
+    );
+
+    let (_, untouched) = membership(&emulator, domain, "untouched", &requested).await;
+    assert_eq!(
+        untouched.get("LastComputedAt"),
+        None,
+        "case \"untouched\": expected no computation for the other definition, got {untouched:?}"
+    );
+
+    // Computing the same segment's membership again is the computation it then reports.
+    compute_membership(&emulator, domain, "computed").await;
+    let (_, recomputed) = membership(&emulator, domain, "computed", &requested).await;
+    let latest = recomputed
+        .get("LastComputedAt")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| {
+            panic!("case \"recomputed\": expected the computation reported, got {recomputed:?}")
+        });
+    assert!(
+        latest >= computed,
+        "case \"recomputed\": expected the later computation, got {latest:?} after {computed:?}"
+    );
+}
+
+/// RULE: a membership query naming a segment definition the domain does not hold is refused
+/// with this surface's one fixed sentence for that absence, which has no variable part — the
+/// requested name is not interpolated into it.
+///
+/// The rows differ along the name the request carries: its length (the modelled 1- and
+/// 64-character bounds included), its character classes, and whether it differs from a held
+/// definition only in case or by one character.
+#[tokio::test]
+async fn an_absent_definition_is_refused_with_one_fixed_sentence() {
+    let emulator = Emulator::new();
+    let domain = "membership-absent-names";
+    emulator.create_domain(domain, 30).await;
+    let ids = create_profiles(&emulator, domain).await;
+    let requested: Vec<&str> = ids.iter().map(|(_, id)| id.as_str()).collect();
+    define_segment(
+        &emulator,
+        domain,
+        "named-ada",
+        one_group(
+            "ALL",
+            "ALL",
+            vec![profile_dimension(
+                json!({ "FirstName": condition("INCLUSIVE", &["Ada"]) }),
+            )],
+        ),
+    )
+    .await;
+
+    // The modelled `SegmentDefinitionName` is `len 1..64, pattern ^[a-zA-Z0-9_-]+$`, so the
+    // longest name a request can carry is 64 characters and the shortest is one.
+    let longest = "s".repeat(64);
+    let expected =
+        service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::membership_segment_definition_not_found();
+    // The sentence the service answers this absence with, pinned here so the helper cannot
+    // be reworded without this suite noticing.
+    assert_eq!(
+        expected, "Segment Definition not found.",
+        "expected the service's sentence for an absent segment definition, got {expected:?}"
+    );
+    let names = [
+        ("the shortest name there is", "s"),
+        ("a plain absent name", "no-such-segment"),
+        ("the longest name there is", longest.as_str()),
+        ("digits only", "12345"),
+        ("underscores", "no_such_segment"),
+        ("a held name in another case", "NAMED-ADA"),
+        ("one character more than a held name", "named-adam"),
+    ];
+
+    for (case, name) in names {
+        let (status, body) = membership(&emulator, domain, name, &requested).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status} {body:?}"
+        );
+        assert!(
+            error_code(&body).contains("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the service's fixed sentence, got {:?}",
+            error_message(&body)
+        );
+    }
 }

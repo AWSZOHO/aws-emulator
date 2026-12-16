@@ -234,6 +234,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             segment_sort: input.segment_sort,
             tags: input.tags,
             created_at: now,
+            // Creating a definition states the segment's criteria; it computes nobody's
+            // membership, so the definition starts out with no computation time
+            // ([`crate::state::StoredSegmentDefinition::last_membership_computed_at`]).
+            last_membership_computed_at: None,
         };
 
         // The response is the record that was just stored, so it is the same definition
