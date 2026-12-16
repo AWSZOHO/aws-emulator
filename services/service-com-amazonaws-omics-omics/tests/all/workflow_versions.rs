@@ -182,10 +182,12 @@ fn version_cases() -> Vec<VersionCase> {
     vec![
         VersionCase {
             // Nothing but the two required members: every optional one must be absent,
-            // not defaulted and not borrowed from the workflow.
+            // not defaulted and not borrowed from the workflow — except `tags`, which a
+            // version always reports, EMPTY when the create named none, and
+            // `storageType`, the default for runs that use this version.
             case: "1",
             request: json!({}),
-            expected: json!({ "type": "PRIVATE" }),
+            expected: json!({ "type": "PRIVATE", "tags": {}, "storageType": "DYNAMIC" }),
             absent: vec![
                 "description",
                 "engine",
@@ -194,9 +196,7 @@ fn version_cases() -> Vec<VersionCase> {
                 "digest",
                 "parameterTemplate",
                 "storageCapacity",
-                "storageType",
                 "accelerators",
-                "tags",
                 "readmePath",
                 "workflowBucketOwnerId",
                 "definitionRepositoryDetails",
@@ -282,8 +282,10 @@ fn version_cases() -> Vec<VersionCase> {
                 "definition": "s3://omics-emulator-bucket/ver-4.zip",
                 "digest": expected_digest(other_zip),
                 "engine": WORKFLOW_ENGINES[2],
+                "storageType": "DYNAMIC",
+                "tags": {},
             }),
-            absent: vec!["main", "storageType", "storageCapacity", "tags"],
+            absent: vec!["main", "storageCapacity"],
         },
         VersionCase {
             case: "5",
@@ -302,6 +304,8 @@ fn version_cases() -> Vec<VersionCase> {
             expected: json!({
                 "type": "PRIVATE",
                 "engine": WORKFLOW_ENGINES[3],
+                "storageType": "DYNAMIC",
+                "tags": {},
                 "definitionRepositoryDetails": {
                     "connectionArn": format!(
                         "arn:aws:codeconnections:us-west-2:{ACCOUNT}:connection/omics-emulator"
@@ -443,13 +447,20 @@ async fn a_version_inherits_no_configuration_from_its_workflow() {
             "engine",
             "main",
             "definition",
-            "storageType",
             "storageCapacity",
             "accelerators",
             "readmePath",
             "parameterTemplate",
-            "tags",
         ],
+        &version,
+    );
+    // The two members a version always reports are its OWN, not the workflow's: the
+    // service's default storage selection and an empty tag map, never the workflow's
+    // `STATIC` and its tag.
+    assert_members(
+        "no inheritance",
+        "GetWorkflowVersion",
+        &json!({ "storageType": "DYNAMIC", "tags": {} }),
         &version,
     );
 

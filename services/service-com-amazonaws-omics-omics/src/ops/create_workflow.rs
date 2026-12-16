@@ -298,6 +298,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // `definitionZip` carries no modelled length either, and the content read out of it is
+        // held on the record for the life of the process, so the bound on an archive this
+        // service takes is checked here beside the other caller-sized members.
+        if let Some(why) = crate::state::definition_bounds_rejection(input.definition_zip.as_deref())
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(
+                CreateWorkflowErrorModeled::ValidationException(ValidationException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());
@@ -306,6 +325,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one chance this emulator has to read them.
         let definition_content =
             crate::state::definition_archive(input.definition_zip.as_deref()).unwrap_or_default();
+        // What reading that content established about the WORKFLOW: the entry point it is
+        // entered at, the parameters its inputs take — which `parameterTemplate`'s own
+        // documentation says the service parses out of the definition when the request
+        // carries none — and what the read found, as the record's `statusMessage`.
+        let reading = crate::state::read_definition(
+            input.engine.as_deref(),
+            &definition_content,
+            input.main.as_deref(),
+        );
         let uuid = crate::state::fresh_uuid();
 
         let mut store = state.lock();
@@ -376,15 +404,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // declared is what is stored, and nothing is invented when it declared
             // nothing.
             engine: input.engine,
-            main: input.main,
+            main: reading.main,
             definition: input.definition_uri,
             digest,
             definition_content,
-            parameter_template: input
-                .parameter_template
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
+            // "If this field is blank, Amazon Web Services HealthOmics will automatically
+            // parse the parameter template values from your workflow definition file. To
+            // override these service generated default values, provide a parameter
+            // template." — so a request carrying one is followed, and one carrying none
+            // takes what reading the definition declared.
+            parameter_template: match input.parameter_template {
+                Some(template) if !template.is_empty() => template.into_iter().collect(),
+                _ => reading.parameter_template,
+            },
             storage_capacity: input.storage_capacity,
             storage_type: input.storage_type,
             accelerators: input.accelerators,
@@ -400,7 +432,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // non-terminal `CREATING` and owes the clock its move to `ACTIVE`; a
             // caller that reads it straight away still observes `CREATING`.
             status: crate::state::WORKFLOW_STATUS_CREATING.to_string(),
-            status_message: None,
+            status_message: reading.status_message,
             creation_time_ms: now_ms,
             status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
             tags: input.tags.unwrap_or_default().into_iter().collect(),

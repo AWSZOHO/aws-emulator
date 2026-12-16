@@ -304,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // none rather than inventing entries.
             metadata: None,
             accelerators: workflow.accelerators.clone(),
-            storage_type: workflow.storage_type.clone(),
+            storage_type: workflow.storage_type_output(),
             uuid: Some(workflow.uuid.clone()),
             container_registry_map: workflow.container_registry_map.clone(),
             // `readme` is the address the README's content is served at, reported for a read

@@ -304,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             parameter_template: version.parameter_template_output(),
             status: Some(version.status.clone()),
             status_message: version.status_message.clone(),
-            storage_type: version.storage_type.clone(),
+            storage_type: version.storage_type_output(),
             storage_capacity: version.storage_capacity,
             r#type: Some(version.r#type.clone()),
             tags: version.tags_output(),

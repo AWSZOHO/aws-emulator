@@ -33,7 +33,31 @@ pub const MAX_DEFINITION_ENTRY_BYTES: usize = 256 * 1024;
 
 /// The most bytes this emulator keeps for a WHOLE definition archive, so neither one large
 /// entry nor very many small ones grow this process without a stated ceiling.
+///
+/// It bounds the ARCHIVE the request carried and the content read out of it alike: the
+/// compressed bytes are refused past it ([`definition_bounds_rejection`]) and the entries are
+/// read against what is LEFT of it, so a highly compressible archive expands to no more than
+/// this however its own headers describe it.
 pub const MAX_DEFINITION_BYTES: usize = 1024 * 1024;
+
+/// Why the definition archive a request carries is unacceptable, or `None` when it is within
+/// [`MAX_DEFINITION_BYTES`].
+///
+/// `definitionZip` is a blob the model publishes no length for, so the centralized walk cannot
+/// refuse an oversized one and this is where that bound lives — beside the bounds on the other
+/// caller-sized members a create carries. The archive's content is held in this process's
+/// memory for the life of the record, so an archive past the ceiling is REFUSED rather than
+/// accepted and silently kept nothing of.
+#[must_use]
+pub fn definition_bounds_rejection(definition_zip: Option<&[u8]>) -> Option<String> {
+    let length = definition_zip.map_or(0, <[u8]>::len);
+    (length > MAX_DEFINITION_BYTES).then(|| {
+        format!(
+            "definitionZip carries {length} bytes, more than the {MAX_DEFINITION_BYTES} this \
+             service accepts"
+        )
+    })
+}
 
 /// The document name a WDL workflow's entry point carries when the create named no `main`.
 ///

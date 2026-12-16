@@ -72,6 +72,11 @@ pub use read_set_activations::*;
 mod workflow_definition;
 pub use workflow_definition::*;
 
+/// What reading that archive establishes about the workflow: its entry point, the parameters
+/// its inputs take, and what the read found.
+mod workflow_ingest;
+pub use workflow_ingest::*;
+
 /// The README content a workflow, or one of its versions, was given, and the address a read's
 /// export reports it at.
 mod workflow_readme;
@@ -597,6 +602,21 @@ pub const WORKFLOW_HAS_VERSIONS_MESSAGE: &str = "Cannot delete the requested wor
 /// Source: `smithy_query(query="shape",shape="StorageType")` -> STATIC | DYNAMIC.
 pub const STORAGE_TYPE_STATIC: &str = "STATIC";
 
+/// The modelled `StorageType` value that "dynamically scales the storage up or down, based on
+/// file system utilization", as `storageType`'s own documentation words it.
+///
+/// Source: `smithy_query(query="shape",shape="StorageType")` -> STATIC | DYNAMIC.
+pub const STORAGE_TYPE_DYNAMIC: &str = "DYNAMIC";
+
+/// The `StorageType` a WORKFLOW reports as its default for runs when its create named none.
+///
+/// Recorded service behaviour: every read of a workflow carries a `storageType`, and a
+/// workflow created without one reports this value — the member is the workflow's default for
+/// the runs that use it, and the service resolves that default rather than leaving it unsaid.
+/// A RUN resolves its OWN storage type under its own documented default
+/// ([`DEFAULT_RUN_STORAGE_TYPE`]), which is why the two differ.
+pub const DEFAULT_WORKFLOW_STORAGE_TYPE: &str = STORAGE_TYPE_DYNAMIC;
+
 /// `StorageType` applied when `StartRun` omits `storageType`.
 ///
 /// From that member's own documentation: "By default, the run uses `STATIC` storage
@@ -929,6 +949,12 @@ impl Workflow {
         Some(reported_tags(&self.tags))
     }
 
+    /// `storageType` as every read of a workflow reports it: the default for runs that use
+    /// this workflow, which is [`DEFAULT_WORKFLOW_STORAGE_TYPE`] when the create named none.
+    pub fn storage_type_output(&self) -> Option<String> {
+        reported_storage_type(self.storage_type.as_deref())
+    }
+
     /// `definitionRepositoryDetails` for the repository the create named.
     pub fn definition_repository_details(&self) -> Option<DefinitionRepositoryDetails> {
         definition_repository_details(self.definition_repository.as_ref())
@@ -1002,9 +1028,20 @@ impl WorkflowVersion {
         parameter_template_output(&self.parameter_template)
     }
 
-    /// `tags` as the wire shape wants it: omitted when none were ever set.
+    /// `tags` as every read of a workflow VERSION reports it: the map the version carries,
+    /// EMPTY when it carries none rather than absent — the rule a workflow's own `tags` is
+    /// reported by, so `CreateWorkflowVersion` and `GetWorkflowVersion` report the same
+    /// member for the same version and an SDK caller never has to tell "no tags" from
+    /// "nothing said".
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
-        tags_output(&self.tags)
+        Some(reported_tags(&self.tags))
+    }
+
+    /// `storageType` as every read of a version reports it, under the rule a workflow's own
+    /// is reported by: the default for runs that use this version, which is
+    /// [`DEFAULT_WORKFLOW_STORAGE_TYPE`] when the create named none.
+    pub fn storage_type_output(&self) -> Option<String> {
+        reported_storage_type(self.storage_type.as_deref())
     }
 
     /// `definitionRepositoryDetails` for the repository the create named.
@@ -1535,6 +1572,19 @@ fn parameter_template_output(
             .map(|(name, parameter)| (name.clone(), parameter.clone()))
             .collect()
     })
+}
+
+/// The `storageType` a workflow, or one of its versions, reports: the selection the create or
+/// an update named, and [`DEFAULT_WORKFLOW_STORAGE_TYPE`] for a record that named none.
+///
+/// One rule, stated once, because a workflow and a version model the same member over records
+/// that keep their own copy of it.
+fn reported_storage_type(selection: Option<&str>) -> Option<String> {
+    Some(
+        selection
+            .unwrap_or(DEFAULT_WORKFLOW_STORAGE_TYPE)
+            .to_string(),
+    )
 }
 
 /// `definitionRepositoryDetails` for the repository a create named.
@@ -2950,9 +3000,14 @@ pub fn caller_principal() -> String {
 ///
 /// From `StartRun`'s own documentation: "The run cannot include any parameters that are
 /// not defined in the parameter template." A workflow that declared NO template
-/// constrains nothing — HealthOmics parses the template from the definition file in that
-/// case, which this slice does not read — so this rule has nothing to say about it. A
-/// `parameters` document that is not an object names no parameters at all.
+/// constrains nothing, so this rule has nothing to say about it. A `parameters` document
+/// that is not an object names no parameters at all.
+///
+/// A template entry is named by the input's own name, and a parameters document may spell one
+/// either way the run's performance binds it: the name on its own, or qualified by the
+/// workflow it belongs to (`<workflow>.<input>`), which is how the language writes a
+/// workflow's inputs in a parameters document. Both spellings name the same defined
+/// parameter, so neither is refused.
 pub fn undefined_parameters(
     parameter_template: &BTreeMap<String, WorkflowParameter>,
     parameters: Option<&::aws_smithy_types::Document>,
@@ -2965,10 +3020,25 @@ pub fn undefined_parameters(
     };
     let undefined: Vec<&str> = supplied
         .keys()
-        .filter(|name| !parameter_template.contains_key(name.as_str()))
+        .filter(|name| !defines_parameter(parameter_template, name))
         .map(String::as_str)
         .collect();
     (!undefined.is_empty()).then(|| undefined.join(", "))
+}
+
+/// Whether `parameter_template` defines the parameter a document named, in either spelling a
+/// run's parameters may use it in.
+fn defines_parameter(
+    parameter_template: &BTreeMap<String, WorkflowParameter>,
+    name: &str,
+) -> bool {
+    if parameter_template.contains_key(name) {
+        return true;
+    }
+    match name.split_once('.') {
+        Some((workflow, input)) => !workflow.is_empty() && parameter_template.contains_key(input),
+        None => false,
+    }
 }
 
 /// Why the caller-sized collections on a create or start request are unacceptable,

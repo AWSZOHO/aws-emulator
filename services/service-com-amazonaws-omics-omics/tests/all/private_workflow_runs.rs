@@ -520,11 +520,13 @@ fn workflow_cases() -> Vec<WorkflowCase> {
     let zip_b64 = base64::encode(zip);
     let mut cases = vec![
         // Only the one required member: nothing else may appear from nowhere — except
-        // `tags`, which a workflow always reports, EMPTY when the create named none.
+        // `tags`, which a workflow always reports, EMPTY when the create named none, and
+        // `storageType`, the workflow's default for runs, which a create naming none
+        // leaves at the service's own default.
         WorkflowCase {
             case: "requestId-only",
             request: json!({ "requestId": "req-minimal" }),
-            expected: json!({ "type": "PRIVATE", "tags": {} }),
+            expected: json!({ "type": "PRIVATE", "tags": {}, "storageType": "DYNAMIC" }),
             absent: vec![
                 "name",
                 "description",
@@ -534,7 +536,6 @@ fn workflow_cases() -> Vec<WorkflowCase> {
                 "digest",
                 "parameterTemplate",
                 "storageCapacity",
-                "storageType",
                 "accelerators",
             ],
         },

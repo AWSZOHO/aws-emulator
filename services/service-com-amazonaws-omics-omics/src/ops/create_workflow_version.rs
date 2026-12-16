@@ -293,6 +293,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // As on `CreateWorkflow`: `definitionZip` carries no modelled length, and this version's
+        // own content is held for the life of the process, so the archive's bound is checked
+        // here beside the other caller-sized members.
+        if let Some(why) = crate::state::definition_bounds_rejection(input.definition_zip.as_deref())
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());
@@ -300,6 +317,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a run started from this version is the performance of these documents.
         let definition_content =
             crate::state::definition_archive(input.definition_zip.as_deref()).unwrap_or_default();
+        // What reading that content established about this VERSION, under the rule the
+        // workflow's own definition is read by: its entry point, the parameters its inputs
+        // take and what the read found.
+        let reading = crate::state::read_definition(
+            input.engine.as_deref(),
+            &definition_content,
+            input.main.as_deref(),
+        );
         let uuid = crate::state::fresh_uuid();
 
         let mut store = state.lock();
@@ -405,15 +430,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // declared is what is stored, and nothing is taken from the workflow,
             // whose configuration a version does not inherit.
             engine: input.engine,
-            main: input.main,
+            main: reading.main,
             definition: input.definition_uri,
             digest,
             definition_content,
-            parameter_template: input
-                .parameter_template
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
+            // As on `CreateWorkflow`: a request carrying a parameter template is followed,
+            // and one carrying none takes what reading this version's own definition
+            // declared.
+            parameter_template: match input.parameter_template {
+                Some(template) if !template.is_empty() => template.into_iter().collect(),
+                _ => reading.parameter_template,
+            },
             storage_capacity: input.storage_capacity,
             storage_type: input.storage_type,
             accelerators: input.accelerators,
@@ -431,7 +458,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // non-terminal `CREATING` and owes the clock its move to `ACTIVE`; a
             // caller that reads it straight away still observes `CREATING`.
             status: crate::state::WORKFLOW_STATUS_CREATING.to_string(),
-            status_message: None,
+            status_message: reading.status_message,
             creation_time_ms: now_ms,
             status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
             tags: input.tags.unwrap_or_default().into_iter().collect(),

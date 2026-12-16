@@ -265,15 +265,22 @@ fn workflow_cases() -> Vec<UpdateCase> {
             expected: json!({
                 "name": "tally workflow (renamed)",
                 "description": "before the update",
+                // The create named no storage type, so the read reports the default a
+                // workflow's own storage selection has.
+                "storageType": "DYNAMIC",
             }),
-            absent: &["storageType", "storageCapacity"],
+            absent: &["storageCapacity"],
         },
         UpdateCase {
             case: "the description alone",
             create: json!({ "name": "stable name", "description": "before the update" }),
             update: json!({ "description": "after the update" }),
-            expected: json!({ "name": "stable name", "description": "after the update" }),
-            absent: &["storageType", "storageCapacity"],
+            expected: json!({
+                "name": "stable name",
+                "description": "after the update",
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["storageCapacity"],
         },
         UpdateCase {
             case: "a storage type and capacity the create never set",
@@ -312,15 +319,23 @@ fn workflow_cases() -> Vec<UpdateCase> {
             case: "the capacity at the published lower bound of its range",
             create: json!({ "name": "floor workflow", "storageCapacity": 500 }),
             update: json!({ "storageCapacity": low }),
-            expected: json!({ "name": "floor workflow", "storageCapacity": low }),
-            absent: &["description", "storageType"],
+            expected: json!({
+                "name": "floor workflow",
+                "storageCapacity": low,
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["description"],
         },
         UpdateCase {
             case: "the capacity at the published upper bound of its range",
             create: json!({ "name": "ceiling workflow", "storageCapacity": 500 }),
             update: json!({ "storageCapacity": high }),
-            expected: json!({ "name": "ceiling workflow", "storageCapacity": high }),
-            absent: &["description", "storageType"],
+            expected: json!({
+                "name": "ceiling workflow",
+                "storageCapacity": high,
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["description"],
         },
         UpdateCase {
             case: "the storage type alone, leaving the created capacity",
@@ -341,15 +356,22 @@ fn workflow_cases() -> Vec<UpdateCase> {
             case: "a name at each published length bound",
             create: json!({ "name": "x".repeat(WORKFLOW_NAME_LENGTH.1) }),
             update: json!({ "name": "y".repeat(WORKFLOW_NAME_LENGTH.0) }),
-            expected: json!({ "name": "y".repeat(WORKFLOW_NAME_LENGTH.0) }),
-            absent: &["description", "storageType", "storageCapacity"],
+            expected: json!({
+                "name": "y".repeat(WORKFLOW_NAME_LENGTH.0),
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["description", "storageCapacity"],
         },
         UpdateCase {
             case: "an update naming nothing changes nothing",
             create: json!({ "name": "untouched workflow", "description": "as created" }),
             update: json!({}),
-            expected: json!({ "name": "untouched workflow", "description": "as created" }),
-            absent: &["storageType", "storageCapacity"],
+            expected: json!({
+                "name": "untouched workflow",
+                "description": "as created",
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["storageCapacity"],
         },
     ]
 }
@@ -477,8 +499,13 @@ fn version_cases() -> Vec<UpdateCase> {
             case: "1.0.0",
             create: json!({ "description": "version before the update" }),
             update: json!({ "description": "version after the update" }),
-            expected: json!({ "description": "version after the update" }),
-            absent: &["storageType", "storageCapacity"],
+            expected: json!({
+                "description": "version after the update",
+                // The create named no storage type, so the read reports the default a
+                // version's own storage selection has.
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["storageCapacity"],
         },
         UpdateCase {
             case: "2.0.0",
@@ -523,8 +550,11 @@ fn version_cases() -> Vec<UpdateCase> {
             case: "5.0.0",
             create: json!({ "description": "unchanged version" }),
             update: json!({}),
-            expected: json!({ "description": "unchanged version" }),
-            absent: &["storageType", "storageCapacity"],
+            expected: json!({
+                "description": "unchanged version",
+                "storageType": "DYNAMIC",
+            }),
+            absent: &["storageCapacity"],
         },
     ]
 }
@@ -591,11 +621,18 @@ async fn a_version_update_persists_what_it_names_and_leaves_the_rest() {
     }
 
     // The version's own update reached no further than the version: the workflow it belongs
-    // to still reads as it was created.
+    // to still reads as it was created — whose own storage selection is the default, since
+    // its create named none.
     let workflow = stored_workflow(&router, "the versions' workflow", &workflow_id).await;
     assert_absent(
         "the versions' workflow",
-        &["description", "storageType", "storageCapacity"],
+        &["description", "storageCapacity"],
+        &workflow,
+    );
+    assert_members(
+        "the versions' workflow",
+        "GetWorkflow",
+        &json!({ "storageType": "DYNAMIC" }),
         &workflow,
     );
 }
