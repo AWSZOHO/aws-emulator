@@ -726,4 +726,97 @@ mod tests {
              {rows_exercised}"
         );
     }
+
+    /// The schema document of an Items dataset whose ONE column is a column the record
+    /// states OUTSIDE its properties — `ITEM_ID`, filled from the record's own `itemId`
+    /// member — declared with `declared` verbatim, so the verdict a record gets is the
+    /// verdict that one column gave.
+    fn schema_of_the_exempt_column(declared: &str) -> String {
+        format!(
+            r#"{{"type":"record","name":"Items",
+            "namespace":"com.amazonaws.personalize.schema","fields":[
+            {{"name":"ITEM_ID","type":{declared}}}],"version":"1.0"}}"#
+        )
+    }
+
+    /// One row of the exemption table: the `type` member the exempt column is declared with,
+    /// the `properties` a record carries (`None` for a record carrying none at all), and
+    /// whether the rule refuses the record for that column's type.
+    struct ExemptRow {
+        declared: &'static str,
+        properties: Option<Value>,
+        type_mismatch: bool,
+    }
+
+    fn exempt_row(
+        declared: &'static str,
+        properties: Option<Value>,
+        type_mismatch: bool,
+    ) -> ExemptRow {
+        ExemptRow {
+            declared,
+            properties,
+            type_mismatch,
+        }
+    }
+
+    /// The rows, spanning both halves of the exemption: every form a record states no value
+    /// for the column in, which the exemption admits however the column is declared; and the
+    /// JSON type of a value the record DOES write for it, spanning the declared type (a
+    /// string type, an integer type, a union with `"null"`, a name no value is judged by),
+    /// the JSON type written and the spelling the key is written in.
+    fn exempt_column_rows() -> Vec<ExemptRow> {
+        vec![
+            // The exemption: the column is filled from the record's own member, so no
+            // properties map is asked for it, even declared with a type admitting no null.
+            exempt_row("\"string\"", None, false),
+            exempt_row("\"string\"", Some(json!({})), false),
+            exempt_row("\"string\"", Some(json!({ "genre": "drama" })), false),
+            exempt_row("\"string\"", Some(json!({ "itemId": null })), false),
+            exempt_row("\"long\"", Some(json!({ "ITEM_ID": null })), false),
+            // Its bound: a value the record does write for the column is a value OF that
+            // column, so the type rule is asked of it like any other column's value.
+            exempt_row("\"string\"", Some(json!({ "itemId": "other" })), false),
+            exempt_row("\"string\"", Some(json!({ "ITEM_ID": "other" })), false),
+            exempt_row("\"string\"", Some(json!({ "itemId": 42 })), true),
+            exempt_row("\"string\"", Some(json!({ "ITEM_ID": true })), true),
+            exempt_row("\"long\"", Some(json!({ "itemId": 1_700_000_000 })), false),
+            exempt_row("\"long\"", Some(json!({ "itemId": "other" })), true),
+            exempt_row("[\"null\",\"string\"]", Some(json!({ "itemId": 42 })), true),
+            // A type name no value is judged by states no value rule for this column either.
+            exempt_row("\"bytes\"", Some(json!({ "itemId": 42 })), false),
+        ]
+    }
+
+    /// RULE: a column the record states outside its `properties` is exempt from the
+    /// required-value rule ONLY — leaving it out of the properties map is not leaving it
+    /// unset — so a key the map does write for it states a value OF that column and is
+    /// judged against the column's declared type exactly like any other column's value.
+    #[test]
+    fn an_exempt_column_is_excused_a_value_but_not_the_value_a_record_writes_for_it() {
+        for ExemptRow {
+            declared,
+            properties,
+            type_mismatch,
+        } in exempt_column_rows()
+        {
+            let case = format!("ITEM_ID declared {declared} with properties {properties:?}");
+            let columns = schema_columns(&schema_of_the_exempt_column(declared));
+            let verdict = validate_properties(&columns, &["itemId"], properties.as_ref());
+
+            if type_mismatch {
+                assert_eq!(
+                    verdict,
+                    Err(property_type_mismatch_message("ITEM_ID")),
+                    "case {case:?}: expected the type-mismatch refusal, got {verdict:?}"
+                );
+            } else {
+                assert_eq!(
+                    verdict,
+                    Ok(()),
+                    "case {case:?}: expected the record to fit the column, got {verdict:?}"
+                );
+            }
+        }
+    }
 }

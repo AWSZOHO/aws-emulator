@@ -407,9 +407,11 @@ fn properties_of(stream: Stream, row: &Row) -> Option<String> {
     })
 }
 
-/// The column a refusal states, in the one normal form both of its spellings fold to.
+/// The column a refusal states, in the one normal form both of its spellings fold to —
+/// asked of the crate's own normalisation, so a change to it cannot leave this suite
+/// asserting a stale form.
 fn column_in_message(stream: Stream) -> String {
-    stream.judged_field().replace('_', "").to_lowercase()
+    crate::state::column_in_message(stream.judged_field())
 }
 
 /// An emulator whose tracker belongs to [`GROUP`] and whose interaction dataset carries
@@ -620,6 +622,199 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
             "case {case:?}: the record is ingested, got {:?}",
             emulator.stored_properties(stream)
         );
+    }
+}
+
+/// The columns a record of `stream` states in its own members that a `properties` map may
+/// still write a key for: the member columns no reserved keyword covers
+/// ([`crate::state::RESERVED_PROPERTY_KEYS`] refuses a key naming one of the six it
+/// reserves before any column is read), paired as a properties key spells the column and as
+/// a schema declares it.
+///
+/// `Event` carries the item and the event value as members of its own
+/// (`smithy_query(query="shape", shape="Event")`: `itemId` "corresponds to the `ITEM_ID`
+/// field", `eventValue` "corresponds to the `EVENT_VALUE` field"); `ActionInteraction`
+/// carries the action (`actionId` "corresponds to the `ACTION_ID` field").
+fn member_columns_a_properties_map_may_write(
+    stream: Stream,
+) -> &'static [(&'static str, &'static str)] {
+    match stream {
+        Stream::ItemInteractions => &[("itemId", "ITEM_ID"), ("eventValue", "EVENT_VALUE")],
+        Stream::ActionInteractions => &[("actionId", "ACTION_ID")],
+    }
+}
+
+/// A schema document declaring ONE column, so the answer a record gets is the answer that
+/// column gave: the field `field` with the `type` member `declared_type`, written as the
+/// control plane records a schema.
+fn schema_of_one_column(stream: Stream, field: &str, declared_type: &str) -> String {
+    let record = match stream {
+        Stream::ItemInteractions => "Interactions",
+        Stream::ActionInteractions => "ActionInteractions",
+    };
+    format!(
+        r#"{{"type":"record","name":"{record}","namespace":"com.amazonaws.personalize.schema",
+        "fields":[{{"name":"{field}","type":{declared_type}}}],"version":"1.0"}}"#
+    )
+}
+
+/// One row of the member-column table: the Avro `type` the column is declared with, what
+/// the record's `properties` write for it (`{key}` stands for the properties spelling of
+/// the column's name and `{field}` for the schema's own spelling), and the answer the rule
+/// requires.
+struct MemberColumnRow {
+    declared_type: &'static str,
+    properties: Option<&'static str>,
+    outcome: Outcome,
+}
+
+/// The rows, spanning both halves of the exemption: the forms a record states NO value for
+/// such a column in (no `properties` member at all, an empty map, an explicit `null`),
+/// which the exemption admits however the column is declared; and the JSON type of a value
+/// the record DOES write for it, which the exemption does not touch — spanning the declared
+/// type (a string type, an integer type, a union with `"null"`), the JSON type written and
+/// the spelling the key is written in.
+const MEMBER_COLUMN_ROWS: &[MemberColumnRow] = &[
+    // The exemption: Amazon Personalize fills the column from the record's own member, so
+    // the properties map is never asked for it, even declared with a type admitting no
+    // null.
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: None,
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some("{}"),
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":null}"#),
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""long""#,
+        properties: Some(r#"{"{field}":null}"#),
+        outcome: Outcome::Accepted,
+    },
+    // Its bound: a value the record does write for the column is a value OF that column,
+    // so the type rule is asked of it like any other column's value.
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":"other"}"#),
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{field}":"other"}"#),
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":7}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    MemberColumnRow {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{field}":true}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    MemberColumnRow {
+        declared_type: r#""long""#,
+        properties: Some(r#"{"{key}":1700000000}"#),
+        outcome: Outcome::Accepted,
+    },
+    MemberColumnRow {
+        declared_type: r#""long""#,
+        properties: Some(r#"{"{key}":"other"}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+    MemberColumnRow {
+        declared_type: r#"["null","string"]"#,
+        properties: Some(r#"{"{key}":7}"#),
+        outcome: Outcome::TypeMismatch,
+    },
+];
+
+/// The exemption those member columns carry is from the REQUIRED-value rule only: leaving
+/// one out of a `properties` map is not leaving it unset, but a key the map does write for
+/// one states a value OF that column, so it is checked against the column's declared Avro
+/// type like any other value — a JSON type the type does not hold is
+/// `InvalidInputException` (400) and the stream keeps nothing.
+#[tokio::test]
+async fn a_value_written_for_a_column_the_record_states_in_its_members_is_still_type_checked() {
+    for stream in Stream::ALL {
+        for (key, field) in member_columns_a_properties_map_may_write(stream) {
+            let column = crate::state::column_in_message(field);
+            for row in MEMBER_COLUMN_ROWS {
+                let properties = row.properties.map(|properties| {
+                    properties.replace("{key}", key).replace("{field}", field)
+                });
+                let case = format!(
+                    "{} column {field} declared {} record {properties:?}",
+                    stream.route(),
+                    row.declared_type
+                );
+                let emulator = Emulator::new();
+                emulator.seed_dataset(
+                    stream.dataset_arn(),
+                    Some(&schema_of_one_column(stream, field, row.declared_type)),
+                );
+                emulator.seed_tracker(Some(GROUP));
+
+                let reply = emulator
+                    .post(
+                        stream.route(),
+                        &stream.body(vec![stream.record(properties.as_deref())]),
+                    )
+                    .await;
+
+                match row.outcome.message(&column) {
+                    None => {
+                        assert_eq!(
+                            (reply.status, reply.body.as_str()),
+                            (200, ""),
+                            "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                            reply.status,
+                            reply.error_type,
+                            reply.body
+                        );
+                        let stored = emulator.stored_properties(stream);
+                        let expected: Vec<Option<Value>> = vec![properties.as_deref().map(
+                            |properties| serde_json::from_str(properties).expect("valid JSON"),
+                        )];
+                        assert_eq!(
+                            stored, expected,
+                            "case {case:?}: a record that fits the column is ingested with the \
+                             properties it sent, got {stored:?}"
+                        );
+                    }
+                    Some(expected) => {
+                        assert_eq!(
+                            (reply.status, reply.error_type.as_str()),
+                            (400, "InvalidInputException"),
+                            "case {case:?}: expected HTTP 400 InvalidInputException, got {} {:?} \
+                             {:?}",
+                            reply.status,
+                            reply.error_type,
+                            reply.body
+                        );
+                        assert_eq!(
+                            reply.message(),
+                            expected,
+                            "case {case:?}: expected the message {expected:?}, got {:?}",
+                            reply.body
+                        );
+                        let stored = emulator.stored_properties(stream);
+                        assert!(
+                            stored.is_empty(),
+                            "case {case:?}: a refused batch ingests nothing, got {stored:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
