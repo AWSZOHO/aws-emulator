@@ -206,9 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Answer from the store, so the response is the persisted resource rather than a
-        // value computed beside it.
+        // value computed beside it. This path answers the collaboration as its own record
+        // carries it: the caller's `memberStatus` is the invitation the collaboration
+        // records for it, which creating a membership does not move — the reads of the
+        // collaboration are what resolve that membership
+        // (`crate::state::CleanRoomsState::updated_collaboration_view`).
         let Some(collaboration) =
-            store.collaboration_view_by_id(&input.collaboration_identifier, caller)
+            store.updated_collaboration_view(&input.collaboration_identifier, caller)
         else {
             return Err(UpdateCollaborationErrorModeled::InternalServerException(
                 InternalServerException {

@@ -265,6 +265,16 @@ pub const PROTECTED_QUERY_TERMINAL_STATUSES: [&str; 4] = [
 /// sees it CANCELLING; the due instant is stored rather than slept on.
 pub const PROTECTED_QUERY_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
+/// How many protected-query RUNS one call materialises.
+///
+/// CHOSEN, and the bound on the WORK one request performs: a query's run plans and executes
+/// a caller's statement, bounded on its own, so a call that performed every run the clock
+/// happened to owe would cost that bound times the number of queries due. One run per call
+/// keeps the product bounded by the single run; every other due run stays due, so the next
+/// call performs it and nothing the clock owes is dropped. The same bound
+/// [`MAX_PROTECTED_JOB_RUNS_PER_CALL`] puts on a job's run.
+pub const MAX_PROTECTED_QUERY_RUNS_PER_CALL: usize = 1;
+
 /// The segment a query's results are PARTITIONED by under the key prefix its result
 /// configuration names: the collaboration the query ran in, in the `name=value` form a
 /// partitioned prefix is written in.
@@ -1068,6 +1078,11 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// part of the collaboration — as the creator or as a declared member — without one.
     /// `None` when the caller is not part of the collaboration at all.
     ///
+    /// The status a party has REACHED, which is what every read of a collaboration and of
+    /// its roster reports: the invitation the collaboration records for that party
+    /// ([`Self::roster_member_status_for`]), advanced to ACTIVE by the membership the
+    /// party joined with.
+    ///
     /// A removal outranks the membership: `DeleteMember` "removes the specified member
     /// from a collaboration. The removed member is placed in the Removed status", so a
     /// party that had joined reports REMOVED rather than the ACTIVE its membership would
@@ -1083,6 +1098,32 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         record: &CollaborationRecord,
         account_id: &str,
     ) -> Option<&'static str> {
+        let recorded = self.roster_member_status_for(record, account_id)?;
+        if recorded == MEMBER_STATUS_INVITED
+            && self.membership_of(&record.id, account_id).is_some()
+        {
+            return Some(MEMBER_STATUS_ACTIVE);
+        }
+        Some(recorded)
+    }
+
+    /// The status the collaboration's own ROSTER records for `account_id`: the invitation
+    /// the party was added to the collaboration with (INVITED), or REMOVED once the
+    /// creator has taken it out of the collaboration. `None` when the account is not part
+    /// of the collaboration at all.
+    ///
+    /// This is the membership-independent half of [`Self::member_status_for`]: joining
+    /// does not rewrite what the collaboration recorded for a party, it adds the
+    /// membership that [`Self::member_status_for`] resolves on top of it. The two differ
+    /// for a party that has joined, and a metadata update of the collaboration answers
+    /// this one — the collaboration as that record carries it — while every read of the
+    /// collaboration or of its roster resolves the membership. See
+    /// [`Self::updated_collaboration_view`].
+    pub fn roster_member_status_for(
+        &self,
+        record: &CollaborationRecord,
+        account_id: &str,
+    ) -> Option<&'static str> {
         let part_of_collaboration = account_id == record.creator_account_id
             || record.members.iter().any(|m| m.account_id == account_id);
         if !part_of_collaboration {
@@ -1091,11 +1132,7 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         if record.is_removed(account_id) {
             return Some(MEMBER_STATUS_REMOVED);
         }
-        Some(if self.membership_of(&record.id, account_id).is_some() {
-            MEMBER_STATUS_ACTIVE
-        } else {
-            MEMBER_STATUS_INVITED
-        })
+        Some(MEMBER_STATUS_INVITED)
     }
 
     /// The analysis template `membership_id` already holds under `name`, if any.
@@ -1196,6 +1233,31 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     ) -> Option<Collaboration> {
         let record = self.visible_collaboration(collaboration_id, account_id)?;
         self.collaboration_view(record, account_id)
+    }
+
+    /// The modelled `Collaboration` a metadata UPDATE of the collaboration answers.
+    ///
+    /// The same stored record every other path serves, with one member resolved
+    /// differently: `memberStatus` is the status the collaboration's own roster records
+    /// for the caller ([`Self::roster_member_status_for`]) rather than the status that
+    /// caller has reached ([`Self::member_status_for`]). Editing a collaboration's
+    /// metadata answers the collaboration as that record carries it, so a party that has
+    /// since joined is still reported in the invitation the collaboration holds for it;
+    /// the reads of the collaboration ([`Self::collaboration_view`],
+    /// [`Self::collaboration_summary`]) and of its roster ([`Self::member_summary`]) are
+    /// what resolve the membership and report ACTIVE. The membership's own identifiers
+    /// (`membershipId`/`membershipArn`) are resolved here as everywhere else, so a joined
+    /// caller still reads them back from the update.
+    pub fn updated_collaboration_view(
+        &self,
+        collaboration_id: &str,
+        account_id: &str,
+    ) -> Option<Collaboration> {
+        let record = self.visible_collaboration(collaboration_id, account_id)?;
+        let recorded = self.roster_member_status_for(record, account_id)?;
+        let mut collaboration = self.collaboration_view(record, account_id)?;
+        collaboration.member_status = recorded.to_string();
+        Some(collaboration)
     }
 
     /// The modelled `CollaborationSummary` as `account_id` sees it — the same derived
@@ -1846,21 +1908,47 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// so exactly one caller runs it and a reader meanwhile sees it running — and the
     /// outcome is written back through [`Self::apply_protected_query_run`].
     ///
+    /// At most [`MAX_PROTECTED_QUERY_RUNS_PER_CALL`] runs are claimed, in the order the
+    /// queries were started, so the work ONE call performs is bounded however many queries
+    /// are due at once; the rest stay due and the next call claims them — the bound
+    /// [`CleanRoomsState::claim_due_protected_jobs`] applies to a job's run, for the same
+    /// reason.
+    ///
     /// It changes nothing that is not yet due: a caller reading a query inside that span
     /// sees it SUBMITTED, and a query that has already settled is left where it is.
     pub fn claim_due_protected_queries(&mut self, now: SystemTime) -> Vec<ProtectedQuery> {
-        let mut claimed = Vec::new();
+        // A cancellation settles without a run: the work it abandoned never happened, so
+        // there is nothing to report a result or a duration for, and nothing this call has
+        // to do beyond moving the status.
         for record in self.protected_queries.values_mut() {
-            if record.terminal_due.is_none_or(|due| due > now) {
+            if record.terminal_due.is_none_or(|due| due > now)
+                || record.terminal_status == PROTECTED_QUERY_STATUS_SUCCESS
+            {
                 continue;
             }
             record.terminal_due = None;
-            // A cancellation settles without a run: the work it abandoned never happened,
-            // so there is nothing to report a result or a duration for.
-            if record.terminal_status != PROTECTED_QUERY_STATUS_SUCCESS {
-                record.query.status = record.terminal_status.clone();
+            record.query.status = record.terminal_status.clone();
+        }
+        // The runs that have fallen due, oldest first and no more of them than one call
+        // performs.
+        let due: Vec<String> = self
+            .protected_query_order
+            .iter()
+            .filter(|id| {
+                self.protected_queries.get(*id).is_some_and(|record| {
+                    record.terminal_due.is_some_and(|due| due <= now)
+                        && record.terminal_status == PROTECTED_QUERY_STATUS_SUCCESS
+                })
+            })
+            .take(MAX_PROTECTED_QUERY_RUNS_PER_CALL)
+            .cloned()
+            .collect();
+        let mut claimed = Vec::new();
+        for id in due {
+            let Some(record) = self.protected_queries.get_mut(&id) else {
                 continue;
-            }
+            };
+            record.terminal_due = None;
             record.query.status = PROTECTED_QUERY_STATUS_STARTED.to_string();
             claimed.push(record.query.clone());
         }
@@ -4262,7 +4350,10 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 }
 
 /// Materialize every protected-query transition the clock owes at `now`, RUNNING the
-/// statement of each submitted query whose completion has fallen due.
+/// statement of each submitted query whose completion has fallen due — at most
+/// [`MAX_PROTECTED_QUERY_RUNS_PER_CALL`] of them, so the work ONE call performs is bounded
+/// by the bound on a single run however many queries are due; the rest stay due for the
+/// next call.
 ///
 /// This is what a reporting operation of the protected-query slice calls BEFORE it takes
 /// the store's guard, because a run is work no guard may be held for: the due queries are

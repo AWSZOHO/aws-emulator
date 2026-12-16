@@ -20,6 +20,9 @@
 //!    collaboration-scoped read, the listing, and the memberships in it, which report the
 //!    collaboration's current name — serves the one stored record. A caller that is not the
 //!    collaboration's owner cannot edit it at all.
+//! 3. The `memberStatus` an update answers is the invitation the collaboration RECORDS for
+//!    the calling party; the reads of the collaboration resolve that party's membership and
+//!    report the status it has REACHED. The two differ once the caller has joined.
 //!
 //! Every request goes over the wire through the same `MultiServiceRouter` the production
 //! router uses, with the one harness the suites of this crate share
@@ -378,6 +381,101 @@ async fn an_update_moves_only_the_members_the_request_carries() {
             reported, name,
             "case {label:?}: expected the membership to report {name:?}, got {reported:?}"
         );
+    }
+}
+
+/// The `MemberStatus` values a collaboration reports for the calling party, as
+/// `smithy_query(query="shape",shape="MemberStatus")` lists them: INVITED | ACTIVE | LEFT |
+/// REMOVED.
+const STATUS_INVITED: &str = "INVITED";
+const STATUS_ACTIVE: &str = "ACTIVE";
+
+/// RULE 3: `memberStatus` on the collaboration a METADATA UPDATE answers is the invitation
+/// the collaboration records for the calling party, which creating that party's membership
+/// does not move; every READ of the collaboration — the collaboration-scoped read and the
+/// listing — resolves the membership and reports the status the party has reached. The
+/// membership's own identifiers are resolved on both paths.
+///
+/// The rows differ along the member the update carries and along whether the caller has
+/// joined, which is what the rule generalises over; renaming is one row of it, not the rule.
+#[tokio::test]
+async fn an_update_answers_the_member_status_the_collaboration_records() {
+    let emulator = Emulator::new();
+    let id = created(&emulator, "member-status-rows").await;
+    let path = format!("/collaborations/{id}");
+
+    // Each row is one update, named by the member it carries.
+    let updates: [(&str, Value); 3] = [
+        ("a name-only update", json!({ "name": "member-status-rows-renamed" })),
+        ("a description-only update", json!({ "description": "re-described" })),
+        ("an engine-only update", json!({ "analyticsEngine": "CLEAN_ROOMS_SQL" })),
+    ];
+
+    // Before the caller joins, the invitation it holds IS the status it has reached, so
+    // every path reports INVITED; after it joins, only the update keeps reporting the
+    // invitation.
+    let mut membership_id = String::new();
+    for joined in [false, true] {
+        if joined {
+            let (status, membership) = emulator
+                .create_membership(json!({
+                    "collaborationIdentifier": id,
+                    "queryLogStatus": "DISABLED",
+                }))
+                .await;
+            assert_eq!(status, 200, "CreateMembership answered {membership}");
+            membership_id = at(&membership, "/membership/id").to_string();
+        }
+        let reached = if joined { STATUS_ACTIVE } else { STATUS_INVITED };
+
+        for (label, body) in updates.clone() {
+            let case = format!("{label} with joined={joined}");
+            let (status, answered) = emulator.call("PATCH", &path, Some(body)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status}: {answered}"
+            );
+            let answered_status = at(&answered, "/collaboration/memberStatus");
+            assert_eq!(
+                answered_status, STATUS_INVITED,
+                "case {case:?}: expected the update to answer memberStatus \
+                 {STATUS_INVITED:?}, got {answered_status:?}"
+            );
+
+            // The same update resolves the membership's identifiers, so a joined caller
+            // reads them back from it.
+            let answered_membership = answered
+                .pointer("/collaboration/membershipId")
+                .and_then(Value::as_str);
+            assert_eq!(
+                answered_membership,
+                (!membership_id.is_empty()).then_some(membership_id.as_str()),
+                "case {case:?}: expected the update to answer the caller's membershipId, got \
+                 {answered_membership:?}"
+            );
+
+            let (status, read) = emulator.get_collaboration(&id).await;
+            assert_eq!(status, 200, "case {case:?}: GetCollaboration answered {read}");
+            let read_status = at(&read, "/collaboration/memberStatus");
+            assert_eq!(
+                read_status, reached,
+                "case {case:?}: expected the read to report memberStatus {reached:?}, got \
+                 {read_status:?}"
+            );
+
+            let (_, listed) = emulator.call("GET", "/collaborations", None).await;
+            let summary = listed
+                .pointer("/collaborationList")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.iter().find(|row| at(row, "/id") == id).cloned())
+                .unwrap_or(Value::Null);
+            let listed_status = at(&summary, "/memberStatus");
+            assert_eq!(
+                listed_status, reached,
+                "case {case:?}: expected the listing to report memberStatus {reached:?}, got \
+                 {listed_status:?} in {listed}"
+            );
+        }
     }
 }
 

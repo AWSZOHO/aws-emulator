@@ -1079,6 +1079,52 @@ async fn a_started_query_is_submitted_until_the_clock_runs_it_and_then_reports_t
     );
 }
 
+/// The RUNS one reporting call materialises are bounded
+/// ([`cleanrooms_state::MAX_PROTECTED_QUERY_RUNS_PER_CALL`]), so a caller that starts several
+/// queries at once does not make one later read perform all of their runs — and no run the
+/// clock owes is dropped by that bound: every query still reaches its terminal status, read
+/// by read. The rows differ in how many queries are due together, which is what the bound
+/// generalises over.
+#[tokio::test]
+async fn every_query_the_clock_owes_a_run_settles_whatever_the_per_call_bound_is() {
+    let bound = cleanrooms_state::MAX_PROTECTED_QUERY_RUNS_PER_CALL;
+    assert!(bound >= 1, "one call must materialise at least one run, got {bound}");
+
+    let emulator = Emulator::new();
+    for due_together in [1usize, bound + 1, bound + 3] {
+        let case = format!("{due_together} queries due together");
+        let membership = simple_membership(&emulator, &format!("bounded-{due_together}")).await;
+        let membership_id = membership["id"].as_str().expect("membership id").to_string();
+
+        let mut query_ids = Vec::with_capacity(due_together);
+        for index in 0..due_together {
+            let (status, started) = start_query(&emulator, &membership_id, minimal_query()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected StartProtectedQuery 200 for query {index}, got {status} \
+                 with {started}"
+            );
+            query_ids.push(
+                started["protectedQuery"]["id"]
+                    .as_str()
+                    .expect("protected query id")
+                    .to_string(),
+            );
+        }
+
+        // Each query is read until it reports a terminal status: the runs the bound left due
+        // are performed by the calls that follow, so every one of them settles.
+        for (index, query_id) in query_ids.iter().enumerate() {
+            let settled = poll_until_terminal(&emulator, &membership_id, query_id).await;
+            let status = settled["status"].as_str().unwrap_or("<absent>");
+            assert!(
+                cleanrooms_state::protected_query_is_terminal(status),
+                "case {case:?}: query {index} never settled, got {status:?} in {settled}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn get_protected_query_is_addressed_under_the_membership_that_started_it() {
     let emulator = Emulator::new();
