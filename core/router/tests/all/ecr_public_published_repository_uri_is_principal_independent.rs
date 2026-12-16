@@ -33,6 +33,19 @@
 //! Which domain the fixed labels stand over, for each address this process can be served at,
 //! has its home in the ecr-public crate's own `published_gallery_address` suite, which stands up
 //! one emulator per address form. It is read here only as the precondition this suite rests on.
+//!
+//! The second test reads the same rule as a SHAPE rather than as one authority literal, along
+//! the path an identity-based policy takes a repository through: a principal that may only read
+//! is refused the create, the same inline policy is widened with the missing `Allow`, and the
+//! repository the identical call then makes is read back — by that principal, by the account's
+//! own credential, through the named read, the unfiltered page and the delete that echoes the
+//! record last. Every one of those answers has to carry an authority whose first two labels are
+//! exactly `public` and `ecr` over a non-empty domain, with no account id, no `dkr` label and no
+//! Region label, followed by the registry's alias and the repository's own name — and
+//! `registryUri + "/" + repositoryName == repositoryUri` with `DescribeRegistries`. Asserting
+//! the shape, rather than the one authority this suite's emulator is served at, is what makes
+//! the test say "a public registry's URI" rather than "the string this build happens to
+//! compose".
 
 use std::sync::Arc;
 
@@ -57,6 +70,22 @@ const ADMIN_KEY: &str = "AKIDECRPUBLICGALLERYADMIN";
 /// The authority AWS serves its public gallery at — a host this emulator neither is nor answers
 /// for, asserted absent from every published value.
 const AWS_GALLERY_HOST: &str = "public.ecr.aws";
+
+/// The two fixed labels an ECR Public registry authority LEADS with, as `Registry$registryUri`'s
+/// "universal prefix" spells them: what a client reads to tell a public registry's URI from a
+/// private `<account>.dkr.ecr.<region>` one.
+const GALLERY_PREFIX_LABELS: [&str; 2] = ["public", "ecr"];
+
+/// A label that belongs to the PRIVATE registry's authority and so to no public one.
+const PRIVATE_REGISTRY_LABEL: &str = "dkr";
+
+/// The status and wire error code an authorization refusal carries: the AWS "Common Errors"
+/// table's `AccessDeniedException`, which the ecr-public model does not declare because the
+/// decision is taken before the operation runs.
+const ACCESS_DENIED: (u16, &str) = (400, "AccessDeniedException");
+
+/// The status and wire error code a read of a repository this registry does not hold carries.
+const REPOSITORY_NOT_FOUND: (u16, &str) = (400, "RepositoryNotFoundException");
 
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
@@ -192,6 +221,26 @@ impl Emulator {
         operation: &str,
         body: Value,
     ) -> Value {
+        let (status, answered) = self
+            .ecr_public_attempt(case, access_key_id, host, operation, body)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from {operation}, got {status} with {answered}"
+        );
+        answered
+    }
+
+    /// The same call, answering the status beside the body whatever it is: the refusal arm
+    /// below reads a 400, and the body of one is the error it carries.
+    async fn ecr_public_attempt(
+        &self,
+        case: &str,
+        access_key_id: &str,
+        host: Option<&str>,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let mut request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -222,11 +271,7 @@ impl Emulator {
                 String::from_utf8_lossy(&payload)
             )
         });
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from {operation}, got {status} with {answered}"
-        );
-        answered
+        (status, answered)
     }
 
     /// One awsQuery call against `signing_name`, signed by `access_key_id`.
@@ -285,16 +330,7 @@ impl Emulator {
             .iam(case, "CreateUser", &[("UserName", user_name.to_string())])
             .await;
         let user_arn = element(&created, "Arn");
-        self.iam(
-            case,
-            "PutUserPolicy",
-            &[
-                ("UserName", user_name.to_string()),
-                ("PolicyName", "scoped".to_string()),
-                ("PolicyDocument", inline_policy(actions)),
-            ],
-        )
-        .await;
+        self.put_inline_policy(case, user_name, actions).await;
         let minted = self
             .iam(
                 case,
@@ -326,6 +362,33 @@ impl Emulator {
              {reported:?}"
         );
         access_key_id
+    }
+
+    /// Write (or rewrite) the one inline policy of `user_name` under the same policy name, so a
+    /// later put REPLACES what the principal carried rather than adding a second document.
+    async fn put_inline_policy(&self, case: &str, user_name: &str, actions: &[&str]) {
+        self.iam(
+            case,
+            "PutUserPolicy",
+            &[
+                ("UserName", user_name.to_string()),
+                ("PolicyName", "scoped".to_string()),
+                ("PolicyDocument", inline_policy(actions)),
+            ],
+        )
+        .await;
+    }
+
+    /// `Registry$registryUri` as `DescribeRegistries` reports it — the registry-wide half of the
+    /// same composition, which a repository's own URI has to extend.
+    async fn published_registry_uri(&self, case: &str) -> String {
+        let described = self
+            .ecr_public(case, ADMIN_KEY, None, "DescribeRegistries", json!({}))
+            .await;
+        described["registries"][0]["registryUri"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a registryUri, got {described}"))
     }
 
     /// The PRIMARY alias of this account's registry, as `DescribeRegistries` reports it — the
@@ -427,6 +490,68 @@ fn assert_published_uri(
             "case {case:?}: {label} ({unwanted:?}) does not belong in {uri:?}"
         );
     }
+}
+
+/// The error code an awsJson response carries, and the empty string for an answer that is no
+/// error at all.
+fn code_of(body: &Value) -> String {
+    // `__type` is often qualified (`com.amazonaws…#Code`); the code is its last segment.
+    body["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit(['#', '.'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Assert `uri` keeps the SHAPE of an ECR Public registry URI — the authority's first two labels
+/// exactly [`GALLERY_PREFIX_LABELS`] over a non-empty domain, carrying no account id, no
+/// `dkr` label and no Region label, and `expected_path` after it.
+///
+/// Asserted as a shape rather than against the one authority this suite's emulator is served at,
+/// because the domain those fixed labels stand over follows where this process is served while
+/// the labels, the absences and the path do not: they are what tells a public registry's URI
+/// from a private `<account>.dkr.ecr.<region>` one, whatever endpoint answered the call.
+fn assert_public_registry_shape(case: &str, uri: &str, expected_path: &str) {
+    let (authority, path) = uri
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} carries no registry path"));
+    let labels: Vec<&str> = authority.split('.').collect();
+    let [public, ecr] = GALLERY_PREFIX_LABELS;
+    assert!(
+        labels.len() > GALLERY_PREFIX_LABELS.len()
+            && labels[0].eq_ignore_ascii_case(public)
+            && labels[1].eq_ignore_ascii_case(ecr),
+        "case {case:?}: expected the labels {public}.{ecr} over a domain, got {authority:?}"
+    );
+    let domain = labels[GALLERY_PREFIX_LABELS.len()..].join(".");
+    assert!(
+        !domain.is_empty() && !domain.split('.').any(str::is_empty),
+        "case {case:?}: expected a non-empty domain under {public}.{ecr}, got {authority:?}"
+    );
+    // What a public registry's authority is NOT: the private registry's `dkr` label, a Region
+    // label, the owning account — published in `registryId` instead — or a host AWS serves its
+    // own gallery at, which resolves at AWS's infrastructure rather than near this process.
+    for (label, unwanted) in [
+        ("the private registry's label", PRIVATE_REGISTRY_LABEL.to_string()),
+        ("a Region label", API_REGION.to_string()),
+        ("the owning account", engine::EMULATOR_ACCOUNT_ID.to_string()),
+    ] {
+        assert!(
+            !authority.to_ascii_lowercase().contains(&unwanted),
+            "case {case:?}: {label} ({unwanted:?}) does not belong in {authority:?}"
+        );
+    }
+    assert!(
+        !authority.eq_ignore_ascii_case(AWS_GALLERY_HOST),
+        "case {case:?}: expected no authority of AWS's own gallery, got {authority:?}"
+    );
+    assert_eq!(
+        path, expected_path,
+        "case {case:?}: expected the registry's alias and the repository's own name after the \
+         authority, got {path:?}"
+    );
 }
 
 /// The element of an unfiltered `DescribeRepositories` page that names `name`.
@@ -538,5 +663,141 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                 );
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_granted_creates_repository_is_published_with_the_public_registry_shape() {
+    // RULE as a SHAPE, along the path an identity-based policy takes a repository through: an
+    // ECR Public URI's authority leads with the two fixed labels over a non-empty domain and
+    // carries no account id, no `dkr` label and no Region label, then the registry's alias and
+    // the repository's own name — whichever principal created the repository, whichever reads
+    // it back, and through every operation that publishes one.
+    let emulator = Emulator::new();
+    let alias = emulator.primary_registry_alias("the registry's own alias").await;
+    // The registry-wide half of the same composition, which every repository's URI extends.
+    let registry_case = "the registry's own URI";
+    let registry_uri = emulator.published_registry_uri(registry_case).await;
+    assert_public_registry_shape(registry_case, &registry_uri, &alias);
+
+    for (index, name) in REPOSITORY_NAMES.iter().enumerate() {
+        // One principal per row, so each row's create is really refused before its own grant.
+        let user_name = format!("gallery-grantee-{index}");
+        let case = format!("{name:?}, created once its principal is granted the create");
+        let grantee = emulator.principal(&case, &user_name, READER_GRANTS).await;
+
+        // Nothing answers to the name yet, so the URI read back below belongs to the repository
+        // this grant made rather than to one the fixture already held.
+        let (status, absent) = emulator
+            .ecr_public_attempt(
+                &case,
+                ADMIN_KEY,
+                None,
+                "DescribeRepositories",
+                json!({"repositoryNames": [name]}),
+            )
+            .await;
+        assert_eq!(
+            (status, code_of(&absent).as_str()),
+            REPOSITORY_NOT_FOUND,
+            "case {case:?}: a name the registry does not hold must be refused, got {status} \
+             {absent}"
+        );
+
+        // The create is refused while no statement of the principal's policy allows it …
+        let create = json!({"repositoryName": name});
+        let (status, refused) = emulator
+            .ecr_public_attempt(
+                &case,
+                &grantee,
+                Some(&sdk_endpoint_host()),
+                "CreateRepository",
+                create.clone(),
+            )
+            .await;
+        assert_eq!(
+            (status, code_of(&refused).as_str()),
+            ACCESS_DENIED,
+            "case {case:?}: a create no identity-based policy allows must be refused, got \
+             {status} {refused}"
+        );
+
+        // … and the IDENTICAL call succeeds once that same inline policy carries it. What the
+        // create publishes is the shape, not the socket the call was answered at.
+        emulator
+            .put_inline_policy(&case, &user_name, AUTHOR_GRANTS)
+            .await;
+        let created = emulator
+            .ecr_public(
+                &case,
+                &grantee,
+                Some(&sdk_endpoint_host()),
+                "CreateRepository",
+                create,
+            )
+            .await;
+        let published = published_uri(&case, &created["repository"]);
+        let path = format!("{alias}/{name}");
+        assert_public_registry_shape(&case, &published, &path);
+        assert_eq!(
+            published,
+            format!("{registry_uri}/{name}"),
+            "case {case:?}: expected the registry's own URI followed by the repository's name, \
+             got {published:?}"
+        );
+
+        // Both principals read the same shaped value back, through the read that names the
+        // repository and through the page that does not.
+        for (reader, access_key_id) in [
+            ("the creating principal", grantee.as_str()),
+            ("the account's own credential", ADMIN_KEY),
+        ] {
+            let case = format!("{reader} reading {name:?} back");
+            let named = emulator
+                .ecr_public(
+                    &case,
+                    access_key_id,
+                    None,
+                    "DescribeRepositories",
+                    json!({"repositoryNames": [name]}),
+                )
+                .await;
+            let read = published_uri(&case, &named["repositories"][0]);
+            assert_public_registry_shape(&case, &read, &path);
+            assert_eq!(
+                read, published,
+                "case {case:?}: expected the value the create published, got {read:?}"
+            );
+
+            let page = emulator
+                .ecr_public(&case, access_key_id, None, "DescribeRepositories", json!({}))
+                .await;
+            let paged = published_uri(&case, listed(&case, &page, name));
+            assert_public_registry_shape(&case, &paged, &path);
+            assert_eq!(
+                paged, published,
+                "case {case:?}: expected the page to publish the address the create published, \
+                 got {paged:?}"
+            );
+        }
+
+        // The delete is the last reader of the record and must not disagree with it.
+        let case = format!("the delete of {name:?}");
+        let deleted = emulator
+            .ecr_public(
+                &case,
+                ADMIN_KEY,
+                None,
+                "DeleteRepository",
+                json!({"repositoryName": name}),
+            )
+            .await;
+        let echoed = published_uri(&case, &deleted["repository"]);
+        assert_public_registry_shape(&case, &echoed, &path);
+        assert_eq!(
+            echoed, published,
+            "case {case:?}: expected the delete to echo the address the create published, got \
+             {echoed:?}"
+        );
     }
 }
