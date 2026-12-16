@@ -388,7 +388,7 @@ pub struct Instance {
     /// instance is EC2's resource and the zone it was launched in is EC2's to report
     /// ([`ec2`]), so an answer carrying no `Placement$AvailabilityZone` leaves the zone
     /// unestablished rather than standing in for one — the same way an unreadable lifecycle
-    /// state establishes nothing ([`ec2::InstanceLookup::Unanswered`]) and a half-reported
+    /// state establishes nothing ([`Instance::state`]) and a half-reported
     /// tag set is not known at all. The field is therefore optional rather than an empty
     /// string: the modelled `AvailabilityZone` member is 6..32 characters long, so no zone a
     /// caller can legally name equals the empty string, and comparing against one would
@@ -400,8 +400,17 @@ pub struct Instance {
     /// nothing reported it; named in the serial-console refusal
     /// ([`Instance::serial_console_unsupported_type`]), which is the only answer it decides.
     pub instance_type: Option<String>,
-    /// The lifecycle state.
-    pub state: InstanceState,
+    /// The lifecycle state, as whoever answered for the instance REPORTED it, and `None`
+    /// where nothing reported a state this service knows.
+    ///
+    /// A state nobody established is not a state that refuses a push: the instance is EC2's
+    /// resource and its lifecycle state is EC2's to report ([`ec2`]), so an answer carrying
+    /// no `Instance$State`, or one naming a value this service cannot read, leaves the state
+    /// unestablished rather than standing in for one — the same way an unreported zone, an
+    /// unreported instance type and an unestablished serial-console capability do. What a
+    /// push decides on is [`Instance::connect_blocked`], which refuses only a state that WAS
+    /// reported and that cannot take a key.
+    pub state: Option<InstanceState>,
     /// Whether this instance type supports the EC2 serial console ("Only Nitro instance
     /// types are currently supported", per `EC2InstanceTypeInvalidException`) — as whoever
     /// answered for the instance ESTABLISHED it, and `None` where nothing established it.
@@ -410,7 +419,7 @@ pub struct Instance {
     /// instance answers the question from its own instance-type catalog ([`ec2`]), and an
     /// answer that carries no value for it leaves the question open rather than answering it
     /// "no" — the same way an unreadable lifecycle state establishes nothing
-    /// ([`ec2::InstanceLookup::Unanswered`]) and an unanswered account-level grant falls back
+    /// ([`Instance::state`]) and an unanswered account-level grant falls back
     /// to [`ComAmazonawsEc2instanceconnectAwsec2instanceconnectserviceState::serial_console_access_enabled`]
     /// instead of refusing. What a push decides on is therefore
     /// [`Instance::serial_console_unsupported_type`], which refuses only an established "no".
@@ -449,7 +458,7 @@ impl Instance {
             instance_id: instance_id.into(),
             availability_zone: Some(availability_zone.into()),
             instance_type: Some(instance_type.into()),
-            state,
+            state: Some(state),
             serial_console_supported: Some(serial_console_supported),
             tags: None,
         }
@@ -488,9 +497,24 @@ impl Instance {
             .filter(|launched_in| *launched_in != named)
     }
 
+    /// Why a key push at this instance is refused for its lifecycle state, together with the
+    /// state the refusal states it was found in; `None` where nothing refuses the push.
+    ///
+    /// Nothing refuses it in two cases: a state that can still take a key
+    /// ([`InstanceState::blocks_connect`]), and a state nobody established
+    /// ([`Instance::state`] `None`). The refusal states, as a fact, which lifecycle state the
+    /// instance was found in, and that is a fact only whoever answered for the instance can
+    /// establish — the same rule [`Instance::serial_console_unsupported_type`] and
+    /// [`Instance::launched_outside`] are held to.
+    #[must_use]
+    pub fn connect_blocked(&self) -> Option<(ConnectBlocked, InstanceState)> {
+        let state = self.state?;
+        Some((state.blocks_connect()?, state))
+    }
+
     /// The same entry in another lifecycle state (a stop, a start, a termination).
     pub fn in_state(mut self, state: InstanceState) -> Self {
-        self.state = state;
+        self.state = Some(state);
         self
     }
 
@@ -721,7 +745,7 @@ impl ComAmazonawsEc2instanceconnectAwsec2instanceconnectserviceState {
     pub fn set_instance_state(&mut self, instance_id: &str, state: InstanceState) -> bool {
         match self.instances.get_mut(instance_id) {
             Some(instance) => {
-                instance.state = state;
+                instance.state = Some(state);
                 true
             }
             None => false,
@@ -1015,6 +1039,59 @@ mod tests {
             assert_eq!(
                 refused_for, expected,
                 "case {case:?}: expected the refusal to name {expected:?}, got {refused_for:?}"
+            );
+        }
+    }
+
+    /// One row of the reported-state table: what the case is called, the lifecycle state
+    /// whoever answered for the instance established (`None` where nothing established one),
+    /// and why a push at it is refused together with the state the refusal states (`None` for
+    /// a push nothing refuses).
+    type ReportedStateRow = (
+        &'static str,
+        Option<InstanceState>,
+        Option<(ConnectBlocked, InstanceState)>,
+    );
+
+    /// A push is refused for the instance's lifecycle state only where that state WAS
+    /// established: a record whose state nothing established refuses nothing, the same way an
+    /// unreported zone, an unreported instance type and an unestablished serial-console
+    /// capability refuse nothing.
+    #[test]
+    fn a_lifecycle_state_refuses_a_push_only_where_it_was_established() {
+        let rows: Vec<ReportedStateRow> = vec![
+            ("no lifecycle state established at all", None, None),
+            ("pending", Some(InstanceState::Pending), None),
+            ("running", Some(InstanceState::Running), None),
+            (
+                "stopping",
+                Some(InstanceState::Stopping),
+                Some((ConnectBlocked::InvalidState, InstanceState::Stopping)),
+            ),
+            (
+                "stopped",
+                Some(InstanceState::Stopped),
+                Some((ConnectBlocked::InvalidState, InstanceState::Stopped)),
+            ),
+            (
+                "shutting-down",
+                Some(InstanceState::ShuttingDown),
+                Some((ConnectBlocked::InvalidState, InstanceState::ShuttingDown)),
+            ),
+            (
+                "terminated",
+                Some(InstanceState::Terminated),
+                Some((ConnectBlocked::InvalidState, InstanceState::Terminated)),
+            ),
+        ];
+
+        for (case, state, expected) in rows {
+            let mut instance = running(Some("us-east-1a"));
+            instance.state = state;
+            let blocked = instance.connect_blocked();
+            assert_eq!(
+                blocked, expected,
+                "case {case:?}: expected the push to be refused by {expected:?}, got {blocked:?}"
             );
         }
     }

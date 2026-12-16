@@ -20,6 +20,10 @@
 //! registry ([`super::seed_instances`]) rather than inventing an answer here. Applying that
 //! rule is [`InstanceLookup::resolve`], which is where both pushes resolve the instance a
 //! key is pushed at.
+//!
+//! A fact MISSING from an answer EC2 did give is not an answer that was never given: the
+//! record EC2 reported is carried back with that one fact unestablished — which refuses
+//! nothing — rather than discarded in favour of this service's own registry.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +40,10 @@ pub enum InstanceLookup {
     /// EC2 answered, and holds no instance with that id.
     Absent,
     /// EC2 could not be asked at all, so nothing is known about the id.
+    ///
+    /// The ABSENCE of an answer, not an answer missing a fact: an instance EC2 reported
+    /// without one of the members a push reads is [`Self::Owned`] with that member
+    /// unestablished, because EC2 did answer for it.
     Unanswered,
 }
 
@@ -115,9 +123,11 @@ fn client(
 /// EVERY member of that record is only as established as EC2's answer made it: a member EC2
 /// did not report is carried back as unreported rather than as a value standing in for it, so
 /// nothing this service answers later rests on a fact EC2 never stated — the lifecycle state
-/// that decides every other answer leaves the whole lookup unanswered, and the zone
-/// ([`reported_zone`]), the instance type and the tag set ([`known_tags`]) are carried as
-/// absent.
+/// ([`reported_state`]), the zone ([`reported_zone`]), the instance type
+/// ([`reported_instance_type`]) and the tag set ([`known_tags`]) are each carried as absent.
+/// An absent member leaves the answer EC2 DID give standing: the instance it reported is
+/// still the instance the push is served against, and nothing falls back to this service's
+/// own registry for it.
 pub async fn instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -161,51 +171,75 @@ pub async fn instance(
         return InstanceLookup::Absent;
     };
 
-    // The lifecycle state decides every other answer, so a value this service cannot read
-    // establishes nothing rather than standing in for a state EC2 did not name.
-    let Some(state) = reported
+    // Whether the type EC2 reported supports the serial console is EC2's instance-type
+    // catalog's to establish, and an answer it does not establish is carried back AS
+    // unestablished: a catalog answer with no hypervisor on it (a bare metal type runs none at
+    // all) states nothing about the Nitro System, so it is not read as the fact that the type
+    // is not Nitro — the same rule the lifecycle state, the zone and the account-level grant
+    // ([`serial_console_access_enabled`]) are held to.
+    let serial_console_supported =
+        instance_type_is_nitro(ctx, region, reported_instance_type(reported).as_deref()).await;
+
+    InstanceLookup::Owned(reported_instance(
+        instance_id,
+        reported,
+        serial_console_supported,
+    ))
+}
+
+/// The record EC2's answer establishes for one instance it reported, with every member only
+/// as established as that answer made it.
+///
+/// `serial_console_supported` is the second question, asked of EC2's instance-type catalog
+/// ([`instance_type_is_nitro`]) rather than read off this answer, and is passed in as whatever
+/// that catalog established.
+fn reported_instance(
+    instance_id: &str,
+    reported: &::aws_sdk_ec2::types::Instance,
+    serial_console_supported: Option<bool>,
+) -> Instance {
+    Instance {
+        instance_id: instance_id.to_string(),
+        availability_zone: reported_zone(reported),
+        instance_type: reported_instance_type(reported),
+        state: reported_state(reported),
+        serial_console_supported,
+        // The instance's tags are EC2's too (`Instance$Tags`), and a key push is authorized
+        // over them, so the set EC2 reported is carried back — as a set that is KNOWN only
+        // where EC2 reported it in full ([`known_tags`]).
+        tags: known_tags(reported.tags()),
+    }
+}
+
+/// The lifecycle state EC2 reported an instance in (`Instance$State`, `InstanceState$Name`),
+/// and `None` where its answer named no state this service knows.
+///
+/// Both `Instance$State` and `InstanceState$Name` are optional members of EC2's own answer, and
+/// a refusal taken on the state states, as a fact, which state the instance was found in — so
+/// an answer carrying neither, or naming a value this service cannot read, establishes no
+/// state rather than standing in for one. That leaves the rest of EC2's answer standing: the
+/// instance it reported IS the instance the push is served against, with its state
+/// unestablished and therefore refusing nothing ([`Instance::connect_blocked`]), exactly as an
+/// unreported zone ([`reported_zone`]) and an unestablished serial-console capability refuse
+/// nothing. It is NOT [`InstanceLookup::Unanswered`], which is the absence of an answer
+/// altogether and is the one case this service's own registry decides.
+fn reported_state(reported: &::aws_sdk_ec2::types::Instance) -> Option<InstanceState> {
+    reported
         .state()
         .and_then(|state| state.name())
         .and_then(|name| InstanceState::from_ec2_name(name.as_str()))
-    else {
-        ::tracing::debug!(
-            %region,
-            %instance_id,
-            "Amazon EC2 reported the instance of a key push in no lifecycle state this \
-             service knows"
-        );
-        return InstanceLookup::Unanswered;
-    };
+}
 
-    // The instance type is EC2's to report too, and a type it did not report is carried back
-    // as unreported rather than as a type-shaped value: `InstanceType` names a type, so the
-    // empty string is not one of them.
-    let instance_type = reported
+/// The instance type EC2 reported for an instance (`Instance$InstanceType`), and `None` where
+/// it reported none.
+///
+/// A type it did not report is carried back as unreported rather than as a type-shaped value:
+/// `InstanceType` names a type, so the empty string is not one of them.
+fn reported_instance_type(reported: &::aws_sdk_ec2::types::Instance) -> Option<String> {
+    reported
         .instance_type()
         .map(|instance_type| instance_type.as_str().to_string())
-        .filter(|instance_type| !instance_type.is_empty());
-    // Whether that type supports the serial console is EC2's instance-type catalog's to
-    // establish, and an answer it does not establish is carried back AS unestablished: a
-    // catalog answer with no hypervisor on it (a bare metal type runs none at all) states
-    // nothing about the Nitro System, so it is not read as the fact that the type is not
-    // Nitro — the same rule the lifecycle state above and the account-level grant
-    // ([`serial_console_access_enabled`]) are held to.
-    let serial_console_supported =
-        instance_type_is_nitro(ctx, region, instance_type.as_deref()).await;
-
-    // The instance's tags are EC2's too (`Instance$Tags`), and a key push is authorized over
-    // them, so the set EC2 reported is carried back — as a set that is KNOWN only where EC2
-    // reported it in full ([`known_tags`]).
-    let tags = known_tags(reported.tags());
-
-    InstanceLookup::Owned(Instance {
-        instance_id: instance_id.to_string(),
-        availability_zone: reported_zone(reported),
-        instance_type,
-        state,
-        serial_console_supported,
-        tags,
-    })
+        .filter(|instance_type| !instance_type.is_empty())
 }
 
 /// The Availability Zone EC2 reported an instance was launched in (`Instance$Placement`,
@@ -214,8 +248,9 @@ pub async fn instance(
 /// A push may name the zone its instance was launched in, and refusing one states, as a fact,
 /// which zone that is — a fact only EC2 can establish. An answer carrying no `Placement`, or
 /// a placement carrying no zone, establishes none, so it is carried back UNESTABLISHED rather
-/// than as the empty string: the same rule the lifecycle state above and the tag set below are
-/// read by, and the empty string could not be the zone of anything anyway, since the modelled
+/// than as the empty string: the same rule the lifecycle state ([`reported_state`]) and the
+/// tag set below are read by, and the empty string could not be the zone of anything anyway,
+/// since the modelled
 /// `AvailabilityZone` member is 6..32 characters long. A value EC2 reported stands as
 /// reported; an empty one names no zone, so it establishes none either.
 fn reported_zone(reported: &::aws_sdk_ec2::types::Instance) -> Option<String> {
@@ -317,6 +352,180 @@ mod tests {
             builder = builder.placement(placement.build());
         }
         builder.build()
+    }
+
+    /// How EC2 reported an instance's lifecycle state: no `Instance$State` at all, a state
+    /// carrying no `InstanceState$Name`, or one carrying a name.
+    fn described_state(state: Option<Option<&str>>) -> ::aws_sdk_ec2::types::Instance {
+        let mut builder = ::aws_sdk_ec2::types::Instance::builder().instance_type(
+            ::aws_sdk_ec2::types::InstanceType::from(REPORTED_INSTANCE_TYPE),
+        );
+        if let Some(name) = state {
+            let mut reported = ::aws_sdk_ec2::types::InstanceState::builder();
+            if let Some(name) = name {
+                reported = reported.name(::aws_sdk_ec2::types::InstanceStateName::from(name));
+            }
+            builder = builder.state(reported.build());
+        }
+        builder.build()
+    }
+
+    /// The instance type every reported record below carries, so a case can tell EC2's answer
+    /// apart from the seeded fallback entry for the same id (which is another type).
+    const REPORTED_INSTANCE_TYPE: &str = "m5.large";
+
+    /// One row of the lifecycle table: what the case is called, the state EC2 reported (the
+    /// outer `Option` is `Instance$State`, the inner one its `Name`), and the state that is
+    /// then established.
+    type StateRow = (
+        &'static str,
+        Option<Option<&'static str>>,
+        Option<InstanceState>,
+    );
+
+    /// The lifecycle state of an instance is the one EC2 named in `Instance$State`, and is
+    /// UNESTABLISHED where EC2 reported no state, a state with no name, or a name this service
+    /// does not know — and an unestablished state leaves the rest of EC2's answer standing:
+    /// the record is still the one EC2 reported, and its state refuses nothing.
+    #[test]
+    fn a_lifecycle_state_is_established_only_where_ec2_named_one_this_service_knows() {
+        let rows: Vec<StateRow> = vec![
+            ("no state reported at all", None, None),
+            ("a state carrying no name", Some(None), None),
+            ("a state carrying an empty name", Some(Some("")), None),
+            (
+                "a name no instance-state-name value spells",
+                Some(Some("hibernating")),
+                None,
+            ),
+            ("pending", Some(Some("pending")), Some(InstanceState::Pending)),
+            ("running", Some(Some("running")), Some(InstanceState::Running)),
+            (
+                "stopping",
+                Some(Some("stopping")),
+                Some(InstanceState::Stopping),
+            ),
+            ("stopped", Some(Some("stopped")), Some(InstanceState::Stopped)),
+            (
+                "shutting-down",
+                Some(Some("shutting-down")),
+                Some(InstanceState::ShuttingDown),
+            ),
+            (
+                "terminated",
+                Some(Some("terminated")),
+                Some(InstanceState::Terminated),
+            ),
+        ];
+
+        // The id of an entry the fallback registry seeds, so a case that read the registry
+        // instead of EC2's answer would answer with another instance type.
+        let seeded = super::super::seed_instances();
+        let seeded = seeded.first().expect("the fallback registry seeds entries");
+        let store = ::engine::InMemoryEngine::new().state::<ServiceStore>();
+
+        for (case, reported, expected) in rows {
+            let described = described_state(reported);
+            let state = reported_state(&described);
+            assert_eq!(
+                state, expected,
+                "case {case:?}: expected the state {expected:?}, got {state:?}"
+            );
+
+            let record = reported_instance(&seeded.instance_id, &described, Some(true));
+            assert_eq!(
+                record.state, expected,
+                "case {case:?}: expected the reported record to carry {expected:?}, got {:?}",
+                record.state
+            );
+
+            // EC2 answered for the instance, so its answer is what the push is served
+            // against — the fallback registry is not read for it, whatever it holds for the
+            // same id.
+            let resolved =
+                InstanceLookup::Owned(record.clone()).resolve(&record.instance_id, &store);
+            assert_eq!(
+                resolved.as_ref(),
+                Some(&record),
+                "case {case:?}: expected EC2's own record to be served, got {resolved:?}"
+            );
+            assert_eq!(
+                resolved
+                    .as_ref()
+                    .and_then(|instance| instance.instance_type.as_deref()),
+                Some(REPORTED_INSTANCE_TYPE),
+                "case {case:?}: expected the instance type EC2 reported, got {resolved:?}"
+            );
+
+            // And nothing about that state refuses the push unless EC2 named a state that
+            // cannot take a key.
+            let blocked = record.connect_blocked();
+            let expected_block =
+                expected.and_then(|state| state.blocks_connect().map(|blocked| (blocked, state)));
+            assert_eq!(
+                blocked, expected_block,
+                "case {case:?}: expected the push to be refused by {expected_block:?}, got \
+                 {blocked:?}"
+            );
+        }
+    }
+
+    /// The fallback registry decides a push ONLY where EC2 could not be asked at all: an
+    /// instance EC2 reported is served against EC2's record, and an id EC2 answered "absent"
+    /// for is not found whatever the registry holds.
+    #[test]
+    fn the_fallback_registry_is_read_only_where_ec2_could_not_be_asked() {
+        let seeded = super::super::seed_instances();
+        let seeded = seeded.first().expect("the fallback registry seeds entries");
+        let store = ::engine::InMemoryEngine::new().state::<ServiceStore>();
+        // A well-formed id (`^i-[a-f0-9]+$`) the registry seeds no entry for.
+        let unseeded = "i-0fedcba9876543210";
+
+        let owned = reported_instance(&seeded.instance_id, &described_state(None), Some(true));
+        let elsewhere = Instance {
+            instance_id: unseeded.to_string(),
+            ..owned.clone()
+        };
+        let rows: Vec<(&str, InstanceLookup, &str, Option<Instance>)> = vec![
+            (
+                "EC2 reported the instance, in no state it named",
+                InstanceLookup::Owned(owned.clone()),
+                &seeded.instance_id,
+                Some(owned.clone()),
+            ),
+            (
+                "EC2 reported an id the registry does not hold",
+                InstanceLookup::Owned(elsewhere.clone()),
+                unseeded,
+                Some(elsewhere),
+            ),
+            (
+                "EC2 answered that it holds no such instance",
+                InstanceLookup::Absent,
+                &seeded.instance_id,
+                None,
+            ),
+            (
+                "EC2 could not be asked, and the registry holds the id",
+                InstanceLookup::Unanswered,
+                &seeded.instance_id,
+                Some(seeded.clone()),
+            ),
+            (
+                "EC2 could not be asked, and the registry does not hold the id",
+                InstanceLookup::Unanswered,
+                unseeded,
+                None,
+            ),
+        ];
+
+        for (case, lookup, instance_id, expected) in rows {
+            let resolved = lookup.resolve(instance_id, &store);
+            assert_eq!(
+                resolved, expected,
+                "case {case:?}: expected {expected:?}, got {resolved:?}"
+            );
+        }
     }
 
     /// One row of the placement table: what the case is called, the placement EC2 reported

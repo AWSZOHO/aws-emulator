@@ -36,8 +36,9 @@
 //! 6. the instance EC2 was asked about exists, else `EC2InstanceNotFoundException`;
 //! 7. its lifecycle state can still take a key, else `EC2InstanceStateInvalidException` (400,
 //!    stopped, terminated or on its way to either); an instance that is still LAUNCHING takes
-//!    the key, which its guest is served once it has come up
-//!    ([`crate::state::InstanceState::blocks_connect`]);
+//!    the key, which its guest is served once it has come up, and so does one whose lifecycle
+//!    state nothing established
+//!    ([`crate::state::Instance::connect_blocked`]);
 //! 8. the `AvailabilityZone` the caller named, which by then names a zone, is the zone the
 //!    instance's owner reported it was launched in, else `InvalidArgsException`; an instance
 //!    whose zone nobody reported contradicts no zone the caller can name
@@ -344,11 +345,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state to outcome lives on the state enum, shared with the serial-console push: an
         // instance that is still LAUNCHING takes the key exactly as a running one does — the
         // key is stored against it and its guest is served it once that guest has come up —
-        // while one on its way down, stopped or terminated is an invalid state (HTTP 400).
+        // while one on its way down, stopped or terminated is an invalid state (HTTP 400). A
+        // state nothing established refuses nothing, the same way an unreported zone does
+        // below: the refusal states which lifecycle state the instance was found in, which is
+        // a fact only whoever answered for the instance can establish.
         // The `NotYetAvailable` arm below is the answer for a transient unavailability of an
         // instance that could otherwise take a key (HTTP 503), which no lifecycle state maps
         // to.
-        if let Some(blocked) = instance.state.blocks_connect() {
+        if let Some((blocked, state)) = instance.connect_blocked() {
             return Err(match blocked {
                 crate::state::ConnectBlocked::NotYetAvailable => {
                     SendSSHPublicKeyErrorModeled::EC2InstanceUnavailableException(
@@ -357,7 +361,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "Instance {} is {} and is currently unavailable. Wait a few \
                                  minutes and try again.",
                                 instance.instance_id,
-                                instance.state.as_str()
+                                state.as_str()
                             )),
                         },
                     )
@@ -369,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "Instance {} is in state {}; connecting to a stopped or \
                                  terminated instance is not supported",
                                 instance.instance_id,
-                                instance.state.as_str()
+                                state.as_str()
                             )),
                         },
                     )
@@ -384,7 +388,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was launched in, is likewise a parameter that is not valid: `InvalidArgsException`,
         // HTTP 400. The refusal states which zone the instance was launched in, so it is
         // taken only against a zone that was reported: for an instance whose zone nobody
-        // reported nothing contradicts the caller's zone, the same way an unreadable
+        // reported nothing contradicts the caller's zone, the same way an unestablished
         // lifecycle state and a half-reported tag set establish nothing
         // (`crate::state::Instance::launched_outside`).
         if let Some(zone) = input.availability_zone.as_deref() {

@@ -289,36 +289,50 @@ async fn the_instance_lifecycle_state_decides_the_outcome_of_both_operations() {
     // Every state EC2 reports, with the outcome the modelled errors prescribe: an instance
     // that can still take a key takes one — a running one, and a launching one, whose guest
     // is served the key once it has come up — while one that is going down, stopped or
-    // terminated is the invalid state the refusal names (400).
+    // terminated is the invalid state the refusal names (400). The last row is the record
+    // whose lifecycle state NOTHING established: the refusal states, as a fact, which state
+    // the instance was found in, which only whoever answered for the instance can establish,
+    // so a record with no state established refuses nothing — the same way a record with no
+    // zone and no established serial-console capability refuses nothing.
     let rows = [
-        (InstanceState::Running, 200u16, ""),
-        (InstanceState::Pending, 200, ""),
+        (Some(InstanceState::Running), 200u16, ""),
+        (Some(InstanceState::Pending), 200, ""),
         (
-            InstanceState::Stopping,
+            Some(InstanceState::Stopping),
             400,
             "EC2InstanceStateInvalidException",
         ),
         (
-            InstanceState::Stopped,
+            Some(InstanceState::Stopped),
             400,
             "EC2InstanceStateInvalidException",
         ),
         (
-            InstanceState::Terminated,
+            Some(InstanceState::ShuttingDown),
             400,
             "EC2InstanceStateInvalidException",
         ),
+        (
+            Some(InstanceState::Terminated),
+            400,
+            "EC2InstanceStateInvalidException",
+        ),
+        (None, 200, ""),
     ];
 
     for (state, expected_status, expected_code) in rows {
         for target in [SEND_SSH, SEND_SERIAL] {
-            let case = format!("{} on a {} instance", target, state.as_str());
+            let found_in = match state {
+                Some(state) => format!("state {}", state.as_str()),
+                None => "no lifecycle state anything established".to_string(),
+            };
+            let case = format!("{target} on an instance in {found_in}");
             let emulator = Emulator::new();
             emulator.enable_serial_console();
             let instance_id = "i-0fedcba987654321";
-            emulator.register(
-                running_instance(instance_id, "eu-west-1b").in_state(state),
-            );
+            let mut instance = running_instance(instance_id, "eu-west-1b");
+            instance.state = state;
+            emulator.register(instance);
 
             let key = ssh_key("lifecycle");
             let (status, body) = if target == SEND_SSH {
@@ -342,6 +356,26 @@ async fn the_instance_lifecycle_state_decides_the_outcome_of_both_operations() {
                 expected_stored,
                 "case {case:?}: expected {expected_stored} stored key(s) after the call"
             );
+            // A served push really left the key behind, so none of the rows above passes on a
+            // canned answer.
+            if expected_status == 200 {
+                let state = emulator.state();
+                let guard = state.lock();
+                let stored = if target == SEND_SSH {
+                    guard
+                        .active_ssh_key(instance_id, "ec2-user", Instant::now())
+                        .map(|pushed| pushed.public_key.clone())
+                } else {
+                    guard
+                        .active_serial_console_key(instance_id, SERIAL_CONSOLE_PORT, Instant::now())
+                        .map(|pushed| pushed.public_key.clone())
+                };
+                assert_eq!(
+                    stored.as_deref(),
+                    Some(key.as_str()),
+                    "case {case:?}: the pushed key must be readable from state, got {stored:?}"
+                );
+            }
         }
     }
 }
@@ -788,7 +822,7 @@ async fn the_seeded_registry_serves_a_push_with_no_test_setup() {
     let running = seeded
         .iter()
         .find(|instance| {
-            instance.state == InstanceState::Running
+            instance.state == Some(InstanceState::Running)
                 && instance.serial_console_supported == Some(true)
         })
         .expect("the seed must include a running instance that supports the serial console");
@@ -815,7 +849,7 @@ async fn the_seeded_registry_serves_a_push_with_no_test_setup() {
 
     let stopped = seeded
         .iter()
-        .find(|instance| instance.state == InstanceState::Stopped)
+        .find(|instance| instance.state == Some(InstanceState::Stopped))
         .expect("the seed must include a stopped instance");
     let (status, body) = emulator
         .push_ssh(&stopped.instance_id, "ec2-user", &ssh_key("seeded-stopped"))
