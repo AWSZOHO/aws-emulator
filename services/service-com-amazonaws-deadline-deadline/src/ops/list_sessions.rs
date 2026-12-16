@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let store = state.lock();
+        let mut store = state.lock();
 
         // A session hangs off the job it runs, a job off its queue and a queue off its farm,
         // so each level of the path this emulator does not hold is a 404 naming THAT level.
@@ -173,6 +173,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.queue(&input.farm_id, &input.queue_id).is_none() {
             return Err(ListSessionsErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        }
+        // The job as it stands NOW: the sessions hanging off it reach the end they were asked
+        // for by the clock (`crate::state::Job::settle_sessions`), and that end was owed at
+        // this instant whether or not anybody called.
+        if store
+            .settled_job(&input.farm_id, &input.queue_id, &input.job_id)
+            .is_none()
+        {
+            return Err(ListSessionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
             )
             .into());
         }

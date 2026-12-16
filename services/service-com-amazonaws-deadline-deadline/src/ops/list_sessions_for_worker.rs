@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let store = state.lock();
+        let mut store = state.lock();
 
         // A worker hangs off its fleet and a fleet off its farm, so each level of the path
         // this emulator does not hold is a 404 naming THAT level.
@@ -187,7 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The sessions of ONE worker, gathered where they are stored — under the jobs of the
         // farm's queues — in the one stable order the store decides
         // (`crate::state::ComAmazonawsDeadlineDeadlineState::worker_sessions_in_fleet`), which
-        // is what lets a token name one place in the list.
+        // is what lets a token name one place in the list. Those jobs are settled first: a
+        // session asked to end reaches that end by the clock
+        // (`crate::state::Job::settle_sessions`), and the move was owed at this instant
+        // whether or not anybody called.
+        store.settle_farm_jobs(&input.farm_id);
         let sessions = store
             .worker_sessions_in_fleet(&input.farm_id, &input.fleet_id, &input.worker_id)
             .unwrap_or_default();

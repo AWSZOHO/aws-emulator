@@ -55,7 +55,7 @@ use super::{
     COMPLETED_STATUS_CANCELED, COMPLETED_STATUS_FAILED, COMPLETED_STATUS_INTERRUPTED,
     COMPLETED_STATUS_NEVER_ATTEMPTED, COMPLETED_STATUS_SUCCEEDED, ENVIRONMENT_SCOPE_JOB,
     ENVIRONMENT_SCOPE_STEP, QUEUE_FLEET_ASSOCIATION_STATUS_ACTIVE,
-    SESSION_ACTION_STATUS_RUNNING, SESSION_LIFECYCLE_ENDED, TASK_RUN_STATUS_ASSIGNED,
+    SESSION_ACTION_STATUS_RUNNING, TASK_RUN_STATUS_ASSIGNED,
     TASK_RUN_STATUS_CANCELED, TASK_RUN_STATUS_FAILED, TASK_RUN_STATUS_READY,
     TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCEEDED, WORKER_STATUS_IDLE,
     WORKER_STATUS_RUNNING, WORKER_STATUS_STARTED, WORKER_STATUS_STOPPED,
@@ -215,7 +215,10 @@ impl ComAmazonawsDeadlineDeadlineState {
             if !session.open() {
                 continue;
             }
-            if stopping {
+            // A worker the service wants stopped, and a session a caller has asked to end,
+            // are both asked for the actions they still hold rather than given work: the
+            // actions of such a session are being taken back off this worker.
+            if stopping || session.asked_to_end() {
                 let unfinished = session.unfinished_action_ids();
                 if !unfinished.is_empty() {
                     schedule.cancel_session_actions.insert(session_id, unfinished);
@@ -466,8 +469,12 @@ impl ComAmazonawsDeadlineDeadlineState {
             }
             // A session keeps the environments it entered, so it takes another task of the
             // same step rather than ending while one is waiting — until it has held as many
-            // actions as a session may hold.
-            if !session.full() && next_ready_task(job, session.step_id.as_deref()).is_some() {
+            // actions as a session may hold. A session asked to end takes neither: it is
+            // being taken off the worker, so it ends as soon as it holds nothing unfinished.
+            if !session.asked_to_end()
+                && !session.full()
+                && next_ready_task(job, session.step_id.as_deref()).is_some()
+            {
                 continue;
             }
             let Some(job) = self.job_mut(farm_id, &queue_id, &job_id) else {
@@ -476,16 +483,20 @@ impl ComAmazonawsDeadlineDeadlineState {
             let Some(session) = job.sessions.get_mut(&session_id) else {
                 continue;
             };
-            if !session.entered_environments.is_empty() {
+            if !session.asked_to_end() && !session.entered_environments.is_empty() {
                 let exits: Vec<String> = session.entered_environments.drain(..).rev().collect();
                 for environment_id in exits {
                     session.push_action(SessionActionKind::EnvironmentExit { environment_id });
                 }
                 continue;
             }
-            session.lifecycle_status = SESSION_LIFECYCLE_ENDED.to_string();
-            session.ended_at = Some(SystemTime::now());
-            session.target_lifecycle_status = None;
+            // The end a caller asked for is the session's own record of what was asked of it,
+            // so a session that reached the end it was asked for keeps reporting that target;
+            // one that simply ran out of work was asked for nothing.
+            if !session.asked_to_end() {
+                session.target_lifecycle_status = None;
+            }
+            session.end_now(SystemTime::now());
         }
     }
 
@@ -566,7 +577,9 @@ impl ComAmazonawsDeadlineDeadlineState {
             let Some(session) = job.sessions.get(&session_id) else {
                 return;
             };
-            if session.working() || session.full() {
+            // A session a caller has asked to end takes no further work: what it holds is
+            // being taken back off the worker, so nothing is added to it.
+            if session.working() || session.full() || session.asked_to_end() {
                 return;
             }
             let Some(ready) = next_ready_task(job, session.step_id.as_deref()) else {

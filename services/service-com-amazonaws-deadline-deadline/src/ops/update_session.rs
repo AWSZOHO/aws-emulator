@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Asks one session of a job to reach a lifecycle status, and takes the actions its worker
+//! has not finished back off it.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +148,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSession"))
+        // Who the caller speaks for, read before this service's store is locked: the answer
+        // comes from the account's own identity records, which another store holds.
+        let asked_by = crate::state::caller_principal(&*self.engine, ctx);
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateSessionErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // `clientToken` is `@idempotencyToken` — the token the server recognizes retries of
+        // the same request by. The update is addressed at ONE session, so the token is scoped
+        // to the session rather than to its job: the same token spent on two sessions of one
+        // job is two updates, and a later retry of either is still recognized as the retry it
+        // is, exactly as every other update of this service scopes its own token.
+        let token = input
+            .client_token
+            .as_deref()
+            .map(|token| crate::state::idempotency_key(Self::NAME, &input.session_id, token));
+        let remembered = token
+            .as_deref()
+            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+        // A retry of an ask already recorded for this very session answers as that call did
+        // and writes nothing again, so the session keeps the `updatedAt` of the call the
+        // caller actually made.
+        if remembered.as_deref() == Some(input.session_id.as_str()) {
+            return Ok(UpdateSessionOutput {});
+        }
+
+        // `ENDED` is the only `SessionLifecycleTargetStatus` the model spells and the member
+        // is required, so every request that reaches this handler asks the session to end —
+        // a value outside the enum is refused before it does. The ask itself, and each
+        // refusal of it, is recorded where the session lives
+        // (`crate::state::ComAmazonawsDeadlineDeadlineState::ask_session_to_end`).
+        store
+            .ask_session_to_end(
+                &input.farm_id,
+                &input.queue_id,
+                &input.job_id,
+                &input.session_id,
+                &asked_by,
+            )
+            .map_err(refused)?;
+
+        if let Some(key) = token {
+            store.remember_resource(key, &input.session_id);
+        }
+
+        Ok(UpdateSessionOutput {})
+    }
+}
+
+/// The modeled failure this operation answers a refused ask with.
+///
+/// The refusals themselves are worded once, where the ask is recorded
+/// (`crate::state::UpdateRefusal`), so this only lifts each of them into THIS operation's
+/// error channel — the way every other update of this service answers one.
+fn refused(refusal: crate::state::UpdateRefusal) -> UpdateSessionError {
+    match refusal {
+        crate::state::UpdateRefusal::NotFound(error) => {
+            UpdateSessionErrorModeled::ResourceNotFoundException(*error).into()
+        }
+        crate::state::UpdateRefusal::Conflict(error) => {
+            UpdateSessionErrorModeled::ConflictException(*error).into()
+        }
+        crate::state::UpdateRefusal::Validation(error) => {
+            UpdateSessionErrorModeled::ValidationException(*error).into()
+        }
     }
 }

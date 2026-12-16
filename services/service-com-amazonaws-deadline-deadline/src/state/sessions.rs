@@ -13,7 +13,7 @@
 //! Only the scheduler creates a session (see `super::scheduling`), and only the worker the
 //! session was created for reports what happened to its actions.
 
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
     AssignedEnvironmentEnterSessionActionDefinition,
@@ -53,6 +53,32 @@ pub const SESSION_LIFECYCLE_STARTED: &str = "STARTED";
 /// environments it entered have been exited. Also the only `SessionLifecycleTargetStatus`
 /// the model spells.
 pub const SESSION_LIFECYCLE_ENDED: &str = "ENDED";
+
+/// `SessionLifecycleStatus` a session carries while the lifecycle status a caller asked it
+/// for is being worked through it.
+///
+/// A session is asked for a lifecycle status rather than put in one: the actions its worker
+/// holds have to be taken back off that worker before the session can reach the asked-for
+/// status, so the session reports the update as in progress from the call that asks for it
+/// until that end comes due (see [`SESSION_ENDED_AFTER`]).
+pub const SESSION_LIFECYCLE_UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
+
+/// How long after a session is asked to end that end comes due.
+///
+/// The span this emulator takes to work an asked-for end through a session: nothing waits
+/// for it — the instant it comes due is stored and the end is materialised by the first
+/// reader after it ([`Session::end_now`]) — and it is never zero, so a caller reading the
+/// session straight after asking sees the update in progress, exactly as one reading a real
+/// session does while its worker is still being asked for the actions back.
+pub const SESSION_ENDED_AFTER: Duration = Duration::from_secs(3);
+
+/// `SessionActionStatus` an action carries while the service is taking it back off the
+/// worker it was handed to.
+///
+/// From `smithy_query(query="shape", shape="SessionActionStatus")`. An action is taken back
+/// when the session holding it is asked to end: it is neither finished nor still the
+/// worker's to work on, which is the status between the two.
+pub const SESSION_ACTION_STATUS_CANCELING: &str = "CANCELING";
 
 /// `SessionActionStatus` an action carries from the moment it is handed to its worker until
 /// that worker reports it started.
@@ -430,6 +456,9 @@ pub struct Session {
     /// environments it entered, so the only further work it takes is another task of that
     /// same step.
     pub step_id: Option<String>,
+    /// When the end this session was asked for comes due; `None` for a session nothing has
+    /// asked to end and once that end has been materialised. See [`SESSION_ENDED_AFTER`].
+    pub end_due_at: Option<Instant>,
 }
 
 /// The prefix every log group this service names lives under, followed by the farm and the
@@ -475,6 +504,7 @@ impl Session {
             actions: Vec::new(),
             entered_environments: Vec::new(),
             step_id: None,
+            end_due_at: None,
         }
     }
 
@@ -507,6 +537,63 @@ impl Session {
     /// Whether this session is still the worker's to work on.
     pub fn open(&self) -> bool {
         self.lifecycle_status != SESSION_LIFECYCLE_ENDED
+    }
+
+    /// Whether a caller has asked this session for a lifecycle status.
+    ///
+    /// `ENDED` is the only `SessionLifecycleTargetStatus` the model spells, so a session
+    /// carrying a target at all is one that was asked to end: it takes no further work, the
+    /// actions it holds are asked back off its worker, and it ends.
+    pub fn asked_to_end(&self) -> bool {
+        self.target_lifecycle_status.as_deref() == Some(SESSION_LIFECYCLE_ENDED)
+    }
+
+    /// Record that `by` asked this session to end, at `at`.
+    ///
+    /// The ask is not the end: the actions the worker holds have to come back off it first,
+    /// so each one it has not finished is recorded as being taken back
+    /// ([`SESSION_ACTION_STATUS_CANCELING`]), the session reports the update as in progress,
+    /// and the end itself comes due a span later ([`SESSION_ENDED_AFTER`]) whether or not the
+    /// worker reports anything in between.
+    pub fn ask_to_end(&mut self, by: &str, at: SystemTime) {
+        self.target_lifecycle_status = Some(SESSION_LIFECYCLE_ENDED.to_string());
+        self.lifecycle_status = SESSION_LIFECYCLE_UPDATE_IN_PROGRESS.to_string();
+        self.updated_at = Some(at);
+        self.updated_by = Some(by.to_string());
+        for action in self.actions.iter_mut().filter(|action| !action.completed()) {
+            action.status = SESSION_ACTION_STATUS_CANCELING.to_string();
+        }
+        self.end_due_at = Some(Instant::now() + SESSION_ENDED_AFTER);
+    }
+
+    /// End this session at `at`, taking back every action its worker has not finished.
+    ///
+    /// An action taken back off a worker was cancelled rather than run, which is the
+    /// `CompletedStatus` the worker itself would report for it, so that is the status it
+    /// carries and `at` is when it ended. The session keeps no environment it entered: it is
+    /// off the worker, so nothing further is handed to it.
+    ///
+    /// Answers the step and task of every task run it took back, which is work nothing
+    /// decided — the caller ended the session, not the job's work — so each of those tasks
+    /// goes back to waiting for a worker (see
+    /// [`Job::settle_sessions`](crate::state::Job::settle_sessions)).
+    pub fn end_now(&mut self, at: SystemTime) -> Vec<(String, String)> {
+        let mut taken_back = Vec::new();
+        for action in self.actions.iter_mut().filter(|action| !action.completed()) {
+            action.status = COMPLETED_STATUS_CANCELED.to_string();
+            action.ended_at = Some(at);
+            if let SessionActionKind::TaskRun {
+                step_id, task_id, ..
+            } = &action.kind
+            {
+                taken_back.push((step_id.clone(), task_id.clone()));
+            }
+        }
+        self.entered_environments.clear();
+        self.lifecycle_status = SESSION_LIFECYCLE_ENDED.to_string();
+        self.ended_at = Some(at);
+        self.end_due_at = None;
+        taken_back
     }
 
     /// Whether this session has held as many actions as it may hold, so the next task its
@@ -625,7 +712,134 @@ impl Session {
     }
 }
 
+/// The 409 this service answers when a session is asked for a lifecycle status from one it
+/// cannot leave.
+///
+/// A session that has ENDED is at the end of its life — its worker holds nothing of it and
+/// nothing moves it again — so no later ask of it is accepted: the session itself is the
+/// resource in conflict and the status it is in is the one value the message varies on, read
+/// from the store and never from the request. Worded the way this crate words the same class
+/// for the other resource whose own end refuses an update of it
+/// (`super::job_archived`), and classified the way every refusal a resource's own status
+/// makes is: 409, `STATUS_CONFLICT`, the session as the resource in conflict.
+pub fn session_not_updatable(
+    session_id: &str,
+    status: &str,
+) -> crate::ops::types::ConflictException {
+    crate::ops::types::ConflictException {
+        message: format!("Session is in {status} status and cannot be updated."),
+        reason: "STATUS_CONFLICT".to_string(),
+        resource_id: session_id.to_string(),
+        resource_type: RESOURCE_TYPE_SESSION.to_string(),
+        context: None,
+    }
+}
+
+impl crate::state::Job {
+    /// Materialise the end every session of this job was asked for and the clock now owes.
+    ///
+    /// Each end was owed at this instant whether or not anybody called, so a read that
+    /// applies it is reporting rather than mutating; a session nothing asked to end, and one
+    /// whose end is not due yet, is left exactly as it stands. Called from
+    /// [`Job::settle`](crate::state::Job::settle), so every reader that settles a job settles
+    /// the sessions hanging off it too.
+    ///
+    /// A task run an end took back is work nothing decided, so the task goes back to waiting
+    /// for a worker, charging no retry — the same place a run its worker never finished goes
+    /// (`super::scheduling`) — and the job reports what its tasks then aggregate to.
+    pub fn settle_sessions(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|session| session.end_due_at.is_some_and(|due| now >= due))
+            .map(|session| session.session_id.clone())
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let at = SystemTime::now();
+        for session_id in due {
+            let Some(session) = self.sessions.get_mut(&session_id) else {
+                continue;
+            };
+            for (step_id, task_id) in session.end_now(at) {
+                let Some(step) = self.step_mut(&step_id) else {
+                    continue;
+                };
+                // The service took the run back off the worker, so the move it made is dated
+                // and attributed to the service itself — on the task, and on the step that
+                // holds it.
+                step.stamp_update(crate::state::SERVICE_PRINCIPAL, at);
+                if let Some(task) = step.tasks.iter_mut().find(|task| task.task_id == task_id) {
+                    task.record_run_status(
+                        crate::state::TASK_RUN_STATUS_READY,
+                        crate::state::SERVICE_PRINCIPAL,
+                        at,
+                    );
+                }
+            }
+        }
+        self.settle_run_status_from_tasks();
+    }
+}
+
 impl crate::state::ComAmazonawsDeadlineDeadlineState {
+    /// Ask the session `session_id` of `farm_id`/`queue_id`/`job_id` to end, on behalf of
+    /// `by`.
+    ///
+    /// A session is reached only through its own job, queue and farm, so each missing level
+    /// of that path is refused as that level and nothing is written. The job's own clock-owed
+    /// moves, and the ends its sessions were already owed, are materialised FIRST: the ask is
+    /// made of the session as it stands now, so one whose life is already over is refused
+    /// rather than re-started ([`session_not_updatable`]).
+    ///
+    /// Asking again for the status a session is already working towards changes nothing: the
+    /// target is recorded, the end it owes keeps the instant it was first asked for, and the
+    /// call answers as the first one did.
+    pub fn ask_session_to_end(
+        &mut self,
+        farm_id: &str,
+        queue_id: &str,
+        job_id: &str,
+        session_id: &str,
+        by: &str,
+    ) -> Result<(), crate::state::UpdateRefusal> {
+        if self.farm(farm_id).is_none() {
+            return Err(crate::state::UpdateRefusal::not_found(
+                crate::state::RESOURCE_TYPE_FARM,
+                farm_id,
+            ));
+        }
+        if self.queue(farm_id, queue_id).is_none() {
+            return Err(crate::state::UpdateRefusal::not_found(
+                crate::state::RESOURCE_TYPE_QUEUE,
+                queue_id,
+            ));
+        }
+        let Some(job) = self.settled_job_mut(farm_id, queue_id, job_id) else {
+            return Err(crate::state::UpdateRefusal::not_found(
+                crate::state::RESOURCE_TYPE_JOB,
+                job_id,
+            ));
+        };
+        let Some(session) = job.sessions.get_mut(session_id) else {
+            return Err(crate::state::UpdateRefusal::not_found(
+                RESOURCE_TYPE_SESSION,
+                session_id,
+            ));
+        };
+        if !session.open() {
+            return Err(crate::state::UpdateRefusal::Conflict(Box::new(
+                session_not_updatable(session_id, &session.lifecycle_status),
+            )));
+        }
+        if !session.asked_to_end() {
+            session.ask_to_end(by, SystemTime::now());
+        }
+        Ok(())
+    }
+
     /// The session `session_id` names UNDER `farm_id`/`queue_id`/`job_id`: a session of
     /// another job is not found here, because the model reaches a session only through its
     /// own job's path.

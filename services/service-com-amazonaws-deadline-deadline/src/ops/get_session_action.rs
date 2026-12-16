@@ -168,9 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read: an action is moved only by the worker holding it reporting on it through
-        // `UpdateWorkerSchedule`, so nothing here is owed by the clock and nothing is
-        // written.
+        // A read: an action is moved by the worker holding it reporting on it through
+        // `UpdateWorkerSchedule`, and by the end of the session holding it coming due — a
+        // move the clock already owed at this instant whether or not anybody called, so it is
+        // materialised below and nothing else is written.
         let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetSessionActionErrorModeled::InternalServerErrorException(
@@ -178,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let store = state.lock();
+        let mut store = state.lock();
 
         // Every level the path names is reported as itself, so a caller learns which one
         // this emulator does not hold.
@@ -194,9 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The job as it stands NOW: the sessions hanging off it reach the end they were
+        // asked for by the clock (`crate::state::Job::settle_sessions`), and that end was owed
+        // at this instant whether or not anybody called.
         if store
-            .queue(&input.farm_id, &input.queue_id)
-            .is_none_or(|queue| !queue.jobs.contains_key(&input.job_id))
+            .settled_job(&input.farm_id, &input.queue_id, &input.job_id)
+            .is_none()
         {
             return Err(GetSessionActionErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),

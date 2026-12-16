@@ -167,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let store = state.lock();
+        let mut store = state.lock();
 
         // The actions of a job are reached only through that job's own farm and queue, so
         // each level the path names and this emulator does not hold is reported as itself.
@@ -180,6 +180,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.queue(&input.farm_id, &input.queue_id).is_none() {
             return Err(ListSessionActionsErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        }
+        // The job as it stands NOW: the sessions hanging off it reach the end they were asked
+        // for by the clock (`crate::state::Job::settle_sessions`), and that end was owed at
+        // this instant whether or not anybody called.
+        if store
+            .settled_job(&input.farm_id, &input.queue_id, &input.job_id)
+            .is_none()
+        {
+            return Err(ListSessionActionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
             )
             .into());
         }

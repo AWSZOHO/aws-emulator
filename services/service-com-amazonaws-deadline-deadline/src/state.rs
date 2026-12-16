@@ -1508,6 +1508,10 @@ impl Job {
                 self.update_due_at = None;
             }
         }
+        // The sessions hanging off the job are settled last, so a session asked to end is
+        // ended on the job as every move the job itself owed has left it (see
+        // [`Job::settle_sessions`]).
+        self.settle_sessions();
     }
 
     /// Record that an update of this job's own values has been applied to it, and that the
@@ -1931,6 +1935,22 @@ impl ComAmazonawsDeadlineDeadlineState {
         let schedules_jobs = queue.schedules_jobs();
         for job in queue.jobs.values_mut() {
             job.settle(schedules_jobs);
+        }
+    }
+
+    /// Materialise every job of `farm_id`'s owed status moves, in every queue of that farm.
+    ///
+    /// [`settle_jobs`](Self::settle_jobs) for a call that is not addressed at one queue: the
+    /// sessions of ONE WORKER hang off the jobs of whichever queues that worker has been given
+    /// work from, so a read of them settles the farm's jobs rather than one queue's. Each
+    /// queue is settled through that same method, so the rule stays in one place.
+    pub fn settle_farm_jobs(&mut self, farm_id: &str) {
+        let Some(farm) = self.farms.get(farm_id) else {
+            return;
+        };
+        let queue_ids: Vec<String> = farm.queues.keys().cloned().collect();
+        for queue_id in queue_ids {
+            self.settle_jobs(farm_id, &queue_id);
         }
     }
 
