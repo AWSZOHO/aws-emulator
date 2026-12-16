@@ -23,10 +23,15 @@
 
 use super::*;
 
+/// The workspace's ordered JSON document — objects keep the order their members were
+/// declared in — which is what the echoed workflow document is built as and written by
+/// (`compact()`), rather than by a second JSON writer stated here.
+use ::service_common::ordered_json::Document as OrderedJson;
+
 use crate::ops::types::{
     CollaborationIdNamespaceAssociation, CollaborationIdNamespaceAssociationSummary, IdMappingConfig,
     IdNamespaceAssociation, IdNamespaceAssociationInputReferenceProperties,
-    IdNamespaceAssociationInputReferencePropertiesSummary,
+    IdNamespaceAssociationInputReferencePropertiesSummary, IdNamespaceAssociationSummary,
 };
 
 /// The largest number of ID namespace associations the store holds, for the same reason as
@@ -169,6 +174,20 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .collect()
     }
 
+    /// Every association of `membership_id` in creation order — the order a listing pages
+    /// in. Scoped to the membership for the same reason
+    /// [`Self::id_namespace_association_in`] is.
+    pub fn id_namespace_associations_of_membership(
+        &self,
+        membership_id: &str,
+    ) -> Vec<&IdNamespaceAssociationRecord> {
+        self.id_namespace_association_order
+            .iter()
+            .filter_map(|id| self.id_namespace_associations.get(id))
+            .filter(|held| held.association.membership_id == membership_id)
+            .collect()
+    }
+
     /// Store `record` and index it by the name its membership holds it under.
     pub fn insert_id_namespace_association(&mut self, record: IdNamespaceAssociationRecord) {
         let id = record.association.id.clone();
@@ -245,6 +264,31 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         self.id_namespace_associations
             .get(id)
             .map(|held| &held.association)
+    }
+
+    /// Drop the association `id` of `membership_id` and answer the record that was removed,
+    /// or `None` when the pair names no stored association — scoped to the membership for
+    /// the same reason [`Self::id_namespace_association_in`] is.
+    ///
+    /// The record, its order entry, its name index entry and its tags all go, so the
+    /// membership can hold a new association under that name afterwards and nothing is
+    /// reachable through the ARN the removed resource was held at. The same rule the
+    /// membership-wide removal ([`Self::remove_id_namespace_associations_of`]) applies to
+    /// each of its associations.
+    pub fn remove_id_namespace_association(
+        &mut self,
+        membership_id: &str,
+        id: &str,
+    ) -> Option<IdNamespaceAssociationRecord> {
+        self.id_namespace_association_in(membership_id, id)?;
+        let removed = self.id_namespace_associations.remove(id)?;
+        self.id_namespace_association_order.retain(|held| held != id);
+        self.id_namespace_association_by_name.remove(&(
+            removed.association.membership_id.clone(),
+            removed.association.name.clone(),
+        ));
+        self.tags.remove(&removed.association.arn);
+        Some(removed)
     }
 
     /// Drop every ID namespace association of `membership_id` — the records, their order
@@ -324,6 +368,35 @@ pub fn collaboration_id_namespace_association_summary(
     }
 }
 
+/// The modelled `IdNamespaceAssociationSummary` for a stored association — the membership's
+/// own view of it, which is the association's members minus the ones a summary leaves out
+/// (`idMappingConfig`) and with `inputReferenceProperties` carrying the namespace type alone
+/// (`smithy_query(query="shape",shape="IdNamespaceAssociationSummary")`).
+pub fn id_namespace_association_summary(
+    record: &IdNamespaceAssociationRecord,
+) -> IdNamespaceAssociationSummary {
+    let association = &record.association;
+    IdNamespaceAssociationSummary {
+        membership_id: association.membership_id.clone(),
+        membership_arn: association.membership_arn.clone(),
+        collaboration_arn: association.collaboration_arn.clone(),
+        collaboration_id: association.collaboration_id.clone(),
+        create_time: association.create_time,
+        update_time: association.update_time,
+        id: association.id.clone(),
+        arn: association.arn.clone(),
+        input_reference_config: association.input_reference_config.clone(),
+        name: association.name.clone(),
+        description: association.description.clone(),
+        input_reference_properties: IdNamespaceAssociationInputReferencePropertiesSummary {
+            id_namespace_type: association
+                .input_reference_properties
+                .id_namespace_type
+                .clone(),
+        },
+    }
+}
+
 /// The properties of the Entity Resolution ID namespace `input_reference_arn` names, or
 /// `None` when that ARN names no namespace Entity Resolution holds.
 ///
@@ -336,8 +409,8 @@ pub fn collaboration_id_namespace_association_summary(
 ///
 /// The `idNamespaceType` reported is the namespace's own `type`, and one
 /// `idMappingWorkflowsSupported` entry is reported per ID mapping workflow the namespace
-/// declares, carrying that workflow's `idMappingType` and, where the namespace names a
-/// provider service for it, that provider's ARN.
+/// declares, each echoing that workflow's whole declaration
+/// ([`id_mapping_workflow_supported`]).
 pub fn referenced_id_namespace<Eng: Send + Sync + 'static>(
     engine: &Eng,
     input_reference_arn: &str,
@@ -364,25 +437,170 @@ pub fn referenced_id_namespace<Eng: Send + Sync + 'static>(
 /// referenced namespace is reported as.
 ///
 /// The list's member is a `Document` (`smithy_query(query="shape",
-/// shape="IdMappingWorkflowsSupported")`), so the entry carries the workflow's own fields
-/// as the namespace declared them, under the names Entity Resolution's own shape gives them
-/// (`IdNamespaceIdMappingWorkflowProperties`: `idMappingType`, and `providerProperties`'
-/// required `providerServiceArn`).
+/// shape="IdMappingWorkflowsSupported")` on this service's model), i.e. an OPAQUE document
+/// rather than a shape with members of its own, and the wire form of one entry is the JSON
+/// TEXT of the referenced namespace's declared workflow: the whole declaration, every member
+/// it holds, nested and ordered as the shape that defines it declares them — Entity
+/// Resolution's `IdNamespaceIdMappingWorkflowProperties` (`idMappingType`,
+/// `ruleBasedProperties`, `providerProperties`;
+/// `smithy_query(query="shape",shape="IdNamespaceIdMappingWorkflowProperties")` on that
+/// model). A member the namespace did not declare is absent, because the document echoes
+/// what the namespace holds; nothing is re-minted or summarised here.
+///
+/// The declaration is built as the workspace's ordered JSON document
+/// ([`::service_common::ordered_json`]), whose objects keep the order their members were
+/// declared in, and written by that module's `compact()`.
 fn id_mapping_workflow_supported(
     properties: &::service_com_amazonaws_entityresolution_awsveniceservice::ops::types::IdNamespaceIdMappingWorkflowProperties,
 ) -> ::aws_smithy_types::Document {
-    let mut entry: HashMap<String, ::aws_smithy_types::Document> = HashMap::new();
-    entry.insert(
+    ::aws_smithy_types::Document::String(id_mapping_workflow_document(properties).compact())
+}
+
+/// One declared ID mapping workflow of the referenced namespace, in the member order
+/// `IdNamespaceIdMappingWorkflowProperties` declares.
+fn id_mapping_workflow_document(
+    properties: &::service_com_amazonaws_entityresolution_awsveniceservice::ops::types::IdNamespaceIdMappingWorkflowProperties,
+) -> OrderedJson {
+    let mut members = vec![(
         "idMappingType".to_string(),
-        ::aws_smithy_types::Document::String(properties.id_mapping_type.clone()),
-    );
-    if let Some(provider) = properties.provider_properties.as_ref() {
-        entry.insert(
-            "providerServiceArn".to_string(),
-            ::aws_smithy_types::Document::String(provider.provider_service_arn.clone()),
-        );
+        OrderedJson::Text(properties.id_mapping_type.clone()),
+    )];
+    if let Some(rule_based) = properties.rule_based_properties.as_ref() {
+        members.push((
+            "ruleBasedProperties".to_string(),
+            namespace_rule_based_properties_document(rule_based),
+        ));
     }
-    ::aws_smithy_types::Document::Object(entry)
+    if let Some(provider) = properties.provider_properties.as_ref() {
+        members.push((
+            "providerProperties".to_string(),
+            namespace_provider_properties_document(provider),
+        ));
+    }
+    OrderedJson::Object(members)
+}
+
+/// The `ruleBasedProperties` of a declared workflow, as the namespace holds them:
+/// `NamespaceRuleBasedProperties`' `rules` (each a `ruleName` and its `matchingKeys`),
+/// `ruleDefinitionTypes`, `attributeMatchingModel` and `recordMatchingModels`, in that
+/// declared order (`smithy_query(query="shape",shape="NamespaceRuleBasedProperties")` on
+/// the Entity Resolution model).
+fn namespace_rule_based_properties_document(
+    properties: &::service_com_amazonaws_entityresolution_awsveniceservice::ops::types::NamespaceRuleBasedProperties,
+) -> OrderedJson {
+    let mut members: Vec<(String, OrderedJson)> = Vec::new();
+    if let Some(rules) = properties.rules.as_ref() {
+        members.push((
+            "rules".to_string(),
+            OrderedJson::List(rules.iter().map(rule_document).collect()),
+        ));
+    }
+    if let Some(definition_types) = properties.rule_definition_types.as_ref() {
+        members.push((
+            "ruleDefinitionTypes".to_string(),
+            text_list(definition_types),
+        ));
+    }
+    if let Some(model) = properties.attribute_matching_model.as_ref() {
+        members.push((
+            "attributeMatchingModel".to_string(),
+            OrderedJson::Text(model.clone()),
+        ));
+    }
+    if let Some(models) = properties.record_matching_models.as_ref() {
+        members.push(("recordMatchingModels".to_string(), text_list(models)));
+    }
+    OrderedJson::Object(members)
+}
+
+/// One matching `Rule` of a rule-based workflow: its required `ruleName` and the
+/// `matchingKeys` two records are compared on, in that declared order
+/// (`smithy_query(query="shape",shape="Rule")` on the Entity Resolution model).
+fn rule_document(
+    rule: &::service_com_amazonaws_entityresolution_awsveniceservice::ops::types::Rule,
+) -> OrderedJson {
+    OrderedJson::Object(vec![
+        ("ruleName".to_string(), OrderedJson::Text(rule.rule_name.clone())),
+        ("matchingKeys".to_string(), text_list(&rule.matching_keys)),
+    ])
+}
+
+/// The `providerProperties` of a declared workflow: `NamespaceProviderProperties`' required
+/// `providerServiceArn` and the opaque `providerConfiguration` the provider service takes,
+/// in that declared order
+/// (`smithy_query(query="shape",shape="NamespaceProviderProperties")` on the Entity
+/// Resolution model), the configuration carried as the namespace holds it.
+fn namespace_provider_properties_document(
+    properties: &::service_com_amazonaws_entityresolution_awsveniceservice::ops::types::NamespaceProviderProperties,
+) -> OrderedJson {
+    let mut members = vec![(
+        "providerServiceArn".to_string(),
+        OrderedJson::Text(properties.provider_service_arn.clone()),
+    )];
+    if let Some(configuration) = properties.provider_configuration.as_ref() {
+        members.push((
+            "providerConfiguration".to_string(),
+            carried_document(configuration, 0),
+        ));
+    }
+    OrderedJson::Object(members)
+}
+
+/// A list of strings — the form every enum and string list of the referenced workflow takes
+/// inside the echoed document.
+fn text_list(values: &[String]) -> OrderedJson {
+    OrderedJson::List(
+        values
+            .iter()
+            .map(|value| OrderedJson::Text(value.clone()))
+            .collect(),
+    )
+}
+
+/// How deep the opaque `providerConfiguration` is carried into the echoed document.
+///
+/// The configuration's shape is the caller's to choose (it reaches the store as the
+/// `providerConfiguration` of a `CreateIdNamespace` request), so this walk is bounded rather
+/// than following whatever that request nested: past this depth the value is carried as
+/// `null`. The EMULATOR's own bound on its own recursion, not a limit AWS publishes.
+const MAX_CARRIED_DOCUMENT_DEPTH: usize = 32;
+
+/// An opaque document the referenced namespace holds, carried into the echoed document.
+///
+/// Its members are taken in name order: the stored value is a map, which holds no order of
+/// its own, so ordering them by name is what makes two reads of one namespace report the one
+/// text.
+fn carried_document(document: &::aws_smithy_types::Document, depth: usize) -> OrderedJson {
+    use ::aws_smithy_types::{Document, Number};
+
+    if depth >= MAX_CARRIED_DOCUMENT_DEPTH {
+        return OrderedJson::Null;
+    }
+    match document {
+        Document::Null => OrderedJson::Null,
+        Document::Bool(value) => OrderedJson::Bool(*value),
+        Document::String(value) => OrderedJson::Text(value.clone()),
+        Document::Number(Number::PosInt(value)) => OrderedJson::Number((*value).into()),
+        Document::Number(Number::NegInt(value)) => OrderedJson::Number((*value).into()),
+        // JSON has no infinity and no NaN, so a float that is neither is carried as the
+        // absence of a value rather than as text that is no JSON number.
+        Document::Number(Number::Float(value)) => ::serde_json::Number::from_f64(*value)
+            .map_or(OrderedJson::Null, OrderedJson::Number),
+        Document::Array(items) => OrderedJson::List(
+            items
+                .iter()
+                .map(|item| carried_document(item, depth + 1))
+                .collect(),
+        ),
+        Document::Object(members) => {
+            let mut carried: Vec<(String, OrderedJson)> = members
+                .iter()
+                .map(|(name, value)| (name.clone(), carried_document(value, depth + 1)))
+                .collect();
+            carried.sort_by(|(left, _), (right, _)| left.cmp(right));
+            OrderedJson::Object(carried)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -661,14 +879,19 @@ mod tests {
                 );
             }
             // The supported workflows are the referenced namespace's own, one entry per
-            // workflow it declares.
+            // workflow it declares, each carried as the JSON text of that declaration.
             let reported: Vec<String> = answered
                 .pointer("/idNamespaceAssociation/inputReferenceProperties/idMappingWorkflowsSupported")
                 .and_then(Value::as_array)
                 .map(|entries| {
                     entries
                         .iter()
-                        .map(|entry| at(entry, "/idMappingType").to_string())
+                        .map(|entry| {
+                            let text = entry.as_str().unwrap_or("<not JSON text>");
+                            let parsed: Value =
+                                serde_json::from_str(text).unwrap_or(Value::Null);
+                            at(&parsed, "/idMappingType").to_string()
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1653,6 +1876,436 @@ mod tests {
                 read["idNamespaceAssociation"]
             );
         }
+    }
+
+    /// One row of the echoed-document table: the ID mapping workflows the referenced
+    /// namespace declares, which every association view must then report unchanged.
+    struct Declared {
+        label: &'static str,
+        namespace: &'static str,
+        /// `None` for a namespace that declares no workflow at all.
+        workflows: Option<Value>,
+    }
+
+    /// The `idMappingWorkflowsSupported` entries a response carries at `pointer`.
+    fn workflows_supported(body: &Value, pointer: &str) -> Value {
+        body.pointer(&format!("{pointer}/inputReferenceProperties/idMappingWorkflowsSupported"))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Assert that the members of `declared` that `text` carries appear in `text` in the
+    /// order `declared` lists them — the order the shape declaring them declares them in.
+    fn assert_members_in_order(text: &str, declared: &[&str], label: &str, view: &str) {
+        let mut previous: Option<(&str, usize)> = None;
+        for member in declared {
+            let Some(found) = text.find(&format!("\"{member}\":")) else {
+                continue;
+            };
+            if let Some((earlier, earlier_at)) = previous {
+                assert!(
+                    earlier_at < found,
+                    "case {label:?}: {view} must carry {earlier:?} before {member:?}, got \
+                     {text:?}"
+                );
+            }
+            previous = Some((member, found));
+        }
+    }
+
+    /// RULE: `inputReferenceProperties.idMappingWorkflowsSupported` is a list of opaque
+    /// documents, so each entry carries the referenced namespace's declared ID mapping
+    /// workflow WHOLE — as the JSON text of that declaration, every member it holds, nested
+    /// and ordered as the shapes that define it declare them — in every view of the
+    /// association, rather than a re-minted projection of some of its members.
+    /// The rows span the forms a declaration takes: none, rule-based (one rule, and several
+    /// rules with several matching keys), provider-based with an opaque provider
+    /// configuration, and a declaration carrying only some of its optional members. A
+    /// namespace declares at most one workflow
+    /// (`smithy_query(query="operation",operation="GetIdNamespace")`:
+    /// `idMappingWorkflowProperties` has length 1..1), so a row declares one or none.
+    #[tokio::test]
+    async fn the_referenced_workflow_document_is_echoed_whole() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "echoed-workflows").await;
+
+        let rows = [
+            Declared {
+                label: "a namespace declaring no workflow",
+                namespace: "people-bare",
+                workflows: None,
+            },
+            Declared {
+                label: "one rule-based workflow",
+                namespace: "people-one-rule",
+                workflows: Some(json!([{
+                    "idMappingType": "RULE_BASED",
+                    "ruleBasedProperties": {
+                        "rules": [{ "ruleName": "email-exact", "matchingKeys": ["email"] }],
+                        "ruleDefinitionTypes": ["SOURCE"],
+                        "attributeMatchingModel": "ONE_TO_ONE",
+                        "recordMatchingModels": ["ONE_SOURCE_TO_ONE_TARGET"],
+                    },
+                }])),
+            },
+            Declared {
+                label: "a rule-based workflow of several rules and several matching keys",
+                namespace: "people-many-rules",
+                workflows: Some(json!([{
+                    "idMappingType": "RULE_BASED",
+                    "ruleBasedProperties": {
+                        "rules": [
+                            {
+                                "ruleName": "name and address",
+                                "matchingKeys": ["name", "address", "postal"],
+                            },
+                            { "ruleName": "phone", "matchingKeys": ["phone"] },
+                        ],
+                        "ruleDefinitionTypes": ["SOURCE", "TARGET"],
+                        "attributeMatchingModel": "MANY_TO_MANY",
+                        "recordMatchingModels": [
+                            "MANY_SOURCE_TO_ONE_TARGET",
+                            "ONE_SOURCE_TO_ONE_TARGET",
+                        ],
+                    },
+                }])),
+            },
+            Declared {
+                label: "a provider workflow carrying an opaque provider configuration",
+                namespace: "people-provider",
+                workflows: Some(json!([{
+                    "idMappingType": "PROVIDER",
+                    "providerProperties": {
+                        "providerServiceArn":
+                            "arn:aws:entityresolution:us-east-1::providerservice/Tester/Match",
+                        "providerConfiguration": { "intermediate": { "depth": 2 } },
+                    },
+                }])),
+            },
+            Declared {
+                label: "a rule-based workflow declaring only its rules",
+                namespace: "people-rules-only",
+                workflows: Some(json!([{
+                    "idMappingType": "RULE_BASED",
+                    "ruleBasedProperties": {
+                        "rules": [{ "ruleName": "email-exact", "matchingKeys": ["email"] }],
+                    },
+                }])),
+            },
+        ];
+
+        for row in rows {
+            let Declared {
+                label,
+                namespace,
+                workflows,
+            } = row;
+            let arn = id_namespace(&emulator, namespace, "SOURCE", workflows.clone()).await;
+
+            // What the namespace itself reports is the reference value: the association
+            // echoes the OWNING service's record, not a copy kept beside it.
+            let (status, held) = emulator
+                .entity_resolution("GET", &format!("/idnamespaces/{namespace}"), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: GetIdNamespace answered {status}: {held}"
+            );
+            let expected = held
+                .get("idMappingWorkflowProperties")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            if let Some(declared) = workflows.as_ref() {
+                assert_eq!(
+                    &expected, declared,
+                    "case {label:?}: the namespace must hold the declaration it was created \
+                     with, got {expected}"
+                );
+            }
+
+            let (status, created) = emulator
+                .cleanrooms(
+                    "POST",
+                    &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                    Some(association(&format!("link-to-{namespace}"), &arn)),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: CreateIdNamespaceAssociation answered {status}: {created}"
+            );
+            let id = at(&created, "/idNamespaceAssociation/id").to_string();
+
+            let (status, read) = read_association(&emulator, &membership_id, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: GetIdNamespaceAssociation answered {status}: {read}"
+            );
+            let (status, collaboration_read) = emulator
+                .cleanrooms(
+                    "GET",
+                    &format!("/collaborations/{collaboration_id}/idnamespaceassociations/{id}"),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: GetCollaborationIdNamespaceAssociation answered {status}: \
+                 {collaboration_read}"
+            );
+
+            // Each entry is the workflow's JSON TEXT: parsed back it is exactly the
+            // namespace's own declaration, with nothing dropped on the way.
+            for (view, body, pointer) in [
+                ("CreateIdNamespaceAssociation", &created, "/idNamespaceAssociation"),
+                ("GetIdNamespaceAssociation", &read, "/idNamespaceAssociation"),
+                (
+                    "GetCollaborationIdNamespaceAssociation",
+                    &collaboration_read,
+                    "/collaborationIdNamespaceAssociation",
+                ),
+            ] {
+                let reported = workflows_supported(body, pointer);
+                let entries = reported.as_array().cloned().unwrap_or_else(|| {
+                    panic!("case {label:?}: {view} reported {reported} for the supported workflows")
+                });
+                let texts: Vec<String> = entries
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {label:?}: {view} must report each workflow as JSON \
+                                     text, got {entry}"
+                                )
+                            })
+                            .to_string()
+                    })
+                    .collect();
+                let parsed: Vec<Value> = texts
+                    .iter()
+                    .map(|text| {
+                        serde_json::from_str(text).unwrap_or_else(|error| {
+                            panic!(
+                                "case {label:?}: {view} reported {text:?}, which is not JSON \
+                                 ({error})"
+                            )
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    Value::Array(parsed),
+                    expected,
+                    "case {label:?}: expected {view} to report the namespace's own workflows \
+                     {expected}, got {texts:?}"
+                );
+                // The members are nested and ordered as the shapes that define them
+                // declare them, which is the form the document is carried in.
+                for text in &texts {
+                    assert_members_in_order(
+                        text,
+                        &["idMappingType", "ruleBasedProperties", "providerProperties"],
+                        label,
+                        view,
+                    );
+                    assert_members_in_order(
+                        text,
+                        &[
+                            "rules",
+                            "ruleDefinitionTypes",
+                            "attributeMatchingModel",
+                            "recordMatchingModels",
+                        ],
+                        label,
+                        view,
+                    );
+                    assert_members_in_order(text, &["ruleName", "matchingKeys"], label, view);
+                    assert_members_in_order(
+                        text,
+                        &["providerServiceArn", "providerConfiguration"],
+                        label,
+                        view,
+                    );
+                }
+            }
+        }
+    }
+
+    /// What AWS says when the ID namespace association a membership-scoped request addresses
+    /// is not one that membership holds — the sentence the read, the update and the delete
+    /// all report, with the association id and the membership id from the request path.
+    fn expected_membership_miss(association_id: &str, membership_id: &str) -> String {
+        format!(
+            "The ID namespace association: {association_id} does not exist for membership: \
+             {membership_id}. Confirm the ID namespace association exists and try again."
+        )
+    }
+
+    /// RULE: a delete removes the association from the membership that holds it, so every
+    /// later read of that resource reports it absent: the membership-scoped read answers
+    /// HTTP 404 `ResourceNotFoundException` naming the association id and the membership
+    /// from the request path, and neither listing serves it any more — exactly as for an id
+    /// that was never stored or one belonging to another membership.
+    #[tokio::test]
+    async fn a_deleted_association_is_reported_absent_by_the_membership_scoped_read() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "deleted-association").await;
+        let (_, other_membership_id) =
+            collaboration_and_membership(&emulator, "another-collaboration").await;
+        let arn = id_namespace(&emulator, "people-held", "SOURCE", None).await;
+
+        let (removed_id, _) = seed(&emulator, &membership_id, "removed-link", &arn).await;
+        let (kept_id, _) = seed(&emulator, &membership_id, "kept-link", &arn).await;
+        let removed_arn = emulator
+            .store()
+            .lock()
+            .id_namespace_association_in(&membership_id, &removed_id)
+            .map(|held| held.association.arn.clone())
+            .expect("the association the test seeded");
+        let (elsewhere_id, _) = seed(&emulator, &other_membership_id, "elsewhere-link", &arn).await;
+
+        let (status, answered) = emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/memberships/{membership_id}/idnamespaceassociations/{removed_id}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 204,
+            "DeleteIdNamespaceAssociation must answer 204, got {status}: {answered}"
+        );
+
+        // Every id the membership does not hold is reported the same way: one a delete
+        // removed, one that was never stored, and one stored under another membership.
+        let rows: [(&str, &str); 4] = [
+            ("the association a delete removed", removed_id.as_str()),
+            (
+                "a repeat delete of the removed association",
+                removed_id.as_str(),
+            ),
+            (
+                "an id the membership never held",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+            (
+                "an association of another membership",
+                elsewhere_id.as_str(),
+            ),
+        ];
+
+        for (label, association_id) in rows {
+            let (status, answered) = if label.starts_with("a repeat delete") {
+                emulator
+                    .cleanrooms(
+                        "DELETE",
+                        &format!(
+                            "/memberships/{membership_id}/idnamespaceassociations/{association_id}"
+                        ),
+                        None,
+                    )
+                    .await
+            } else {
+                read_association(&emulator, &membership_id, association_id).await
+            };
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected HTTP 404, got {status}: {answered}"
+            );
+            let code = error_code(&answered);
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {code:?}"
+            );
+            let stated = error_message(&answered);
+            let expected = expected_membership_miss(association_id, &membership_id);
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+            let reported_id = at(&answered, "/resourceId");
+            assert_eq!(
+                reported_id, association_id,
+                "case {label:?}: expected resourceId {association_id:?}, got {reported_id:?}"
+            );
+            let reported_type = at(&answered, "/resourceType");
+            assert_eq!(
+                reported_type,
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+                "case {label:?}: expected resourceType {:?}, got {reported_type:?}",
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION
+            );
+        }
+
+        // The association the delete did not name is still served, by the read and by both
+        // listings; the removed one is served by neither.
+        let (status, kept) = read_association(&emulator, &membership_id, &kept_id).await;
+        assert_eq!(
+            status, 200,
+            "the association the delete did not name must still be served, got {status}: {kept}"
+        );
+        let (status, listing) = emulator
+            .cleanrooms(
+                "GET",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "ListIdNamespaceAssociations answered {listing}");
+        let listed_ids: Vec<String> = listing
+            .pointer("/idNamespaceAssociationSummaries")
+            .and_then(Value::as_array)
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(|summary| at(summary, "/id").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            listed_ids,
+            vec![kept_id.clone()],
+            "expected the membership to list only {kept_id:?}, got {listed_ids:?}"
+        );
+        let collaboration_ids: Vec<String> = listed(&emulator, &collaboration_id)
+            .await
+            .iter()
+            .map(|summary| at(summary, "/id").to_string())
+            .collect();
+        assert_eq!(
+            collaboration_ids,
+            vec![kept_id.clone()],
+            "expected the collaboration to list only {kept_id:?}, got {collaboration_ids:?}"
+        );
+
+        // Nothing of the removed resource is left behind: its tags, and the name its
+        // membership held it under, go with it.
+        {
+            let store = emulator.store();
+            let store = store.lock();
+            assert!(
+                !store.holds_resource_at_arn(&removed_arn),
+                "no resource may be held at {removed_arn} once the association is deleted"
+            );
+            assert!(
+                !store.tags.contains_key(&removed_arn),
+                "the removed association's tag entry must go with it"
+            );
+        }
+        let (status, recreated) = emulator
+            .cleanrooms(
+                "POST",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                Some(association("removed-link", &arn)),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "the deleted association's name must be free again, got {status}: {recreated}"
+        );
     }
 }
 

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteIdNamespaceAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteIdNamespaceAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteIdNamespaceAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the ID namespace association a membership holds, so no later read of the
+//! resource — through the membership or through its collaboration — serves it again.
+//!
+//! Scoped to the membership in the path, the way every membership sub-resource operation of
+//! this service is: an association belongs to ONE membership, so one addressed through
+//! another membership is not found there and is not deleted either.
 //!
 //! ## Shape of an operation
 //!
@@ -144,20 +142,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteIdNamespaceAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteIdNamespaceAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteIdNamespaceAssociation"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                DeleteIdNamespaceAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+
+        // The association is addressed under the membership that holds it, so an unknown
+        // membership reaches no association at all.
+        if !store.memberships.contains_key(&input.membership_identifier) {
+            return Err(
+                DeleteIdNamespaceAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as the read is: an association of
+        // another membership is neither visible nor deletable here, and one a previous call
+        // already removed is not found either — which is what makes a repeat delete report
+        // what a read of the same resource reports.
+        let Some(removed) = store.remove_id_namespace_association(
+            &input.membership_identifier,
+            &input.id_namespace_association_identifier,
+        ) else {
+            return Err(
+                DeleteIdNamespaceAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::id_namespace_association_not_found_message(
+                            &input.id_namespace_association_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.id_namespace_association_identifier,
+                        resource_type: st::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Attribution for the removed resource: which association left which membership.
+        ::tracing::debug!(
+            membership = %removed.association.membership_id,
+            id_namespace_association = %removed.association.id,
+            name = %removed.association.name,
+            "deleted an ID namespace association"
+        );
+
+        Ok(DeleteIdNamespaceAssociationOutput {})
     }
 }
