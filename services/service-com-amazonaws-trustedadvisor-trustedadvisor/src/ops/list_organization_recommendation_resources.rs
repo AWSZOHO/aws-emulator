@@ -199,13 +199,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             exclusion_status: input.exclusion_status.as_deref(),
             region_code: input.region_code.as_deref(),
         };
+        // This operation's own `affectedAccountId` filter, as the ONE owner
+        // that states both halves of it — the predicate applied below and the
+        // pair spliced into the scope ([`crate::state::AffectedAccountFilter`]),
+        // so this read and its organization-level sibling cannot name the
+        // filter differently in a cursor's scope.
+        let affected_account = crate::state::AffectedAccountFilter {
+            affected_account_id: input.affected_account_id.as_deref(),
+        };
         // The cursor's scope names this organization recommendation AND this
         // read's filters, so a token issued for one organization
         // recommendation's resources (or under another filter set) cannot
         // resume another sequence. Built from the request alone, so the refusal
         // it decides below needs nothing off the store.
         let mut scope_filters = filters.scope();
-        scope_filters.push(("affectedAccountId", input.affected_account_id.as_deref()));
+        scope_filters.extend(affected_account.scope());
         let scope = crate::state::list_scope(
             &format!("organizationRecommendationResources/{identifier}"),
             &scope_filters,
@@ -287,10 +295,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names no resources of this organization either.
         //
         // The three filters above, and this operation's own `affectedAccountId`
-        // test layered on top of them, made through the ONE predicate both
-        // organization-level lists share
-        // ([`crate::state::affected_account_keeps`]): the account that owns a
-        // resource is the account segment of its own ARN
+        // test layered on top of them, made through the ONE test both
+        // organization-level lists make for that member
+        // ([`crate::state::AffectedAccountFilter::keeps`]): the account that
+        // owns a resource is the account segment of its own ARN
         // ([`crate::state::arn_account_id`]), which is what this list reports as
         // `accountId` beside it.
         let mut matching: Vec<(String, OrganizationRecommendationResourceSummary)> = state
@@ -298,11 +306,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .flat_map(|member_arn| state.resources_of(member_arn))
             .filter(|(_, resource)| {
-                filters.keeps(resource)
-                    && crate::state::affected_account_keeps(
-                        &resource.arn,
-                        input.affected_account_id.as_deref(),
-                    )
+                filters.keeps(resource) && affected_account.keeps(&resource.arn)
             })
             .map(|(arn, resource)| {
                 (

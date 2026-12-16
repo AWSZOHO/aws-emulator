@@ -1251,6 +1251,54 @@ impl<'request> ResourceFilters<'request> {
 }
 
 // ---------------------------------------------------------------------------
+// The organization-only `affectedAccountId` filter the two organization-level
+// lists share
+// ---------------------------------------------------------------------------
+
+/// The `affectedAccountId` filter BOTH organization-level lists cut their rows
+/// on, as one read's request states it: `None` when the request named it not at
+/// all.
+///
+/// The member is modelled identically on
+/// `ListOrganizationRecommendationAccounts` and
+/// `ListOrganizationRecommendationResources` and selects over the account the
+/// row's own ARN names, so the predicate is stated once — by [`Self::keeps`],
+/// the ONE test both lists make ([`affected_account_keeps`]) — and the cursor
+/// scope this filter contributes once, by [`Self::scope`], as
+/// [`ResourceFilters`] already states the resource filters' and
+/// [`ClassificationFilters`] the classification ones'. It has no account-level
+/// counterpart, because an account-level list reports one account's rows.
+#[derive(Debug, Clone, Copy)]
+pub struct AffectedAccountFilter<'request> {
+    pub affected_account_id: Option<&'request str>,
+}
+
+impl<'request> AffectedAccountFilter<'request> {
+    /// Whether this read reports the stored row whose own ARN is `arn`, by the
+    /// one test both organization-level lists make for the member
+    /// ([`affected_account_keeps`]): a read that named no account reports every
+    /// row, and one that named an account reports only the rows THAT account
+    /// owns.
+    pub fn keeps(&self, arn: &str) -> bool {
+        affected_account_keeps(arn, self.affected_account_id)
+    }
+
+    /// This filter as [`list_scope`] names it: one pair, under the member name
+    /// both requests carry — so neither read can put it into a cursor's scope
+    /// under a name or a value the other would not, and a token issued under one
+    /// account filter cannot resume a differently filtered sequence.
+    ///
+    /// Handed back as a sequence of pairs, so each handler SPLICES it into the
+    /// position the filter occupies in its own scope — the whole of the accounts
+    /// list's scope, and the last of the resources list's, whose other three
+    /// pairs [`ResourceFilters::scope`] states — exactly as
+    /// [`RecommendationFilters::scope`] splices the classification pairs in.
+    pub fn scope(&self) -> [(&'static str, Option<&'request str>); 1] {
+        [("affectedAccountId", self.affected_account_id)]
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The classification filters the check catalog and the recommendation
 // listings share
 // ---------------------------------------------------------------------------
@@ -2858,6 +2906,11 @@ pub fn arn_account_id(arn: &str) -> Option<String> {
 ///   recommendation's own ARN;
 /// * `ListOrganizationRecommendationResources` tests each member resource's own
 ///   ARN.
+///
+/// This is the predicate half of [`AffectedAccountFilter`], which both reads
+/// reach the filter through: the struct states this test and the pair that puts
+/// the filter into a cursor's scope together, so the two halves of one shared
+/// filter cannot drift apart.
 pub fn affected_account_keeps(arn: &str, affected_account_id: Option<&str>) -> bool {
     affected_account_id.is_none_or(|account| arn_account_id(arn).as_deref() == Some(account))
 }

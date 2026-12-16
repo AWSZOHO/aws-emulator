@@ -219,6 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries only request metadata; this operation reads nothing from it.
         let _ = ctx;
         let identifier = &input.organization_recommendation_identifier;
+        // The one filter this read cuts its rows on, as the ONE owner that
+        // states both halves of it — the predicate applied below and the pair
+        // the scope is built from ([`crate::state::AffectedAccountFilter`]), so
+        // this read and its organization-level sibling cannot name the filter
+        // differently in a cursor's scope.
+        let affected_account = crate::state::AffectedAccountFilter {
+            affected_account_id: input.affected_account_id.as_deref(),
+        };
         // The cursor's scope names this organization recommendation AND this
         // read's filter, so a token issued for one organization
         // recommendation's accounts (or under another `affectedAccountId`)
@@ -226,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal it decides below needs nothing off the store.
         let scope = crate::state::list_scope(
             &format!("organizationRecommendationAccounts/{identifier}"),
-            &[("affectedAccountId", input.affected_account_id.as_deref())],
+            &affected_account.scope(),
         );
         // Request well-formedness, ahead of the support-level gate and of every
         // lookup: a `nextToken` that is not a cursor this read issued is one of
@@ -300,21 +308,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order — one row per member, in the stable sequence a cursor can point
         // into, as in every other list of this service.
         //
-        // `affectedAccountId` selects over them with the ONE predicate both
-        // organization-level lists make that test through
-        // ([`crate::state::affected_account_keeps`]), which derives a row's
-        // owning account exactly as the `accountId` reported beside it is
+        // `affectedAccountId` selects over them with the ONE test both
+        // organization-level lists make for that member
+        // ([`crate::state::AffectedAccountFilter::keeps`]), which derives a
+        // row's owning account exactly as the `accountId` reported beside it is
         // derived — so the rows this list keeps and the account it reports for
         // each of them cannot disagree.
         let matching: Vec<(String, AccountRecommendationLifecycleSummary)> = state
             .member_recommendations_of(identifier)
             .into_iter()
-            .filter(|member_arn| {
-                crate::state::affected_account_keeps(
-                    member_arn,
-                    input.affected_account_id.as_deref(),
-                )
-            })
+            .filter(|member_arn| affected_account.keeps(member_arn))
             .filter_map(|member_arn| {
                 let member = state.recommendations.get(member_arn)?;
                 Some((member_arn.to_string(), account_lifecycle_summary(member)))
