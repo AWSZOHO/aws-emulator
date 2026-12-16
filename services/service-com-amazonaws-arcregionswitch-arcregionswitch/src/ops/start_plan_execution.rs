@@ -318,16 +318,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let workflows = plan.plan.workflows.clone();
 
             // A plan names exactly two Regions and an execution shifts traffic between
-            // them, so a target outside the plan's Regions is an invalid argument.
-            if !plan_regions.contains(&input.target_region) {
+            // them, so a target outside the plan's Regions is an invalid argument. The
+            // same rule `CreatePlan` reads for a plan's `primaryRegion`, worded once in
+            // `crate::state::uncovered_region_violation`.
+            if let Some(violation) = crate::state::uncovered_region_violation(
+                "targetRegion",
+                Some(input.target_region.as_str()),
+                &plan_regions,
+            ) {
                 return Err(StartPlanExecutionErrorModeled::IllegalArgumentException(
-                    IllegalArgumentException {
-                        message: format!(
-                            "targetRegion {} is not one of the plan's Regions ({})",
-                            input.target_region,
-                            plan_regions.join(", ")
-                        ),
-                    },
+                    IllegalArgumentException { message: violation },
                 )
                 .into());
             }

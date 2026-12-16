@@ -10,7 +10,10 @@
 //! A plan's two Regions have to be two DIFFERENT Regions (the model constrains only their
 //! count), so a request naming one Region twice is refused with a 400
 //! `ValidationException` and nothing is stored — see
-//! [`crate::state::region_pair_violation`], the one reading of that rule.
+//! [`crate::state::region_pair_violation`], the one reading of that rule. Those two
+//! Regions are also the WHOLE set the plan covers, so a `primaryRegion` outside them is
+//! refused the same way — see [`crate::state::uncovered_region_violation`], the one
+//! reading of THAT rule, which `StartPlanExecution` reads for its `targetRegion` too.
 //!
 //! ## Reaching this service's state
 //!
@@ -183,6 +186,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and such a plan describes no switch at all. Refused as a 400
         // `ValidationException`, with nothing stored.
         if let Some(violation) = crate::state::region_pair_violation(&input.regions) {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
+
+        // The same incoherence one member further on: `regions` is the WHOLE set of
+        // Regions the plan covers, so the Region it designates as primary has to be one
+        // of them. `Region`'s pattern says what a Region looks like and nothing about
+        // which Regions this plan covers, so nothing before this handler refuses a
+        // primary Region outside the pair — and such a plan describes no switch from the
+        // Region it calls primary: it would be unavailable there
+        // (`StoredPlan::is_available_in_region`) and no execution could target it. One
+        // reading of that rule, shared with the other member that designates a Region.
+        if let Some(violation) = crate::state::uncovered_region_violation(
+            "primaryRegion",
+            input.primary_region.as_deref(),
+            &input.regions,
+        ) {
             return Err(crate::scaffolded::Scaffolded::validation(violation));
         }
 

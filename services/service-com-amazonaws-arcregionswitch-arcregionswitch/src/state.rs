@@ -425,6 +425,37 @@ pub fn region_pair_violation(regions: &[String]) -> Option<String> {
 pub const DUPLICATE_REGIONS_MESSAGE: &str =
     "There are duplicate regions defined in the plan. Please remove the duplicated regions. ";
 
+/// Why the Region this request designates for the plan it addresses is not usable, or
+/// `None` when the request designates one of the Regions that plan covers (and for a
+/// request that designates none).
+///
+/// A plan's `regions` is the WHOLE set of Amazon Web Services Regions it covers — the
+/// Region switch it describes shifts traffic between them, `ListPlansInRegion` reports it
+/// only from them ([`StoredPlan::is_available_in_region`]) and the model leaves it at
+/// exactly two (`RegionList`, `@length(min: 2, max: 2)`) — so every Region a request
+/// designates for a plan has to be one of them. The `Region` shape's pattern says what a
+/// Region LOOKS like and nothing about which Regions a plan covers, so the boundary
+/// validator cannot refuse a Region the plan does not cover and this is where that rule
+/// is read, for every member that designates one: `CreatePlan`'s `primaryRegion` and
+/// `StartPlanExecution`'s `targetRegion`.
+///
+/// The sentence names the member the request spelled the Region in, that Region, and the
+/// Regions the plan covers — all of them values of the request and of the plan the
+/// request addressed.
+pub fn uncovered_region_violation(
+    member: &str,
+    region: Option<&str>,
+    regions: &[String],
+) -> Option<String> {
+    let designated = region?;
+    (!regions.iter().any(|covered| covered == designated)).then(|| {
+        format!(
+            "{member} {designated} is not one of the plan's Regions ({})",
+            regions.join(", ")
+        )
+    })
+}
+
 /// Why the `recoveryExecutionId` of a `postRecovery` execution of the plan `plan_arn` is
 /// not usable, or `None` when the request carries one in the documented form (and for
 /// every other action, which needs none).
