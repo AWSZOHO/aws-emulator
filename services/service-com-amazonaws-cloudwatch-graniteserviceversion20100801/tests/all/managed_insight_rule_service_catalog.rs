@@ -557,36 +557,42 @@ async fn one_request_is_resolved_entry_by_entry() {
 }
 
 #[tokio::test]
-async fn a_required_parameter_the_request_omits_is_the_missing_parameter_fault() {
-    // Rows: each managed-rule operation and the required member it was not given. The class is
-    // the missing-parameter fault and the sentence names the member, so a caller repairing one
-    // request reads the same form as a caller repairing the other.
-    let rows: [(&str, Value, &str); 2] = [
+async fn a_required_parameter_the_request_omits_is_the_fault_of_the_member_it_names() {
+    // Rows: each managed-rule operation, the required member it was not given, and the fault
+    // that member's absence is. The LISTING addresses a resource, so a request that names none
+    // is missing a parameter; the BATCH is required as the LIST of rules to enable, so a request
+    // carrying no entry of it has supplied the empty batch and is answered for that VALUE.
+    //
+    // (operation, request, class, legacy query code, sentence)
+    let rows: [(&str, Value, &str, &str, &str); 2] = [
         (
             "ListManagedInsightRules",
             json!({}),
+            "MissingRequiredParameterException",
+            "MissingParameter;Sender",
             "MISSING_RESOURCE_ARN: The ResourceARN parameter must be present.",
         ),
         (
             "PutManagedInsightRules",
             json!({}),
-            "MISSING_MANAGED_RULES: The ManagedRules parameter must be present.",
+            "InvalidParameterValueException",
+            "InvalidParameterValue;Sender",
+            "EMPTY_MANAGED_RULES: ManagedRules cannot be an empty array.",
         ),
     ];
 
-    for (operation, body, message) in &rows {
+    for (operation, body, class, query_code, message) in &rows {
         let router = build_router();
         let (status, headers, answered) = call_in_query_mode(&router, operation, body).await;
         assert_eq!(
             (status, error_code(&answered).as_str()),
-            (400, "MissingRequiredParameterException"),
-            "case {operation:?}: expected HTTP 400 MissingRequiredParameterException, got \
-             {status} with {answered}"
+            (400, *class),
+            "case {operation:?}: expected HTTP 400 {class}, got {status} with {answered}"
         );
         assert_eq!(
             error_message(&answered),
             *message,
-            "case {operation:?}: expected the sentence naming the member, got {answered}"
+            "case {operation:?}: expected the sentence for the member, got {answered}"
         );
         // The legacy query code a query-compatible client branches on, for the class and the
         // side of the fault.
@@ -594,7 +600,7 @@ async fn a_required_parameter_the_request_omits_is_the_missing_parameter_fault()
             headers
                 .get("x-amzn-query-error")
                 .and_then(|value| value.to_str().ok()),
-            Some("MissingParameter;Sender"),
+            Some(*query_code),
             "case {operation:?}: expected the query-error report of the class, got {headers:?}"
         );
     }

@@ -136,7 +136,11 @@ impl<Eng> PutManagedInsightRules<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for PutManagedInsightRules<Eng>
 {
-    type Input = PutManagedInsightRulesInput;
+    // The managed-rule batch as the request SUBMITTED it, so a member ONE entry went short of
+    // is reported per entry rather than making the whole request unreadable
+    // (`crate::ops::types::SubmittedManagedRules`). The SCHEMA stays the modelled input's, so
+    // the request is validated and read against the shape the model declares.
+    type Input = SubmittedManagedRules;
     type Output = PutManagedInsightRulesOutput;
     type Error = PutManagedInsightRulesError;
 
@@ -161,16 +165,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A list of ManagedRules to enable." (`PutManagedInsightRulesInput$ManagedRules`,
         // required) — a request carrying the member with no entry names no rule to enable, so
-        // the value the operation was given is not one it can act on.
+        // the value the operation was given is not one it can act on. A request that does not
+        // carry the member AT ALL is the same empty batch and is refused here too: the member is
+        // required as the LIST it is, and the wire this operation is called over spells an
+        // absent list and an empty one alike ([`crate::service::managed_rule_batch_fault`]).
         if input.managed_rules.is_empty() {
-            return Err(invalid_parameter_value(EMPTY_MANAGED_RULES.to_string()));
+            return Err(invalid_parameter_value(
+                crate::state::EMPTY_MANAGED_RULES.to_string(),
+            ));
         }
 
         // Every entry is read on its OWN: "If the operation could not process one of the
         // rules, the following data is returned for each of those rules." (`PartialFailure`) —
         // so what is judged before the loop is the REQUEST, not an entry of it. The modelled
-        // constraints — `TemplateName`'s 1..128 length and pattern, `ResourceARN`'s 1..1024
-        // length — were enforced before this handler ran and are not re-checked.
+        // constraints an ENTRY declares — `TemplateName`'s 1..128 length and pattern,
+        // `ResourceARN`'s 1..1024 length, and either member's presence — are a per-entry outcome
+        // of this batch rather than the shape of the request, so the walk in front of this
+        // service serves such a request past them (`crate::service::is_unenforced_constraint`)
+        // and the entry at fault is reported below.
         for rule in &input.managed_rules {
             if let Some(message) =
                 crate::state::tag_count_error("Contributor Insights rule", rule.tags.as_deref())
@@ -185,6 +197,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // iterating the failures never has to tell the two apart.
         let mut failures: Vec<PartialFailure> = Vec::new();
         for rule in &input.managed_rules {
+            // The entry's own SHAPE is judged per entry as well, for the same reason: a member
+            // the entry did not carry — or carried with no characters, which is a parameter it
+            // supplied no value for — is that entry's fault and not the request's, so it comes
+            // back as one `Failures` entry naming the member it went short of
+            // (`crate::state::missing_entry_member_failure`) and every other entry of the batch
+            // is still enabled.
+            let Some(template_name) = supplied(rule.template_name.as_deref()) else {
+                failures.push(crate::state::missing_entry_member_failure(
+                    None,
+                    TEMPLATE_NAME,
+                ));
+                continue;
+            };
+            let Some(resource_arn) = supplied(rule.resource_arn.as_deref()) else {
+                failures.push(crate::state::missing_entry_member_failure(
+                    Some(template_name),
+                    RESOURCE_ARN,
+                ));
+                continue;
+            };
             // "The ARN of an Amazon Web Services resource that has managed Contributor
             // Insights rules." (`ManagedRule$ResourceARN`) — the entry's resource is read in
             // two steps, and each is reported as its own fault: a value that is not an Amazon
@@ -193,17 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the rules that could not be enabled and the rest of the request still takes
             // effect: "If the operation could not process one of the rules, the following data
             // is returned for each of those rules." (`PartialFailure`)
-            if crate::state::parse_resource_arn(&rule.resource_arn).is_none() {
+            if crate::state::parse_resource_arn(resource_arn).is_none() {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     INVALID_PARAMETER_EXCEPTION,
                     crate::state::NOT_AN_ARN,
                 ));
                 continue;
             }
-            if !crate::state::addresses_resource(&rule.resource_arn) {
+            if !crate::state::addresses_resource(resource_arn) {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     INVALID_PARAMETER_EXCEPTION,
                     crate::state::INVALID_RESOURCE_ARN_SENTENCE,
                 ));
@@ -220,9 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //   (`ManagedRule$TemplateName`) — which is the not-found class, whatever resource
             //   the entry named and whether or not the name is even of the form a published
             //   template name takes;
-            if !store.publishes_template_named(&rule.template_name) {
+            if !store.publishes_template_named(template_name) {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     TEMPLATE_NOT_FOUND_EXCEPTION,
                     TEMPLATE_NOT_FOUND,
                 ));
@@ -232,9 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //   managed rule for at all is one this emulator knows no rule to enable for,
             //   whatever template was named: nothing the caller can repair into a published
             //   template, so the entry carries the receiver-side class;
-            if !store.publishes_managed_rules_for_vendor(&rule.resource_arn) {
+            if !store.publishes_managed_rules_for_vendor(resource_arn) {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     UNRESOLVABLE_TEMPLATE_EXCEPTION,
                     TEMPLATE_NOT_FOUND,
                 ));
@@ -245,11 +277,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //   template applies to, or a value that stops at the resource TYPE of a kind one
             //   does, names no resource this call could collect data for — the same fault in
             //   the same member as an ARN that addresses nothing;
-            if !store.publishes_managed_rules_for(&rule.resource_arn)
-                || !store.names_individual_resource(&rule.resource_arn)
+            if !store.publishes_managed_rules_for(resource_arn)
+                || !store.names_individual_resource(resource_arn)
             {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     INVALID_PARAMETER_EXCEPTION,
                     crate::state::INVALID_RESOURCE_ARN_SENTENCE,
                 ));
@@ -257,17 +289,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // * and a published template that is published for OTHER resources than this one is
             //   no template for this resource, which is the not-found class again.
-            if !store.publishes_managed_rule(&rule.template_name, &rule.resource_arn) {
+            if !store.publishes_managed_rule(template_name, resource_arn) {
                 failures.push(entry_failure(
-                    rule,
+                    template_name,
                     TEMPLATE_NOT_FOUND_EXCEPTION,
                     TEMPLATE_NOT_FOUND,
                 ));
                 continue;
             }
             let origin = crate::state::ManagedRuleOrigin {
-                template_name: rule.template_name.clone(),
-                resource_arn: rule.resource_arn.clone(),
+                template_name: template_name.to_string(),
+                resource_arn: resource_arn.to_string(),
             };
             let rule_name = crate::state::managed_insight_rule_name(
                 &origin.template_name,
@@ -379,6 +411,13 @@ fn invalid_parameter_value(message: String) -> PutManagedInsightRulesError {
     .into()
 }
 
+/// The value `member` carries when the entry supplied one at all: a member carrying no
+/// characters is a parameter the entry supplied no value for, exactly as an absent one is
+/// ([`crate::state::missing_entry_member_failure`]).
+fn supplied(member: Option<&str>) -> Option<&str> {
+    member.filter(|value| !value.is_empty())
+}
+
 /// The one `Failures` entry reported for a `ManagedRule` entry this call could not enable:
 /// "An array that lists the rules that could not be enabled."
 /// (`PutManagedInsightRulesOutput$Failures`)
@@ -388,17 +427,21 @@ fn invalid_parameter_value(message: String) -> PutManagedInsightRulesError {
 /// — whichever member of the entry the fault was found in, because the template is what the
 /// request asked to have enabled. Only the class and the sentence differ between the faults,
 /// so every entry is built here and no two of them can be shaped differently.
-fn entry_failure(rule: &ManagedRule, exception_type: &str, description: &str) -> PartialFailure {
+fn entry_failure(template_name: &str, exception_type: &str, description: &str) -> PartialFailure {
     PartialFailure {
-        failure_resource: Some(rule.template_name.clone()),
+        failure_resource: Some(template_name.to_string()),
         exception_type: Some(exception_type.to_string()),
         failure_code: Some(TEMPLATE_NAME_FAILURE_CODE.to_string()),
         failure_description: Some(description.to_string()),
     }
 }
 
-/// How CloudWatch states that `ManagedRules` carries no entry.
-const EMPTY_MANAGED_RULES: &str = "EMPTY_MANAGED_RULES: ManagedRules cannot be an empty array.";
+/// One of the two members a `ManagedRule` entry must carry, as a report about that entry names
+/// it (`ManagedRule$TemplateName`, `ManagedRule$ResourceARN`, both required).
+const TEMPLATE_NAME: &str = "TemplateName";
+
+/// The other one. See [`TEMPLATE_NAME`].
+const RESOURCE_ARN: &str = "ResourceARN";
 
 /// What a `ManagedRule` entry the catalog could not resolve a managed rule for is reported
 /// with — whether the resource's KIND has no managed rules at all or the template name names

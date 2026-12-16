@@ -350,9 +350,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The Contributor Insights rule operations state a refusal about ONE request member in
         // CloudWatch's coded form, under the parameter fault the class belongs to: a required
         // member the request left out entirely ([`missing_required_member_refusal`]) and a page
-        // size below the published minimum of the member that names it
-        // ([`non_positive_page_size_refusal`]) — classes the service-wide seam cannot word,
-        // because it cannot see which operation was called.
+        // size outside the published bounds of the member that names it
+        // ([`page_size_refusal`]) — classes the service-wide seam cannot word,
+        // because it cannot see which operation was called. The managed-rule LISTING is served
+        // through the same wrapper for its OTHER decision as well: the resource it is asked
+        // about is a value it RESOLVES, so one past that member's own maximum is served and
+        // answers the empty listing ([`is_unenforced_by_the_managed_listing`]), and the
+        // managed-rule BATCH words the empty batch as the value it is
+        // ([`managed_rule_batch_fault`]) while reporting a defect in one of its ENTRIES per
+        // entry ([`is_unenforced_constraint`]).
         overridden.add_operation(
             "DescribeInsightRules",
             served(
@@ -369,11 +375,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             "ListManagedInsightRules",
             served(
                 &engine,
-                JudgingTheValuesThisServiceEnforces::new(
+                JudgingTheValuesThisServiceEnforces::also_serving(
                     crate::ops::list_managed_insight_rules::ListManagedInsightRules::new(
                         Arc::clone(&engine),
                     ),
                     coded_member_fault,
+                    is_unenforced_by_the_managed_listing,
                 ),
             ),
         );
@@ -385,7 +392,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     crate::ops::put_managed_insight_rules::PutManagedInsightRules::new(
                         Arc::clone(&engine),
                     ),
-                    coded_member_fault,
+                    managed_rule_batch_fault,
                 ),
             ),
         );
@@ -410,14 +417,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // judged inside the handler's walk, so the request is SERVED — the rest of the batch
         // takes effect and the offending entry comes back classified. The refusal they DO make
         // about one request member is the Contributor Insights coded form every other rule
-        // operation states one in ([`coded_member_fault`]).
+        // operation states one in ([`coded_member_fault`]) — except that the two which MOVE a
+        // rule's state read their rule names as the set of rule STATES to write, so a request
+        // carrying none of them names that parameter ([`rule_state_member_fault`]).
         overridden.add_operation(
             "EnableInsightRules",
             served(
                 &engine,
                 JudgingTheValuesThisServiceEnforces::new(
                     crate::ops::enable_insight_rules::EnableInsightRules::new(Arc::clone(&engine)),
-                    coded_member_fault,
+                    rule_state_member_fault,
                 ),
             ),
         );
@@ -429,7 +438,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     crate::ops::disable_insight_rules::DisableInsightRules::new(Arc::clone(
                         &engine,
                     )),
-                    coded_member_fault,
+                    rule_state_member_fault,
                 ),
             ),
         );
@@ -841,21 +850,102 @@ fn the_request_validation_fault(
     })
 }
 
-/// The refusal policy of the Contributor Insights rule operations: a page size below the
-/// published minimum of the member that asks for one ([`non_positive_page_size_refusal`]) and a
+/// The refusal policy of the Contributor Insights rule operations: a page size outside the
+/// published bounds of the member that asks for one ([`page_size_refusal`]) and a
 /// required member the request did not supply at all, worded the way those operations word a
 /// refusal about one request member ([`missing_required_member_refusal`]) — and nothing else:
 /// every other class keeps the service-wide wording behind it ([`the_service_wide_wording`]).
 fn coded_member_fault(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
     violations
         .iter()
-        .find_map(non_positive_page_size_refusal)
+        .find_map(page_size_refusal)
         .or_else(|| violations.iter().find_map(missing_required_member_refusal))
 }
 
-/// The refusal policy of the Contributor Insights REPORT read: a page size below the published
-/// minimum of the member that asks for one, exactly as the rule operations state it
-/// ([`non_positive_page_size_refusal`]), and a required member the request did not supply at
+/// The refusal policy of the two operations that MOVE a Contributor Insights rule's state: the
+/// same page-size and single-member wording every rule operation states
+/// ([`coded_member_fault`]), except that a request supplying no rule names AT ALL is refused
+/// naming the parameter those operations read them as
+/// ([`missing_rule_states_refusal`]).
+fn rule_state_member_fault(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .find_map(missing_rule_states_refusal)
+        .or_else(|| coded_member_fault(violations))
+}
+
+/// The refusal of a request to MOVE a rule's state that carried no rule names at all, or `None`
+/// when `violation` is not one.
+///
+/// "An array of the rule names to enable." (`EnableInsightRulesInput$RuleNames`, required) — an
+/// operation that enables or disables rules reads those names as the set of rule STATES it
+/// writes, one per name, so a request that supplies none supplies no state to write: the
+/// refusal names that parameter ([`crate::state::RULE_STATES_PARAMETER`]) rather than the
+/// member the names arrived on, exactly as the refusal of a rule-name array supplied EMPTY does
+/// (`crate::state::EMPTY_RULE_STATES`, which those handlers answer) — so a caller that did
+/// supply the names is not told to supply them again.
+///
+/// Keyed on the CLASS of violation and the member — the rule-name array of an operation mounted
+/// with this policy, which is each of those two and neither of the operations that DELETE or
+/// READ rules by name.
+fn missing_rule_states_refusal(
+    violation: &aws_smithy_schema_server::Violation,
+) -> Option<Refused> {
+    let aws_smithy_schema_server::ViolationKind::MissingRequiredMember = violation.kind else {
+        return None;
+    };
+    is_rule_name_list(&violation.path).then(|| Refused {
+        code: MISSING_PARAMETER.shape_name.to_string(),
+        message: crate::state::missing_parameter_message(crate::state::RULE_STATES_PARAMETER),
+    })
+}
+
+/// Whether `path` points at the LIST a batch rule operation names the rules it acts on by — the
+/// member of its own input, as the validating walk spells one.
+fn is_rule_name_list(path: &str) -> bool {
+    path == "ruleNames"
+}
+
+/// The refusal policy of the managed-rule BATCH: a request that supplied no entry of the batch
+/// at all is refused as the empty batch it is ([`empty_managed_rule_batch_refusal`]), and every
+/// other class keeps the wording every rule operation states ([`coded_member_fault`]).
+fn managed_rule_batch_fault(
+    violations: &[aws_smithy_schema_server::Violation],
+) -> Option<Refused> {
+    violations
+        .iter()
+        .find_map(empty_managed_rule_batch_refusal)
+        .or_else(|| coded_member_fault(violations))
+}
+
+/// The refusal of a managed-rule batch the request supplied no entry of, or `None` when
+/// `violation` is not one.
+///
+/// "A list of ManagedRules to enable." (`PutManagedInsightRulesInput$ManagedRules`, required) —
+/// the member is required as the LIST it is, so a request that names no entry has supplied the
+/// EMPTY batch rather than nothing at all, which is a value the operation read and cannot act
+/// on: the parameter-value fault its model declares, in the sentence its handler refuses the
+/// same batch with (`crate::state::EMPTY_MANAGED_RULES`). The two readings cannot be told apart
+/// on the wire anyway — the `awsQuery` form this operation is called over spells an absent list
+/// and an empty one alike, as indexed fields that are simply not there — so one of them is what
+/// the caller is answered.
+///
+/// Keyed on the CLASS of violation and the member, so it holds wherever that batch is submitted.
+fn empty_managed_rule_batch_refusal(
+    violation: &aws_smithy_schema_server::Violation,
+) -> Option<Refused> {
+    let aws_smithy_schema_server::ViolationKind::MissingRequiredMember = violation.kind else {
+        return None;
+    };
+    (violation.path == "managedRules").then(|| Refused {
+        code: PARAMETER_VALUE.shape_name.to_string(),
+        message: crate::state::EMPTY_MANAGED_RULES.to_string(),
+    })
+}
+
+/// The refusal policy of the Contributor Insights REPORT read: a page size outside the
+/// published bounds of the member that asks for one, exactly as the rule operations state it
+/// ([`page_size_refusal`]), and a required member the request did not supply at
 /// all, in the coded form those operations state a refusal about one member in, closed by the
 /// clause that names the request the parameter has to be present in
 /// ([`crate::state::missing_report_parameter_message`]).
@@ -866,7 +956,7 @@ fn coded_member_fault(violations: &[aws_smithy_schema_server::Violation]) -> Opt
 fn report_member_fault(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
     violations
         .iter()
-        .find_map(non_positive_page_size_refusal)
+        .find_map(page_size_refusal)
         .or_else(|| {
             violations.iter().find_map(|violation| {
                 matches!(
@@ -883,35 +973,41 @@ fn report_member_fault(violations: &[aws_smithy_schema_server::Violation]) -> Op
         })
 }
 
-/// The refusal of a page size below the published minimum of the member that asks for one, or
+/// The refusal of a page size outside the published bounds of the member that asks for one, or
 /// `None` when `violation` is not one.
 ///
 /// The class is the parameter-value fault ([`PARAMETER_VALUE`], "The value of an input parameter
 /// is bad or out-of-range"), and the sentence is the coded form the Contributor Insights
 /// operations state a refusal about one member in
-/// ([`crate::state::NON_POSITIVE_MAX_RESULTS`]): a listing's smallest page is one result, so a
-/// value under that asks for a page that could report nothing, which is a VALUE the service will
-/// not use rather than a request whose shape it could not read.
+/// ([`crate::state::NON_POSITIVE_MAX_RESULTS`], [`crate::state::above_max_results_message`]): a
+/// listing's smallest page is one result and its largest is the maximum the member publishes, so
+/// a value outside either bound asks for a page this listing does not answer — a VALUE the
+/// service will not use rather than a request whose shape it could not read.
 ///
-/// Keyed on the CLASS of violation and the member — a page-size member below its modelled range
-/// minimum — so it holds for every listing of these operations that takes one, at any depth
+/// Keyed on the CLASS of violation and the member — a page-size member outside its modelled
+/// range — so it holds for every listing of these operations that takes one, at any depth
 /// ([`is_page_size`]): the Contributor Insights rule listing is the recorded case. The bound the
-/// sentence states is that member's own: both listings' page size targets `InsightRuleMaxResults`,
-/// whose range minimum is one result
+/// sentence states is that member's own, read off the violation: both listings' page size targets
+/// `InsightRuleMaxResults`, whose range is one to five hundred results
 /// (`smithy_query(query="operation",operation="DescribeInsightRules,ListManagedInsightRules")`),
-/// so a value below it is a value at or under zero.
-fn non_positive_page_size_refusal(
-    violation: &aws_smithy_schema_server::Violation,
-) -> Option<Refused> {
-    let aws_smithy_schema_server::ViolationKind::MinValue(_) = violation.kind else {
-        return None;
-    };
+/// so a value below it is a value at or under zero and a value above it is one past that
+/// maximum.
+fn page_size_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
     if !is_page_size(&violation.path) {
         return None;
     }
+    let message = match violation.kind {
+        aws_smithy_schema_server::ViolationKind::MinValue(_) => {
+            crate::state::NON_POSITIVE_MAX_RESULTS.to_string()
+        }
+        aws_smithy_schema_server::ViolationKind::MaxValue(ref declared) => {
+            crate::state::above_max_results_message(declared)
+        }
+        _ => return None,
+    };
     Some(Refused {
         code: PARAMETER_VALUE.shape_name.to_string(),
-        message: crate::state::NON_POSITIVE_MAX_RESULTS.to_string(),
+        message,
     })
 }
 
@@ -1297,12 +1393,15 @@ fn is_period(path: &str) -> bool {
 ///   publishing into a leading-colon namespace is SERVED by AWS and can then read the series
 ///   back, so refusing the request here would make the data plane unusable for a namespace AWS
 ///   holds data in.
-/// * a managed rule's TEMPLATE NAME: `TemplateName` is modelled `@pattern`, and
-///   `PutManagedInsightRules` resolves the name against the catalog instead of refusing the
-///   request for its SHAPE — a name no template answers to is reported back in that call's
-///   `Failures`, per entry, on the HTTP 200 ("If the operation could not process one of the
-///   rules, the following data is returned for each of those rules.", `PartialFailure`), which
-///   is what keeps the other entries of the same batch enabled.
+/// * a managed rule's TEMPLATE NAME and the RESOURCE it names: both members of a `ManagedRule`
+///   entry are judged per ENTRY ([`is_managed_rule_entry_member`]) rather than as the shape of
+///   the request — `PutManagedInsightRules` resolves the name against the catalog instead of
+///   refusing the request for its SHAPE, and a member the entry went short of is that entry's
+///   fault — so a name no template answers to, a value outside the member's own length, and a
+///   member the entry did not carry at all are reported back in that call's `Failures`, per
+///   entry, on the HTTP 200 ("If the operation could not process one of the rules, the following
+///   data is returned for each of those rules.", `PartialFailure`), which is what keeps the
+///   other entries of the same batch enabled.
 /// * a DIMENSION FILTER list longer than that member's own modelled maximum
 ///   ([`is_applicable_dimension_filter`]): what bounds a dimension collection of this service is
 ///   the per-metric dimension maximum, so a filter list inside it names dimensions a metric can
@@ -1317,21 +1416,44 @@ fn is_period(path: &str) -> bool {
 ///   which refusing the request for its shape would make unreachable.
 ///
 /// Each is keyed on the member and the CLASS of violation alone — a pattern broken by the
-/// namespace of a METRIC ([`is_metric_namespace`]) or by the template name of a MANAGED RULE
-/// ([`is_managed_rule_template_name`]), a maximum broken by a dimension COLLECTION
+/// namespace of a METRIC ([`is_metric_namespace`]), a length, a pattern or an absence at one
+/// member of a MANAGED-RULE entry ([`is_managed_rule_entry_member`]), a maximum broken by a
+/// dimension COLLECTION
 /// ([`is_dimension_collection`]), a length or pattern broken by one ENTRY of a batch's rule-name
 /// list — so each holds wherever that member is submitted: for
 /// the namespace, inside a `MetricDataQuery` as well as at the top of a publish; for the
-/// template name, at any position of the `ManagedRules` array; for the rule name, at any
+/// managed rule's members, at any position of the `ManagedRules` array; for the rule name, at any
 /// position of the `RuleNames` array of every batch operation that acts on rules by name.
 fn is_unenforced_constraint(violation: &aws_smithy_schema_server::Violation) -> bool {
     (matches!(
         violation.kind,
         aws_smithy_schema_server::ViolationKind::Pattern(_)
-    ) && (is_metric_namespace(&violation.path)
-        || is_managed_rule_template_name(&violation.path)))
+    ) && is_metric_namespace(&violation.path))
+        || is_per_entry_managed_rule_constraint(violation)
         || is_applicable_dimension_filter(violation)
         || is_per_entry_rule_name_constraint(violation)
+}
+
+/// Whether `violation` is a constraint of a member one entry of the managed-rule BATCH carries —
+/// the classes those members declare, which that operation reports per entry rather than
+/// refusing the request for: the characters a name is built from, the number of them, and
+/// whether the entry carried the member at all.
+fn is_per_entry_managed_rule_constraint(violation: &aws_smithy_schema_server::Violation) -> bool {
+    matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::Pattern(_)
+            | aws_smithy_schema_server::ViolationKind::MinLength(_)
+            | aws_smithy_schema_server::ViolationKind::MaxLength(_)
+            | aws_smithy_schema_server::ViolationKind::MissingRequiredMember
+    ) && is_managed_rule_entry_member(&violation.path)
+}
+
+/// Whether `path` points at a member of one ENTRY of the `ManagedRules` batch — at any position
+/// of the array, which is where the validating walk puts the element's index — rather than at
+/// the batch itself or at one of its elements as a whole.
+fn is_managed_rule_entry_member(path: &str) -> bool {
+    let mut segments = path.split('.');
+    segments.next() == Some("managedRules") && segments.next().is_some() && !is_list_element(path)
 }
 
 /// Whether `violation` is a constraint of the rule NAME one entry of a batch rule operation
@@ -1377,11 +1499,36 @@ fn is_applicable_dimension_filter(violation: &aws_smithy_schema_server::Violatio
         .is_some_and(|submitted| submitted <= crate::state::MAX_METRIC_DIMENSIONS)
 }
 
-/// Whether `path` points at the `TemplateName` of a `ManagedRule` entry — at any position of
-/// the array, which is where the validating walk puts the element's index.
-fn is_managed_rule_template_name(path: &str) -> bool {
-    let mut segments = path.split('.');
-    segments.next() == Some("managedRules") && path.ends_with(".templateName")
+/// Whether `violation` is the length maximum of the resource a MANAGED-RULE LISTING is asked
+/// about — a constraint that listing does not enforce, judged beside the service-wide set
+/// ([`is_unenforced_constraint`]) for the one operation it holds for.
+///
+/// "The ARN of an Amazon Web Services resource that has managed Contributor Insights rules."
+/// (`ListManagedInsightRulesInput$ResourceARN`) — that listing RESOLVES the value against the
+/// catalog: the managed rules it reports are the templates published for the resource the value
+/// addresses, so a value no resource answers to simply matches none and the answer is the empty
+/// set rather than a refusal, whatever the value's length. Recorded behaviour: a value past the
+/// member's modelled 1..1024 maximum is served and answered with an empty listing.
+///
+/// Keyed on the CLASS of violation and the member, and mounted on that ONE listing: the
+/// operations that TAG a resource by the same member name address it rather than resolving it,
+/// and are recorded refusing a value past that maximum ([`submitted_collection_refusal`]).
+fn is_resolvable_managed_listing_resource(
+    violation: &aws_smithy_schema_server::Violation,
+) -> bool {
+    matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::MaxLength(_)
+    ) && violation.path == "resourceARN"
+}
+
+/// The constraints the managed-rule LISTING does not enforce: the service-wide set
+/// ([`is_unenforced_constraint`]) and the length of the resource it resolves
+/// ([`is_resolvable_managed_listing_resource`]).
+fn is_unenforced_by_the_managed_listing(
+    violation: &aws_smithy_schema_server::Violation,
+) -> bool {
+    is_unenforced_constraint(violation) || is_resolvable_managed_listing_resource(violation)
 }
 
 /// Whether `path` points at the namespace of a METRIC, which is the only member this service
@@ -1440,16 +1587,39 @@ struct JudgingTheValuesThisServiceEnforces<O> {
     /// How this operation states the violations this service enforces, or `None` to leave the
     /// request to the service-wide wording behind it.
     refusal: fn(&[aws_smithy_schema_server::Violation]) -> Option<Refused>,
+    /// Which violations this operation does NOT enforce, so a request breaking only those is
+    /// served past the walk. The service-wide set for every operation but the one that resolves
+    /// a member the others address ([`is_unenforced_by_the_managed_listing`]).
+    unenforced: fn(&aws_smithy_schema_server::Violation) -> bool,
 }
 
 impl<O> JudgingTheValuesThisServiceEnforces<O> {
     /// Wrap the operation, already constructed from the shared engine, with the policy that
-    /// words its boundary refusal.
+    /// words its boundary refusal — holding it to the constraints this SERVICE enforces
+    /// ([`is_unenforced_constraint`]).
     fn new(
         operation: O,
         refusal: fn(&[aws_smithy_schema_server::Violation]) -> Option<Refused>,
     ) -> Self {
-        Self { operation, refusal }
+        Self {
+            operation,
+            refusal,
+            unenforced: is_unenforced_constraint,
+        }
+    }
+
+    /// The same, for an operation that serves a request past one MORE constraint than the
+    /// service-wide set: a value it RESOLVES rather than addresses.
+    fn also_serving(
+        operation: O,
+        refusal: fn(&[aws_smithy_schema_server::Violation]) -> Option<Refused>,
+        unenforced: fn(&aws_smithy_schema_server::Violation) -> bool,
+    ) -> Self {
+        Self {
+            operation,
+            refusal,
+            unenforced,
+        }
     }
 }
 
@@ -1521,7 +1691,7 @@ where
                 let (unenforced, enforced): (Vec<_>, Vec<_>) =
                     service_common::validation::refusing_violations::<O>(protocol, req)
                         .into_iter()
-                        .partition(is_unenforced_constraint);
+                        .partition(|violation| (self.unenforced)(violation));
                 judgement(protocol, &self.refusal, unenforced, enforced)
             };
             match judgement {
@@ -1627,15 +1797,18 @@ pub(crate) fn the_alarm_parameter_wording(refusal: &Refusal) -> Option<Refused> 
 }
 
 /// The refusal of a Contributor Insights rule NAME outside the grammar this service holds a
-/// rule under, or of a rule STATE outside the two a rule may be in — or `None` when nothing in
-/// `refusal` is one.
+/// rule under, of a rule STATE outside the two a rule may be in, or of a RANKING outside the two
+/// a report may be ordered by — or `None` when nothing in `refusal` is one.
 ///
-/// CloudWatch judges both members as parameter VALUES rather than as the shape of the request:
-/// the name against a grammar NARROWER than the constraints its member declares
+/// CloudWatch judges all three members as parameter VALUES rather than as the shape of the
+/// request: the name against a grammar NARROWER than the constraints its member declares
 /// ([`crate::state::insight_rule_name_refusal`], the one predicate every operation that judges
-/// a rule name shares, handler and boundary alike) and the state against the two-value set its
+/// a rule name shares, handler and boundary alike), the state against the two-value set its
 /// member expresses only as a bounded string
-/// ([`crate::state::insight_rule_state_refusal`]) — so a value either judgement rejects is
+/// ([`crate::state::insight_rule_state_refusal`]) and the ranking against the two statistics its
+/// own member expresses only as a bounded string
+/// ([`crate::state::insight_rule_order_by_refusal`]) — so a value any of those judgements
+/// rejects is
 /// answered with the parameter-value fault those operations declare
 /// ([`PARAMETER_VALUE`]) naming the grammar or the set, where the walk would state whichever of
 /// the member's `@length` and `@pattern` the value happened to break and leave a caller that
@@ -1657,6 +1830,7 @@ fn insight_rule_value_refusal(refusal: &Refusal) -> Option<Refused> {
         let message = match violation.path.split('.').next_back() {
             Some("ruleName") => crate::state::insight_rule_name_refusal(submitted),
             Some("ruleState") => crate::state::insight_rule_state_refusal(submitted),
+            Some("orderBy") => crate::state::insight_rule_order_by_refusal(submitted),
             _ => None,
         }?;
         Some(Refused {

@@ -25,6 +25,141 @@ pub struct ManagedRule {
     pub tags: Option<Vec<Tag>>,
 }
 
+/// The managed-rule batch as a request SUBMITTED it: the modelled input
+/// ([`PutManagedInsightRulesInput`]) with each entry's members held as slots the request may
+/// have left unfilled.
+///
+/// HAND-WRITTEN, and the reason is the per-ENTRY report this operation answers with: "If the
+/// operation could not process one of the rules, the following data is returned for each of
+/// those rules." (`PartialFailure`) — a member ONE entry went short of is that entry's fault,
+/// reported in `Failures` on the HTTP 200 while every other entry of the batch is still enabled.
+/// The derived reading of a structure cannot express that: a required member absent from a
+/// nested shape makes the whole request unreadable
+/// (`::aws_smithy_schema_server::missing_member`, which the derive emits for every `@required`
+/// member), so the batch would be refused for one entry's shape and the rest of it lost.
+///
+/// Everything else stays the model's: the SCHEMA is the modelled input's own
+/// ([`PutManagedInsightRulesInput::SCHEMA`], which is what the framework's constraint walk and
+/// every codec read the request against), each member is read and written through the member
+/// schema the derive built for it, and the members are still REQUIRED — the handler reports an
+/// entry that carries no template name or no resource
+/// (`crate::ops::put_managed_insight_rules`).
+#[derive(Debug, Clone, Default)]
+pub struct SubmittedManagedRules {
+    /// The entries the request carried, in request order.
+    pub managed_rules: Vec<SubmittedManagedRule>,
+}
+
+/// One entry of that batch: the modelled [`ManagedRule`] with its two required members held as
+/// slots. See [`SubmittedManagedRules`].
+#[derive(Debug, Clone, Default)]
+pub struct SubmittedManagedRule {
+    /// "The template name for the managed Contributor Insights rule, as returned by
+    /// `ListManagedInsightRules`." (`ManagedRule$TemplateName`), or `None` where the entry
+    /// carried none.
+    pub template_name: Option<String>,
+    /// "The ARN of an Amazon Web Services resource that has managed Contributor Insights
+    /// rules." (`ManagedRule$ResourceARN`), or `None` where the entry carried none.
+    pub resource_arn: Option<String>,
+    /// "A list of key-value pairs that you can associate with a managed Contributor Insights
+    /// rule." (`ManagedRule$Tags`)
+    pub tags: Option<Vec<Tag>>,
+}
+
+impl SubmittedManagedRules {
+    /// The schema of the input this type reads, which is the MODEL's own: the request is
+    /// validated and read against the same shape whichever of the two types holds it.
+    pub const SCHEMA: ::aws_smithy_schema::Schema = PutManagedInsightRulesInput::SCHEMA;
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for SubmittedManagedRules {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        serializer.write_list(&PutManagedInsightRulesInput::M_MANAGED_RULES, &|entries| {
+            for rule in &self.managed_rules {
+                entries.write_struct(&ManagedRule::SCHEMA, rule)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for SubmittedManagedRules {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut managed_rules: Vec<SubmittedManagedRule> = Vec::new();
+        deserializer.read_struct(&Self::SCHEMA, &mut |member, reader| {
+            if member.member_index() == PutManagedInsightRulesInput::M_MANAGED_RULES.member_index()
+            {
+                reader.read_list(
+                    &PutManagedInsightRulesInput::M_MANAGED_RULES,
+                    &mut |entry| {
+                        managed_rules.push(<SubmittedManagedRule as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(entry)?);
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(Self { managed_rules })
+    }
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for SubmittedManagedRule {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(template_name) = self.template_name.as_deref() {
+            serializer.write_string(&ManagedRule::M_TEMPLATE_NAME, template_name)?;
+        }
+        if let Some(resource_arn) = self.resource_arn.as_deref() {
+            serializer.write_string(&ManagedRule::M_RESOURCE_ARN, resource_arn)?;
+        }
+        if let Some(tags) = self.tags.as_deref() {
+            serializer.write_list(&ManagedRule::M_TAGS, &|entries| {
+                for tag in tags {
+                    entries.write_struct(&Tag::SCHEMA, tag)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for SubmittedManagedRule {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut entry = Self::default();
+        deserializer.read_struct(&ManagedRule::SCHEMA, &mut |member, reader| {
+            let read = member.member_index();
+            if read == ManagedRule::M_TEMPLATE_NAME.member_index() {
+                entry.template_name = Some(reader.read_string(&ManagedRule::M_TEMPLATE_NAME)?);
+            } else if read == ManagedRule::M_RESOURCE_ARN.member_index() {
+                entry.resource_arn = Some(reader.read_string(&ManagedRule::M_RESOURCE_ARN)?);
+            } else if read == ManagedRule::M_TAGS.member_index() {
+                let mut tags: Vec<Tag> = Vec::new();
+                reader.read_list(&ManagedRule::M_TAGS, &mut |tag| {
+                    tags.push(
+                        <Tag as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+                            tag,
+                        )?,
+                    );
+                    Ok(())
+                })?;
+                entry.tags = Some(tags);
+            }
+            Ok(())
+        })?;
+        Ok(entry)
+    }
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatch#PutManagedInsightRulesOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct PutManagedInsightRulesOutput {

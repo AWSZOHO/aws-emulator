@@ -16,15 +16,16 @@
 //!    it has is all a client can repair, so the sentence says that and nothing of the value. A
 //!    token the listing DID issue is honoured.
 //!
-//! 2. **Such a listing refuses a page size below the published minimum of the member that asks
+//! 2. **Such a listing refuses a page size outside the published bounds of the member that asks
 //!    for one as a bad parameter VALUE — the parameter-value class, named in full in the body
 //!    and reported with its legacy query code — under the coded sentence naming that member and
-//!    the bound.** `MaxResults` is "the maximum number of results to return in one operation"
+//!    the bound it broke.** `MaxResults` is "the maximum number of results to return in one
+//!    operation"
 //!    (`DescribeInsightRulesInput$MaxResults`, `ListManagedInsightRulesInput$MaxResults`, both
 //!    targeting `InsightRuleMaxResults` range 1..500), so one result is the smallest page there
-//!    is: a value under it asks for a page that could report nothing. Each published bound is
-//!    served, and a value above the maximum keeps the request-shape class the model's own
-//!    constraint is answered under.
+//!    is and five hundred the largest: a value under the first asks for a page that could report
+//!    nothing and one over the second for a page the listing does not answer. Each published
+//!    bound is served.
 //!
 //! 3. **`DeleteInsightRules` reports no `Failures` entry for a name it holds no rule for.** "An
 //!    array listing the rules that could not be deleted." (`DeleteInsightRulesOutput$Failures`),
@@ -211,14 +212,22 @@ async fn a_next_token_a_listing_issued_is_honoured() {
 }
 
 #[tokio::test]
-async fn a_page_size_below_the_published_minimum_is_refused_as_a_parameter_value() {
-    // Rows differ along how far below `InsightRuleMaxResults`'s published minimum of 1 the page
-    // size is: the boundary value itself, one below it and a large negative.
-    let below_the_minimum = [0, -1, -500];
+async fn a_page_size_outside_the_published_bounds_is_refused_as_a_parameter_value() {
+    // Rows differ along WHICH published bound of `InsightRuleMaxResults` (range 1..500) the page
+    // size falls outside and how far outside it is: the value at the minimum bound itself, one
+    // below it, a large negative, one past the maximum and a large value past it — each with the
+    // coded sentence naming the bound it broke.
+    let rows: [(i64, String); 5] = [
+        (0, NON_POSITIVE_MAX_RESULTS.to_string()),
+        (-1, NON_POSITIVE_MAX_RESULTS.to_string()),
+        (-500, NON_POSITIVE_MAX_RESULTS.to_string()),
+        (501, above_the_maximum(500)),
+        (100_000, above_the_maximum(500)),
+    ];
     let router = given_two_rules_and_a_template().await;
 
     for (operation, members) in LISTINGS {
-        for max_results in below_the_minimum {
+        for (max_results, expected) in &rows {
             let case = format!("{operation} / MaxResults {max_results}");
             let (status, headers, body) = call_in_query_mode(
                 &router,
@@ -237,8 +246,8 @@ async fn a_page_size_below_the_published_minimum_is_refused_as_a_parameter_value
             );
             assert_eq!(
                 error_message(&body),
-                "INVALID_MAX_RESULTS: MaxResults must be greater than 0.",
-                "case {case:?}: expected the coded sentence naming the member, got {body}"
+                *expected,
+                "case {case:?}: expected the coded sentence naming the bound, got {body}"
             );
             // The legacy query code a query-compatible client branches on, for the class and
             // the side of the fault.
@@ -254,10 +263,19 @@ async fn a_page_size_below_the_published_minimum_is_refused_as_a_parameter_value
     }
 }
 
+/// How such a listing states a page size below the published minimum of the member that asks
+/// for one.
+const NON_POSITIVE_MAX_RESULTS: &str = "INVALID_MAX_RESULTS: MaxResults must be greater than 0.";
+
+/// How it states one above the published maximum, which is the bound the sentence names.
+fn above_the_maximum(bound: i64) -> String {
+    format!("INVALID_MAX_RESULTS: MaxResults must be less than or equal to {bound}.")
+}
+
 #[tokio::test]
-async fn each_published_page_size_bound_is_served_and_one_past_the_maximum_is_not() {
+async fn each_published_page_size_bound_is_served() {
     // `InsightRuleMaxResults` is range 1..500, so both bounds are page sizes a listing answers;
-    // one past the maximum is outside the shape the model declares.
+    // a value outside either is refused as the parameter value it is (the table above).
     let router = given_two_rules_and_a_template().await;
 
     for (operation, members) in LISTINGS {
@@ -274,19 +292,6 @@ async fn each_published_page_size_bound_is_served_and_one_past_the_maximum_is_no
                 "case {case:?}: expected a published bound to be served, got {status} {body}"
             );
         }
-        let case = format!("{operation} / MaxResults 501");
-        let (status, body) = call(
-            &router,
-            operation,
-            &paging_request(members, "MaxResults", json!(501)),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: expected the request-shape class for a value past the modelled \
-             maximum, got {status} {body}"
-        );
     }
 }
 

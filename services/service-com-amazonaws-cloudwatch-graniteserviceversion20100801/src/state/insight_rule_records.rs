@@ -518,6 +518,19 @@ pub fn invalid_page_token_message(token: &str) -> &'static str {
 /// request, so a client branching on the parameter-value class reaches its handler.
 pub const NON_POSITIVE_MAX_RESULTS: &str = "INVALID_MAX_RESULTS: MaxResults must be greater than 0.";
 
+/// How it refuses one ABOVE the published maximum of that member: the same coded form, naming
+/// the member and the bound its maximum states.
+///
+/// The two halves of one rule — a page size is a value the listing reads, not the shape of the
+/// request, so EITHER published bound it falls outside earns the parameter-value class in the
+/// member's own coded sentence ([`NON_POSITIVE_MAX_RESULTS`]). `bound` is the maximum the
+/// submitted value actually broke, read off the member's own declaration rather than written
+/// out here, so a model revision of `InsightRuleMaxResults` cannot leave this sentence stating
+/// a bound the service no longer holds.
+pub fn above_max_results_message(bound: &str) -> String {
+    format!("INVALID_MAX_RESULTS: MaxResults must be less than or equal to {bound}.")
+}
+
 /// How CloudWatch states a parameter a Contributor Insights rule operation needs that the
 /// request did not supply at all, naming the request member it was looked for at.
 ///
@@ -549,10 +562,56 @@ const REPORT_REQUEST: &str = "GetContributors";
 /// `within` — where the parameter has to be present, for the refusal that says so.
 fn missing_parameter_sentence(parameter: &str, within: &str) -> String {
     format!(
-        "MISSING_{}: The {parameter} parameter must be present{within}.",
-        member_code(parameter)
+        "{}: {}",
+        missing_parameter_code(parameter),
+        missing_parameter_clause(parameter, within)
     )
 }
+
+/// The CODE half of that sentence: the fault, carrying the member's own code
+/// ([`member_code`]).
+///
+/// Stated on its own as well as inside the sentence, because a BATCH reports the fault and the
+/// sentence in two members of its per-entry report (`PartialFailure$FailureCode`,
+/// `PartialFailure$FailureDescription`) where a refusal of the whole request carries them as
+/// one message — so both readings are built from this one derivation and cannot drift.
+pub fn missing_parameter_code(parameter: &str) -> String {
+    format!("MISSING_{}", member_code(parameter))
+}
+
+/// The SENTENCE half: what is wrong with the request, and `within` — where the parameter has
+/// to be present, for the refusal that says so.
+pub fn missing_parameter_clause(parameter: &str, within: &str) -> String {
+    format!("The {parameter} parameter must be present{within}.")
+}
+
+/// The one `Failures` entry a BATCH reports for a required member one of its ENTRIES did not
+/// carry.
+///
+/// "If the operation could not process one of the rules, the following data is returned for
+/// each of those rules." (`PartialFailure`) — a member missing from one entry is that entry's
+/// fault and not the request's, so the rest of the batch still takes effect and the entry comes
+/// back classified: the request itself is not of a form the service could act on for that
+/// entry ([`MISSING_ENTRY_MEMBER_EXCEPTION`]), under the member's own missing-parameter code
+/// ([`missing_parameter_code`]) and the sentence that names it
+/// ([`missing_parameter_clause`]).
+///
+/// `FailureResource` names the TEMPLATE the entry asked to have enabled where the entry carried
+/// one — "The specified rule that could not be deleted." (`PartialFailure$FailureResource`), the
+/// member every other report of this batch identifies an entry by — and names nothing where the
+/// member the entry went short of is that template name itself: there is no resource to name.
+pub fn missing_entry_member_failure(resource: Option<&str>, parameter: &str) -> PartialFailure {
+    PartialFailure {
+        failure_resource: resource.map(str::to_string),
+        exception_type: Some(MISSING_ENTRY_MEMBER_EXCEPTION.to_string()),
+        failure_code: Some(missing_parameter_code(parameter)),
+        failure_description: Some(missing_parameter_clause(parameter, "")),
+    }
+}
+
+/// The class such an entry is reported under: what the entry asked for is not a request this
+/// operation can read, which is the caller's to repair by supplying the member.
+const MISSING_ENTRY_MEMBER_EXCEPTION: &str = "InvalidRequestException";
 
 /// `parameter` as the CODE half of such a sentence spells it: the member name in upper case,
 /// with the word boundaries its camel case marks written as `_` (`ResourceARN` ->
@@ -621,6 +680,61 @@ pub fn insight_rule_period_error(period: i32) -> Option<String> {
 /// `InvalidParameterValueException`. Shared so neither of them can word it differently from
 /// the other.
 pub const EMPTY_RULE_STATES: &str = "EMPTY_RULE_STATES: RuleStates cannot be an empty array.";
+
+/// The parameter those two operations name such a refusal after, whether the request carried
+/// the rule names EMPTY or did not carry them at all: the set of rule states the call writes.
+///
+/// Shared with [`EMPTY_RULE_STATES`] so the sentence for a parameter supplied with no entries
+/// and the one for a parameter not supplied at all ([`missing_parameter_message`]) name the
+/// same parameter.
+pub const RULE_STATES_PARAMETER: &str = "RuleStates";
+
+/// How CloudWatch states that the batch of managed rules a request asked to enable carries no
+/// entry.
+///
+/// "A list of ManagedRules to enable." (`PutManagedInsightRulesInput$ManagedRules`, required) —
+/// the member is required as the LIST it is, so a request that supplies no entry has supplied
+/// the empty batch rather than nothing: a value the operation read and cannot act on, under the
+/// parameter-value fault, in the coded form these operations state a single-member refusal in
+/// ([`EMPTY_RULE_NAMES`]).
+pub const EMPTY_MANAGED_RULES: &str = "EMPTY_MANAGED_RULES: ManagedRules cannot be an empty array.";
+
+/// How CloudWatch refuses a value that is not one of the two statistics a Contributor Insights
+/// report may rank its contributors by, or `None` when the value is one of them.
+///
+/// "Determines what statistic to use to rank the contributors. Valid values are Sum and
+/// Maximum." (`GetInsightRuleReportInput$OrderBy`) — a two-value set the model expresses only
+/// as a 1..32 string, so the value is judged against the SET, in the coded form this service's
+/// Contributor Insights refusals state a single-member condition in ([`EMPTY_RULE_NAMES`]): the
+/// condition's code, the value the request carried, and the two statistics it may name.
+///
+/// Keyed on the VALUE alone, so a value of any length and any characters earns the same
+/// sentence — a value outside the set is outside it however it misses, which is why this and
+/// not the member's own `@length` or `@pattern` is what a caller is told. What the sentence
+/// echoes is bounded by this crate rather than by the request, through the one shared rendering
+/// of an echoed value (`service_common::validation::echo_held_to`) at the ceiling every clause
+/// of this emulator quotes one at.
+#[must_use]
+pub fn insight_rule_order_by_refusal(order_by: &str) -> Option<String> {
+    if insight_rules::ORDER_BY.contains(&order_by) {
+        return None;
+    }
+    Some(format!(
+        "{INVALID_ORDER_BY_FAILURE_CODE}: OrderBy parameter {} is invalid. OrderBy can be {} or \
+         {}.",
+        ::service_common::validation::echo_held_to(
+            order_by,
+            ::service_common::validation::MAX_RESTORED_ECHO
+        ),
+        insight_rules::ORDER_BY_SUM,
+        insight_rules::ORDER_BY_MAXIMUM
+    ))
+}
+
+/// The code such a refusal carries: which member of the request the service found unusable,
+/// beside the codes a rule NAME and a rule STATE are refused under
+/// ([`INVALID_INSIGHT_RULE_STATE_FAILURE_CODE`]).
+const INVALID_ORDER_BY_FAILURE_CODE: &str = "INVALID_ORDER_BY";
 
 /// The schema NAME a managed Contributor Insights rule is written against: "For managed rules,
 /// this is `{"Name": "ServiceLogRule", "Version": 1}`" (`InsightRule$Schema`) — the schema of a

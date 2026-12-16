@@ -368,17 +368,15 @@ fn report_request(
 
     // "Determines what statistic to use to rank the contributors. Valid values are Sum and
     // Maximum." (`GetInsightRuleReportInput$OrderBy`) — a two-value set the model expresses
-    // only as a 1..32 string, so any other value is refused here.
+    // only as a 1..32 string, so any other value is refused by the one judgement every layer
+    // that reads this member shares (`crate::state::insight_rule_order_by_refusal`, which the
+    // seam in front of this service words a value outside the member's own bounds with too).
     let order_by = input
         .order_by
         .as_deref()
         .unwrap_or(insight_rules::ORDER_BY_SUM);
-    if !insight_rules::ORDER_BY.contains(&order_by) {
-        return Err(invalid_parameter_value(format!(
-            "The value {order_by} for parameter OrderBy is not valid: valid values are {} and {}",
-            insight_rules::ORDER_BY_SUM,
-            insight_rules::ORDER_BY_MAXIMUM
-        )));
+    if let Some(refusal) = crate::state::insight_rule_order_by_refusal(order_by) {
+        return Err(invalid_parameter_value(refusal));
     }
 
     // The statistics a datapoint may carry are the ones this operation documents; nothing else
