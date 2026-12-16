@@ -691,8 +691,9 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
 /// modelled `@length` of a batch is off the request boundary — one call serves at most
 /// `MAX_ITEMS_PER_REQUEST` items. It is well above what either model declares, so no request
 /// the model admits meets it; past it the work is refused rather than done. The store's own
-/// name cap sits BEHIND the modelled maximum of the member a name arrives in, so a name past
-/// it is reported as the validation fault it is before the store is asked to hold it.
+/// name cap is likewise its own last line: a point naming something longer than the store
+/// holds — in the series name or in the trial component the batch is associated with — is
+/// reported at that point's own index and stores nothing, whichever of the two is long.
 #[tokio::test]
 async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
     use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::state::{
@@ -742,9 +743,9 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
         );
     }
 
-    // A name longer than the store holds never reaches that cap: it is past the modelled
-    // maximum of the member it arrived in, so the point is reported for its own index as a
-    // validation fault and stores nothing; the sibling point beside it is ingested.
+    // A name longer than the store holds: the series name is past the modelled maximum of
+    // the member it arrived in, so the point is reported for its own index as a validation
+    // fault and stores nothing; the sibling point beside it is ingested.
     let long_name = "n".repeat(MAX_NAME_BYTES + 1);
     let answer = send(
         &router,
@@ -802,6 +803,58 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
         Some(1.0),
         "the sibling point reads back, got {:?}",
         read.body["MetricQueryResults"][1]
+    );
+
+    // The trial component a batch is associated with is held to the same cap, and nothing
+    // in front of the store judges its length: the member's modelled grammar refuses no
+    // call of this operation, so this cap is what keeps one caller from growing the store
+    // by the SIZE of the name it chooses. A batch naming one longer is reported for every
+    // point's own index as the store's own resource fault and leaves no entry behind.
+    let long_component = "c".repeat(MAX_NAME_BYTES + 1);
+    let answer = send(
+        &router,
+        "PUT",
+        "/BatchPutMetrics",
+        &json!({
+            "TrialComponentName": long_component,
+            "MetricData": [point("short", 0, 1.0)],
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "a point's fate is reported inside a 200, got {} ({:?})",
+        answer.status, answer.body
+    );
+    let errors = answer.body["Errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected Errors, got {:?}", answer.body));
+    assert_eq!(
+        errors
+            .iter()
+            .map(|entry| (entry["Code"].as_str(), entry["MetricIndex"].as_i64()))
+            .collect::<Vec<_>>(),
+        vec![(Some("METRIC_LIMIT_EXCEEDED"), Some(0))],
+        "case \"a trial component name past the store's cap\": expected \
+         METRIC_LIMIT_EXCEEDED at the point's own index, got {errors:?}"
+    );
+    let read = send(
+        &router,
+        "POST",
+        "/BatchGetMetrics",
+        &json!({"MetricQueries": [
+            query("short", &long_component, ITERATION_NUMBER, ITERATION_NUMBER),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        read.body["MetricQueryResults"][0]["MetricValues"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "case \"a trial component name past the store's cap\": the refused point stored \
+         nothing, got {:?}",
+        read.body["MetricQueryResults"][0]
     );
 }
 

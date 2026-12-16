@@ -399,9 +399,8 @@ async fn a_reference_the_request_does_not_state_is_not_a_malformed_one() {
 }
 
 /// The refusal is about the SageMaker-ARN expression alone: every other constraint class
-/// — including another member's own `@pattern` — is answered per item inside a 200, by this
-/// service's own envelope refusal, or by the handler's own refusal of the resource a batch
-/// of metrics is associated with, never with this sentence.
+/// — including another member's own `@pattern` — is answered per item inside a 200 or by
+/// this service's own envelope refusal, never with this sentence.
 #[tokio::test]
 async fn other_constraint_violations_are_not_this_refusal() {
     let router = emulator();
@@ -409,9 +408,9 @@ async fn other_constraint_violations_are_not_this_refusal() {
 
     // case, method, path, body, the status the service answers it at — one per constraint
     // class the model declares elsewhere. Each is answered by the layer that owns it: the
-    // envelope refusal for a call that carries nothing to work on, the handler's own
-    // resource refusal for a trial-component name outside its modelled grammar, a 200 with
-    // the per-item verdict for everything else — and never with this refusal's sentence.
+    // envelope refusal for a call that carries nothing to work on or names no trial
+    // component, a 200 with the per-item verdict for everything else — and never with this
+    // refusal's sentence.
     let cases: Vec<(&str, &str, &str, Value, u16)> = vec![
         (
             // MetricQueryList is modelled @length 1..100; a get with no queries is this
@@ -453,14 +452,32 @@ async fn other_constraint_violations_are_not_this_refusal() {
             200,
         ),
         (
-            // ExperimentEntityName is modelled @pattern '^[a-z0-9](-*[a-z0-9]){0,119}$': the
-            // name of the resource the metrics are associated with, which this service
-            // refuses the whole call for — with its OWN sentence, not this one.
+            // ExperimentEntityName is modelled @pattern '^[a-z0-9](-*[a-z0-9]){0,119}$':
+            // the name a batch of metrics is associated with is an opaque key, so a value
+            // outside that expression is served like any other name.
             "trial-component-name-uppercase",
             "PUT",
             "/BatchPutMetrics",
             json!({
                 "TrialComponentName": "TC-Arn-Rules",
+                "MetricData": [{
+                    "MetricName": "loss",
+                    "Timestamp": T0,
+                    "Step": 0,
+                    "Value": 1.0,
+                }],
+            }),
+            200,
+        ),
+        (
+            // ExperimentEntityName is modelled @length 1..120: a name with no character
+            // states no name, which is this service's own envelope refusal — worded with
+            // its own sentence, not this one.
+            "trial-component-name-with-no-character",
+            "PUT",
+            "/BatchPutMetrics",
+            json!({
+                "TrialComponentName": "",
                 "MetricData": [{
                     "MetricName": "loss",
                     "Timestamp": T0,

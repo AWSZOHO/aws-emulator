@@ -938,10 +938,11 @@ enum ServedAs {
 /// A value outside a modelled constraint of one ITEM is NOT refused at the request
 /// boundary: this service judges its own members, per item, inside a 200 response
 /// (`skip_validation` in `src/ops/types`). This pins where that boundary is, which is why
-/// the two handlers do the judging — and the two values judged for the WHOLE call, each the
-/// name of a resource the request works on, are refused by the handler that reads them (the
-/// trial component a batch of metrics is associated with, below; a reference that is not a
-/// SageMaker ARN, in `resource_arn_refusal.rs`).
+/// the two handlers do the judging — and the ONE value judged for the WHOLE call is the
+/// reference a query reads through, refused by the handler that reads it when it is not a
+/// SageMaker ARN (`resource_arn_refusal.rs`). The name a batch of metrics is associated
+/// with is not one of them: a request that states a name is served whatever that name is
+/// (below, and `modelled_input_constraints.rs` over the whole class of such names).
 #[tokio::test]
 async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
     let router = emulator();
@@ -1010,14 +1011,27 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             ServedAs::Query("Complete"),
         ),
         (
-            // ExperimentEntityName must be entirely lowercase: the name of the resource
-            // this batch would be associated with, so the whole call is refused and
-            // nothing is ingested.
+            // ExperimentEntityName's documentation states the name must be entirely
+            // lowercase, but this operation models no error: the name is an opaque key, so
+            // the call is served and the point is ingested under the name as sent.
             "uppercase-trial-component-name",
             "PUT",
             "/BatchPutMetrics",
             json!({
                 "TrialComponentName": "TC-Boundary",
+                "MetricData": raw_metric_data(&[("loss", T0, Some(0), 1.0)]),
+            }),
+            ServedAs::Ingested,
+        ),
+        (
+            // ExperimentEntityName is modelled @length 1..120: a name with no character
+            // states no name at all, which is the one fault about this member the service
+            // refuses — the batch names no trial component to be associated with.
+            "trial-component-name-with-no-character",
+            "PUT",
+            "/BatchPutMetrics",
+            json!({
+                "TrialComponentName": "",
                 "MetricData": raw_metric_data(&[("loss", T0, Some(0), 1.0)]),
             }),
             ServedAs::Refused(400, "Invalid resource."),

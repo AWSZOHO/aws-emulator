@@ -11,10 +11,13 @@
 //! `BatchPutMetricsError.Code`/`MetricIndex` for a data point — so the modelled bounds of an
 //! item never refuse the whole call (`skip_validation` in `crate::ops::types`): each is
 //! judged by the handler that owns the item, which reports a point outside one of them at
-//! that point's own index. The two values a request is held to for the WHOLE call are the
-//! resources it names, and each is judged by its own handler as well — the trial component a
-//! batch of metrics is associated with (`crate::ops::batch_put_metrics`) and the reference a
-//! query reads through (`crate::ops::batch_get_metrics`).
+//! that point's own index. The ONE value a request is held to for the WHOLE call is the
+//! reference a query reads through, judged by its own handler
+//! (`crate::ops::batch_get_metrics`), because that refusal is one this service's recorded
+//! wire shows. The NAME a batch of metrics is associated with is not: a request that states
+//! one is served whatever its member's modelled grammar says about the value, and only a
+//! request that states NONE earns the refusal below
+//! (`crate::ops::batch_put_metrics`).
 //!
 //! What this service does refuse is a request whose envelope it cannot serve at all, and
 //! each such refusal has its OWN status, body member and constant sentence:
@@ -144,9 +147,10 @@ pub const VALIDATION_EXCEPTION: &str = "ValidationException";
 pub const INTERNAL_FAILURE: &str = "InternalFailure";
 
 /// The WHOLE sentence refusing a `BatchPutMetrics` that states no trial component to
-/// associate its metrics with — a call carrying no value for the member, and a call whose
-/// value is outside the grammar its member models, which names no trial component either
-/// (`crate::ops::batch_put_metrics`, where that second half is judged). A constant, with no
+/// associate its metrics with — a call carrying no value for the member, at every spelling
+/// of carrying none ([`carries_no_value`], and `crate::ops::batch_put_metrics` for the same
+/// reading taken again by the handler that owns the trial component). A value the member's
+/// modelled grammar does not admit is a value, and is not refused here. A constant, with no
 /// member path, submitted value or modelled expression quoted back — the same shape of
 /// constant this service states for a malformed resource reference
 /// ([`crate::ops::batch_get_metrics::INVALID_RESOURCE_ARN_MESSAGE`]).

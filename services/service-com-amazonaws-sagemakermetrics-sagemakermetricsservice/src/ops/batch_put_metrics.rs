@@ -14,19 +14,22 @@
 //! this batch names is refused `AccessDeniedException` and nothing is ingested
 //! ([`crate::service::authorization`]).
 //!
-//! The modelled constraints of what this operation is asked to ingest are judged HERE,
-//! each at the level of the member it belongs to. The request BOUNDARY judges none of them
-//! (`skip_validation` in `super::types`), because one questionable point is this
-//! operation's own per-index verdict rather than a refusal of the whole batch:
+//! The modelled constraints of what this operation is asked to ingest never refuse a CALL
+//! of it. The request BOUNDARY judges none of them (`skip_validation` in `super::types`),
+//! because one questionable point is this operation's own per-index verdict rather than a
+//! refusal of the whole batch:
 //!
-//! * the trial component the whole batch names has to be a value its member's modelled
-//!   grammar admits — [`EXPERIMENT_ENTITY_NAME_PATTERN`], which is where the model's
-//!   "must be entirely lowercase" sentence lives, within
-//!   [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`]. A call naming anything else names no trial
-//!   component to associate its metrics with, so it is refused WHOLE, before any point is
-//!   read, with the status, code and sentence this service already states for a call that
-//!   names none at all ([`crate::service::envelope::INVALID_RESOURCE`] at HTTP 400
-//!   [`crate::service::envelope::VALIDATION_EXCEPTION`]), and nothing is ingested.
+//! * the trial component the whole batch names is an OPAQUE KEY. A request that STATES a
+//!   name is served and its points are ingested under that name exactly as sent, whatever
+//!   its member's modelled grammar (`ExperimentEntityName`, the member whose documentation
+//!   states "The Trial Component name must be entirely lowercase.") says about the value:
+//!   this operation models no error at all, so a value that grammar does not admit is not a
+//!   refusal this service answers. What IS refused, in front of this handler, is a request
+//!   that states NO name — it names no trial component to associate its metrics with
+//!   ([`crate::service::envelope::INVALID_RESOURCE`] at HTTP 400
+//!   [`crate::service::envelope::VALIDATION_EXCEPTION`]), and nothing is ingested; a name
+//!   of blanks states no more than an absent member does
+//!   ([`crate::service::member_text`]), so it is answered the same way.
 //! * a DATA POINT whose own values lie outside the constraints its modelled shape declares
 //!   — [`METRIC_NAME_PATTERN`]/[`METRIC_NAME_MAX_LENGTH`] for its `MetricName`,
 //!   [`MIN_STEP`] for its `Step` — failed validation, so it is reported at its own index as
@@ -55,7 +58,9 @@
 //! * `METRIC_LIMIT_EXCEEDED` — the point would take the store past
 //!   [`crate::state::MAX_TRIAL_COMPONENTS`], the trial component past
 //!   [`crate::state::MAX_METRIC_NAMES_PER_TRIAL_COMPONENT`] or the series past
-//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`].
+//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`], or it names something longer than the
+//!   store holds ([`crate::state::MAX_NAME_BYTES`]) — which, for the trial component an
+//!   opaque name addresses, is the one bound on how LONG that name may be.
 //! * `VALIDATION_ERROR` — the point's own values are outside the constraints
 //!   `RawMetricData` declares for them (the second rule above), which is what the model
 //!   documents this code for: "The metric data failed validation."
@@ -131,25 +136,13 @@ const CODE_CONFLICT_ERROR: &str = "CONFLICT_ERROR";
 /// See [`CODE_METRIC_LIMIT_EXCEEDED`].
 const CODE_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
 
-/// The expression the model constrains the name of a trial component with:
-/// `ExperimentEntityName`'s `@pattern`, as
-/// `smithy_query(query="shape",shape="ExperimentEntityName")` reports it, copied character
-/// for character so a value of that member is judged by the requirement it has to satisfy —
-/// the requirement the member's own documentation states as "The Trial Component name must
-/// be entirely lowercase."
-pub const EXPERIMENT_ENTITY_NAME_PATTERN: &str = "^[a-z0-9](-*[a-z0-9]){0,119}$";
-
-/// `ExperimentEntityName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length`
-/// over a string counts characters). The minimum of 1 is what
-/// [`EXPERIMENT_ENTITY_NAME_PATTERN`] already requires of every value it admits.
-pub const EXPERIMENT_ENTITY_NAME_MAX_LENGTH: usize = 120;
-
 /// The expression the model constrains a data point's series name with: `MetricName`'s
 /// `@pattern`, as `smithy_query(query="shape",shape="MetricName")` reports it.
 pub const METRIC_NAME_PATTERN: &str = "^.+$";
 
-/// `MetricName`'s modelled `@length` maximum, in characters, as
-/// [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`] is its member's.
+/// `MetricName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length` over a
+/// string counts characters), as `smithy_query(query="shape",shape="MetricName")` reports
+/// it.
 pub const METRIC_NAME_MAX_LENGTH: usize = 255;
 
 /// The smallest iteration a data point may name: `Step`'s modelled `@range` minimum, as
@@ -235,20 +228,18 @@ fn admitted_by(value: &str, max_length: usize, pattern: &'static str) -> bool {
         && ::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
 }
 
-/// Whether `name` names a trial component this service can associate metrics with: a value
-/// `ExperimentEntityName`'s own modelled grammar admits
-/// ([`EXPERIMENT_ENTITY_NAME_PATTERN`], [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`]).
+/// Whether `name` names a trial component this service can associate metrics with: text
+/// that STATES a value ([`crate::service::member_text`]).
 ///
-/// A name stating no value at all states no name either, and that pattern admits none, so
-/// the blank spellings this service reads as unset ([`crate::service::member_text`]) are
-/// answered by this same rule — with the refusal the envelope already words for a call that
-/// carries no value for the member ([`crate::service::envelope::INVALID_RESOURCE`]).
+/// The name is otherwise an opaque key, held to nothing its member's modelled grammar
+/// declares: this operation models no error, so a value that grammar does not admit is not
+/// a refusal this service answers — only a request stating no name at all is, which the
+/// envelope words ahead of this handler for the absent, null and blank spellings alike
+/// ([`crate::service::envelope::INVALID_RESOURCE`]). It is asked again here because this
+/// handler is the layer that owns the trial component a batch is associated with, so no
+/// point is ever stored under a name that states nothing whichever layer reads the request.
 fn names_a_trial_component(name: &str) -> bool {
-    admitted_by(
-        name,
-        EXPERIMENT_ENTITY_NAME_MAX_LENGTH,
-        EXPERIMENT_ENTITY_NAME_PATTERN,
-    )
+    !crate::service::member_text::states_no_value(name)
 }
 
 /// Whether one data point's own values lie outside the constraints `RawMetricData` declares
@@ -295,10 +286,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The name the batch associates its metrics with is judged next, before any point
-        // is read: a value outside its member's modelled grammar names no trial component,
-        // so the WHOLE call is refused and nothing is ingested — the same status, code and
-        // sentence the envelope words for a call that names no trial component at all,
-        // because it is the same fact about the request.
+        // is read, and only for whether the request STATES one: a call stating none names no
+        // trial component to associate its metrics with, so the WHOLE call is refused and
+        // nothing is ingested — the same status, code and sentence the envelope words for a
+        // call that carries no value for the member, because it is the same fact about the
+        // request. A name the member's modelled grammar does not admit is still a name: it
+        // is ingested under as sent, since this operation models no error to refuse it with.
         if !names_a_trial_component(&input.trial_component_name) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::service::envelope::INVALID_RESOURCE,

@@ -3,17 +3,18 @@
 //! What `BatchPutMetrics` does with a value outside the modelled constraints of the member
 //! it arrived in, over the whole class of such values.
 //!
-//! RULE: this operation judges what it is asked to ingest against the constraints the model
-//! declares, each at the level of the member it belongs to \u2014 the trial component the WHOLE
-//! batch names has to be a value `ExperimentEntityName`'s grammar admits
-//! (`@length 1..120`, `@pattern ^[a-z0-9](-*[a-z0-9]){0,119}$`, the "must be entirely
-//! lowercase" rule its documentation states), or the call names no trial component to
-//! associate metrics with and is refused whole with HTTP 400 `ValidationException` and the
-//! sentence `Invalid resource.`, ingesting nothing; and ONE DATA POINT whose own values lie
-//! outside what its modelled shape declares (`MetricName` `@length 1..255 @pattern ^.+$`,
-//! `Step` `@range min 0`) failed validation, so it is reported at its own index inside a 200
-//! with the modelled code `VALIDATION_ERROR`, stores nothing, and leaves every sibling point
-//! of the same batch ingested.
+//! RULE: a modelled constraint of an input member never refuses a CALL of this operation:
+//! the trial component the WHOLE batch names is an opaque key, so a request that STATES a
+//! name is served and its points are ingested under that name exactly as sent, whatever
+//! `ExperimentEntityName`'s grammar (`@length 1..120`,
+//! `@pattern ^[a-z0-9](-*[a-z0-9]){0,119}$`, the "must be entirely lowercase" rule its
+//! documentation states) says about the value, and only a request that states NO name is
+//! refused whole with HTTP 400 `ValidationException` and the sentence `Invalid resource.`,
+//! ingesting nothing; and ONE DATA POINT whose own values lie outside what its modelled
+//! shape declares (`MetricName` `@length 1..255 @pattern ^.+$`, `Step` `@range min 0`)
+//! failed validation, so it is reported at its own index inside a 200 with the modelled code
+//! `VALIDATION_ERROR`, stores nothing, and leaves every sibling point of the same batch
+//! ingested.
 //!
 //! Every bound and expression a row is built from is the model's own, as
 //! `smithy_query(query="shape",shape="ExperimentEntityName,MetricName,Step,RawMetricData")`
@@ -242,16 +243,18 @@ fn store_holds_series(engine: &engine::InMemoryEngine, component: &str, metric_n
         .is_some_and(|metrics| metrics.series.contains_key(metric_name))
 }
 
-/// RULE: a `BatchPutMetrics` whose `TrialComponentName` is a value `ExperimentEntityName`'s
-/// modelled grammar admits ingests its points under that name; any other value names no
-/// trial component, so the whole call is refused HTTP 400 `ValidationException` with the
-/// sentence `Invalid resource.` and nothing is ingested.
+/// RULE: a `BatchPutMetrics` that STATES a `TrialComponentName` is served and ingests its
+/// points under that name exactly as sent, whatever `ExperimentEntityName`'s modelled
+/// grammar says about the value; only a name that states no value names no trial component,
+/// so that call alone is refused HTTP 400 `ValidationException` with the sentence
+/// `Invalid resource.` and nothing is ingested.
 ///
 /// The rows differ along what that grammar generalises over: the case of a letter, the
 /// characters a name is made of, where a hyphen sits, the blanks around or inside it, and
-/// the length \u2014 at the modelled maximum of 120 characters and one past it.
+/// the length, at the modelled maximum of 120 characters and one past it. Each is a value
+/// that grammar would have judged, and none of them is a refusal.
 #[tokio::test]
-async fn a_trial_component_name_outside_the_modelled_grammar_refuses_the_whole_call() {
+async fn a_trial_component_name_is_an_opaque_key_and_only_a_stated_name_is_required() {
     let (router, engine) = emulator_with_engine();
 
     // `ExperimentEntityName` is `@length 1..120` with
@@ -262,7 +265,7 @@ async fn a_trial_component_name_outside_the_modelled_grammar_refuses_the_whole_c
     let at_max_length = "a".repeat(120);
     let past_max_length = "a".repeat(121);
 
-    // (case, the `TrialComponentName` the call states, whether the grammar admits it)
+    // (case, the `TrialComponentName` the call states, whether it states a name at all)
     let cases: Vec<(&str, &str, bool)> = vec![
         ("one lowercase letter", "a", true),
         ("one digit", "0", true),
@@ -273,20 +276,20 @@ async fn a_trial_component_name_outside_the_modelled_grammar_refuses_the_whole_c
         (
             "one character past the modelled maximum length",
             &past_max_length,
-            false,
+            true,
         ),
-        ("an uppercase letter", "tc-A", false),
-        ("entirely uppercase", "TC", false),
-        ("an underscore", "tc_1", false),
-        ("a dot", "tc.1", false),
-        ("a path separator", "tc/sub", false),
-        ("a trailing hyphen", "tc-", false),
-        ("a leading hyphen", "-tc", false),
-        ("a blank inside the name", "tc 1", false),
-        ("blanks around a name the grammar admits", "  tc  ", false),
-        ("characters outside ASCII", "tc-\u{640d}", false),
-        // A name that states no value is refused the same way, which is the answer this
-        // service already words for a call carrying no value for the member at all.
+        ("an uppercase letter", "tc-A", true),
+        ("entirely uppercase", "TC", true),
+        ("an underscore", "tc_1", true),
+        ("a dot", "tc.1", true),
+        ("a path separator", "tc/sub", true),
+        ("a trailing hyphen", "tc-", true),
+        ("a leading hyphen", "-tc", true),
+        ("a blank inside the name", "tc 1", true),
+        ("blanks around a name the grammar admits", "  tc  ", true),
+        ("characters outside ASCII", "tc-\u{640d}", true),
+        // A name that states no value states no more than an absent member does, which is
+        // the one fault about this member this service refuses.
         ("a name of blanks", "   ", false),
         ("nothing at all", "", false),
     ];
@@ -308,7 +311,7 @@ async fn a_trial_component_name_outside_the_modelled_grammar_refuses_the_whole_c
         if *admitted {
             assert_eq!(
                 answer.status, 200,
-                "case {case:?}: a name the modelled grammar admits is served, got {} ({:?})",
+                "case {case:?}: a call that states a name is served, got {} ({:?})",
                 answer.status, answer.body
             );
             assert_eq!(
@@ -340,7 +343,7 @@ async fn a_trial_component_name_outside_the_modelled_grammar_refuses_the_whole_c
 
         assert_eq!(
             answer.status, 400,
-            "case {case:?}: a name outside the modelled grammar names no trial component, \
+            "case {case:?}: a name that states no value names no trial component, \
              so the call is refused, got {} ({:?})",
             answer.status, answer.body
         );
