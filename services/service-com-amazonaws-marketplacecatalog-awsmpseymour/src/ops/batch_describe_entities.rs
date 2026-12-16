@@ -2,11 +2,11 @@
 
 //! @op BatchDescribeEntities
 //! Reports the same record `DescribeEntity` reports, for up to 20 entities in one call:
-//! every entity the catalog holds lands in `EntityDetails`, and every entity it does not
-//! hold lands in `Errors` under its own id, carrying the error a single read of that id
-//! raises — so a missing entity costs the caller nothing but that entry, while a request
-//! value no key of the answer could hold, an entry's `EntityId` outside the modelled
-//! `EntityId` shape among them, is refused for the call.
+//! every entity the catalog holds lands in `EntityDetails`, and every entry it cannot
+//! serve lands in `Errors` under the id as submitted, carrying the error a single read of
+//! that id raises — the catalog not holding it, or the id being no entity id at all — so
+//! one bad entry costs the caller nothing but that entry. Only a fault of the REQUEST
+//! itself (its entry list, or an entry's `Catalog`) is refused for the call.
 //!
 //! ## Shape of an operation
 //!
@@ -153,40 +153,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Both members of an entry are REQUEST values, and both are judged for
-        // the whole call — in request order, so the fault a caller reads is the
-        // first one its request carries — before any entity is read.
-        //
         // `EntityRequest$Catalog` documents the same fixed value every other
         // operation's `Catalog` does, and it selects the STORE the whole call
         // reads rather than one entry's record, so an entry naming another
-        // catalog is a malformed REQUEST rather than one entry's failure.
+        // catalog is a malformed REQUEST rather than one entry's failure: it is
+        // judged for the call, in request order, before any entity is read, so
+        // the fault a caller reads is the first one its request carries.
         //
-        // `EntityRequest$EntityId` is judged here as well, because this answer
-        // has nowhere in contract to report a value that is no entity id: BOTH
-        // maps it carries are keyed by the modelled `EntityId` shape —
-        // `@length(min: 1, max: 255)` with
-        // `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`
-        // (`smithy_query(query="shape", shape="Errors,EntityDetails,EntityId")`)
-        // — so an id that shape admits nowhere could only be answered as a key
-        // the key shape forbids. It is refused for the call instead, as the
-        // modelled `ValidationException` quoting the submitted id in a message
-        // whose own shape admits it, which is what every other operation
-        // addressed by an entity id answers for the same value. What the
-        // per-entry channel reports is the fault of an entry whose id IS an
-        // entity id: one the catalog does not hold.
+        // `EntityRequest$EntityId` is NOT judged here. Each entry's id is this
+        // entry's own value, and the answer models a channel that states what is
+        // wrong with one entry (`Errors`, "a map of errors returned, with
+        // EntityId as the key and errorDetail as the value"), so an id outside
+        // the modelled `EntityId` form is reported there, per entry, under the
+        // id as submitted — the per-entry loop below.
         //
         // The boundary walk judges neither member (`skip_validation` on
-        // `EntityRequest`), so this loop is the one place they are judged.
+        // `EntityRequest`), so the handler is the one place they are judged.
         for request in &input.entity_request_list {
             if let Err(fault) = crate::state::check_catalog(&request.catalog) {
                 return Err(BatchDescribeEntitiesErrorModeled::ValidationException(fault).into());
-            }
-            if !crate::state::is_entity_id(&request.entity_id) {
-                return Err(BatchDescribeEntitiesErrorModeled::ValidationException(
-                    crate::state::invalid_entity_id(&request.entity_id),
-                )
-                .into());
             }
         }
 
@@ -206,9 +191,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::std::collections::HashMap::new();
         for request in &input.entity_request_list {
             // Every entry is reported under the id that was ASKED FOR, which is
-            // the only key a caller could look its own entry up by — and every
-            // id that reaches here is one the key shape of both maps admits, so
-            // nothing has to be cut or rewritten to make a key of it.
+            // the only key a caller could look its own entry up by — so the key
+            // is the submitted value, whether or not the key shape of the map
+            // would admit it on its own, and nothing is cut or rewritten to make
+            // a key of it.
+            //
+            // An id outside the modelled `EntityId` form reaches no lookup: it
+            // names no entity, so what is wrong with that ENTRY is its value,
+            // reported as the `ValidationException` a single read of the same id
+            // raises, in the same words.
+            if !crate::state::is_entity_id(&request.entity_id) {
+                errors.insert(
+                    request.entity_id.clone(),
+                    BatchDescribeErrorDetail {
+                        error_code: Some(crate::state::BATCH_ERROR_VALIDATION.to_string()),
+                        error_message: Some(crate::state::invalid_entity_id_message(
+                            &request.entity_id,
+                        )),
+                    },
+                );
+                continue;
+            }
             match store.entities.get(&request.entity_id) {
                 Some(entity) => {
                     entity_details.insert(

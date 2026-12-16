@@ -172,6 +172,16 @@ impl Answer {
         keys.sort();
         keys
     }
+
+    /// The value the map at `pointer` holds under `key`, addressed through the map rather
+    /// than through a JSON pointer: an id as submitted may carry the `/` and `~` a pointer
+    /// gives a meaning of its own.
+    fn entry(&self, pointer: &str, key: &str) -> Option<Value> {
+        self.body
+            .pointer(pointer)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(key).cloned())
+    }
 }
 
 async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option<Value>) -> Answer {
@@ -851,10 +861,10 @@ async fn a_versioned_entity_type_reaches_the_rules_behind_it() {
 }
 
 /// RULE 4: a batch read reports each entry's own failure in `Errors`, keyed by the id
-/// that was asked for, and serves the rest of the batch, so an entity the catalog does not
-/// hold costs the caller nothing but that entry — while an `EntityId` that is no entity id
-/// at all is a value no key of the answer could hold, both of its maps being keyed by the
-/// `EntityId` shape, and refuses the whole call as the modelled `ValidationException`.
+/// that was asked for, and serves the rest of the batch, so one entry that could not be
+/// resolved costs the caller nothing but that entry — an entity the catalog does not hold
+/// as `ResourceNotFoundException`, and an `EntityId` that is no entity id at all as the
+/// `ValidationException` a single read of the same id answers.
 ///
 /// The rows differ along the mix: a missing id alone, two of them, one beside an entity
 /// the catalog holds, and a batch every entry of which resolves; then, along the way an id
@@ -987,10 +997,9 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
         }
     }
 
-    // An `EntityId` that is no entity id at all could be reported under no key of the
-    // answer — both of its maps are keyed by the very shape the id failed — so it refuses
-    // the whole call, with the sentence a single read of that id answers, whatever entries
-    // sit beside it.
+    // An `EntityId` that is no entity id at all names no entity, so it is reported in the
+    // per-item channel under the id as submitted — the `ValidationException` a single read
+    // of that id answers — and the entries beside it are resolved all the same.
     let past_bound = "a".repeat(256);
     let malformed = [
         "bad entity id!",
@@ -1014,26 +1023,39 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
             let answer = batch_read(&router, &requested).await;
             assert_eq!(
                 (answer.status, answer.error_code()),
-                (422, "ValidationException"),
-                "case {case:?}: an id no key of the answer could hold must refuse the \
-                 call, got {} {:?} with {:?}",
+                (200, ""),
+                "case {case:?}: an entry's own fault must not refuse the call, got {} {:?} \
+                 with {:?}",
                 answer.status,
                 answer.error_code(),
                 answer.body
             );
+            let entry = answer.entry("/Errors", entity_id).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the entry must be reported under the id as submitted, \
+                     got {:?}",
+                    answer.body
+                )
+            });
             assert_eq!(
-                answer.text("/Message"),
-                format!(
-                    "[Requested entity id '{entity_id}' is invalid. It should match \
-                     with {ENTITY_ID_PATTERN}.]"
-                ),
-                "case {case:?}: the refusal must carry the sentence a single read of that \
-                 id answers, got {:?}",
-                answer.body
+                entry["ErrorCode"].as_str().unwrap_or_default(),
+                "ValidationException",
+                "case {case:?}: the entry must carry the code a single read of that id \
+                 answers, got {entry:?}"
             );
-            assert!(
-                answer.keys("/EntityDetails").is_empty() && answer.keys("/Errors").is_empty(),
-                "case {case:?}: a refused call reports no entry at all, got {:?}",
+            assert_eq!(
+                entry["ErrorMessage"].as_str().unwrap_or_default(),
+                format!(
+                    "Requested entity id '{entity_id}' is invalid. It should match \
+                     with {ENTITY_ID_PATTERN}."
+                ),
+                "case {case:?}: the entry must carry the sentence a single read of that \
+                 id answers, got {entry:?}"
+            );
+            assert_eq!(
+                answer.keys("/EntityDetails").contains(&held),
+                beside.contains(&held),
+                "case {case:?}: the entries beside it must still be resolved, got {:?}",
                 answer.body
             );
         }

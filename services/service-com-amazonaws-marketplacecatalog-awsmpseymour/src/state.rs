@@ -4173,12 +4173,12 @@ fn is_entity_id_length(value: &str) -> bool {
 /// well-formed one can reach the 404.
 ///
 /// Every read and write of this service that is addressed by an entity id
-/// refuses one through here — a single entity read, a batch of them, an
-/// assessment started against one, a list filtered by one — so they all state a
-/// malformed id identically. A batch read refuses it for the CALL like the rest:
-/// a value that is no entity id can be reported by no key of its answer, both of
-/// whose maps are keyed by the `EntityId` shape, while the sentence built here is
-/// carried by a member (`ExceptionMessageContent`) whose shape admits any text.
+/// refuses one through here — a single entity read, an assessment started
+/// against one, a list filtered by one — so they all state a malformed id
+/// identically. A BATCH read states the same sentence per entry instead
+/// ([`invalid_entity_id_message`], [`BATCH_ERROR_VALIDATION`]): its answer models
+/// a per-entry error channel, so an entry carrying a malformed id costs the
+/// caller that entry rather than the call.
 ///
 /// The sentence is built from the request: it names the rejected id and the
 /// pattern the service publishes for an entity id, which is what lets a caller
@@ -4186,11 +4186,27 @@ fn is_entity_id_length(value: &str) -> bool {
 /// value was sent the sentence stays inside the 2048 characters the member
 /// carrying it declares.
 pub fn invalid_entity_id(entity_id: &str) -> ValidationException {
-    validation_message(quoting(
+    validation_message(invalid_entity_id_message(entity_id))
+}
+
+/// The sentence that states `entity_id` is no entity id, shared by the
+/// `ValidationException` an operation addressed by one entity id refuses with and
+/// the `BatchDescribeErrorDetail$ErrorMessage` the batch read reports for the
+/// entry that carried it — so one read and a batch of them state the same fault
+/// in the same words, the brackets a top-level `Message` wraps a sentence in
+/// being the only difference.
+///
+/// Built from the request: it names the rejected id and the pattern the service
+/// publishes for an entity id, which is what lets a caller correct the call. The
+/// id is quoted through [`quoting`], so however long a value was sent the
+/// sentence stays inside the 2048 characters either member carrying it declares,
+/// and a line terminator neither admits is escaped rather than spliced in raw.
+pub fn invalid_entity_id_message(entity_id: &str) -> String {
+    quoting(
         "Requested entity id '",
         entity_id,
         &format!("' is invalid. It should match with {ENTITY_ID_PATTERN}."),
-    ))
+    )
 }
 
 /// The modelled `ValidationException` payload for a request value outside the
@@ -4293,15 +4309,18 @@ pub fn entity_missing_message(entity_id: &str) -> String {
 /// only) and answers one in the `Errors` map instead, keyed by the entity id,
 /// carrying the name of the error a single read of that entity would have
 /// raised.
-///
-/// It is the one code that channel carries: the per-entry channel is keyed by the
-/// `EntityId` shape, so every entry it reports asked for a value that IS an
-/// entity id, and the only thing left to report about one is that the catalog
-/// does not hold it. An id that shape admits nowhere is refused for the call
-/// instead ([`invalid_entity_id`]), as the operation's own modelled
-/// `ValidationException`, which is also what a malformed REQUEST — the entry list
-/// itself, or an entry's `Catalog` — is refused with.
 pub const BATCH_ERROR_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The `BatchDescribeErrorDetail$ErrorCode` for an entry whose `EntityId` is no
+/// entity id at all.
+///
+/// A batch read classifies each ENTRY on its own and reports the fault a single
+/// read of the same id raises in its per-entry channel, so an id outside the
+/// published form is that entry's `ValidationException` — named here, beside the
+/// sentence a single read states it in ([`invalid_entity_id_message`]) — rather
+/// than a fault of the call. The entry is keyed by the id AS SUBMITTED, the only
+/// key a caller could look its own entry up by.
+pub const BATCH_ERROR_VALIDATION: &str = "ValidationException";
 
 /// The modelled `ResourceNotFoundException` payload for a resource ARN that
 /// names a resource of this catalog the store does not hold.

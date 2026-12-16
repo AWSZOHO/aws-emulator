@@ -3,15 +3,17 @@
 //! What a map an answer carries may be KEYED by, end to end over HTTP.
 //!
 //! RULE: no member of an answer carries a value the member's own modelled shape cannot
-//! hold. A map keyed by a constrained shape is such a member: `BatchDescribeEntities`
-//! answers `EntityDetails` and `Errors`, both keyed by `EntityId` —
+//! hold, and a key of a per-item channel is the exception the service itself makes: the
+//! entry is keyed by the value the caller SUBMITTED, which is the only key a caller could
+//! look its own entry up by. `BatchDescribeEntities` answers `EntityDetails` and `Errors`,
+//! both declared keyed by `EntityId` —
 //! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")` inside `@length(min: 1, max: 255)`
-//! (`smithy_query(query="shape", shape="Errors,EntityDetails,EntityId")`) — so a submitted
-//! id that shape admits is reported under itself, in the map that fits what the lookup
-//! found, while a submitted id it admits nowhere could be reported under no key at all and
-//! refuses the call with the modelled `ValidationException`, quoting the id in a `Message`
-//! whose own shape (`ExceptionMessageContent`, `@pattern("^(.)+$")` inside
-//! `@length(min: 1, max: 2048)`) admits it.
+//! (`smithy_query(query="shape", shape="Errors,EntityDetails,EntityId")`) — so every id a
+//! LOOKUP resolved is reported under itself in `EntityDetails`, inside that shape by
+//! construction, while an id the shape admits nowhere is reported in `Errors` under itself
+//! all the same, carrying the `ValidationException` and the sentence a single read of it
+//! answers, in a message whose own shape (`BatchDescribeErrorMessageContent`,
+//! `@pattern("^(.)+$")` inside `@length(min: 1, max: 2048)`) holds it.
 //!
 //! The rows span what the rule generalises over: whether the submitted ids are inside the
 //! key shape or outside it, which way an id falls outside (each class the `@pattern`
@@ -19,8 +21,8 @@
 //! where the offending entry sits in the list, and whether the catalog holds the entries
 //! beside it.
 //!
-//! Every key the answer carries is checked against the modelled pattern and length as the
-//! MODEL writes them, written out below rather than read from the crate, so an
+//! Every key of the map a lookup fills is checked against the modelled pattern and length
+//! as the MODEL writes them, written out below rather than read from the crate, so an
 //! implementation judging keys by a rule of its own cannot make this suite pass.
 
 use std::sync::Arc;
@@ -47,8 +49,8 @@ const ENTITY_ID_PATTERN: &str = "^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$";
 /// The `@length(max)` of that same shape.
 const ENTITY_ID_MAX: usize = 255;
 
-/// The `@length(max)` of `ExceptionMessageContent`, the shape a refusal's `Message`
-/// targets — so a refusal quoting a far longer id still has to fit here.
+/// The `@length(max)` of `BatchDescribeErrorMessageContent`, the shape a per-entry
+/// `ErrorMessage` targets — so an entry quoting a far longer id still has to fit here.
 const MESSAGE_MAX: usize = 2048;
 
 /// How many entries one batch read may carry: `EntityRequestList`'s
@@ -93,11 +95,6 @@ impl Answer {
             .to_string()
     }
 
-    /// The fault this answer carries: every error of this service spells it `Message`.
-    fn message(&self) -> String {
-        self.text("/Message")
-    }
-
     /// The keys of the map at `pointer`, sorted — read through the map, since an id as
     /// submitted may carry a character a JSON pointer gives a meaning of its own.
     fn keys(&self, pointer: &str) -> Vec<String> {
@@ -109,6 +106,15 @@ impl Answer {
             .unwrap_or_default();
         keys.sort();
         keys
+    }
+
+    /// The value the map at `pointer` holds under `key`, addressed through the map rather
+    /// than through a JSON pointer, for the same reason.
+    fn entry(&self, pointer: &str, key: &str) -> Option<Value> {
+        self.body
+            .pointer(pointer)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(key).cloned())
     }
 }
 
@@ -233,10 +239,11 @@ fn key_shape_admits(pattern: &Regex, value: &str) -> bool {
     value.chars().count() <= ENTITY_ID_MAX && pattern.is_match(value)
 }
 
-/// RULE: every key a batch read answers with is a value the modelled key shape can hold
-/// and one of the ids the call asked for; a submitted id that shape admits nowhere refuses
-/// the call with the modelled `ValidationException`, naming the id in its message, and the
-/// answer carries no map at all.
+/// RULE: a batch read answers 200 and reports every entry under the id that was asked for;
+/// the map a LOOKUP fills is keyed only by values the modelled key shape can hold, while an
+/// id that shape admits nowhere is reported in the per-item channel under the id as
+/// submitted, carrying the `ValidationException` and the sentence a single read of it
+/// answers, inside the modelled length of the member carrying it.
 #[tokio::test]
 async fn every_key_a_batch_read_answers_is_one_the_key_shape_admits() {
     let router = emulator();
@@ -256,7 +263,7 @@ async fn every_key_a_batch_read_answers_is_one_the_key_shape_admits() {
     // nowhere, a character only the wider `ResourceId` admits, a separator first, a
     // separator last, a value shorter than the pattern's three characters, the empty id
     // its `@length(min: 1)` excludes, one character past its `@length(max)`, and one far
-    // past the room a refusal has to quote it in.
+    // past the room a sentence has to quote it in.
     let outside: Vec<String> = vec![
         "bad entity id!".to_string(),
         "prod_abcdef".to_string(),
@@ -301,65 +308,30 @@ async fn every_key_a_batch_read_answers_is_one_the_key_shape_admits() {
 
     for (case, asked) in batches {
         let answer = batch_read(&router, &asked).await;
-        let refused = asked.iter().find(|id| !key_shape_admits(&pattern, id));
-
-        if let Some(id) = refused {
-            assert_eq!(
-                (answer.status, answer.error_code()),
-                (422, "ValidationException"),
-                "case {case:?}: an id the key shape admits nowhere must refuse the call, \
-                 got {} {:?} with {:?}",
-                answer.status,
-                answer.error_code(),
-                answer.body
-            );
-            let message = answer.message();
-            let length = message.chars().count();
-            assert!(
-                (1..=MESSAGE_MAX).contains(&length),
-                "case {case:?}: the refusal's message must stay inside the modelled \
-                 {MESSAGE_MAX} characters, got {length}"
-            );
-            assert!(
-                message.starts_with("[Requested entity id '")
-                    && message.ends_with(&format!(
-                        "' is invalid. It should match with {ENTITY_ID_PATTERN}.]"
-                    )),
-                "case {case:?}: the refusal must name the rejected id and the form it had \
-                 to satisfy, got {message:?}"
-            );
-            let quoted: String = id.chars().take(64).collect();
-            assert!(
-                quoted.is_empty() || message.contains(&quoted),
-                "case {case:?}: the refusal must quote the id it rejected, got {message:?}"
-            );
-            assert!(
-                answer.body.pointer("/Errors").is_none()
-                    && answer.body.pointer("/EntityDetails").is_none(),
-                "case {case:?}: a refused call carries no map at all, got {:?}",
-                answer.body
-            );
-            continue;
-        }
-
         assert_eq!(
             (answer.status, answer.error_code()),
             (200, ""),
-            "case {case:?}: a batch of ids the key shape admits must be served, got {} \
-             {:?} with {:?}",
+            "case {case:?}: a batch read classifies each entry rather than refusing the \
+             call, got {} {:?} with {:?}",
             answer.status,
             answer.error_code(),
             answer.body
         );
+
+        // The map a lookup fills carries only keys the modelled key shape can hold: every
+        // id it resolved was an entity id.
+        for key in answer.keys("/EntityDetails") {
+            assert!(
+                key_shape_admits(&pattern, &key),
+                "case {case:?}: every key of EntityDetails must be a value the modelled key \
+                 shape ({ENTITY_ID_PATTERN}, at most {ENTITY_ID_MAX} characters) can hold, \
+                 got {key:?}"
+            );
+        }
+
         let mut reported = answer.keys("/Errors");
         reported.extend(answer.keys("/EntityDetails"));
         for key in &reported {
-            assert!(
-                key_shape_admits(&pattern, key),
-                "case {case:?}: every key the answer carries must be a value the modelled \
-                 key shape ({ENTITY_ID_PATTERN}, at most {ENTITY_ID_MAX} characters) can \
-                 hold, got {key:?}"
-            );
             assert!(
                 asked.contains(key),
                 "case {case:?}: every key the answer carries must be an id the call asked \
@@ -376,5 +348,48 @@ async fn every_key_a_batch_read_answers_is_one_the_key_shape_admits() {
             "case {case:?}: every entry asked for must be reported exactly once, got {:?}",
             answer.body
         );
+
+        // An id the key shape admits nowhere is still reported, under itself, as this
+        // entry's own `ValidationException`.
+        for id in asked.iter().filter(|id| !key_shape_admits(&pattern, id)) {
+            let entry = answer.entry("/Errors", id).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the entry must be reported under the id as submitted, \
+                     got {:?}",
+                    answer.body
+                )
+            });
+            assert_eq!(
+                entry["ErrorCode"].as_str().unwrap_or_default(),
+                "ValidationException",
+                "case {case:?}: an id outside the published form must carry the code a \
+                 single read of it answers, got {entry:?}"
+            );
+            let message = entry["ErrorMessage"].as_str().unwrap_or_default();
+            let length = message.chars().count();
+            assert!(
+                (1..=MESSAGE_MAX).contains(&length),
+                "case {case:?}: the entry's message must stay inside the modelled \
+                 {MESSAGE_MAX} characters, got {length}"
+            );
+            assert!(
+                message.starts_with("Requested entity id '")
+                    && message.ends_with(&format!(
+                        "' is invalid. It should match with {ENTITY_ID_PATTERN}."
+                    )),
+                "case {case:?}: the entry must name the rejected id and the form it had to \
+                 satisfy, got {message:?}"
+            );
+            let quoted: String = id.chars().take(64).collect();
+            assert!(
+                quoted.is_empty() || message.contains(&quoted),
+                "case {case:?}: the entry must quote the id it rejected, got {message:?}"
+            );
+            assert!(
+                answer.entry("/EntityDetails", id).is_none(),
+                "case {case:?}: an entry no lookup resolved must not be served, got {:?}",
+                answer.body
+            );
+        }
     }
 }

@@ -10,13 +10,12 @@
 //! verdict about the same id: an id outside that syntax is a `ValidationException`, stated
 //! before any lookup; an id inside it reaches the lookup, which answers
 //! `ResourceNotFoundException` for an entity the catalog does not hold and the entity's
-//! own record for one it does. Both read paths state a `ValidationException` as their
-//! MODELLED error — the batch read among them, since both maps of its answer are keyed by
-//! the very shape the id failed, so an id outside the syntax could be reported under no
-//! key of it — while the per-item `Errors` channel its answer carries states the lookup's
-//! verdict for each entry, under the id that was asked for, in the same error code and the
-//! same sentence the single read answers (the brackets this service wraps a top-level
-//! `Message` in being the only difference), and serves the entries beside it.
+//! own record for one it does. WHERE each path states that verdict is what differs: the
+//! single read states it as its modelled error, while the batch read states it per ENTRY,
+//! in the `Errors` channel its answer carries, under the id that was asked for, in the same
+//! error code and the same sentence the single read answers (the brackets this service
+//! wraps a top-level `Message` in being the only difference), and serves the entries beside
+//! it.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -230,10 +229,9 @@ enum Verdict {
 }
 
 /// RULE: both read paths judge an entity id by the syntax the service publishes, so for
-/// the same id they reach the same verdict — an id the syntax admits nowhere as the same
-/// modelled error with the same sentence on both paths, and an id it admits as the single
-/// read's modelled error and the batch read's own per-entry error, under the id that was
-/// asked for.
+/// the same id they reach the same verdict, in the same words — the single read as its
+/// modelled error, and the batch read as that entry's own error in the per-entry channel,
+/// under the id that was asked for.
 #[tokio::test]
 async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
     let router = emulator();
@@ -310,21 +308,14 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
     for (case, entity_id, verdict) in &rows {
         let single = describe_entity(&router, entity_id).await;
         let batch = batch_describe_entities(&router, &[entity_id]).await;
-        // An id the published syntax admits is an id both maps of the batch answer can be
-        // keyed by, so the call that asked for it is served and the verdict is that
-        // entry's; an id the syntax admits nowhere could key neither map, so the batch
-        // read refuses the call exactly as the single read refuses it.
-        let expected_batch_status = if *verdict == Verdict::Malformed { 422 } else { 200 };
-        let expected_batch_code = if *verdict == Verdict::Malformed {
-            "ValidationException"
-        } else {
-            ""
-        };
+        // Whatever the verdict, the batch read ANSWERS: each entry is classified on its
+        // own, so the call carries the lookup's verdict per entry rather than a fault of
+        // the request.
         assert_eq!(
             (batch.status, batch.error_code()),
-            (expected_batch_status, expected_batch_code),
-            "case {case:?}: a batch read serves every entry its maps can key and refuses \
-             the call for an id they cannot, got {} {:?} with {:?}",
+            (200, ""),
+            "case {case:?}: a batch read classifies each entry rather than refusing the \
+             call, got {} {:?} with {:?}",
             batch.status,
             batch.error_code(),
             batch.body
@@ -408,32 +399,9 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         }
 
         // The agreement itself: what the batch read says about the id is what the single
-        // read of it answered. For an id the published syntax admits nowhere both paths
-        // answer the same modelled error, word for word; for one it admits, the batch read
-        // carries the single read's code and sentence in its per-entry channel, under the
-        // id that was asked for, the brackets a top-level `Message` wraps a sentence in
-        // being the only difference.
-        if *verdict == Verdict::Malformed {
-            assert_eq!(
-                (batch.status, batch.error_code(), batch.message()),
-                (single.status, single.error_code(), single.message()),
-                "case {case:?}: both paths must state the same fault, got {} {:?} {:?} \
-                 beside {} {:?} {:?}",
-                batch.status,
-                batch.error_code(),
-                batch.message(),
-                single.status,
-                single.error_code(),
-                single.message()
-            );
-            assert!(
-                !batch.holds("/Errors", entity_id) && !batch.holds("/EntityDetails", entity_id),
-                "case {case:?}: a refused call reports no entry at all, got {:?}",
-                batch.body
-            );
-            continue;
-        }
-
+        // read of it answered. The batch read carries the single read's code and sentence
+        // in its per-entry channel, under the id that was asked for, the brackets a
+        // top-level `Message` wraps a sentence in being the only difference.
         let expected_code = single.error_code().to_string();
         let expected_message = single
             .message()
@@ -463,16 +431,10 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         );
     }
 
-    // One call carrying every id of the table the answer's maps can be keyed by — the
-    // published maximum for `EntityRequestList` is 20 (`@length(min: 1, max: 20)`), so the
-    // whole class fits in one batch. Each entry lands under its own id, whatever the
-    // entries beside it are; the ids outside the published syntax are left out of it,
-    // since each of those refuses the call on its own (asserted above).
-    let requested: Vec<&str> = rows
-        .iter()
-        .filter(|(_, _, verdict)| *verdict != Verdict::Malformed)
-        .map(|(_, entity_id, _)| *entity_id)
-        .collect();
+    // One call carrying every id of the table — the published maximum for
+    // `EntityRequestList` is 20 (`@length(min: 1, max: 20)`), so the whole class fits in
+    // one batch. Each entry lands under its own id, whatever the entries beside it are.
+    let requested: Vec<&str> = rows.iter().map(|(_, entity_id, _)| *entity_id).collect();
     assert!(
         requested.len() <= 20,
         "the table must fit one batch, got {} entries",
@@ -484,10 +446,7 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         "a mixed batch answers 200, got {} with {:?}",
         batch.status, batch.body
     );
-    for (case, entity_id, verdict) in rows
-        .iter()
-        .filter(|(_, _, verdict)| *verdict != Verdict::Malformed)
-    {
+    for (case, entity_id, verdict) in &rows {
         let served = batch.holds("/EntityDetails", entity_id);
         let failed = batch.holds("/Errors", entity_id);
         assert_eq!(
@@ -500,12 +459,17 @@ async fn both_read_paths_judge_an_entity_id_by_the_published_syntax() {
         if *verdict == Verdict::Held {
             continue;
         }
+        let expected_code = if *verdict == Verdict::Malformed {
+            "ValidationException"
+        } else {
+            "ResourceNotFoundException"
+        };
         let reported_code = batch.text(&format!(
             "/Errors/{}/ErrorCode",
             pointer_token(entity_id)
         ));
         assert_eq!(
-            reported_code, "ResourceNotFoundException",
+            reported_code, expected_code,
             "case {case:?}: the entry must carry the code a single read of it answers, got \
              {reported_code:?} in {:?}",
             batch.body

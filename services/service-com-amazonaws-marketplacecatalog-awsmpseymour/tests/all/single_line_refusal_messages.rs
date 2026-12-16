@@ -402,8 +402,9 @@ async fn a_cut_quote_of_a_value_carrying_a_line_break_stays_one_line() {
 }
 
 /// RULE, on the batch read: an entry whose `EntityId` carries a line terminator is no
-/// entity id at all, and could be keyed by no map of the answer, so the call is refused in
-/// a sentence held to the single line its own shape declares, with the terminator escaped.
+/// entity id at all, and is reported in the per-item channel under the id as submitted, in
+/// a sentence held to the single line its own shape (`BatchDescribeErrorMessageContent`,
+/// `@pattern("^(.)+$")`) declares, with the terminator escaped.
 #[tokio::test]
 async fn a_batch_read_refusing_an_entry_stays_one_line() {
     let router = emulator();
@@ -422,30 +423,42 @@ async fn a_batch_read_refusing_an_entry_stays_one_line() {
         .await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (422, "ValidationException"),
-            "case {case:?}: an id no key of the answer could hold must refuse the call, \
-             got {} {:?} with {:?}",
+            (200, ""),
+            "case {case:?}: an entry's own fault must not refuse the call, got {} {:?} \
+             with {:?}",
             answer.status,
             answer.error_code(),
             answer.body
         );
-        let message = answer.message();
+        let entry = answer
+            .body
+            .pointer("/Errors")
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&value).cloned())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the entry must be reported under the id as submitted, \
+                     got {:?}",
+                    answer.body
+                )
+            });
+        assert_eq!(
+            entry["ErrorCode"].as_str().unwrap_or_default(),
+            "ValidationException",
+            "case {case:?}: the entry must carry the code a single read of that id answers, \
+             got {entry:?}"
+        );
+        let message = entry["ErrorMessage"].as_str().unwrap_or_default().to_string();
         assert_single_line(&case, &message);
         assert!(
             message.contains("Requested entity id '"),
-            "case {case:?}: the refusal must state why the request failed, got {message:?}"
+            "case {case:?}: the entry must state why it failed, got {message:?}"
         );
         assert!(
             message.contains(&format!("a{escape}b")),
             "case {case:?}: the submitted id must be quoted with the terminator escaped \
              as {:?}, got {message:?}",
             format!("a{escape}b")
-        );
-        assert!(
-            answer.body.pointer("/Errors").is_none()
-                && answer.body.pointer("/EntityDetails").is_none(),
-            "case {case:?}: a refused call reports no entry at all, got {:?}",
-            answer.body
         );
     }
 }

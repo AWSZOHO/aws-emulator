@@ -3,20 +3,20 @@
 //! Where a batch read states what is wrong with ONE entry, end to end over HTTP.
 //!
 //! RULE: an operation whose response models a per-item error channel keyed by the id each
-//! item asked for reports an item's own failure in that channel, under a key that channel's
-//! KEY SHAPE can hold, and answers its documented success status; a fault about the REQUEST
-//! as a whole — a value no key of the answer could hold included — refuses the call. For
-//! `BatchDescribeEntities` the channel is `Errors`, "a map of errors returned, with
-//! EntityId as the key and errorDetail as the value", beside `EntityDetails`
+//! item asked for classifies each item on its own — answering its documented success
+//! status and reporting the item's failure in that channel, under the id as submitted,
+//! with the code and sentence a single call addressed by the same value raises — and
+//! refuses the whole call only for a fault of the REQUEST. For `BatchDescribeEntities` the
+//! channel is `Errors`, "a map of errors returned, with EntityId as the key and
+//! errorDetail as the value", beside `EntityDetails`
 //! (`smithy_query(query="operation", operation="BatchDescribeEntities")`, success code
-//! 200), both keyed by `EntityId`:
+//! 200). So an entry the catalog does not hold is reported `ResourceNotFoundException`,
+//! and an entry whose id falls outside the modelled `EntityId` form —
 //! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")` inside its
-//! `@length(min: 1, max: 255)` (`smithy_query(query="shape", shape="EntityId")`). So an
-//! entry whose id that shape admits lands under the id as submitted, carrying the error a
-//! single read of that id raises — `ResourceNotFoundException` when the catalog does not
-//! hold it — while an id the shape admits nowhere is refused for the call with the
-//! modelled `ValidationException`, as are the request's own members: `EntityRequestList`
-//! (required, `@length(min: 1, max: 20)`) and each entry's `Catalog`.
+//! `@length(min: 1, max: 255)` (`smithy_query(query="shape", shape="EntityId")`) — is
+//! reported `ValidationException`, both under the submitted id; only the request's own
+//! members refuse the call: `EntityRequestList` (required, `@length(min: 1, max: 20)`) and
+//! each entry's `Catalog`, which names the store the whole call reads.
 //!
 //! The table's rows differ along what the rule generalises over: how each id fails (the
 //! catalog not holding it, its form, its length, nothing at all), how many entries the
@@ -244,6 +244,8 @@ enum Expected {
     Served,
     /// One `Errors` entry, `ResourceNotFoundException` and the does-not-exist sentence.
     Missing,
+    /// One `Errors` entry, `ValidationException` and the invalid-entity-id sentence.
+    Malformed,
 }
 
 /// The entry the rule requires for `entity_id`, as `(ErrorCode, ErrorMessage)`.
@@ -253,6 +255,13 @@ fn required_entry(entity_id: &str, expected: Expected) -> (String, String) {
         Expected::Missing => (
             "ResourceNotFoundException".to_string(),
             format!("Requested entity '{entity_id}' does not exist."),
+        ),
+        Expected::Malformed => (
+            "ValidationException".to_string(),
+            format!(
+                "Requested entity id '{entity_id}' is invalid. It should match with \
+                 {ENTITY_ID_PATTERN}."
+            ),
         ),
     }
 }
@@ -276,9 +285,22 @@ async fn each_entry_of_a_batch_read_carries_its_own_outcome() {
     let missing_longest = "a".repeat(ENTITY_ID_MAX);
     // The separators the form admits between its first and last character.
     let missing_separators = "a0.b-c/d1".to_string();
+    // Ids the published form admits NOWHERE, one class each: a character the form admits
+    // nowhere, a character only the wider `ResourceId` admits, a separator first, a
+    // separator last, a value shorter than the form's three characters, the empty id its
+    // `@length(min: 1)` excludes, and one character past its `@length(max)`.
+    let malformed: Vec<String> = vec![
+        "bad entity id!".to_string(),
+        "prod_abcdef".to_string(),
+        "-prod-abcdef".to_string(),
+        "prod-abcdef.".to_string(),
+        "ab".to_string(),
+        String::new(),
+        "a".repeat(ENTITY_ID_MAX + 1),
+    ];
 
     // (case, the ids one batch asks for, what the rule requires for each)
-    let rows: Vec<(&str, Vec<(String, Expected)>)> = vec![
+    let mut rows: Vec<(&str, Vec<(String, Expected)>)> = vec![
         (
             "one id the catalog does not hold, alone",
             vec![(missing_one.clone(), Expected::Missing)],
@@ -331,6 +353,32 @@ async fn each_entry_of_a_batch_read_carries_its_own_outcome() {
                 .collect(),
         ),
     ];
+
+    // Each class of malformed id: alone, and in a mixed batch beside an entry the catalog
+    // holds and one it does not — the two negative classes in one call, which is what a
+    // caller branching on `ErrorCode` has to be able to tell apart.
+    for id in &malformed {
+        rows.push((
+            "an id outside the published form, alone",
+            vec![(id.clone(), Expected::Malformed)],
+        ));
+        rows.push((
+            "an id outside the published form beside a missing id and a held one",
+            vec![
+                (missing_one.clone(), Expected::Missing),
+                (id.clone(), Expected::Malformed),
+                (held.clone(), Expected::Served),
+            ],
+        ));
+        rows.push((
+            "the same mix with the malformed id first",
+            vec![
+                (id.clone(), Expected::Malformed),
+                (held.clone(), Expected::Served),
+                (missing_two.clone(), Expected::Missing),
+            ],
+        ));
+    }
 
     for (case, asked) in &rows {
         let entity_ids: Vec<String> = asked.iter().map(|(id, _)| id.clone()).collect();
@@ -385,17 +433,14 @@ async fn each_entry_of_a_batch_read_carries_its_own_outcome() {
     );
 }
 
-/// RULE, the other side of it: a fault about the REQUEST — its entry list, an entry's
-/// `Catalog`, or an `EntityId` the key shape of the answer's maps admits nowhere — refuses
-/// the whole call, so the per-item channel carries only the entries it can key.
+/// RULE, the other side of it: a fault about the REQUEST — its entry list, or an entry's
+/// `Catalog`, which names the store the whole call reads rather than one entry's record —
+/// refuses the whole call, so the per-item channel carries only what it classified.
 ///
 /// The rows span the request members the rule leaves refusing the call: the entry list
-/// absent, empty and one entry past its modelled maximum; an entry naming a catalog this
-/// service does not serve or no catalog name at all; and an entry whose `EntityId` the key
-/// shape excludes each way it can — a character the form admits nowhere, one the wider
-/// `ResourceId` admits, a separator at an edge, a value shorter than the form's three
-/// characters, the empty id its `min: 1` excludes, and a value one past its `max` — each
-/// carried beside entries that would otherwise have been reported.
+/// absent, empty and one entry past its modelled maximum; and an entry naming a catalog
+/// this service does not serve or no catalog name at all, each carried beside entries that
+/// would otherwise have been reported.
 #[tokio::test]
 async fn a_malformed_request_still_refuses_the_whole_batch_read() {
     let router = emulator();
@@ -409,7 +454,7 @@ async fn a_malformed_request_still_refuses_the_whole_batch_read() {
     // refusal takes the protocol's own 400, while a member this service judges itself is
     // the handler's modelled `ValidationException` and its 422. The CODE is the same
     // either way, which is what a client branches on.)
-    let mut rows: Vec<(String, Value, u16, Option<String>)> = vec![
+    let rows: Vec<(String, Value, u16, Option<String>)> = vec![
         ("no entry list at all".to_string(), json!({}), 400, None),
         (
             "an empty entry list".to_string(),
@@ -441,35 +486,6 @@ async fn a_malformed_request_still_refuses_the_whole_batch_read() {
             None,
         ),
     ];
-
-    // Every class of id the key shape excludes, each beside an entry that resolves, so
-    // the refusal is asserted on a mixed batch too — in the sentence a single read of the
-    // same id answers, naming the id and the form it had to satisfy.
-    for malformed in [
-        "bad entity id!",
-        "prod_abcdef",
-        "-prod-abcdef",
-        "ab",
-        "",
-        &"a".repeat(ENTITY_ID_MAX + 1),
-    ] {
-        rows.push((
-            format!(
-                "an entry whose EntityId the key shape admits nowhere ({} characters, \
-                 {malformed:?})",
-                malformed.chars().count()
-            ),
-            json!({"EntityRequestList": [
-                {"Catalog": CATALOG, "EntityId": "prod-request001"},
-                {"Catalog": CATALOG, "EntityId": malformed},
-            ]}),
-            422,
-            Some(format!(
-                "[Requested entity id '{malformed}' is invalid. It should match with \
-                 {ENTITY_ID_PATTERN}.]"
-            )),
-        ));
-    }
 
     for (case, body, status, message) in rows {
         let answer = call(

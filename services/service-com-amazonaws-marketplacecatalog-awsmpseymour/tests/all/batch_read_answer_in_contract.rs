@@ -4,22 +4,21 @@
 //! hand-written table, driven over HTTP against one running emulator.
 //!
 //! The rule under test: a batch read reports each entry ONCE, under the id as submitted, in
-//! the member that fits it, and every key it answers is a value the KEY SHAPE of both its
-//! maps — `EntityId`, `@length(min: 1, max: 255)` with
-//! `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`
-//! (`smithy_query(query="shape", shape="Errors,EntityDetails,EntityId")`) — can hold. Its
-//! answer carries a per-item error channel — `Errors`, "a map of errors returned, with
-//! EntityId as the key and errorDetail as the value"
+//! the member that fits it. Its answer carries a per-item error channel — `Errors`, "a map
+//! of errors returned, with EntityId as the key and errorDetail as the value"
 //! (`smithy_query(query="operation", operation="BatchDescribeEntities")`) — so whatever is
-//! wrong with one entry the channel can key is that entry's, told in the code and sentence
-//! a single read of the same id raises:
+//! wrong with one entry is that entry's, told in the code and sentence a single read of the
+//! same id raises:
 //!
-//! * an id the catalog holds is reported in `EntityDetails`;
-//! * an id inside the published `EntityId` syntax that the catalog does not hold is one
-//!   `Errors` entry, `ResourceNotFoundException`;
-//! * an id OUTSIDE that syntax could be reported under no key of the answer, so it refuses
-//!   the CALL — the modelled `ValidationException`, in the sentence a single read of the
-//!   same id answers, and no entry reported at all;
+//! * an id the catalog holds is reported in `EntityDetails`, whose keys are therefore
+//!   always values the modelled key shape — `EntityId`, `@length(min: 1, max: 255)` with
+//!   `@pattern("^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`
+//!   (`smithy_query(query="shape", shape="Errors,EntityDetails,EntityId")`) — can hold;
+//! * an id inside that published syntax which the catalog does not hold is one `Errors`
+//!   entry, `ResourceNotFoundException`;
+//! * an id OUTSIDE that syntax names no entity, so it is one `Errors` entry too,
+//!   `ValidationException`, in the sentence a single read of the same id answers, keyed by
+//!   the id as submitted;
 //! * the read writes nothing: the entity the catalog holds reads back exactly as it did
 //!   before, through the same batch read.
 //!
@@ -415,8 +414,7 @@ fn admits(pattern: &Regex, value: &str) -> bool {
 /// RULE: a batch read reports each entry once, under the id it asked for — in
 /// `EntityDetails` when the catalog holds it, and otherwise in the per-item `Errors`
 /// channel carrying the code and sentence a single read of that id raises, so one entry's
-/// missing record never costs another's answer — while an id neither map could be keyed by
-/// refuses the call instead of being answered as a key the model forbids.
+/// own fault never costs another's answer.
 #[tokio::test]
 async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
     let router = emulator();
@@ -428,8 +426,8 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
          {held:?}"
     );
 
-    // What the held entity reads back as before any refused call, for the no-write
-    // invariant below.
+    // What the held entity reads back as before any of the batches below, for the no-write
+    // invariant.
     let before = batch_read(&router, std::slice::from_ref(&held))
         .await
         .map("/EntityDetails");
@@ -438,7 +436,7 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
     // some of them.
     let mut held_entries = 0usize;
     let mut missing_entries = 0usize;
-    let mut refused_batches = 0usize;
+    let mut malformed_entries = 0usize;
 
     for (index, draw) in generated_draws().into_iter().enumerate() {
         let asked = draw.entity_ids(&held);
@@ -449,48 +447,10 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
         );
         let answer = batch_read(&router, &asked).await;
 
-        // An id no key of the answer could hold refuses the call, naming the FIRST such
-        // id the request carries — the fault a caller reads is the first one it sent.
-        if let Some(outside) = asked.iter().find(|id| !admits(&pattern, id)) {
-            refused_batches += 1;
-            assert_eq!(
-                (answer.status, answer.error_code(), answer.message()),
-                (
-                    422,
-                    "ValidationException",
-                    format!(
-                        "[Requested entity id '{outside}' is invalid. It should match with \
-                         {ENTITY_ID_PATTERN}.]"
-                    )
-                ),
-                "case {case:?}: an id the key shape admits nowhere must refuse the call in \
-                 the sentence a single read of it answers, got {} {:?} with {:?}",
-                answer.status,
-                answer.error_code(),
-                answer.body
-            );
-            assert!(
-                answer.body.pointer("/EntityDetails").is_none()
-                    && answer.body.pointer("/Errors").is_none(),
-                "case {case:?}: a refused call reports no entry at all, got {:?}",
-                answer.body
-            );
-            // A REFUSED CALL DOES NOT WRITE either: the held entity reads back unchanged.
-            let after = batch_read(&router, std::slice::from_ref(&held))
-                .await
-                .map("/EntityDetails");
-            assert_eq!(
-                after, before,
-                "case {case:?}: a refused batch read must leave the catalog as it was, got \
-                 {after:?}"
-            );
-            continue;
-        }
-
         assert_eq!(
             (answer.status, answer.error_code(), answer.message()),
             (200, "", String::new()),
-            "case {case:?}: a batch read of ids the key shape admits answers 200 and no \
+            "case {case:?}: a batch read classifies each entry and answers 200 with no \
              top-level fault, got {} {:?} with {:?}",
             answer.status,
             answer.error_code(),
@@ -513,10 +473,12 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
                  {:?}",
                 answer.body
             );
+        }
+        for key in details.keys() {
             assert!(
                 admits(&pattern, key),
-                "case {case:?}: every reported key must be a value the modelled key shape \
-                 can hold, got {key:?}"
+                "case {case:?}: every key of EntityDetails must be a value the modelled key \
+                 shape can hold, got {key:?}"
             );
         }
         assert_eq!(
@@ -532,22 +494,33 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
         );
         held_entries += usize::from(requested.contains(&held));
         for (key, detail) in &errors {
-            // Every entry the channel carries asked for a value the key shape admits, so
-            // the one thing left to report about it is that the catalog does not hold it.
-            // The ids drawn here carry no line terminator and stay far inside the room the
-            // sentence leaves, so each message quotes the id as submitted; the suites on
-            // the message's own bound and single line cover what a quote does past that
-            // room.
-            missing_entries += 1;
+            // What is wrong with the entry follows from the id it asked for: a value the
+            // published syntax admits named an entity the catalog does not hold, and one it
+            // admits nowhere is no entity id at all. The ids drawn here carry no line
+            // terminator and stay far inside the room the sentence leaves, so each message
+            // quotes the id as submitted; the suites on the message's own bound and single
+            // line cover what a quote does past that room.
+            let expected = if admits(&pattern, key) {
+                missing_entries += 1;
+                format!("Requested entity '{key}' does not exist.")
+            } else {
+                malformed_entries += 1;
+                format!(
+                    "Requested entity id '{key}' is invalid. It should match with \
+                     {ENTITY_ID_PATTERN}."
+                )
+            };
+            let expected_code = if admits(&pattern, key) {
+                "ResourceNotFoundException"
+            } else {
+                "ValidationException"
+            };
             assert_eq!(
                 (
                     detail["ErrorCode"].as_str().unwrap_or_default(),
                     detail["ErrorMessage"].as_str().unwrap_or_default()
                 ),
-                (
-                    "ResourceNotFoundException",
-                    format!("Requested entity '{key}' does not exist.").as_str()
-                ),
+                (expected_code, expected.as_str()),
                 "case {case:?}: entry {key:?} must carry the code and sentence a single \
                  read of it raises, got {detail:?}"
             );
@@ -565,9 +538,9 @@ async fn every_entry_of_a_batch_read_is_reported_under_the_id_it_asked_for() {
     }
 
     assert!(
-        held_entries > 0 && missing_entries > 0 && refused_batches > 0,
+        held_entries > 0 && missing_entries > 0 && malformed_entries > 0,
         "seed {SEED:?}: the draws must reach every class the rule names, got \
-         {held_entries} held, {missing_entries} missing and {refused_batches} refused \
+         {held_entries} held, {missing_entries} missing and {malformed_entries} malformed \
          out of {CASES} batches"
     );
 }
