@@ -16,10 +16,11 @@
 //!
 //! The rows of the first table differ along what the rule generalises over: WHICH question of
 //! the schema the declaration fails (a member the type does not have, a value of another type),
-//! which stated TYPE the value misses (integer, boolean), the FORM of the value (text that
-//! spells no number, text that spells no flag, a fraction where a whole number is stated) and,
-//! as the controls, the two forms a value of the stated type takes — the value itself and the
-//! text of it, both deployed and read back in the service that owns the queue.
+//! which stated TYPE the value misses (integer, boolean), the FORM of the value — and so the
+//! JSON type the diagnosis reports as found (text that spells no number, text that spells no
+//! flag, a fraction where a whole number is stated, a whole number where a flag is) and, as the
+//! controls, the two forms a value of the stated type takes — the value itself and the text of
+//! it, both deployed and read back in the service that owns the queue.
 //!
 //! The second test is the OTHER pre-deployment stage, the existence check, over a resource type
 //! of another service: the stack reports the same summary, and the collision is the detail on
@@ -100,14 +101,12 @@ fn unsupported_property(property: &str) -> String {
 }
 
 /// How the stage reports a value whose type its property's schema does not state. Source:
-/// `state::property_validation::typed_properties::type_failure_reason`, whose type token is
-/// the one CloudFormation's own property validator renders (`Number` for a whole-number
-/// property, `Boolean` for a flag).
-fn wrong_type(property: &str, schema_type: &str) -> String {
-    format!(
-        "Property validation failure: [Value of property {{/{property}}} does not match type \
-         {{{schema_type}}}]"
-    )
+/// `state::property_validation::typed_properties::type_failure_reason`, whose stated-type token
+/// is the one CloudFormation's own property validator renders (`Number` for a whole-number
+/// property, `Boolean` for a flag) and whose found token is the JSON type the template wrote
+/// (`state::property_validation::type_mismatch::json_type`).
+fn wrong_type(property: &str, schema_type: &str, found: &str) -> String {
+    format!("Property [{property}] expected type: {schema_type}, found: {found}")
 }
 
 /// CloudFormation's own sentence for a resource it cannot create because one already exists
@@ -162,7 +161,7 @@ fn rows() -> Vec<Row> {
             queue: "schema-mistyped-integer-queue",
             properties: || json!({"VisibilityTimeout": "not-a-number"}),
             refused: Some((
-                || wrong_type("VisibilityTimeout", "Number"),
+                || wrong_type("VisibilityTimeout", "Number", "String"),
                 "VisibilityTimeout",
             )),
             deployed_attributes: &[],
@@ -172,7 +171,10 @@ fn rows() -> Vec<Row> {
             stack: "schema-fractional-integer",
             queue: "schema-fractional-integer-queue",
             properties: || json!({"DelaySeconds": 1.5}),
-            refused: Some((|| wrong_type("DelaySeconds", "Number"), "DelaySeconds")),
+            refused: Some((
+                || wrong_type("DelaySeconds", "Number", "Double"),
+                "DelaySeconds",
+            )),
             deployed_attributes: &[],
         },
         Row {
@@ -181,7 +183,18 @@ fn rows() -> Vec<Row> {
             queue: "schema-mistyped-boolean-queue",
             properties: || json!({"SqsManagedSseEnabled": "sometimes"}),
             refused: Some((
-                || wrong_type("SqsManagedSseEnabled", "Boolean"),
+                || wrong_type("SqsManagedSseEnabled", "Boolean", "String"),
+                "SqsManagedSseEnabled",
+            )),
+            deployed_attributes: &[],
+        },
+        Row {
+            case: "a queue whose encryption flag is a whole number",
+            stack: "schema-numeric-boolean",
+            queue: "schema-numeric-boolean-queue",
+            properties: || json!({"SqsManagedSseEnabled": 1}),
+            refused: Some((
+                || wrong_type("SqsManagedSseEnabled", "Boolean", "Integer"),
                 "SqsManagedSseEnabled",
             )),
             deployed_attributes: &[],

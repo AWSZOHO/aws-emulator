@@ -5,11 +5,12 @@
 //!
 //! A resource type's schema states a `type` for every property it declares, so a property
 //! document carrying a value of another type is one no handler of that type could ever be
-//! given: the stage that runs before provisioning reports it, naming the property and the type
-//! its schema states, and the operation deploys nothing. That is the question this module
-//! answers, beside the five [`super`] already answers (a required property the declaration
-//! omits, a member the type does not have, a group it may carry at most one of, a value outside
-//! the set its property publishes, and a value outside the pattern it admits).
+//! given: the stage that runs before provisioning reports it, naming the property, the type its
+//! schema states and the type the template wrote, and the operation deploys nothing. That is
+//! the question this module answers, beside the five [`super`] already answers (a required
+//! property the declaration omits, a member the type does not have, a group it may carry at
+//! most one of, a value outside the set its property publishes, and a value outside the pattern
+//! it admits).
 //!
 //! ## What counts as a value OF the stated type
 //!
@@ -37,7 +38,11 @@
 
 use ::serde_json::Value;
 
-use super::{declared_properties::property_path, PropertyFailure, StoredResource};
+use super::{
+    declared_properties::property_path,
+    type_mismatch::{json_type, type_mismatch_reason},
+    PropertyFailure, StoredResource,
+};
 
 /// The type a property's schema states for its value, over the types this stage judges.
 ///
@@ -223,26 +228,27 @@ pub(super) fn value_of_another_type(resource: &StoredResource) -> Option<Propert
             Some(PropertyFailure {
                 logical_id: resource.logical_id.clone(),
                 resource_type: resource.resource_type.clone(),
-                reason: type_failure_reason(row.property, row.declared_type),
+                reason: type_failure_reason(row.property, row.declared_type, declared),
                 path: property_path(&resource.logical_id, row.property),
             })
         })
 }
 
-/// How CloudFormation reports a property value whose type its schema does not state: fixed text
-/// around the PROPERTY it is about, in the path form a resource's property is named in, and the
-/// type that property is held to, as the validator's sentence renders it
-/// ([`PropertyType::schema_type`]).
+/// How CloudFormation reports a property value whose type its schema does not state: the one
+/// sentence that question is reported with ([`super::type_mismatch::type_mismatch_reason`]),
+/// carrying the type that property is held to, as the validator's sentence renders it
+/// ([`PropertyType::schema_type`]), and the type `declared` IS ([`json_type`]).
 ///
 /// The value the declaration carried is deliberately NOT quoted back, as it is not for the
 /// set-membership failure beside it ([`super::failure_reason`]): it may be a value a template
-/// author marked `NoEcho`, and what the author has to act on is the type the property states.
-pub fn type_failure_reason(property: &str, declared_type: PropertyType) -> String {
-    format!(
-        "Property validation failure: [Value of property {{/{property}}} does not match type \
-         {{{}}}]",
-        declared_type.schema_type()
-    )
+/// author marked `NoEcho`, and what the author has to act on is the type the property states
+/// and the type the template wrote.
+pub fn type_failure_reason(
+    property: &str,
+    declared_type: PropertyType,
+    declared: &Value,
+) -> String {
+    type_mismatch_reason(property, declared_type.schema_type(), json_type(declared))
 }
 
 #[cfg(test)]
@@ -272,8 +278,9 @@ mod tests {
     type TypeRow<'a> = (&'a str, &'a str, Value, Option<(&'a str, PropertyType)>);
 
     /// RULE: a scalar that spells no value of the type its property's schema states fails the
-    /// validation, naming that property and that type at the property's own path, while a value
-    /// of the stated type — including the TEXT form of one — does not.
+    /// validation, naming that property, that type and the type the template wrote at the
+    /// property's own path, while a value of the stated type — including the TEXT form of one —
+    /// does not.
     ///
     /// The rows span what the rule generalises over: which type is stated (integer, boolean),
     /// which resource type and property states it (four owning services, properties the report
@@ -414,7 +421,11 @@ mod tests {
             let failed = super::super::failure(&resources);
             let expected = reported.map(|(property, declared_type)| {
                 (
-                    type_failure_reason(property, declared_type),
+                    type_failure_reason(
+                        property,
+                        declared_type,
+                        properties.get(property).expect("the row states the property"),
+                    ),
                     format!("/Resources/R/Properties/{property}"),
                 )
             });
@@ -424,6 +435,62 @@ mod tests {
                     .map(|failure| (failure.reason.clone(), failure.path.clone())),
                 expected,
                 "case {case:?}: expected the failure {expected:?}, got {failed:?}"
+            );
+        }
+    }
+
+    /// RULE: the sentence such a failure carries is CloudFormation's own
+    /// `Property [<name>] expected type: <stated type>, found: <type the template wrote>` —
+    /// the SAME sentence the structural half of this question reports
+    /// ([`super::super::structured_properties`]), so a client that reads a property-validation
+    /// diagnosis gets the property, the type it is held to and the type it was given however
+    /// the schema states that type.
+    ///
+    /// The rows span what the sentence's variable parts range over: which type the schema
+    /// states (a flag, a whole number), which resource type and property state it, and which
+    /// type the template wrote instead (text, a whole number, a fraction, a flag).
+    #[test]
+    fn a_type_failure_is_reported_in_cloudformations_own_words() {
+        let rows: &[(&str, &str, Value, &str)] = &[
+            (
+                "a subscription whose raw delivery flag is text that spells no flag",
+                "AWS::SNS::Subscription",
+                json!({"TopicArn": "arn:aws:sns:us-east-1:000000000000:t",
+                       "Protocol": "sqs", "RawMessageDelivery": "not-a-boolean"}),
+                "Property [RawMessageDelivery] expected type: Boolean, found: String",
+            ),
+            (
+                "a queue whose FIFO flag is a whole number",
+                "AWS::SQS::Queue",
+                json!({"QueueName": "q.fifo", "FifoQueue": 1}),
+                "Property [FifoQueue] expected type: Boolean, found: Integer",
+            ),
+            (
+                "a queue whose visibility timeout is text that spells no number",
+                "AWS::SQS::Queue",
+                json!({"QueueName": "q", "VisibilityTimeout": "not-a-number"}),
+                "Property [VisibilityTimeout] expected type: Number, found: String",
+            ),
+            (
+                "a queue whose retention period is a fraction",
+                "AWS::SQS::Queue",
+                json!({"QueueName": "q", "MessageRetentionPeriod": 60.5}),
+                "Property [MessageRetentionPeriod] expected type: Number, found: Double",
+            ),
+            (
+                "a log group whose retention is a flag",
+                "AWS::Logs::LogGroup",
+                json!({"LogGroupName": "/g", "RetentionInDays": true}),
+                "Property [RetentionInDays] expected type: Number, found: Boolean",
+            ),
+        ];
+        for (case, resource_type, properties, reason) in rows {
+            let resources = vec![declared("R", resource_type, properties.clone())];
+            let reported = super::super::failure(&resources).map(|failure| failure.reason);
+            assert_eq!(
+                reported.as_deref(),
+                Some(*reason),
+                "case {case:?}: expected the reason {reason:?}, got {reported:?}"
             );
         }
     }

@@ -43,14 +43,13 @@
 //!   ([`declared_properties::unsupported_property_reason`]);
 //! * a property whose contract states the TYPE of its value, carrying a scalar that spells no
 //!   value of that type, over the rows this emulator holds
-//!   ([`typed_properties::TYPED_PROPERTIES`]), which is the
-//!   `Property validation failure: [Value of property {/<member>} does not match type
-//!   {<type>}]` the stage reports ([`typed_properties::type_failure_reason`]);
+//!   ([`typed_properties::TYPED_PROPERTIES`]);
 //! * a property whose contract states a STRUCTURE for its value — a list, an object — carrying
 //!   a value that is not one, over the rows this emulator holds
-//!   ([`structured_properties::STRUCTURED_PROPERTIES`]), which is the
-//!   `Property [<member>] expected type: <expected>, found: <actual>` the stage reports
-//!   ([`structured_properties::type_mismatch_reason`]);
+//!   ([`structured_properties::STRUCTURED_PROPERTIES`]); both of which are the one
+//!   `Property [<member>] expected type: <expected>, found: <actual>` the stage reports for a
+//!   value whose type its property's schema does not state
+//!   ([`type_mismatch::type_mismatch_reason`]);
 //! * a property whose contract publishes the values it admits, carrying a value that is not
 //!   one of them, over the rows this emulator holds ([`CONSTRAINED_PROPERTIES`]);
 //! * a property whose type's REGISTRY SCHEMA states the values it admits as an `enum`,
@@ -169,6 +168,10 @@ pub mod patterned_properties;
 /// How LONG a property's value may be, which is the question its schema's `minLength` and
 /// `maxLength` make decidable about that value.
 pub mod bounded_properties;
+
+/// How the one question both catalogues below ask — the TYPE a property's value has to have —
+/// is worded, and how the type a value IS is named in it.
+pub mod type_mismatch;
 
 /// Which TYPE a property's value has to have, which is the first question its schema makes
 /// decidable about that value.

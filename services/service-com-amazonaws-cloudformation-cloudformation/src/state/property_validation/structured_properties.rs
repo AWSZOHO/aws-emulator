@@ -46,7 +46,9 @@
 
 use ::serde_json::Value;
 
-use super::{declared_properties::property_path, PropertyFailure, StoredResource};
+use super::{
+    declared_properties::property_path, type_mismatch::json_type, PropertyFailure, StoredResource,
+};
 
 /// The STRUCTURE a property's schema states for its value, over the structures this stage
 /// judges.
@@ -73,27 +75,21 @@ impl Structure {
         }
     }
 
-    /// The structure `declared` IS, as that same sentence names it — `None` for a value whose
-    /// structure this stage does not decide against this one (the module docs say which, and
-    /// why each is left alone).
+    /// The structure `declared` IS, as that same sentence names it ([`json_type`] names it) —
+    /// `None` for a value whose structure this stage does not decide against this one (the
+    /// module docs say which, and why each is left alone).
     pub fn found(self, declared: &Value) -> Option<&'static str> {
         match declared {
-            Value::Array(_) => (self != Self::Array).then_some("JSONArray"),
+            Value::Array(_) => (self != Self::Array).then(|| json_type(declared)),
             // An object is the stated structure where one is stated, and where a LIST is
             // stated it is passed over: an expression this service left unevaluated is written
             // as an object, and what it stands for is a list as often as not.
             Value::Object(_) => None,
             // A whole number and a fraction are different JSON types, and the sentence names
             // the one the template wrote.
-            Value::Number(number) => Some(if number.is_i64() || number.is_u64() {
-                "Integer"
-            } else {
-                "Double"
-            }),
-            Value::Bool(_) => Some("Boolean"),
-            Value::String(text) => {
-                (!crate::state::dynamic_references::carries_a_reference(text)).then_some("String")
-            }
+            Value::Number(_) | Value::Bool(_) => Some(json_type(declared)),
+            Value::String(text) => (!crate::state::dynamic_references::carries_a_reference(text))
+                .then(|| json_type(declared)),
             // A property whose value is absent has no structure to judge.
             Value::Null => None,
         }
@@ -354,9 +350,10 @@ pub(super) fn value_of_another_structure(resource: &StoredResource) -> Option<Pr
         })
 }
 
-/// How CloudFormation reports a value whose structure its property's schema does not state:
-/// fixed text around the PROPERTY it is about, the structure that property is held to and the
-/// structure the template wrote, each named as the validator names a JSON type
+/// How CloudFormation reports a value whose structure its property's schema does not state: the
+/// one sentence that question is reported with
+/// ([`super::type_mismatch::type_mismatch_reason`]), carrying the structure that property is
+/// held to and the structure the template wrote, each named as the validator names a JSON type
 /// ([`Structure::expected`], [`Structure::found`]).
 ///
 /// The value itself is deliberately NOT quoted back, as it is not for the two type failures
@@ -364,10 +361,7 @@ pub(super) fn value_of_another_structure(resource: &StoredResource) -> Option<Pr
 /// author marked `NoEcho`, and what the author has to act on is the structure the property
 /// states.
 pub fn type_mismatch_reason(property: &str, expected: Structure, found: &str) -> String {
-    format!(
-        "Property [{property}] expected type: {}, found: {found}",
-        expected.expected()
-    )
+    super::type_mismatch::type_mismatch_reason(property, expected.expected(), found)
 }
 
 #[cfg(test)]
