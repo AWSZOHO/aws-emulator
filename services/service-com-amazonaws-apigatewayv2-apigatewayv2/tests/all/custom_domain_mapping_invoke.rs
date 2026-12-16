@@ -6,16 +6,16 @@
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! mapping, one stage, invoked at the domain's root):
 //!
-//! > A custom domain name publishes the host NAME of the endpoint that serves it
+//! > A custom domain name publishes the ADDRESS of the endpoint that serves it
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name"), and the socket that name stands for serves
+//! > regional endpoint for this custom domain name"), and the socket at that address serves
 //! > the record: a request made there is routed by
 //! > the api mapping whose `ApiMappingKey` the request's path begins with — the LONGEST such
-//! > key, on a segment boundary, with the mapping carrying no key answering every path no
+//! > key, with the mapping carrying no key answering every path no
 //! > other mapping claims — to the `{ApiId, Stage}` that mapping binds, which then serves the
 //! > request exactly as that api's own `execute-api` endpoint serves it, under the stage the
-//! > mapping names, and with the path the client wrote reported as the request's own. A path no
-//! > mapping of the domain name answers to reaches no api at all.
+//! > mapping names, and with the key stripped from the path it resolves a route against. A path
+//! > no mapping of the domain name answers to reaches no api at all.
 //!
 //! Nothing here is a value this emulator fills in: every served row is answered by a FUNCTION
 //! that ran, which is why AWS Lambda is mounted beside this service, and the handler reports
@@ -25,7 +25,8 @@
 //! The rows span what the rule generalises over: the mapping key (none, one segment, two
 //! segments), which of two apis and which stage the matched mapping names (a named stage and
 //! the one that serves an api's root), the path under the key (a path, the key itself, the
-//! domain root), a query string, both `Host` fields a client of the address sends (the address
+//! domain root, a path that continues the key's last segment), a query string, both `Host` fields
+//! a client of the address sends (the address
 //! itself and the domain name a caller pointed at it), a `Host` the address does not stand
 //! for, a path no mapping answers to, and a mapping that has been deleted.
 //!
@@ -130,11 +131,11 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record publishes the NAME that address stands for
-/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the address itself is the `host:port` of
-/// the socket the create opened for it — read here from the store
-/// (`crate::api_lifecycle::served_domain_name_authority`), which is where a client of this
-/// machine reads the port the name carries none of.
+/// The record PUBLISHES that address
+/// (`DomainNameConfiguration$ApiGatewayDomainName`): the `host:port` of the socket the create
+/// opened for it, which is also what the store holds
+/// (`crate::api_lifecycle::served_domain_name_authority`) — read back from both here, so a case
+/// dials what a client of the member was handed.
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -185,14 +186,19 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is the DNS host name a caller points its own DNS record AT, so it carries no
-    // port; the ADDRESS it stands for is the socket this emulator serves the record at, which is
-    // what a client in this process dials.
+    // The member is the ADDRESS a client DIALS: the socket this emulator serves the record at,
+    // which is the value the store holds for it too.
     assert!(
-        crate::api_lifecycle::publishes_an_endpoint_host_name(&published),
-        "case {case:?}: expected the endpoint's own host name, got {published:?}"
+        crate::api_lifecycle::publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the endpoint's own address, got {published:?}"
     );
-    crate::api_lifecycle::served_domain_name_authority(engine, domain)
+    let served_at = crate::api_lifecycle::served_domain_name_authority(engine, domain);
+    assert_eq!(
+        published, served_at,
+        "case {case:?}: expected the record to publish the address it is served at, got \
+         {published:?}"
+    );
+    served_at
 }
 
 /// Map `api`'s `stage` onto `key` of the domain name, and answer the mapping's id.
@@ -341,24 +347,27 @@ async fn a_request_to_a_custom_domain_name_is_served_by_the_stage_its_mapping_na
             served: (Api::Root, "$default", "/"),
         },
         Row {
-            case: "a one-segment key, which the path the event reports keeps",
+            case: "a one-segment key, which the path the event reports has stripped",
             path: "/shop/items",
-            served: (Api::Keyed, "prod", "/shop/items"),
+            served: (Api::Keyed, "prod", "/items"),
         },
         Row {
             case: "the key itself, with nothing under it",
             path: "/shop",
-            served: (Api::Keyed, "prod", "/shop"),
+            served: (Api::Keyed, "prod", "/"),
         },
         Row {
             case: "the longer of two matching keys",
             path: "/shop/eu/items",
-            served: (Api::Keyed, "prod", "/shop/eu/items"),
+            served: (Api::Keyed, "prod", "/items"),
         },
         Row {
-            case: "a segment that merely starts with a key falls to the root mapping",
+            // The key is matched and stripped as the TEXT it is, so a path that CONTINUES its
+            // last segment is a path that mapping answers, with the continuation carried into
+            // the path the api resolves a route against.
+            case: "a segment that continues a key is answered by that key's mapping",
             path: "/shopping/items",
-            served: (Api::Root, "$default", "/shopping/items"),
+            served: (Api::Keyed, "prod", "/ping/items"),
         },
         Row {
             // The query string is the client's and is carried on unchanged: the mapping
@@ -366,7 +375,7 @@ async fn a_request_to_a_custom_domain_name_is_served_by_the_stage_its_mapping_na
             // rewritten beyond the base path it was addressed under.
             case: "a query string under a mapping key",
             path: "/shop/items?colour=red&size=2",
-            served: (Api::Keyed, "prod", "/shop/items"),
+            served: (Api::Keyed, "prod", "/items"),
         },
     ];
 

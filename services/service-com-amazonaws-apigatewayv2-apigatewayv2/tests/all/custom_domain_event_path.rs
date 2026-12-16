@@ -6,21 +6,21 @@
 //! two-segment api mapping key, one named stage, one payload-format-`1.0` integration, one
 //! request):
 //!
-//! > **For a request served through a custom domain name, the path a proxy event reports —
-//! > `path` and `requestContext.path` under payload format `1.0`, `rawPath` and
-//! > `requestContext.http.path` under `2.0` — is the path the CLIENT addressed that name at:
-//! > the base path of the selection INCLUDED, and no stage segment at all, since no client of
-//! > such a name ever writes one. What the base path decides is WHICH api and stage answer —
-//! > the `ApiMappingKey` of the mapping the path begins with, or the base path a routing rule
-//! > matched — and the path left under it is what the api matches a route key against, so the
-//! > selection consumes the base path for the selection alone and the request path a handler
-//! > is handed stays the one the client asked for.**
+//! > **For a request served through a custom domain name, each payload format reports the path
+//! > ITS OWN front door is about. Under payload format `1.0`, `path` and `requestContext.path`
+//! > are the path the CLIENT addressed that name at — the base path of the selection INCLUDED,
+//! > and no stage segment at all, since no client of such a name ever writes one. Under `2.0`,
+//! > `rawPath` and `requestContext.http.path` are the path the API was GIVEN — the api mapping
+//! > key, of however many segments, STRIPPED, which is the path API Gateway resolves the route
+//! > against. What the base path decides is WHICH api and stage answer — the `ApiMappingKey` of
+//! > the mapping the path begins with, or the base path a routing rule matched — and the path
+//! > left under it is what the api matches a route key against.**
 //!
 //! Why it matters: a function behind a custom domain name rebuilds absolute URLs out of that
 //! path (redirects, `Location`, links, pagination cursors), re-routes on it (every framework
-//! adapter), and logs and meters it. A path with the base path cut out of it, or with a stage
-//! segment the client never sent, is a path AWS never delivers, so a function ported from AWS
-//! routes to the wrong handler or emits links that 404.
+//! adapter), and logs and meters it. A path with a stage segment the client never sent, or a
+//! `1.0` path with the base path cut out of it, is a path AWS never delivers, so a function
+//! ported from AWS routes to the wrong handler or emits links that 404.
 //!
 //! The payload documents are modelled nowhere in this service's model, so the member names and
 //! this reading are recorded behaviour; what IS modelled is the selection the base path drives
@@ -141,7 +141,9 @@ struct Row {
     version: &'static str,
     /// The stage the selected mapping names.
     stage: &'static str,
-    /// The path the event must report, in both of the members that carry it.
+    /// The path the event must report, in both of the members that carry it: the path the client
+    /// addressed the name at for a `1.0` event, and the path the api was given — the key stripped
+    /// — for a `2.0` one.
     reported: &'static str,
     /// The remainder the matched route captured: the path the api was GIVEN, which is what the
     /// base path was consumed for.
@@ -158,7 +160,7 @@ fn reported(answer: &Value, member: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_custom_domain_names_api_mapping_key_stays_in_the_path_the_event_reports() {
+async fn a_custom_domain_names_api_mapping_key_reaches_each_payload_formats_path() {
     let case = "two payload formats mapped onto one custom domain name";
     let (emulator, engine) = emulator_with_lambda();
     let function = given_function(&emulator, &engine, case, "domain-event-path", REPORT_PATH).await;
@@ -191,6 +193,7 @@ async fn a_custom_domain_names_api_mapping_key_stays_in_the_path_the_event_repor
     // segment reaches the event however the mapping was written.
     given_mapping(&emulator, case, domain, &one_zero, "prod", Some("v1/shop")).await;
     given_mapping(&emulator, case, domain, &two_zero, "$default", Some("shop")).await;
+    given_mapping(&emulator, case, domain, &two_zero, "$default", Some("api/v2")).await;
     given_mapping(&emulator, case, domain, &one_zero, "prod", None).await;
 
     let rows = [
@@ -241,8 +244,26 @@ async fn a_custom_domain_names_api_mapping_key_stays_in_the_path_the_event_repor
             path: "/shop/orders/9?colour=red",
             version: "2.0",
             stage: "$default",
-            reported: "/shop/orders/9",
+            reported: "/orders/9",
             proxy: "orders/9",
+        },
+        Row {
+            // The same stripping for a key of SEVERAL segments: what the api is given is the
+            // path under the whole key.
+            case: "a two-segment key, in a 2.0 event",
+            path: "/api/v2/orders/9",
+            version: "2.0",
+            stage: "$default",
+            reported: "/orders/9",
+            proxy: "orders/9",
+        },
+        Row {
+            case: "the key itself in a 2.0 event, with nothing under it",
+            path: "/api/v2",
+            version: "2.0",
+            stage: "$default",
+            reported: "/",
+            proxy: "",
         },
         Row {
             case: "the mapping carrying no key at all, onto a named stage",
@@ -299,8 +320,9 @@ async fn a_custom_domain_names_api_mapping_key_stays_in_the_path_the_event_repor
                 row.case,
                 row.stage
             );
-            // THE rule: both members that carry the request's path report the path the client
-            // addressed the name at, base path and all.
+            // THE rule: both members that carry the request's path report the path THAT format's
+            // front door is about — the path the client addressed the name at for a `1.0` event,
+            // and the path the api was given, key stripped, for a `2.0` one.
             for member in ["path", "contextPath"] {
                 assert_eq!(
                     reported(&body, member),

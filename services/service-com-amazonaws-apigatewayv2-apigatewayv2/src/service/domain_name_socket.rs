@@ -722,10 +722,19 @@ fn readdressed_at_the_carried_name(name: &str, path: &str, query: &str) -> Addre
 /// The api mapping of `record` that answers `path`, and the path left UNDER its base path.
 ///
 /// "After the custom domain name is created, you can map an API to it" and the mapping key is
-/// the base path a request carries after the host, so the LONGEST base path that is a prefix
-/// of the request's path — on a segment boundary, since a base path is made of path segments
-/// and is not a string prefix — is the mapping that serves it, and the mapping carrying NO key
+/// the base path a request carries after the host, so the LONGEST key the request's path BEGINS
+/// WITH is the mapping that serves it, and the mapping carrying NO key
 /// (`ApiMapping::base_path`, the empty path) answers every path no other mapping claims.
+///
+/// The key is matched as the TEXT it is and REMOVED from the path the api is then given — "if
+/// you specify a path for an API mapping, clients must include that path in their requests", and
+/// the api is given the request without it — so a request that CONTINUES the key's last segment
+/// (`/orders/v1x/items` under the key `orders/v1`) is a request that mapping answers, with the
+/// continuation carried into the path the api matches a route against (`/x/items`). That the
+/// remainder then matches no route of the mapped stage is the api's answer to make
+/// (`404 {"message":"Not Found"}`) and not this selection's: only a path no key of the record
+/// begins reaches no api at all (`403 {"message":"Forbidden"}`). Recorded behaviour: the model
+/// states the key (`ApiMapping$ApiMappingKey`) and nothing of how a path is matched against it.
 ///
 /// A path carrying a DOT SEGMENT (`.` or `..`) answers to no mapping: such a segment is a
 /// relative reference, and a remainder that could climb back out of the base path would select
@@ -755,13 +764,10 @@ pub(super) fn matching_mapping<'r, 'p>(
         let Some(under) = requested.strip_prefix(base) else {
             continue;
         };
-        let remainder = match under.strip_prefix('/') {
-            Some(remainder) => remainder,
-            // The path IS the base path, with nothing under it.
-            None if under.is_empty() => under,
-            // A longer segment that merely starts with the base path is a different path.
-            None => continue,
-        };
+        // What the api is given is what follows the key's own text: the separator that ends the
+        // key where the path carries one, and the continuation of the key's last segment where
+        // it does not — the path IS the key when nothing follows it at all.
+        let remainder = under.strip_prefix('/').unwrap_or(under);
         if best.is_none_or(|(held, _)| held.base_path().trim_matches('/').len() < base.len()) {
             best = Some((mapping, remainder));
         }

@@ -143,6 +143,15 @@ fn planned<Eng: Send + Sync + 'static>(
         // ([`super::resolve`]), and none of that is part of the path the front door was
         // addressed at.
         &super::reported_path(stage, &route, resolved.arrived_at),
+        // The DOMAIN this request was made to, which is what `$context.domainName` reports and
+        // the leading label of which is its `$context.domainPrefix`: the custom domain name the
+        // client addressed, for a request that arrived on one, and otherwise the api's own
+        // endpoint host — the same value the invocation's own event carries, so a record and the
+        // event of one request cannot disagree about it.
+        resolved
+            .custom_domain
+            .map_or_else(|| super::endpoint_host(api), str::to_string)
+            .as_str(),
         &route_key,
         req,
         request_id,
@@ -192,6 +201,7 @@ fn context_of(
     api: &crate::state::Api,
     stage: &str,
     path: &str,
+    domain_name: &str,
     route_key: &str,
     req: &RtRequest,
     request_id: &str,
@@ -202,12 +212,14 @@ fn context_of(
     let received = SystemTime::now();
     let status = response.status().as_u16();
     let body = response.body().bytes().unwrap_or_default();
-    let domain_name = super::endpoint_host(api);
     let mut context: BTreeMap<String, String> = [
         ("accountId", ::engine::emulator_account_id().to_string()),
         ("apiId", api.api_id.clone()),
-        ("domainName", domain_name),
-        ("domainPrefix", api.api_id.clone()),
+        ("domainName", domain_name.to_string()),
+        (
+            "domainPrefix",
+            crate::service::invoke::proxy_event::domain_prefix(domain_name),
+        ),
         ("httpMethod", req.method().to_string()),
         ("path", path.to_string()),
         // `$context.protocol` is "the request protocol": what CARRIED this request, which is

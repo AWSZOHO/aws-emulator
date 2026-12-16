@@ -232,6 +232,7 @@ mod tests {
         ProxyRequest {
             method: "GET".to_string(),
             raw_path: "/prod/orders".to_string(),
+            served_path: "/prod/orders".to_string(),
             route_path: "/orders".to_string(),
             route_segments: vec!["orders".to_string()],
             raw_query_string: "page=2".to_string(),

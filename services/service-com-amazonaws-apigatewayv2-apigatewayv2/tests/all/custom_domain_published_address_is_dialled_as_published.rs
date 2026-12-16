@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The endpoint host a custom domain name PUBLISHES, and the address it stands for, which serves
-//! the stage its api mapping names.
+//! The endpoint address a custom domain name PUBLISHES, and the stage a client that dials exactly
+//! that address is served by.
 //!
 //! The rule these cases assert, one level above the recorded case (one regional custom domain
 //! name whose published endpoint a client was then asked to connect to):
 //!
-//! > A member that hands a caller an endpoint to point a DNS record at —
+//! > A member that hands a caller an endpoint to reach a resource at —
 //! > `DomainNameConfiguration$ApiGatewayDomainName`, the endpoint a caller points its own DNS
-//! > record at and then connects to — carries a DNS HOST NAME, portless and multi-label, in a
-//! > zone a resolver of this emulator answers with the interface the core binds its listeners on;
-//! > the PORT a client on this machine dials is read from the same record's own plane, because
-//! > this emulator's sockets land on ports the core assigns and nothing of it answers on the port
-//! > a scheme implies. So a client that resolves the published name and opens a connection to the
-//! > address it stands for, carrying the custom domain name as its `Host`, is served by the
-//! > `{ApiId, Stage}` of the api mapping whose key its path begins with.
+//! > record at and then connects to — carries an address the client handed it can DIAL: the
+//! > `host:port` of the socket this emulator opened for that record, since this emulator's sockets
+//! > land on ports the core assigns and nothing of it answers on the port a scheme implies. So a
+//! > client that opens a connection to the value AS PUBLISHED, carrying the custom domain name as
+//! > its `Host`, is served by the `{ApiId, Stage}` of the api mapping whose key its path begins
+//! > with.
 //!
-//! Nothing here reads a NAME out of this emulator's internals: every row asserts the string a
+//! Nothing here reads an address out of this emulator's internals: every row dials the string a
 //! READER of the record published, and every served row is answered by a FUNCTION that ran and
 //! reports which api, which stage and which path it was given — so a row proves the published
 //! endpoint reaches the mapped stage rather than merely that something answered.
@@ -30,7 +29,7 @@
 
 use serde_json::{json, Value};
 
-use crate::api_lifecycle::{publishes_an_endpoint_host_name, served_domain_name_authority};
+use crate::api_lifecycle::{publishes_an_endpoint_address, served_domain_name_authority};
 use crate::custom_domain_mapping_invoke::{control, given_mapping, request_as, ECHO};
 use crate::http_api_backend_dispatch::{
     emulator_with_lambda, given_api, given_function, lambda_integration,
@@ -79,8 +78,8 @@ struct Row {
     path: &'static str,
     /// The `Host` it carries.
     host: SentHost,
-    /// The path the stage must report it was addressed at: the path the CLIENT wrote, base path
-    /// and all, since nothing of the selection is consumed out of it.
+    /// The path the stage must report it was given: the path under the mapping key, since the
+    /// key is stripped before the api resolves a route against it (a `2.0` event's `rawPath`).
     reported: &'static str,
 }
 
@@ -108,7 +107,7 @@ const ROWS: &[Row] = &[
         key: Some("shop"),
         path: "/shop/items",
         host: SentHost::Covered("eu.stores.dialled.example.com"),
-        reported: "/shop/items",
+        reported: ROUTE_PATH,
     },
     Row {
         case: "a single-label record and a two-segment mapping key",
@@ -116,7 +115,7 @@ const ROWS: &[Row] = &[
         key: Some("orders/v1"),
         path: "/orders/v1/items",
         host: SentHost::DomainName,
-        reported: "/orders/v1/items",
+        reported: ROUTE_PATH,
     },
 ];
 
@@ -192,11 +191,11 @@ async fn read_address(
     published_address(case, &read)
 }
 
-/// RULE: the published endpoint host is a name, and the address it stands for serves the mapped
-/// stage.
+/// RULE: the published endpoint address is an address of this emulator's own, and dialling it AS
+/// PUBLISHED reaches the mapped stage.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_published_endpoint_host_stands_for_an_address_that_serves_the_mapped_stage() {
-    let suite = "a custom domain name dialled at the address its published name stands for";
+async fn the_published_endpoint_address_serves_the_mapped_stage() {
+    let suite = "a custom domain name dialled at the address it published";
     let (emulator, engine) = emulator_with_lambda();
     let function = given_function(&emulator, &engine, suite, "domain-dial-echo", ECHO).await;
     let (api, _endpoint) = given_api(
@@ -212,24 +211,29 @@ async fn the_published_endpoint_host_stands_for_an_address_that_serves_the_mappe
     for row in ROWS {
         let case = row.case;
         let published = created(&emulator, row).await;
-        // The member is the host NAME a client points its own DNS record at, so it carries no
-        // port at all.
+        // The member is the address a client DIALS, so it is a `host:port` of this emulator's
+        // own.
         assert!(
-            publishes_an_endpoint_host_name(&published),
-            "case {case:?}: expected the host name of the endpoint serving the record, got \
+            publishes_an_endpoint_address(&published),
+            "case {case:?}: expected the address of the endpoint serving the record, got \
              {published:?}"
         );
-        // And every READER of the record publishes that same name: a client of the member
+        // And every READER of the record publishes that same address: a client of the member
         // goes through the read.
         let read = read_address(&emulator, case, row.domain).await;
         assert_eq!(
             read, published,
-            "case {case:?}: expected GetDomainName to report the host the create did, got \
+            "case {case:?}: expected GetDomainName to report the address the create did, got \
              {read:?}"
         );
-        // The ADDRESS that name stands for, which is what a client on this machine connects to:
-        // the socket this emulator serves the record on, whose port the control plane holds.
+        // What a client DIALS is the published value itself, and it is the address this emulator
+        // serves the record at.
         let served_at = served_domain_name_authority(&engine, row.domain);
+        assert_eq!(
+            read, served_at,
+            "case {case:?}: expected the published value to be the address this emulator serves \
+             the record at, got {read:?}"
+        );
 
         given_mapping(&emulator, case, row.domain, &api, STAGE, row.key).await;
 
@@ -238,11 +242,11 @@ async fn the_published_endpoint_host_stands_for_an_address_that_serves_the_mappe
             SentHost::Covered(name) => name.to_string(),
             SentHost::ServedAddress => served_at.clone(),
         };
-        let answer = request_as(case, &served_at, row.path, &host).await;
+        let answer = request_as(case, &published, row.path, &host).await;
         assert_eq!(
             answer.status, SERVED,
-            "case {case:?}: expected {SERVED} from the mapped stage at the address {served_at:?} \
-             published as {read:?}, got {} with {:?}",
+            "case {case:?}: expected {SERVED} from the mapped stage at the published address \
+             {published:?}, got {} with {:?}",
             answer.status, answer.body
         );
         let served = answer.json();
@@ -262,13 +266,13 @@ async fn the_published_endpoint_host_stands_for_an_address_that_serves_the_mappe
     }
 
     // Each record is answered at an endpoint of its own, so no two of them published the same
-    // host — which is what makes the value the record's own endpoint rather than one label every
-    // record of the account shares.
+    // address — which is what makes the value the record's own endpoint rather than one address
+    // every record of the account shares.
     for (index, host) in published_hosts.iter().enumerate() {
         for (other, another) in published_hosts.iter().enumerate() {
             assert!(
                 index == other || host != another,
-                "case {:?}: expected every record to publish its own endpoint host, got \
+                "case {:?}: expected every record to publish its own endpoint address, got \
                  {published_hosts:?}",
                 ROWS[index].case
             );

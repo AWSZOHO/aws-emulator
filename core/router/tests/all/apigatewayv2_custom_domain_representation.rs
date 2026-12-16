@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The Route 53 ALIAS a caller writes from an API Gateway v2 CUSTOM DOMAIN NAME's published
+//! The Route 53 record a caller writes from an API Gateway v2 CUSTOM DOMAIN NAME's published
 //! pair.
 //!
 //! RULE: **every `DomainNameConfigurations` entry a reader of a custom domain name reports
 //! carries the Route 53 hosted zone id AWS publishes for that KIND of endpoint beside an
-//! `ApiGatewayDomainName` that is the DNS host NAME of the endpoint this emulator answers the
-//! record at — so the alias record a caller writes from the published pair resolves to the
-//! ADDRESS that name stands for, and a pair whose zone holds another service's names is refused
-//! as a target outside the zone it was declared under.**
+//! `ApiGatewayDomainName` that is the ADDRESS this emulator answers the record at — so the record
+//! a caller writes in its OWN zone from the published value resolves to the interface that
+//! address is answered on, and a pair whose zone holds another service's names is refused as an
+//! alias target outside the zone it was declared under.**
 //!
 //! `DomainNameConfiguration$HostedZoneId` is "the Amazon Route 53 Hosted Zone ID of the
-//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller
-//! points its own DNS record at — and `AliasTarget$HostedZoneId` fixes the CloudFront zone
-//! ("CloudFront distribution: Specify `Z2FDTNDATAQYW2`"). Two crates have to agree for the rule
-//! to hold (API Gateway v2 publishes the pair and serves the address, Route 53 resolves the
-//! alias written from it), so the suite lives here rather than in either of them.
+//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller points
+//! its own DNS record at and then DIALS, which on this emulator is the `host:port` of the socket
+//! the record is served on, since nothing on the machine a client runs on resolves a name of this
+//! emulator's own — and `AliasTarget$HostedZoneId` fixes the CloudFront zone ("CloudFront
+//! distribution: Specify `Z2FDTNDATAQYW2`"). Two crates have to agree for the rule to hold (API
+//! Gateway v2 publishes the pair and serves the address, Route 53 holds the record a caller writes
+//! from it and answers it), so the suite lives here rather than in either of them.
 //!
 //! The rows span what the rule generalises over: the endpoint type of each entry (`REGIONAL`
 //! and the `EDGE` one whose zone is CloudFront's), how many entries one domain name carries,
@@ -23,10 +25,10 @@
 //!
 //! What the OWNING crate's own suites pin and this one does not restate: the account-less ARN,
 //! the `tags` member, the per-Region hosted-zone catalog in full, the form of the published
-//! host and the refusals around a configuration list
+//! address and the refusals around a configuration list
 //! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/custom_domain_hosted_zone.rs`,
 //! `.../tests/all/domain_name_lifecycle.rs`,
-//! `.../tests/all/custom_domain_published_host_is_a_dns_name.rs`).
+//! `.../tests/all/custom_domain_published_host_is_served.rs`).
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -76,9 +78,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
 /// `host:port` this emulator SERVES a custom domain name at.
 ///
-/// What API Gateway PUBLISHES for the record is the host NAME of its endpoint
-/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the ADDRESS that name stands for is the
-/// socket the create opened for it, which the suite reads out of the store.
+/// What API Gateway PUBLISHES for the record is the ADDRESS of its endpoint
+/// (`DomainNameConfiguration$ApiGatewayDomainName`): the socket the create opened for it, which
+/// the suite reads out of the store too, so a case asserts the published value against it.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -94,7 +96,7 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at, read out of the
 /// shared engine's own store, where the handle that keeps that socket open is held — which is the
-/// address the name the record PUBLISHES stands for.
+/// address the record PUBLISHES.
 fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -187,7 +189,7 @@ fn configurations(case: &str, document: &Value) -> Vec<Value> {
 }
 
 /// The `(hostedZoneId, apiGatewayDomainName)` pair of each configuration entry, in the order
-/// the document lists them: the whole of what a caller needs to write the alias record.
+/// the document lists them: the whole of what a caller needs to write its own record.
 fn alias_pairs(case: &str, document: &Value) -> Vec<(String, String)> {
     configurations(case, document)
         .iter()
@@ -318,13 +320,13 @@ async fn exchange(case: &str, served: &str, host: &str) -> (u16, String) {
     (status, body.to_string())
 }
 
-/// The alias leg: the pair the representation publishes for the endpoint this emulator SERVES
-/// the domain name at, written into a zone as Route 53 documents the association, resolves to
-/// the address that endpoint answers at — and the pair of an EDGE-fronted entry, whose zone id
-/// is CloudFront's own and therefore holds distribution names rather than the host published
-/// here, is refused as a target outside the zone it was declared under.
+/// The record leg: the value the representation publishes for the endpoint this emulator SERVES
+/// the domain name at is that endpoint's own address, the record a caller writes in its OWN zone
+/// from it resolves to the interface that address is answered on, and the pair of an EDGE-fronted
+/// entry, whose zone id is CloudFront's own and therefore holds distribution names, is refused as
+/// an alias target outside the zone it was declared under.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address() {
+async fn a_record_written_from_the_published_pair_resolves_to_the_served_address() {
     let (router, engine) = build_router();
     let aliased: Vec<Row> = rows()
         .into_iter()
@@ -349,24 +351,24 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
             .iter()
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
-        let (hosted_zone_id, published) = pairs[regional].clone();
-        // The published value is the host NAME of the endpoint serving the record — a `CNAME` or
-        // an ALIAS target carries neither a port nor an address literal — and the ADDRESS it
-        // stands for is the socket this emulator serves the record on.
-        assert!(
-            !published.contains(':') && published.parse::<std::net::IpAddr>().is_err(),
-            "case {case:?}: expected apiGatewayDomainName to be a portless host name, got \
-             {published:?}"
+        let (_hosted_zone_id, published) = pairs[regional].clone();
+        // The published value is the ADDRESS of the endpoint serving the record: the socket the
+        // create opened for it, which is what a client handed the value dials.
+        let authority: std::net::SocketAddr = published.parse().unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: expected apiGatewayDomainName to be the address the record is \
+                 served at, got {published:?}: {error}"
+            )
+        });
+        assert_eq!(
+            published,
+            served_authority(&engine, row.domain),
+            "case {case:?}: expected the record to publish the address this emulator serves it \
+             at, got {published:?}"
         );
-        let authority: std::net::SocketAddr = served_authority(&engine, row.domain)
-            .parse()
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: the served address is no address: {error}")
-            });
 
-        // The zone the caller owns, and the ALIAS record set that points the custom domain
-        // name at what API Gateway published — exactly the record AWS documents for this
-        // association.
+        // The zone the caller owns, and the record set that points a name of its own at what
+        // API Gateway published.
         let zone_name = format!("alias-{}", row.domain);
         let (status, zone) = route53(
             &router,
@@ -430,6 +432,10 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
             );
         }
 
+        // The record the caller writes in its OWN zone for the published value: an `A` record
+        // carrying the address that value names, which is what a caller can point a name of its
+        // own at when what the endpoint publishes is an address rather than a name (an alias
+        // target carries neither a port nor an address literal).
         let (status, changed) = route53(
             &router,
             row.region,
@@ -439,11 +445,11 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
                 "<ChangeResourceRecordSetsRequest \
                  xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><ChangeBatch>\
                  <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
-                 <Name>{record_name}</Name><Type>A</Type><AliasTarget>\
-                 <HostedZoneId>{hosted_zone_id}</HostedZoneId><DNSName>{published}</DNSName>\
-                 <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
+                 <Name>{record_name}</Name><Type>A</Type><TTL>60</TTL><ResourceRecords>\
+                 <ResourceRecord><Value>{}</Value></ResourceRecord></ResourceRecords>\
                  </ResourceRecordSet></Change></Changes></ChangeBatch>\
-                 </ChangeResourceRecordSetsRequest>"
+                 </ChangeResourceRecordSetsRequest>",
+                authority.ip()
             ),
         )
         .await;

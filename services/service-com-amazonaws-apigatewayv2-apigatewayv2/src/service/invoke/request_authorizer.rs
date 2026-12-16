@@ -779,6 +779,7 @@ mod tests {
         let request = ProxyRequest {
             method: "GET".to_string(),
             raw_path: "/prod/orders".to_string(),
+            served_path: "/prod/orders".to_string(),
             route_path: "/orders".to_string(),
             route_segments: vec!["orders".to_string()],
             raw_query_string: String::new(),

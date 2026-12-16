@@ -454,6 +454,7 @@ mod tests {
         ProxyRequest {
             method: method.to_string(),
             raw_path: "/front".to_string(),
+            served_path: "/front".to_string(),
             route_path: "/front".to_string(),
             route_segments: vec!["front".to_string()],
             raw_query_string: query.to_string(),

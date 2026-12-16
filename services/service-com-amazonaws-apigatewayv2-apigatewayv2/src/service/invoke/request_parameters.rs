@@ -176,7 +176,12 @@ pub fn transformed(
                 written_field(&mut request.query_parameters, name, appending, resolved);
             }
             Target::Path => {
+                // Both readings of the request's path: the one the front door was addressed at
+                // and the one the api was given ([`ProxyRequest::served_path`]) \u2014 an overwrite
+                // replaces the path the integration is called with, so every reader of it reports
+                // what the mapping wrote.
                 request.raw_path = resolved.clone();
+                request.served_path = resolved.clone();
                 overwritten_path = Some(resolved);
             }
         }
@@ -296,6 +301,7 @@ mod tests {
         ProxyRequest {
             method: "GET".to_string(),
             raw_path: "/orders".to_string(),
+            served_path: "/orders".to_string(),
             route_path: "/orders".to_string(),
             route_segments: vec!["orders".to_string()],
             raw_query_string: "page=2&drop=yes".to_string(),

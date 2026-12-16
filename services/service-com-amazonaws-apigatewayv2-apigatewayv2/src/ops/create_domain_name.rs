@@ -293,24 +293,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.domain_name,
         )
         .await;
-        // What `ApiGatewayDomainName` PUBLISHES is a DNS HOST NAME: the member is "the domain
-        // name associated with the regional endpoint for this custom domain name" — "you set up
-        // this association by adding a DNS record that points the custom domain name to this
-        // regional domain name" — and the `CNAME` or Route 53 ALIAS a caller then writes may
-        // carry neither a port nor an address literal, so an `<address>:<port>` authority is no
-        // value of this member at all: it lies in no zone, so the zone holding it can be asked
-        // for no name servers. The name is composed by the tree's one composer of it
-        // (`crate::state::api_gateway_domain_host`, shared with API Gateway's own
-        // `regionalDomainName`) from the id this store minted for the record, and the socket
-        // opened above is the ADDRESS it stands for — whose port a client of this machine reads
-        // from this very record, out of band of the name.
-        let api_gateway_domain_name =
-            crate::state::api_gateway_domain_host(ctx, &domain_id, &region);
         let socket = match opened {
             Ok(opened) => Some(opened),
             Err(reason) => {
-                // An emulator that could open no socket for this domain name still publishes the
-                // record's own name — the value is the member's, not the socket's — and this
+                // An emulator that could open no socket for this domain name still publishes a
+                // value of the member — the NAME minted for the record, below — and this
                 // emulator's own front door answers the domain name for a client that states it
                 // as the `Host` of a request made there
                 // (`crate::service::invoke::custom_domain_arrival`). Its whole control plane is
@@ -322,6 +309,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      opened for it"
                 );
                 ::std::option::Option::None
+            }
+        };
+        // What `ApiGatewayDomainName` PUBLISHES is the ADDRESS a client reaches this record at.
+        // The member is "the domain name associated with the regional endpoint for this custom
+        // domain name" — the value a caller points its own DNS record at and then DIALS — so what
+        // it carries has to be an address the client that was handed it can actually reach. That
+        // is the `host:port` of the socket opened for this record above, read as the workspace's
+        // one reading of the address a service publishes for a plane it serves on a core listener
+        // of its own (`::service_common::data_plane_addressing::published_listener_authority`):
+        // its host is an interface this emulator is reached at and its port is that socket's own,
+        // which is what tells one record's endpoint from another's, since the core assigns the
+        // port of every socket it opens.
+        //
+        // A record this emulator could open NO socket for has no address of its own to hand out,
+        // and publishes the NAME minted for it instead
+        // (`crate::state::api_gateway_domain_host`, the tree's one composer of such a name): a
+        // value of the member's modelled shape for an emulator that can hand out no dialable
+        // address at all.
+        let api_gateway_domain_name = match socket.as_ref() {
+            Some(socket) => ::service_common::data_plane_addressing::published_listener_authority(
+                &socket.listener,
+                ctx.parts(),
+            ),
+            ::std::option::Option::None => {
+                crate::state::api_gateway_domain_host(ctx, &domain_id, &region)
             }
         };
         let mut store = state.lock();
@@ -351,23 +363,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let served_at = socket.map(|socket| {
             // The socket's life is this record's from here on: the handle is held on the store
             // under the record's own key, and the delete drops it. Its own `host:port` is the
-            // address the published name stands for.
+            // address the record is dialled at.
             let authority = socket.authority;
             store
                 .domain_name_transport
                 .remember(&input.domain_name, socket.listener);
             authority
         });
-        // Both of the record's addresses are recorded as ones this emulator ANSWERS at: the NAME
-        // it publishes, which is where Route 53 reads whether an alias or a `CNAME` a caller
-        // pointed at the value names a plane of this emulator — and so what address it resolves
-        // that record to — and the `host:port` of the socket that name stands for, so a client
-        // in this process handed that address is routed to this service too
-        // (`::service_common::published_data_planes`). The holds are kept beside the record, so
-        // the delete releases them and nothing accumulates; records that publish the SAME
-        // address share one hold, so it is withdrawn when the last of them is deleted. The name
-        // is recorded whether or not a socket was opened above: this emulator's own front door
-        // answers the record for a client that states its name either way.
+        // Both of the record's addresses are recorded as ones this emulator ANSWERS at: the value
+        // it PUBLISHES, which is where a resolver reads whether an address or a name a caller
+        // pointed a record of its own at names a plane of this emulator — and so what it resolves
+        // that record to — and the `host:port` the core says the socket is dialable at, so a
+        // client in this process handed either is routed to this service
+        // (`::service_common::published_data_planes`). The two differ only where the core's bind
+        // took every address of the machine and names none. The holds are kept beside the record,
+        // so the delete releases them and nothing accumulates; records that publish the SAME
+        // address share one hold, so it is withdrawn when the last of them is deleted. The
+        // published value is recorded whether or not a socket was opened above: this emulator's
+        // own front door answers the record for a client that states its name either way.
         let announced: Vec<&str> = [Some(api_gateway_domain_name.as_str()), served_at.as_deref()]
             .into_iter()
             .flatten()

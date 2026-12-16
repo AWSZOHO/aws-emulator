@@ -3425,12 +3425,12 @@ pub struct DomainName {
     /// The resource's ARN, built once at create time from the request's region so it
     /// stays stable for the life of the resource.
     pub domain_name_arn: String,
-    /// The DNS HOST NAME this record publishes for the endpoint that serves it, settled by the
-    /// create and stable across every update: it is the endpoint a caller points their own DNS
-    /// record at, so changing a certificate or a routing mode cannot move it. It is a portless
-    /// name in the zone this emulator announces its own names in ([`api_gateway_domain_host`]),
-    /// and the ADDRESS it stands for is the socket the create opened for the record
-    /// ([`domain_name_transport`]).
+    /// The ADDRESS this record publishes for the endpoint that serves it, settled by the create
+    /// and stable across every update: it is the endpoint a caller points their own DNS record at
+    /// and then DIALS, so changing a certificate or a routing mode cannot move it. It is the
+    /// `host:port` of the socket the create opened for the record
+    /// ([`domain_name_transport`]), and the NAME minted for a record this emulator could open no
+    /// socket for ([`api_gateway_domain_host`]).
     pub api_gateway_domain_name: String,
     /// The Region the resource lives in, resolved from the request that CREATED it — the
     /// same Region its ARN and its regional host carry. Held because the hosted zone a
@@ -4187,22 +4187,23 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:{region}::/domainnames/{domain_name}")
 }
 
-/// The DNS HOST NAME a custom domain name publishes for the endpoint that serves it
-/// (`DomainNameConfiguration$ApiGatewayDomainName`).
+/// The NAME a custom domain name publishes for the endpoint that serves it
+/// (`DomainNameConfiguration$ApiGatewayDomainName`) where this emulator can open it NO SOCKET at
+/// all.
 ///
 /// The member is "the domain name associated with the regional endpoint for this custom domain
-/// name": a caller points its own `CNAME` or Route 53 ALIAS record AT it, and such a record's
-/// target carries neither a port nor an address literal — so what a record publishes is a NAME,
-/// composed by the tree's one composer of it
+/// name": the value a caller points its own DNS record at and then DIALS, so what a record
+/// publishes is the `host:port` of the socket opened for it
+/// ([`domain_name_transport`], and `crate::ops::create_domain_name`, which states that whole
+/// reading) — an address the client handed it can reach. An emulator whose engine vends no
+/// listener has no such address to hand out, and publishes this name instead: a value of the
+/// member's modelled shape, composed by the tree's one composer of such a name
 /// ([`::service_common::regional_custom_domain_host`], shared with API Gateway's own
-/// `regionalDomainName`): the record's own minted id behind `d-`, the `execute-api` label and the
+/// `regionalDomainName`) — the record's own minted id behind `d-`, the `execute-api` label and the
 /// Region it was created in, written over the zone this emulator announces its own names in.
 ///
-/// The ADDRESS that name stands for is the socket the create opened for the record
-/// ([`domain_name_transport`]), whose port a client of this machine reads from the control plane;
-/// the name itself is recorded as a plane this emulator answers at, which is where a resolver of
-/// this emulator reads what a record pointed at the value resolves to. The value is assigned once
-/// by the create and reported unchanged by every later read.
+/// Whichever of the two a record publishes is assigned once by the create, recorded as a plane
+/// this emulator answers at, and reported unchanged by every later read.
 pub fn api_gateway_domain_host(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     endpoint_id: &str,

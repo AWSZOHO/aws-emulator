@@ -112,6 +112,13 @@ pub struct ProxyRequest {
     /// stage segment, since that is the path a client of the name wrote
     /// (`crate::service::invoke::reported_path` states both).
     pub raw_path: String,
+    /// The path the API ITSELF was given for this invoke, which is what a `2.0` event reports as
+    /// `rawPath` and as `requestContext.http.path`: on the api's own endpoint it is the path that
+    /// endpoint was addressed at ([`ProxyRequest::raw_path`], the stage's own segment included),
+    /// and on a CUSTOM DOMAIN NAME it is the path left under the base path the selection matched
+    /// — the api mapping key STRIPPED — because that is the path API Gateway resolves the route
+    /// against there (`crate::service::invoke::served_path` states the whole reading).
+    pub served_path: String,
     /// The path within the STAGE, which is what the route key matched.
     pub route_path: String,
     /// That same path as the SEGMENTS route selection read it
@@ -393,7 +400,7 @@ pub fn event_2_0(request: &ProxyRequest, invocation: &Invocation) -> Value {
     let mut event = Map::new();
     event.insert("version".to_string(), json!(PAYLOAD_FORMAT_2_0));
     event.insert("routeKey".to_string(), json!(request.route_key));
-    event.insert("rawPath".to_string(), json!(request.raw_path));
+    event.insert("rawPath".to_string(), json!(request.served_path));
     event.insert(
         "rawQueryString".to_string(),
         json!(request.raw_query_string),
@@ -446,7 +453,7 @@ fn request_context_2_0(request: &ProxyRequest, invocation: &Invocation) -> Value
     );
     let mut http = Map::new();
     http.insert("method".to_string(), json!(request.method));
-    http.insert("path".to_string(), json!(request.raw_path));
+    http.insert("path".to_string(), json!(request.served_path));
     http.insert("protocol".to_string(), json!(REQUEST_PROTOCOL));
     http.insert("sourceIp".to_string(), json!(request.source_ip()));
     if let Some(user_agent) = request.user_agent() {
@@ -775,9 +782,14 @@ pub(crate) fn optional_multi_fields(values: &FieldValues) -> Value {
     multi_valued(values)
 }
 
-/// The first label of the host the request was addressed to, which for an `execute-api`
-/// endpoint is the api's own id: `domainPrefix` is "the first label of the `domainName`".
-fn domain_prefix(domain_name: &str) -> String {
+/// The first DNS LABEL of `domain_name`, which is the `domainPrefix` the gateway reports beside
+/// it — "the first label of the `domainName`": the api's own id on an api's `execute-api`
+/// endpoint, and the leading label of a custom domain name for a request made there.
+///
+/// `pub(super)` because the stage's own ACCESS LOG reports the same pair
+/// (`$context.domainName` and `$context.domainPrefix`,
+/// [`super::access_logs`]), so one request's record and its event cannot disagree about either.
+pub(super) fn domain_prefix(domain_name: &str) -> String {
     domain_name
         .split('.')
         .next()
@@ -892,6 +904,7 @@ mod tests {
         ProxyRequest {
             method: "GET".to_string(),
             raw_path: "/prod/orders/7".to_string(),
+            served_path: "/prod/orders/7".to_string(),
             route_path: "/orders/7".to_string(),
             route_segments: vec!["orders".to_string(), "7".to_string()],
             raw_query_string: "a=1&a=2&b=3".to_string(),

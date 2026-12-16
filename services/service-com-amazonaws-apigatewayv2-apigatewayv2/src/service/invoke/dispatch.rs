@@ -969,6 +969,7 @@ mod tests {
             request: ProxyRequest {
                 method: "GET".to_string(),
                 raw_path: "/orders".to_string(),
+                served_path: "/orders".to_string(),
                 route_path: "/orders".to_string(),
                 route_segments: vec!["orders".to_string()],
                 raw_query_string: String::new(),

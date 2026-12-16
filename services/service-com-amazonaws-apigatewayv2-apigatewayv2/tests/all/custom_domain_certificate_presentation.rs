@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::api_lifecycle::{
-    call_in_region, publishes_an_endpoint_host_name, served_domain_name_authority,
+    call_in_region, publishes_an_endpoint_address, served_domain_name_authority,
 };
 use crate::domain_name_tls_preconditions::{emulator_with_certificates, Emulator, REGION};
 
@@ -198,8 +198,8 @@ async fn created_domain(
     );
     let published = published_address(&created);
     assert!(
-        publishes_an_endpoint_host_name(&published),
-        "case {case:?}: expected the endpoint's own host name, got {published:?}"
+        publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the endpoint's own address, got {published:?}"
     );
     let dialed = served_domain_name_authority(&emulator.engine, domain);
     (published, dialed)

@@ -30,7 +30,7 @@
 //! The rows span what the rule generalises over: the mapping key (none, one segment, two
 //! segments), which of two apis and which stage the matched mapping names (a named stage and
 //! the one that serves an api's root), the path under the key (a path, the key itself, the
-//! domain root, a segment that merely starts with a key), a query string, a path no mapping
+//! domain root, a path that continues the key's last segment), a query string, a path no mapping
 //! answers, a `Host` that names no domain name of the account, and an api whose own default
 //! `execute-api` endpoint is turned OFF — which is what a custom domain name exists for.
 
@@ -111,24 +111,27 @@ const ROWS: &[Row] = &[
         served: (Api::Root, "$default", "/"),
     },
     Row {
-        case: "a one-segment key, which the path the event reports keeps",
+        case: "a one-segment key, which the path the event reports has stripped",
         path: "/shop/items",
-        served: (Api::Keyed, "prod", "/shop/items"),
+        served: (Api::Keyed, "prod", "/items"),
     },
     Row {
         case: "the key itself, with nothing under it",
         path: "/shop",
-        served: (Api::Keyed, "prod", "/shop"),
+        served: (Api::Keyed, "prod", "/"),
     },
     Row {
         case: "the longer of two matching keys",
         path: "/shop/eu/items",
-        served: (Api::Keyed, "prod", "/shop/eu/items"),
+        served: (Api::Keyed, "prod", "/items"),
     },
     Row {
-        case: "a segment that merely starts with a key falls to the root mapping",
+        // The key is matched and stripped as the TEXT it is, so a path that CONTINUES its last
+        // segment is answered by that key's mapping, with the continuation carried into the path
+        // the api resolves a route against.
+        case: "a segment that continues a key is answered by that key's mapping",
         path: "/shopping/items",
-        served: (Api::Root, "$default", "/shopping/items"),
+        served: (Api::Keyed, "prod", "/ping/items"),
     },
     Row {
         // The query string is the client's and is carried on unchanged: the mapping chooses
@@ -136,7 +139,7 @@ const ROWS: &[Row] = &[
         // the base path it was addressed under.
         case: "a query string under a mapping key",
         path: "/shop/items?colour=red&size=2",
-        served: (Api::Keyed, "prod", "/shop/items"),
+        served: (Api::Keyed, "prod", "/items"),
     },
 ];
 

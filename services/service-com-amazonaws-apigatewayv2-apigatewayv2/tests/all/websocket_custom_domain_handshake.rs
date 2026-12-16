@@ -24,8 +24,8 @@
 //! proves WHICH stage carried the connection rather than merely that something answered.
 //!
 //! The rows span what the rule generalises over: the statement that names the stage (the root
-//! mapping, a one-segment key, the longer of two matching keys, a segment that merely starts
-//! with a key, and a routing rule), which api and which stage that statement names, the `Host`
+//! mapping, a one-segment key, the longer of two matching keys, a path that continues a key's
+//! last segment, and a routing rule), which api and which stage that statement names, the `Host`
 //! the client sends (the domain name a caller pointed at the address, and the address itself),
 //! the transport the published address is dialled over (in the clear, and the `wss://` whose TLS
 //! that address negotiates in band), and — for what completes NO handshake — a path no statement
@@ -538,9 +538,9 @@ async fn a_handshake_dialled_at_a_custom_domain_name_is_completed_by_the_stateme
             served: (Api::Keyed, "live"),
         },
         Row {
-            case: "a segment that merely starts with a key",
+            case: "a segment that continues a key is answered by that key's mapping",
             path: "/shopping",
-            served: (Api::Root, "prod"),
+            served: (Api::Keyed, "live"),
         },
     ];
 

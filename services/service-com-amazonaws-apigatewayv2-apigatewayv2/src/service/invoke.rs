@@ -501,6 +501,38 @@ struct Resolved<'s, 'r> {
     arrived_at: Option<&'r str>,
 }
 
+impl<'s, 'r> Resolved<'s, 'r> {
+    /// The custom domain name this request arrived on and the path it addressed that name at, or
+    /// `None` for a request addressed at the api's own `execute-api` endpoint.
+    ///
+    /// The two readings travel together — a request arrives on a record's name or at the api's
+    /// own endpoint, never half of each — so what the gateway reports about the request's
+    /// arrival is read as ONE value ([`ThroughDomainName`]).
+    fn through_domain_name(&self) -> Option<ThroughDomainName<'_>> {
+        Some(ThroughDomainName {
+            name: self.custom_domain?,
+            path: self.arrived_at?,
+        })
+    }
+}
+
+/// A request that arrived on a CUSTOM DOMAIN NAME of the account, as the answer reports it: the
+/// name the client addressed, and the path it addressed that name at.
+///
+/// What the gateway reports about such a request differs from a request to the api's own endpoint
+/// in exactly two ways, and both are read from here: the DOMAIN it was made to is the record's
+/// name rather than the api's own endpoint host ([`dispatch`], and the stage's access log,
+/// [`access_logs`]), and the PATH the api was given has the base path of the selection stripped
+/// out of it ([`served_path`]) while the path the FRONT DOOR was addressed at keeps it
+/// ([`reported_path`]).
+#[derive(Clone, Copy, Debug)]
+struct ThroughDomainName<'r> {
+    /// The record's own name, which is the domain this request was made to.
+    name: &'r str,
+    /// The path the client addressed that name at, the base path of the selection included.
+    path: &'r str,
+}
+
 /// The HTTP api `addressed` addresses, or `None` when this data plane serves it not at all.
 ///
 /// FIVE addressings resolve, because a client reaches this emulator at a different address
@@ -1552,7 +1584,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
         authorizer,
         admitted_jwt,
         iam_caller,
-        resolved.arrived_at,
+        resolved.through_domain_name(),
     )))
 }
 
@@ -1854,9 +1886,10 @@ fn endpoint_path(stage: &Stage, route: &Target) -> String {
     format!("/{}{}", stage.stage_name, route.path())
 }
 
-/// The path a proxy event reports for this invoke (`rawPath`, the `1.0` event's `path`, and
-/// `requestContext`'s own `path`): the path the FRONT DOOR the request arrived at was addressed
-/// at, as the client wrote it.
+/// The path a proxy event reports for the FRONT DOOR this invoke arrived at (the `1.0` event's
+/// `path` and `requestContext.path`, and the stage's own `$context.path`): the path that front
+/// door was addressed at, as the client wrote it. The path the API was GIVEN, which a `2.0` event
+/// reports instead, is [`served_path`].
 ///
 /// One stage is reached at two kinds of address, and each reports the path a client of it
 /// really asked for:
@@ -1884,6 +1917,32 @@ fn reported_path(stage: &Stage, route: &Target, arrived_at: Option<&str>) -> Str
     Target::of(request_path)
         .map(|target| target.path())
         .unwrap_or_else(|_| request_path.to_string())
+}
+
+/// The path the API ITSELF was given for this invoke, which is what a `2.0` proxy event reports
+/// as `rawPath` and as `requestContext.http.path`.
+///
+/// It is the path API Gateway resolved the ROUTE against, which is what each front door leaves
+/// for the api:
+///
+/// * on the api's OWN `execute-api` endpoint, the path that endpoint was addressed at
+///   ([`endpoint_path`]) — a named stage's own segment is part of the URL a client wrote there,
+///   so it is part of this path too;
+/// * on a CUSTOM DOMAIN NAME, the path left UNDER the base path the selection matched: "if you
+///   specify a path for an API mapping, clients must include that path in their requests" and
+///   the api is given the request without it, so a key of any number of segments is stripped
+///   before the route is selected and nothing of the stage is written in its place (no client of
+///   such a name writes one).
+///
+/// It is told apart from [`reported_path`], the path the FRONT DOOR was addressed at, which keeps
+/// that base path — the `1.0` event's `path` and `requestContext.path`, and the stage's
+/// `$context.path`. Recorded behaviour: the proxy payloads are documents this service's model
+/// shapes nowhere.
+fn served_path(stage: &Stage, route: &Target, through: Option<ThroughDomainName<'_>>) -> String {
+    match through {
+        Some(_) => route.path(),
+        None => endpoint_path(stage, route),
+    }
 }
 
 /// How many times an HTTP api PERCENT-DECODES each segment of the request target before it
@@ -2548,7 +2607,7 @@ fn dispatch(
     authorizer: Option<(Authorizer, Vec<String>)>,
     admitted_jwt: Option<jwt::Accepted>,
     iam_caller: Option<proxy_event::CallerIdentity>,
-    arrived_at: Option<&str>,
+    through: Option<ThroughDomainName<'_>>,
 ) -> dispatch::Dispatch {
     let integration: Option<Integration> = route
         .target
@@ -2563,7 +2622,11 @@ fn dispatch(
             // The path AWS's own event reports is the one the FRONT DOOR the request arrived
             // at was addressed at ([`reported_path`]), whichever addressing a local client
             // reached this emulator by.
-            raw_path: reported_path(stage, target, arrived_at),
+            raw_path: reported_path(stage, target, through.map(|through| through.path)),
+            // And the path the API was given, which is the one a `2.0` event reports: the base
+            // path a custom domain name's selection matched is STRIPPED out of it
+            // ([`served_path`]).
+            served_path: served_path(stage, target, through),
             route_path: target.path(),
             route_segments: target.segments.clone(),
             raw_query_string: query_of(req.uri()).unwrap_or_default().to_string(),
@@ -2579,11 +2642,14 @@ fn dispatch(
             stage_name: stage.stage_name.clone(),
             stage_variables: stage.stage_variables.clone(),
             region: region.clone(),
-            // The host an event reports is the api's OWN endpoint, the one
-            // `Api$ApiEndpoint` announced, rather than the address a local client had to
-            // reach this emulator at: that is the domain the request was made to as far as
-            // the api is concerned.
-            domain_name: endpoint_host(api),
+            // The host an event reports is the domain the request was MADE to: the custom domain
+            // name a client addressed, for a request that arrived on one, and otherwise the api's
+            // OWN endpoint — the one `Api$ApiEndpoint` announced — rather than the address a
+            // local client had to reach this emulator at.
+            domain_name: match through {
+                Some(through) => through.name.to_string(),
+                None => endpoint_host(api),
+            },
         },
         invocation: proxy_event::Invocation {
             // The id the whole invoke is reported under, minted by the seam that serves it
@@ -2704,16 +2770,28 @@ fn observed_peer() -> &'static str {
     proxy_event::LOOPBACK_SOURCE_IP
 }
 
-/// The host of the api's OWN default endpoint — `{api-id}.execute-api.{region}.amazonaws.com`
-/// ([`crate::state::execute_api_host`]) — which is the `domainName` an event reports and
-/// the first label of which is its `domainPrefix`.
+/// The HOST of the api's OWN endpoint — the `domainName` an event reports for a request
+/// made THERE, and the first label of which is its `domainPrefix`. A request that arrived on a
+/// custom domain name reports that name instead ([`ThroughDomainName`]).
 ///
-/// Composed from the api's stored id and Region rather than from the endpoint member it
-/// reports: a WEBSOCKET api reports the socket its data plane was opened on, which carries
-/// no api host at all, while the domain the request was made
-/// to as far as the api is concerned is the api's own either way.
+/// It is the host of the endpoint the api ANNOUNCES (`Api$ApiEndpoint`, stored on the record
+/// by the operation that minted the api), read as the authority a client of that endpoint states
+/// and then as that authority's host alone
+/// (`::service_common::data_plane_addressing::stated_authority_of_url` and `host_only`): the
+/// domain a request was MADE to is the one its client addressed, so an api announced at
+/// `{api-id}.execute-api.{region}.amazonaws.com` reports that host, and one announced at an
+/// address of this emulator's own — the address every client on this machine reaches it at —
+/// reports that address. The PORT is no part of it: `domainName` is "the domain name" the
+/// request carried, which a port belongs to the transport of rather than to the name. An api
+/// whose announced endpoint states no authority at all is reported under the host AWS gives one
+/// ([`crate::state::execute_api_host`]), composed from the record's own id and Region.
 fn endpoint_host(api: &Api) -> String {
-    crate::state::execute_api_host(&api.api_id, &api.region)
+    ::service_common::data_plane_addressing::stated_authority_of_url(&api.api_endpoint)
+        .map(|authority| {
+            ::service_common::data_plane_addressing::host_only(&authority).to_string()
+        })
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| crate::state::execute_api_host(&api.api_id, &api.region))
 }
 
 /// The Region this api lives in, as the record stores it ([`crate::state::Api::region`]) —

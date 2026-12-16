@@ -55,8 +55,8 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
 }
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at: the socket the
-/// create opened for it, which is the ADDRESS the name the record publishes stands for
-/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`publishes_an_endpoint_host_name`]).
+/// create opened for it, which is the ADDRESS the record publishes
+/// (`DomainNameConfiguration$ApiGatewayDomainName`, [`publishes_an_endpoint_address`]).
 ///
 /// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
 /// held, so a suite can assert that what the control plane published really is the address this
@@ -74,40 +74,22 @@ pub(crate) fn served_domain_name_authority(
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
 
-/// Whether `published` is the DNS HOST NAME a custom domain name publishes for the endpoint that
-/// serves it (`DomainNameConfiguration$ApiGatewayDomainName`): a PORTLESS, multi-label name —
-/// the record's own minted id behind `d-`, the `execute-api` label, a Region label and the zone
-/// this emulator announces its own names in — so the zone holding it can be asked for its name
-/// servers and those name servers answer it.
+/// Whether `published` is the ADDRESS a custom domain name publishes for the endpoint that serves
+/// it (`DomainNameConfiguration$ApiGatewayDomainName`): the `host:port` of the socket this
+/// emulator opened for the record ([`served_domain_name_authority`]) — a host this emulator is
+/// reached at and the port the core assigned that socket — which is what a client handed the
+/// value DIALS.
 ///
-/// It is never an `<address>:<port>` authority (a value that lies in no zone at all and that no
-/// `CNAME` or Route 53 ALIAS may target), never an address literal, and never a host AWS
-/// publishes its OWN endpoints at: a name under that one resolves nowhere near this process. The
-/// ADDRESS it stands for is the socket this emulator opened for the record
-/// ([`served_domain_name_authority`]), whose port a client of this machine reads from the control
-/// plane.
-pub(crate) fn publishes_an_endpoint_host_name(published: &str) -> bool {
-    use service_common::data_plane_addressing as addressing;
-
-    let labels: Vec<&str> = published.split('.').collect();
-    !published.contains(':')
-        && published.parse::<std::net::IpAddr>().is_err()
-        && labels.len() >= 4
-        && labels.iter().all(|label| !label.is_empty())
-        && labels[0].starts_with("d-")
-        && labels[0].len() > "d-".len()
-        && labels[1] == ENDPOINT_LABEL
-        // Every record of these suites is created through a router reached in process, so the
-        // name is written in the zone a resolver answers with the loopback interface the core
-        // binds its listeners on.
-        && addressing::names_the_loopback_interface(published)
-        && !addressing::addresses_an_aws_endpoint(published)
+/// Every record of these suites is created through a router reached IN PROCESS, so the socket
+/// lands on the loopback interface the core binds its listeners on, and the port is one the core
+/// assigned rather than a port a scheme implies. A NAME is no value of the member here: nothing
+/// on the machine a client runs on resolves a name of this emulator's own, so a client handed one
+/// reaches nothing at all.
+pub(crate) fn publishes_an_endpoint_address(published: &str) -> bool {
+    published
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|address| address.ip().is_loopback() && address.port() != 0)
 }
-
-/// The label API Gateway writes an endpoint host under, in front of the Region
-/// (`service_common::regional_custom_domain_host::ENDPOINT_LABEL`).
-pub(crate) const ENDPOINT_LABEL: &str =
-    service_common::regional_custom_domain_host::ENDPOINT_LABEL;
 
 /// A fresh emulator holding this service AND the API Gateway (v1) service that owns REST
 /// APIs — the arrangement the router assembles.

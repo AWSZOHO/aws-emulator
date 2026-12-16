@@ -15,11 +15,10 @@
 //! > name and header value globs are matched"), ANDed. The matching rule of the lowest
 //! > `Priority` value serves, on the `{ApiId, Stage}` its `invokeApi` action names, with the
 //! > matched base path left on the path that api MATCHES A ROUTE against unless the action's
-//! > `StripBasePath` asks for it to be removed — while the path the request REPORTS to the
-//! > integration stays the one the client asked for, base path and all
-//! > (`custom_domain_event_path.rs` holds that half, where the capture of a greedy route makes
-//! > the stripping observable). A request no statement the mode admits answers reaches no api
-//! > at all.
+//! > `StripBasePath` asks for it to be removed — which is the path a `2.0` payload reports
+//! > (`custom_domain_event_path.rs` holds that half, where the capture of a greedy route and the
+//! > path each payload format reports make the stripping observable). A request no statement the
+//! > mode admits answers reaches no api at all.
 //!
 //! Nothing here is a value this emulator fills in: every served row is answered by a FUNCTION
 //! that ran, which is why AWS Lambda is mounted beside this service, and the handler reports
@@ -269,19 +268,19 @@ async fn a_routing_rules_conditions_and_priority_decide_which_stage_serves_a_req
             case: "the base path the action's setting removes from the path the api matches",
             path: "/gadgets/42",
             headers: &[],
-            served: Some((Api::Beta, "live", "/gadgets/42")),
+            served: Some((Api::Beta, "live", "/42")),
         },
         Row {
             case: "the longest of two matching base paths is the one removed",
             path: "/gadgets/eu/42",
             headers: &[],
-            served: Some((Api::Beta, "live", "/gadgets/eu/42")),
+            served: Some((Api::Beta, "live", "/42")),
         },
         Row {
             case: "the stripping rule's base path with nothing under it",
             path: "/gadgets",
             headers: &[],
-            served: Some((Api::Beta, "live", "/gadgets")),
+            served: Some((Api::Beta, "live", "/")),
         },
         Row {
             case: "a lower priority value whose header glob matches takes the request",

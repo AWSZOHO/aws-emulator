@@ -5,17 +5,20 @@
 //!
 //! `DomainNameConfiguration$ApiGatewayDomainName` is "the domain name associated with the
 //! regional endpoint for this custom domain name" — the value a CLIENT points its own DNS record
-//! at and then dials what that record resolved to. The published value is therefore a NAME
-//! ([`::service_common::regional_custom_domain_host`], the tree's one composer of it, shared with
-//! API Gateway's own `regionalDomainName`) and never a `host:port`: the record a caller writes is
-//! a `CNAME` or a Route 53 ALIAS, whose target carries neither a port nor an address literal.
+//! at and then DIALS. A name under API Gateway's own zone resolves nowhere near this process, and
+//! nothing on the machine a client outside this process runs on resolves a name of this
+//! emulator's own either, so what a record publishes is an address of THIS EMULATOR's: the
+//! `host:port` of a socket of its own, opened through the core
+//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the port
+//! range and the connection caps) and read as the workspace's one reading of the address a
+//! service publishes for a plane it serves on a core listener of its own
+//! ([`::service_common::data_plane_addressing::published_listener_authority`]).
 //!
-//! That name has to STAND FOR something, so each custom domain name also gets a socket of the
-//! EMULATOR's own, opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
-//! the socket, the bind interface, the port range and the connection caps) on the interface the
-//! published name resolves to. The name is announced as one this emulator answers at, beside the
-//! socket's own `host:port` ([`super::listener_registry::ListenerRegistry::announces`]), and the
-//! PORT travels out of band: the control plane is where a client of this machine reads it.
+//! A record this emulator could open NO socket for has no such address to hand out, and publishes
+//! the NAME minted for it instead ([`::service_common::regional_custom_domain_host`], the tree's
+//! one composer of it, shared with API Gateway's own `regionalDomainName`). Whichever of the two a
+//! record publishes is announced as one this emulator answers at, beside the socket's own
+//! `host:port` ([`super::listener_registry::ListenerRegistry::announces`]).
 //!
 //! The socket is the ADDRESS, not the data plane: what a request it accepts is answered BY —
 //! the api and stage its api mapping names, that stage's routes, authorizers, throttles and
