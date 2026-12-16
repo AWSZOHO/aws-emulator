@@ -642,8 +642,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A token element that names one of the index's own key attributes in another
             // type than the table declares for it is detailed by this reader: the element,
             // the two types and the index being walked
-            // ([`crate::state::MistypedStartKeyElement`]).
-            crate::state::MistypedStartKeyElement::NamesTheMismatch,
+            // ([`crate::state::StartKeyMismatchDetail`]).
+            crate::state::StartKeyMismatchDetail::NamesTheMismatch,
         )
         .map_err(lift)?;
         // Where the token resumes from sits in the same space the walk below is ordered

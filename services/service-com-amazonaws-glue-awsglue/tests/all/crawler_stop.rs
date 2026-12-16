@@ -109,8 +109,14 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         error_message(&body),
-        messages::CRAWLER_STOPPING,
-        "the refusal states the state the crawler is in, got {:?}",
+        format!("Crawler with name {name} is stopping"),
+        "the refusal names the crawler and the state it is in, got {:?}",
+        error_message(&body)
+    );
+    assert_eq!(
+        error_message(&body),
+        messages::crawler_stopping(name),
+        "the crate states the one sentence, got {:?}",
         error_message(&body)
     );
 
@@ -159,16 +165,28 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
 /// A crawler with no crawl under way, and a name no crawler has, each earn their own modelled
 /// class.
 ///
-/// The rows differ along why there is no crawl to stop: a crawler nothing ever started, one
-/// whose crawl has already finished, and three names no crawler in the account has.
+/// The refusal of a crawler with no crawl to stop NAMES that crawler: the fixed text
+/// "Crawler with name ", the `Name` the request sent, and the run state the call found it in.
+/// The rows differ along why there is no crawl to stop (a crawler nothing ever started, one
+/// whose crawl has already finished) and along the FORM the name takes (lower case with
+/// hyphens, capitals, dots and digits), since the name is the one variable part of the
+/// sentence; three names no crawler in the account has follow, for the sibling class.
 #[tokio::test]
 async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
     let (router, engine) = emulator_with_s3();
     stage(&router, BUCKET, &[("data/rows.csv", "id,name\n1,ada\n")]).await;
     given_database(&router, DATABASE).await;
 
-    given_crawler_over_staged_data(&router, "never-started").await;
-    given_crawler_over_staged_data(&router, "already-finished").await;
+    // Each row: why the crawl is not under way, and the crawler's name.
+    let rows: [(&str, &str); 4] = [
+        ("a crawler nothing ever started", "never-started"),
+        ("a crawler whose crawl has finished", "already-finished"),
+        ("a name carrying capitals", "Stop-NotRunning-Mixed"),
+        ("a name carrying dots and digits", "stop.not-running.7"),
+    ];
+    for (_, name) in rows {
+        given_crawler_over_staged_data(&router, name).await;
+    }
     ok(
         &router,
         "StartCrawler",
@@ -182,8 +200,10 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
         "the crawl of the finished crawler must have come to rest"
     );
 
-    for case in ["never-started", "already-finished"] {
-        let (status, body) = call(&router, "StopCrawler", &json!({ "Name": case })).await;
+    for (why, name) in rows {
+        let case = format!("{why} ({name})");
+        let case = case.as_str();
+        let (status, body) = call(&router, "StopCrawler", &json!({ "Name": name })).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400, got {status} with {body}"
@@ -193,10 +213,19 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             "case {case:?}: expected CrawlerNotRunningException, got {}",
             error_code(&body)
         );
+        // The WORDING, written out here rather than read from the crate, so the sentence
+        // itself is what the row holds the service to.
+        let expected = format!("Crawler with name {name} is not running");
         assert_eq!(
             error_message(&body),
-            messages::CRAWLER_NOT_RUNNING,
-            "case {case:?}: the refusal states the state the crawler is in, got {:?}",
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            messages::crawler_not_running(name),
+            "case {case:?}: the crate states the one sentence, got {:?}",
             error_message(&body)
         );
     }

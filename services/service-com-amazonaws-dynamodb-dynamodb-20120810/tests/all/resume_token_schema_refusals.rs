@@ -5,12 +5,15 @@
 //!
 //! THE RULE: a resume token is read back through the schema being paged, and a token that is
 //! no key of that schema is refused as the invalid TOKEN it is — AWS's fixed sentence
-//! naming neither the attribute nor the schema, and nothing after it — whether it names an
+//! naming neither the attribute nor the schema — whether it names an
 //! attribute the schema declares no key for, carries one beside the key, LEAVES A DECLARED
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
-//! That one refusal is what every such token earns, on the BASE table and on an INDEX
-//! cursor alike, since an index cursor carries both schemas' key attributes.
+//! The read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states that
+//! mismatch behind the sentence for the tokens that ARE such a mismatch — a declared element
+//! left out, or one of another type — and the sentence alone for a token that is no key of
+//! that schema at all; on an INDEX cursor the sentence stands alone either way, since an index
+//! cursor carries both schemas' key attributes.
 //!
 //! The one element of an index cursor stated further is a key attribute the KEY SCHEMA of the
 //! index being paged declares, carrying another type than the table's `AttributeDefinitions`
@@ -39,10 +42,11 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's refusal of a token that carries exactly the key attributes of the schema being
-/// paged while stating one of the TABLE's in another type than that schema declares: a key
-/// element of another type is no key of that schema either, so it is the same refusal, with
-/// nothing about the element or the two types in it.
-const TYPE_MISMATCH: &str = INVALID;
+/// paged while stating one of the TABLE's in another type than that schema declares, or that
+/// leaves one of them out: the invalid-token sentence with the key schema's own mismatch
+/// behind it, with nothing about the element or the two types in it.
+const TYPE_MISMATCH: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.
@@ -155,10 +159,12 @@ struct Row {
 
 impl Row {
     /// The sentence `operation` states for this token: the table walk's own, except that a
-    /// `Query` states the fixed invalid-token sentence for the one element that walk details
+    /// `Query` states the fixed invalid-token sentence for every element that walk details
     /// (the module doc states the rule).
     fn stated_by(&self, operation: &str) -> &str {
-        if operation == "Query" && self.stated.starts_with(TYPED_PREFIX) {
+        if operation == "Query"
+            && (self.stated.starts_with(TYPED_PREFIX) || self.stated == TYPE_MISMATCH)
+        {
             INVALID
         } else {
             &self.stated
@@ -218,7 +224,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"pk": {"S": "one"}}),
-            stated: INVALID.to_string(),
+            stated: TYPE_MISMATCH.to_string(),
         },
         Row {
             case: "a composite table, a third attribute beside both keys",

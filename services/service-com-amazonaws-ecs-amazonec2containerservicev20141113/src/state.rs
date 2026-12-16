@@ -2103,23 +2103,18 @@ pub fn empty_capacity_provider_message(provider_name: &str) -> String {
 /// interface. One of the Amazon ECS container-agent capabilities (the ECS developer
 /// guide's "awsvpc network mode" requirements), reported through
 /// `TaskDefinition$requiresAttributes` so a client can check an instance before placing
-/// a task on it.
+/// a task on it. Recorded `awsvpc` revisions pair it with the Docker remote-API FLOOR
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]) and with no later API version.
 pub const ATTRIBUTE_TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The Docker remote-API version a container's own logging and labelling members need on
 /// the container instance, as the agent publishes it
 /// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`) — `ContainerDefinition$logConfiguration`,
 /// `$dockerLabels` and `$ulimits` each document the same floor ("This parameter requires
-/// version 1.18 of the Docker Remote API or greater on your container instance").
+/// version 1.18 of the Docker Remote API or greater on your container instance"), and it is
+/// the floor task networking is recorded against too ([`ATTRIBUTE_TASK_ENI`]).
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_18: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-
-/// The Docker remote-API version TASK NETWORKING needs on the container instance: an
-/// `awsvpc` task is given an elastic network interface of its own
-/// ([`ATTRIBUTE_TASK_ENI`]), and this is the API version recorded Amazon ECS responses
-/// pair that capability with.
-pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
-    "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The attribute a container needs to read a Secrets Manager secret into an environment
 /// variable (`Secret$valueFrom` holding a `secretsmanager` ARN).

@@ -70,13 +70,18 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 /// The invalid-token sentence every refusal of an unusable resume token opens with.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The whole message a token that is no key of the schema being paged earns: that sentence
-/// alone, with no reason clause behind it.
+/// The whole message a token that is no key of the schema being paged AT ALL earns: that
+/// sentence alone, with no reason clause behind it.
 const START_KEY_NOT_THE_SCHEMA: &str = START_KEY_INVALID;
 
 /// The clause the schema states for a key member that is not the table's primary key, which a
-/// resume token's refusal does NOT borrow: the token is refused as the token it is.
+/// resume token's refusal carries BEHIND its own sentence on the read that details a mismatch
+/// against that schema, and never instead of it.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
+
+/// That whole message: the two halves, joined.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 
 /// An emulator holding that table, with the index above and one stored item.
@@ -136,47 +141,61 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, body:
 async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
     let router = seeded().await;
 
-    // Each row: HOW the token fails to be a key of the schema being paged, and the index the
-    // read pages (none for the base table). Every one of them is a map that is not that
-    // schema's key, so every one earns the same fixed sentence.
-    let rows: Vec<(&str, Option<&str>, Value)> = vec![
+    // Each row: HOW the token fails to be a key of the schema being paged, the index the
+    // read pages (none for the base table), and the whole message the read that DETAILS a
+    // mismatch against the TABLE's key schema (`Scan`) states for it.
+    let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
         (
             "an attribute the base-table schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a key element carrying the other key's type",
             None,
             json!({"pk": {"S": "p"}, "sk": {"S": "1"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
-        ("no attribute at all", None, json!({})),
+        (
+            "no attribute at all",
+            None,
+            json!({}),
+            START_KEY_NOT_THE_SCHEMA,
+        ),
         (
             "an index cursor missing the table's half",
             Some(INDEX),
             json!({"tenant": {"S": "OPEN"}}),
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "an index cursor carrying an attribute neither schema declares",
             Some(INDEX),
             json!({"tenant": {"S": "OPEN"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
+            START_KEY_NOT_THE_SCHEMA,
         ),
     ];
 
-    let expected = START_KEY_NOT_THE_SCHEMA;
-    for (case, index, token) in rows {
+    for (case, index, token, by_scan) in rows {
         for operation in ["Query", "Scan"] {
+            let expected = match operation {
+                "Query" => START_KEY_NOT_THE_SCHEMA,
+                _ => by_scan,
+            };
             let case = format!("{case} on {operation}");
             let mut request = json!({"TableName": TABLE, "ExclusiveStartKey": token.clone()});
             if let Some(index) = index {
@@ -196,9 +215,15 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
-                stated.starts_with(START_KEY_INVALID) && !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the refusal states the invalid-token sentence and not the \
-                 key-schema clause, got {stated:?}"
+                stated.starts_with(START_KEY_INVALID),
+                "case {case:?}: every refusal of the token opens with the invalid-token \
+                 sentence, got {stated:?}"
+            );
+            assert_eq!(
+                stated.contains(NOT_THE_SCHEMA),
+                expected == START_KEY_MISMATCH_DETAILED,
+                "case {case:?}: the key-schema clause stands behind that sentence only where \
+                 the read details a mismatch, got {stated:?}"
             );
         }
     }

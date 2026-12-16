@@ -2780,22 +2780,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // deploymentController, taskSets and deployments parameters will be
                 // returned": the task sets the service actually holds, which for a
                 // controller that is not the ECS scheduler is where its tasks come from.
+                // Each is the projection the task-set operations answer with, `serviceArn`
+                // included: `TaskSet$serviceArn` is the ARN the task set STORES for the
+                // service it exists in ([`task_set_service_arn`] for a task set a controller
+                // placed, the service's own for the one Amazon ECS mints itself), so one
+                // stored task set reads the same through every operation that reports it.
                 Some(
                     self.service_task_sets(&service.cluster_name, &service.name)
                         .into_iter()
-                        .map(|task_set| {
-                            let mut view = self.task_set_view(task_set, fields.into());
-                            // `TaskSet$serviceArn` is "the ARN of the service the task set
-                            // exists in", and the task sets a SERVICE reports name it by
-                            // the service's own ARN — the `service/<cluster>/<name>` form
-                            // every operation that addresses a service by ARN takes — so a
-                            // client following the member from a service read is handed an
-                            // ARN that parses back into this service. The task-set
-                            // operations answer with the ARN the task set itself stores
-                            // ([`task_set_service_arn`]).
-                            view.service_arn = Some(service.arn.clone());
-                            view
-                        })
+                        .map(|task_set| self.task_set_view(task_set, fields.into()))
                         .collect(),
                 )
             },

@@ -55,6 +55,11 @@ const INDEX: &str = "ByGpk";
 /// these rows are held to: the invalid-token sentence, with no reason clause behind it.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
+/// That sentence with the key schema's own mismatch behind it, which is what the read that
+/// DETAILS a mismatch states for a token of the TABLE's key attributes that is not that key.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
+
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
 /// attributes up to 32 levels deep", "Service, Account, and Table Quotas"), whole: the
 /// quota lead-in, a `: ` separator and the detail clause naming the item's attributes.
@@ -143,41 +148,56 @@ fn nested(levels: usize) -> Value {
 async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_alone() {
     let router = seeded().await;
 
-    // Each row: HOW the token fails to be a key of the schema being paged, and the index the
-    // read pages (`None` for the base table).
-    let rows: Vec<(&str, Option<&str>, Value)> = vec![
-        ("a key attribute left out", None, json!({"pk": {"S": "p"}})),
+    // Each row: HOW the token fails to be a key of the schema being paged, the index the
+    // read pages (`None` for the base table), and the whole message the read that DETAILS a
+    // mismatch against the TABLE's key schema (`Scan`) states for it.
+    let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
+        (
+            "a key attribute left out",
+            None,
+            json!({"pk": {"S": "p"}}),
+            START_KEY_MISMATCH_DETAILED,
+        ),
         (
             "an attribute the schema declares no key for",
             None,
             json!({"title": {"S": "river song"}}),
+            START_KEY_INVALID,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
         (
             "a key attribute of another type",
             None,
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
-        ("no attribute at all", None, json!({})),
+        ("no attribute at all", None, json!({}), START_KEY_INVALID),
         (
             "an index cursor missing the table's half",
             Some(INDEX),
             json!({"gpk": {"S": "g"}}),
+            START_KEY_INVALID,
         ),
         (
             "an index cursor carrying an attribute neither schema declares",
             Some(INDEX),
             json!({"gpk": {"S": "g"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
     ];
 
-    for (case, index, token) in rows {
+    for (case, index, token, by_scan) in rows {
         for operation in ["Query", "Scan"] {
+            let expected = match operation {
+                "Query" => START_KEY_INVALID,
+                _ => by_scan,
+            };
             // The projection the read asks for does not decide the token: the default and
             // the one that projects nothing earn the same sentence.
             for select in [Value::Null, json!("COUNT")] {
@@ -199,8 +219,8 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
                 }
                 let stated = refused(&router, &case, operation, request).await;
                 assert_eq!(
-                    stated, START_KEY_INVALID,
-                    "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {stated:?}"
+                    stated, expected,
+                    "case {case:?}: expected exactly {expected:?}, got {stated:?}"
                 );
             }
         }

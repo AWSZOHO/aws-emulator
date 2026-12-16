@@ -6,12 +6,15 @@
 //! The rules pinned here:
 //!
 //! 1. a token that is no key of the schema being paged is refused as the invalid TOKEN
-//!    it is — the sentence states the starting key invalid, names neither the attribute
-//!    nor the schema, and states nothing after it —
-//!    whichever paged read carries it, whether it
+//!    it is — the sentence states the starting key invalid and names neither the attribute
+//!    nor the schema — whichever paged read carries it, whether it
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
-//!    declared;
+//!    declared; the read that DETAILS a mismatch (`Scan`) states the schema's own mismatch
+//!    behind that sentence for the two cases that ARE a mismatch against the key schema — a
+//!    declared key attribute left out, and one stated in another type — while a token that
+//!    names an attribute the schema declares no key for is no key of it to begin with and
+//!    keeps the sentence alone;
 //! 2. a `Query` token that IS a key of that schema but names a key the
 //!    `KeyConditionExpression` does not select is refused by the HALF of the condition it
 //!    falls outside, each with its own fixed sentence: a token in another partition is
@@ -37,12 +40,14 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the invalid-token sentence, which is the whole message.
+/// declares, or no attribute at all: the invalid-token sentence.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The same refusal for a token whose key elements are TYPED against the schema: a key
-/// element of another type is no key of that schema either.
-const START_KEY_TYPE_MISMATCH: &str = START_KEY_INVALID;
+/// That sentence with the key schema's own mismatch behind it: what the read that DETAILS a
+/// mismatch states for a token that names only key attributes of the schema and is not that
+/// key — a declared element left out, or one stated in another type.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// AWS's fixed sentence for a starting key that is a key of the schema but lies outside
 /// the PARTITION the query's condition selects.
@@ -341,40 +346,53 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
     seed(&router).await;
 
     // Each row: HOW the token fails to be a key of the table's schema, and the refusal
-    // that failure earns — the invalid-token sentence over the schema's own mismatch for
-    // every map that is not this schema's key, a declared key attribute left out and a key
-    // element of another type among them.
-    let tokens: Vec<(&str, Value, &str)> = vec![
+    // that failure earns from the read that states the token invalid (`Query`) and from the
+    // one that details a mismatch against the key schema (`Scan`).
+    let tokens: Vec<(&str, Value, &str, &str)> = vec![
         (
             "an attribute the schema does not declare",
             json!({"nope": {"S": "x"}}),
+            START_KEY_INVALID,
             START_KEY_INVALID,
         ),
         (
             "only the partition key of a composite schema",
             json!({"pk": {"S": "one"}}),
             START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the sort key with the type the schema does not declare",
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            START_KEY_TYPE_MISMATCH,
+            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the partition key with the type the schema does not declare",
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
-            START_KEY_TYPE_MISMATCH,
+            START_KEY_INVALID,
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a third attribute beside both keys",
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
             START_KEY_INVALID,
+            START_KEY_INVALID,
         ),
-        ("no attribute at all", json!({}), START_KEY_INVALID),
+        (
+            "no attribute at all",
+            json!({}),
+            START_KEY_INVALID,
+            START_KEY_INVALID,
+        ),
     ];
 
-    for (case, token, stated) in &tokens {
+    for (case, token, by_query, by_scan) in &tokens {
         for operation in ["Query", "Scan"] {
+            let stated = match operation {
+                "Query" => *by_query,
+                _ => *by_scan,
+            };
             let mut request = json!({
                 "TableName": NUMERIC_TABLE,
                 "ExclusiveStartKey": token.clone(),
@@ -386,7 +404,7 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
             let (status, body) = call(&router, operation, request).await;
             assert_eq!(
                 (status, error_code(&body).as_str(), message(&body).as_str()),
-                (400, "ValidationException", *stated),
+                (400, "ValidationException", stated),
                 "case {case:?} on {operation}: expected the refusal {stated:?}, got {status} \
                  with {body}"
             );

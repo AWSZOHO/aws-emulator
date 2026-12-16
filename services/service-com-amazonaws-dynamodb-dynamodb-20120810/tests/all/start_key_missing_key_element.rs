@@ -5,12 +5,15 @@
 //!
 //! RULE: a resume token that does not carry every key attribute of the schema being paged
 //! carries no key of that schema, so the read refuses it with `ValidationException` whose
-//! message is the invalid-token sentence alone —
+//! message is the invalid-token sentence —
 //! "The provided starting key is invalid"
-//! — and nothing after it; a token that carries exactly those key attributes while stating one
-//! of the TABLE's in another TYPE than the schema declares is no key of it either and earns
-//! that same refusal. The message is fixed text: it names neither the missing attribute nor
-//! the schema, and echoes nothing the request sent. An INDEX key
+//! — with the key schema's own mismatch behind it where the read DETAILS a mismatch against
+//! that schema (`Scan`, for a token that names only key attributes of the TABLE) and nothing
+//! after it where it does not (`Query`, and every token of an INDEX cursor); a token that
+//! carries exactly those key attributes while stating one of the TABLE's in another TYPE than
+//! the schema declares is no key of it either and earns that same pair of refusals. The
+//! message is fixed text: it names neither the missing attribute nor the schema's own key, and
+//! echoes nothing the request sent. An INDEX key
 //! attribute of an index cursor stated in another type is the one element told further, by
 //! the read that DETAILS it: the table walk names the index key it is, so it earns the typed
 //! parameter-value sentence ([`index_key_type_mismatch`]), while a `Query` states the fixed
@@ -39,10 +42,10 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// are held to: the invalid-token sentence, with no reason clause behind it.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The refusal a token that carries those key attributes with one of the TABLE's typed
-/// against the schema earns: the same statement, since such a token is no key of that schema
-/// either.
-const START_KEY_TYPE_MISMATCH: &str = START_KEY_INVALID;
+/// That sentence with the key schema's own mismatch behind it, which is what the read that
+/// DETAILS a mismatch states for a token of the TABLE's key that is not that key.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.
@@ -135,10 +138,12 @@ struct Row {
 
 impl Row {
     /// The sentence `operation` states for this token: the table walk's own, except that a
-    /// `Query` states the fixed invalid-token sentence for the one element that walk details
+    /// `Query` states the fixed invalid-token sentence for the elements that walk details
     /// (the module doc states the rule).
     fn stated_by(&self, operation: &str) -> &str {
-        if operation == "Query" && self.stated.starts_with(TYPED_PREFIX) {
+        if operation == "Query"
+            && (self.stated.starts_with(TYPED_PREFIX) || self.stated == START_KEY_MISMATCH_DETAILED)
+        {
             START_KEY_INVALID
         } else {
             &self.stated
@@ -156,14 +161,14 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: table_partition.clone(),
             token: json!({"pk": {"S": "one"}}),
-            stated: START_KEY_INVALID.to_string(),
+            stated: START_KEY_MISMATCH_DETAILED.to_string(),
         },
         Row {
             case: "the base table, the partition key left out",
             index: None,
             partition: table_partition.clone(),
             token: json!({"sk": {"N": "1"}}),
-            stated: START_KEY_INVALID.to_string(),
+            stated: START_KEY_MISMATCH_DETAILED.to_string(),
         },
         Row {
             case: "the base table, no attribute at all",
@@ -177,7 +182,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: table_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            stated: START_KEY_TYPE_MISMATCH.to_string(),
+            stated: START_KEY_MISMATCH_DETAILED.to_string(),
         },
         // The GLOBAL secondary index: its cursor carries the index's key AND the table's.
         Row {
@@ -267,10 +272,11 @@ async fn a_resume_token_short_of_a_declared_key_element_is_an_invalid_token() {
                     (400, "ValidationException", expected),
                     "case {case:?}: expected the refusal {expected:?}, got {status} with {body}"
                 );
-                // The invalid-token sentence is fixed text, so nothing the token named
-                // reaches it. The typed index-key sentence names its own key, type and
+                // Neither the invalid-token sentence nor the key-schema mismatch behind it
+                // carries anything of the request: both are fixed text, so nothing the token
+                // named reaches them. The typed index-key sentence names its own key, type and
                 // index, which the expectation above already holds it to.
-                if expected == START_KEY_INVALID {
+                if !expected.starts_with(TYPED_PREFIX) {
                     for named in ["pk", "sk", "tenant", "rank", GLOBAL_INDEX, LOCAL_INDEX] {
                         assert!(
                             !answered.contains(named),

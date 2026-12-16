@@ -9,12 +9,15 @@
 //! own key attributes and the key attributes of the TABLE the cursor carries beside them
 //! alike, because that cursor is a key of the index's order as a whole and the sentence names
 //! the index the request addressed. The BASE table's own cursor has no index for such a
-//! sentence to name, so an element of one stated in another type is the invalid TOKEN it is,
-//! "The provided starting key is invalid", that sentence alone.
+//! sentence to name, so an element of one stated in another type is a mismatch against that
+//! table's key schema and nothing more: "The provided starting key is invalid: The provided
+//! key element does not match the schema".
 //!
-//! A `Query` states that invalid-token refusal for EVERY token it cannot place in the schema
-//! it pages, the mistyped index cursor element included: the two reads differ in this one
-//! wording, which is why every row below is driven through both of them ([`Row::stated_by`]).
+//! A `Query` states the invalid-token refusal, "The provided starting key is invalid" and
+//! that sentence alone, for EVERY token it cannot place in the schema it pages — the mistyped
+//! index cursor element and the mistyped base-table element included: the two reads differ in
+//! this one wording, which is why every row below is driven through both of them
+//! ([`Row::stated_by`]).
 //!
 //! The rows differ along what the rule generalises over: WHICH key schema declares the
 //! mistyped element (the base table's, a local index's own, a global index's, and the table's
@@ -36,6 +39,11 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's refusal of a token that is no key of the schema being paged: the invalid-token
 /// sentence, which is the whole message.
 const INVALID: &str = "The provided starting key is invalid";
+
+/// That sentence with the TABLE key schema's own mismatch behind it, which is what the read
+/// that details a mismatch states for a mistyped element of a base-table cursor.
+const INVALID_WITH_THE_SCHEMA_MISMATCH: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.
@@ -129,10 +137,13 @@ struct Row {
 
 impl Row {
     /// The sentence `operation` states for this token: the table walk's own, except that a
-    /// `Query` states the fixed invalid-token sentence for the one element that walk details
+    /// `Query` states the fixed invalid-token sentence for every element that walk details
     /// (the module doc states the rule).
     fn stated_by(&self, operation: &str) -> &str {
-        if operation == "Query" && self.stated.starts_with(TYPED_PREFIX) {
+        if operation == "Query"
+            && (self.stated.starts_with(TYPED_PREFIX)
+                || self.stated == INVALID_WITH_THE_SCHEMA_MISMATCH)
+        {
             INVALID
         } else {
             &self.stated
@@ -144,20 +155,20 @@ fn rows() -> Vec<Row> {
     let table_partition = ("pk", json!({"S": "one"}));
     let global_partition = ("gpk", json!({"S": "OPEN"}));
     vec![
-        // The BASE table's key space: a mistyped element is the invalid token.
+        // The BASE table's key space: a mistyped element is a mismatch against its key schema.
         Row {
             case: "the base table, the sort key declared N carried as a string",
             index: None,
             partition: table_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            stated: INVALID.to_string(),
+            stated: INVALID_WITH_THE_SCHEMA_MISMATCH.to_string(),
         },
         Row {
             case: "the base table, the partition key declared S carried as a number",
             index: None,
             partition: table_partition.clone(),
             token: json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
-            stated: INVALID.to_string(),
+            stated: INVALID_WITH_THE_SCHEMA_MISMATCH.to_string(),
         },
         // The LOCAL index, whose OWN key schema declares the table's partition key beside its
         // sort key — so an element of either earns the typed sentence, naming that index.

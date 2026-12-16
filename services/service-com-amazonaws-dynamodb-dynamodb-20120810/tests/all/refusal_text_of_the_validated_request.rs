@@ -59,8 +59,13 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
                                      predicate";
 
 /// The clause the schema states for a `Key` MEMBER that is not the table's primary key, which
-/// a resume token's refusal must NOT borrow: a token is refused as the token it is.
+/// a resume token's refusal carries BEHIND its own sentence on the read that details a
+/// mismatch against that schema, and never instead of it.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
+
+/// That whole message: the two halves, joined.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
 /// its own composite key, and a local one over the table's partition key.
@@ -152,58 +157,76 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
     // The rows span HOW the token fails to be a key of the schema being paged — a declared
     // key attribute left out, an attribute the schema declares no key for, a spare attribute
     // beside the key, no attribute at all, and a declared key attribute carrying another TYPE
-    // than the table declares — crossed with the schema being paged.
-    let rows: Vec<(&str, Option<&str>, Value)> = vec![
+    // than the table declares — crossed with the schema being paged, each with the whole
+    // message the read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states.
+    let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
         (
             "the base table, the sort key left out",
             None,
             json!({"pk": {"S": "one"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the base table, an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
         (
             "the base table, a spare attribute beside the key",
             None,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
-        ("the base table, no attribute at all", None, json!({})),
+        (
+            "the base table, no attribute at all",
+            None,
+            json!({}),
+            START_KEY_INVALID,
+        ),
         (
             "the base table, the sort key typed against the schema",
             None,
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a global index, the index sort key left out",
             Some(GLOBAL_INDEX),
             json!({"tenant": {"S": "OPEN"}, "pk": {"S": "one"}, "sk": {"N": "1"}}),
+            START_KEY_INVALID,
         ),
         (
             "a global index, only the index key",
             Some(GLOBAL_INDEX),
             json!({"tenant": {"S": "OPEN"}, "rank": {"N": "2"}}),
+            START_KEY_INVALID,
         ),
         (
             "a local index, the table sort key left out",
             Some(LOCAL_INDEX),
             json!({"pk": {"S": "one"}, "rank": {"N": "2"}}),
+            START_KEY_INVALID,
         ),
         (
             "a local index, a spare attribute beside the cursor",
             Some(LOCAL_INDEX),
             json!({"pk": {"S": "one"}, "rank": {"N": "2"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
     ];
 
-    for (case, index, token) in rows {
+    for (case, index, token, by_scan) in rows {
         // A `Query` states this sentence for every token it cannot place in the schema it
         // pages; a `Scan` details the one element an INDEX's own key schema declares in
         // another type (`tests/all/index_cursor_mistyped_element_by_read.rs` spans that
         // difference), so the typed index element is not a row above.
         for operation in ["Query", "Scan"] {
+            let expected = match operation {
+                "Query" => START_KEY_INVALID,
+                _ => by_scan,
+            };
             let case = format!("{case} on {operation}");
             let mut request = json!({"TableName": PAGED, "ExclusiveStartKey": token.clone()});
             if let Some(index) = index {
@@ -219,15 +242,16 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             }
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
-                stated, START_KEY_INVALID,
-                "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {stated:?}"
+                stated, expected,
+                "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text: the invalid-token sentence alone, with neither the `Key` member's
-            // own schema-mismatch clause nor anything the token or the request named behind
-            // it.
-            assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the refusal must not state the key-schema clause, got {stated:?}"
+            // Fixed text either way: the invalid-token sentence, with the `Key` member's own
+            // schema-mismatch clause behind it only where the read details a mismatch, and
+            // nothing the token or the request named.
+            assert_eq!(
+                stated.contains(KEY_SCHEMA_MISMATCH),
+                expected == START_KEY_MISMATCH_DETAILED,
+                "case {case:?}: unexpected key-schema clause, got {stated:?}"
             );
             for absent in [
                 "pk",

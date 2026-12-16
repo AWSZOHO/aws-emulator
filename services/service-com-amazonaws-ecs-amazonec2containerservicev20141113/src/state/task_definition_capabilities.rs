@@ -239,8 +239,9 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the Docker remote-API version that feature is
     /// served by ([`ATTRIBUTE_DOCKER_REMOTE_API_1_29`]); such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
-    /// that role; and the `awsvpc` network mode needs [`ATTRIBUTE_TASK_ENI`] with the
-    /// Docker remote-API version that carries task networking. Each name is FIXED text
+    /// that role; and the `awsvpc` network mode needs [`ATTRIBUTE_TASK_ENI`] beside the
+    /// Docker remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names. Each name is
+    /// FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
     /// is what an instance registers them as, so
@@ -270,11 +271,9 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
         }
         if self.network_mode == NETWORK_MODE_AWSVPC {
-            // TASK NETWORKING needs the API version that carries a container attached to an
-            // interface of its own, the API floor every container of such a task needs, and
+            // TASK NETWORKING needs the API floor every container of such a task needs and
             // the agent capability that attaches the interface — in that order, as a
             // recorded list carries them.
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
         }

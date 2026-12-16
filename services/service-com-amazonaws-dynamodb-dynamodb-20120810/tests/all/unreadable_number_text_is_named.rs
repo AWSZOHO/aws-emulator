@@ -8,10 +8,10 @@
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
 //! > `ValidationException` stating "The parameter cannot be converted to a numeric value"
-//! > followed by a `: ` separator and the text the request sent. The separator belongs to the
-//! > FIXED half of the sentence, so a text of NO characters — which fills the variable half
-//! > with nothing — earns the sentence and a trailing separator, and every other text earns
-//! > the sentence, the separator and itself.
+//! > followed by a `: ` separator and the text the request sent. The text is the VARIABLE half
+//! > of the sentence and the separator arrives with it, so a text of NO characters — which has
+//! > nothing to name — earns the sentence alone, and every other text earns the sentence, the
+//! > separator and itself.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -39,10 +39,13 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// The sentence, and the separator that introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// The clause `text` earns: the sentence, the separator and the text as the request sent it —
-/// a text of no characters fills the variable half with nothing and leaves the separator.
+/// The clause `text` earns: the sentence, and behind the separator the text as the request
+/// sent it — a text of no characters names nothing, so it earns the sentence alone.
 fn conversion_clause(text: &str) -> String {
-    format!("{NOT_NUMERIC}: {text}")
+    match text.is_empty() {
+        true => NOT_NUMERIC.to_string(),
+        false => format!("{NOT_NUMERIC}: {text}"),
+    }
 }
 
 /// An emulator holding one active table.
@@ -72,8 +75,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// The forms a text that denotes no number at all takes.
 fn unreadable_texts() -> Vec<(&'static str, String)> {
     vec![
-        // The recorded case: a text of NO characters, which leaves nothing after the
-        // separator the template carries.
+        // The recorded case: a text of NO characters, which leaves the sentence nothing to
+        // name and so no separator either.
         ("no characters at all", String::new()),
         ("a single space", " ".to_string()),
         ("a word", "abc".to_string()),
@@ -144,8 +147,7 @@ fn surfaces() -> Vec<Surface> {
 }
 
 /// RULE: every text that denotes no number earns the one sentence, with the separator and the
-/// text after it — whatever the text is, the empty text included, and whichever surface
-/// carried it.
+/// text after it where the request sent one — whichever surface carried it.
 #[tokio::test]
 async fn a_text_that_denotes_no_number_is_named_after_the_one_sentence() {
     let router = seeded().await;

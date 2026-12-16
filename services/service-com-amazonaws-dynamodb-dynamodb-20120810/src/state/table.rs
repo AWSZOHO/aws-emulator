@@ -575,13 +575,24 @@ impl Table {
     /// TOKEN it is when it is no key of that schema — an attribute the schema declares no
     /// key for, a spare attribute beside the key, a declared key attribute the token
     /// leaves out, or a declared key attribute stated in another TYPE than the schema
-    /// declares — in which case it earns the invalid-token sentence ALONE, with no reason
-    /// clause behind it ([`START_KEY_INVALID_MESSAGE`]) whichever of those shapes it was.
+    /// declares — in which case it earns the invalid-token sentence
+    /// ([`START_KEY_INVALID_MESSAGE`]).
     ///
-    /// A cursor read through a secondary INDEX tells that last case further, on the read that
-    /// details it ([`Self::index_key_of_start_key`]): the element is a key of the order that
-    /// index holds its entries in, and the sentence names that index. The table's own order
-    /// has no index to name, so a cursor of it keeps the invalid-token refusal.
+    /// That last case — a declared key attribute stated in another TYPE than the schema
+    /// declares — and a declared key attribute the token LEAVES OUT are the two defects a read
+    /// may tell FURTHER, and which of them does is the read's
+    /// ([`StartKeyMismatchDetail`]): the read that details a mismatch states the key-element
+    /// mismatch it found as the reason BEHIND that sentence ([`start_key_invalid_message`]
+    /// joins the two halves), while the read that states the token invalid for every token it
+    /// cannot place keeps the sentence alone. A cursor read through a secondary INDEX details
+    /// the mistyped case with the index it was pointed at and the two types beside the element
+    /// ([`Self::index_key_of_start_key`]); the table's own order has no index for such a
+    /// sentence to name, so a cursor of it states the mismatch without one.
+    ///
+    /// A token that names an attribute the schema declares NO key for, and one that carries no
+    /// attribute at all, are no key of that schema to begin with rather than a mismatch
+    /// against it, so they keep the invalid-token sentence alone whichever read carries them
+    /// ([`Self::start_key_mismatches_the_schema`]).
     ///
     /// A clause about a VALUE the token carried is stated BARE, out of the
     /// `<N> validation error(s) detected: ` envelope: a resume token is a member only a
@@ -589,15 +600,58 @@ impl Table {
     /// sentence it is ([`unenveloped`]), which is the split this service states everywhere
     /// between the members a write states its intent through and the members a read is
     /// pointed at. `empty_element` is the wording the READ states an empty element of the
-    /// token in ([`EmptyStartKeyElement`]).
+    /// token in ([`EmptyStartKeyElement`]), and `detail` the wording it states a mismatch
+    /// against the key schema in.
     pub fn key_of_start_key(
         &self,
         key: &Item,
         empty_element: EmptyStartKeyElement<'_>,
+        detail: StartKeyMismatchDetail,
     ) -> Result<ItemKey, RequestError> {
+        if detail == StartKeyMismatchDetail::NamesTheMismatch
+            && self.start_key_mismatches_the_schema(key)
+        {
+            return Err(RequestError::Validation(start_key_invalid_message(
+                KEY_SCHEMA_MISMATCH_MESSAGE,
+            )));
+        }
         self.key_of_map(key, KeySource::StartKey, empty_element)
             .map_err(RequestError::from)
             .map_err(unenveloped)
+    }
+
+    /// Whether `key` is a map of THIS TABLE'S KEY ATTRIBUTES that is not this table's key —
+    /// an element the schema declares and the token leaves out, or one carrying another type
+    /// than the `AttributeDefinitions` declare for it — which is the cursor defect a read may
+    /// state the mismatch of ([`Self::key_of_start_key`]).
+    ///
+    /// A token naming an attribute the schema declares NO key for is not a key of it to begin
+    /// with, and so is not a mismatch against it: such a token, and one carrying no attribute
+    /// at all, are the invalid token they are and nothing further. An element whose value
+    /// breaks one of the documented rules for the SETS it holds is left to that rule, which is
+    /// stated for a value this service accepts nowhere whatever schema it was stated against
+    /// ([`check_collection_rules`], asked over the whole token here as the walk asks it).
+    fn start_key_mismatches_the_schema(&self, key: &Item) -> bool {
+        let names_a_key_attribute_only = !key.is_empty()
+            && key.keys().all(|name| {
+                name == self.partition_key_name() || Some(name.as_str()) == self.sort_key_name()
+            });
+        if !names_a_key_attribute_only
+            || key
+                .values()
+                .any(|value| check_collection_rules(value).is_err())
+        {
+            return false;
+        }
+        self.key_schema.iter().any(|element| {
+            let name = element.attribute_name.as_str();
+            match key.get(name) {
+                None => true,
+                Some(value) => self
+                    .declared_type(name)
+                    .is_some_and(|declared| declared != attribute_value_type(value)),
+            }
+        })
     }
 
     /// The primary key of the ITEM a transactional `Put` carries, with WHICH side
@@ -1166,9 +1220,9 @@ impl Table {
         index: &SecondaryIndex<'_>,
         key: &Item,
         empty_element: EmptyStartKeyElement<'_>,
-        mistyped: MistypedStartKeyElement,
+        detail: StartKeyMismatchDetail,
     ) -> Result<IndexItemKey, RequestError> {
-        self.index_cursor(index, key, empty_element, mistyped)
+        self.index_cursor(index, key, empty_element, detail)
             .map_err(unenveloped)
     }
 
@@ -1179,7 +1233,7 @@ impl Table {
         index: &SecondaryIndex<'_>,
         key: &Item,
         empty_element: EmptyStartKeyElement<'_>,
-        mistyped: MistypedStartKeyElement,
+        detail: StartKeyMismatchDetail,
     ) -> Result<IndexItemKey, RequestError> {
         // The TYPE of each element the token carries is read before the token is held to the
         // shape of the schema being paged: a value stated in a type the order being paged
@@ -1187,7 +1241,7 @@ impl Table {
         // addresses an entry, so the element and the types are what the caller is told about
         // ([`Self::mistyped_index_key_element`]) rather than the token being no cursor of
         // this index.
-        if let Some(refusal) = self.mistyped_index_key_element(index, key, mistyped) {
+        if let Some(refusal) = self.mistyped_index_key_element(index, key, detail) {
             return Err(refusal);
         }
         let named: BTreeSet<&str> = Self::index_key_elements(index.key_schema)
@@ -1212,7 +1266,7 @@ impl Table {
         }
         // The table's own half of the token is read through the one walk every
         // `ExclusiveStartKey` is read through, over just the attributes it declares.
-        let table = self.key_of_start_key(&self.key_attributes(key), empty_element)?;
+        let table = self.key_of_start_key(&self.key_attributes(key), empty_element, detail)?;
         Ok(IndexItemKey {
             index: values,
             table,
@@ -1233,7 +1287,7 @@ impl Table {
     /// whole and the refusal names the index the request addressed.
     ///
     /// WHICH of the two sentences a mistyped element earns follows the READ the token was
-    /// handed to ([`MistypedStartKeyElement`]): the table walk details it, and a QUERY states
+    /// handed to ([`StartKeyMismatchDetail`]): the table walk details it, and a QUERY states
     /// the invalid-token sentence for every token it cannot place. A base-table cursor states
     /// that sentence too, whichever read carries it, since there is no index for such a
     /// sentence to name ([`Self::key_of_start_key`]).
@@ -1249,7 +1303,7 @@ impl Table {
         &self,
         index: &SecondaryIndex<'_>,
         key: &Item,
-        mistyped: MistypedStartKeyElement,
+        detail: StartKeyMismatchDetail,
     ) -> Option<RequestError> {
         for name in self.cursor_elements_in_order(index) {
             let Some(value) = key.get(name) else {
@@ -1265,7 +1319,7 @@ impl Table {
             else {
                 continue;
             };
-            if mistyped == MistypedStartKeyElement::InvalidToken {
+            if detail == StartKeyMismatchDetail::InvalidToken {
                 return Some(KeySource::StartKey.mismatch());
             }
             return Some(index_key_type_mismatch(name, declared, actual, index.name));

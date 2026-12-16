@@ -12,8 +12,10 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid and nothing of the way it missed — rather than the schema's own mismatch,
-//!    which is what AWS
+//!    invalid, with the schema's own mismatch behind that sentence only where the read
+//!    DETAILS a mismatch against the key schema (`Scan`, for a token of key attributes that is
+//!    not that key) and nothing of the way it missed otherwise — rather than the schema's
+//!    mismatch ALONE, which is what AWS
 //!    words for a `Key` member that addresses ONE
 //!    item and is what `GetItem` and `DeleteItem` carry;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can
@@ -30,14 +32,15 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it: the invalid-token sentence, which is the whole message —
-/// no reason clause and nothing of the token behind it.
+/// paged, as this crate records it: the invalid-token sentence, which is the whole message
+/// where the read states nothing more.
 fn start_key_invalid() -> String {
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE.to_string()
 }
 
-/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which the
-/// paged reads do NOT borrow: each member is refused in the terms it is stated in.
+/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which a paged
+/// read states only BEHIND its own sentence and never instead of it: each member is refused in
+/// the terms it is stated in.
 const KEY_SCHEMA_MISMATCH: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE;
 
@@ -174,14 +177,15 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the one invalid-token refusal, the invalid-token sentence alone. Each is
-    // refused the same way whichever of the two paged reads carries it and whichever key
-    // schema the table declares.
+    // the invalid-token refusal — with the key schema's own mismatch behind it on the read
+    // that details one, for the rows that ARE a mismatch against that schema. Each is
+    // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // A key element of another type is no key of that schema either, so it earns the same
-    // refusal.
-    let start_key_type_mismatch = start_key_invalid;
+    // A token of this schema's own key attributes that is not that key — an element left out,
+    // or one of another type — is the mismatch the table walk states behind that sentence.
+    let detailed = format!("{start_key_invalid}: {KEY_SCHEMA_MISMATCH}");
+    let start_key_mismatch = detailed.as_str();
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema does not declare",
@@ -196,12 +200,12 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         (
             "the key attribute as a number",
             json!({"Part": {"N": "1"}}),
-            start_key_type_mismatch,
+            start_key_mismatch,
         ),
         (
             "the key attribute as a set",
             json!({"Part": {"SS": ["p0"]}}),
-            start_key_type_mismatch,
+            start_key_mismatch,
         ),
         ("no attribute at all", json!({}), start_key_invalid),
     ];
@@ -209,7 +213,7 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         (
             "the sort key as a string",
             json!({"Part": {"S": "one"}, "Sort": {"S": "1"}}),
-            start_key_type_mismatch,
+            start_key_mismatch,
         ),
         (
             "a third attribute beside both keys",
@@ -219,12 +223,12 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         (
             "only the partition key of a composite schema",
             json!({"Part": {"S": "one"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
         (
             "only the sort key of a composite schema",
             json!({"Sort": {"N": "1"}}),
-            start_key_invalid,
+            start_key_mismatch,
         ),
     ];
 
@@ -232,8 +236,14 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         ("TokensSimple", simple_tokens),
         ("TokensComposite", composite_tokens),
     ] {
-        for (case, token, stated) in tokens {
+        for (case, token, by_scan) in tokens {
             for operation in ["Query", "Scan"] {
+                // The read that states the token invalid for every token it cannot place
+                // keeps that sentence whatever the token was.
+                let stated = match operation {
+                    "Query" => start_key_invalid,
+                    _ => by_scan,
+                };
                 let mut request = json!({"TableName": table, "ExclusiveStartKey": token.clone()});
                 if operation == "Query" {
                     request["KeyConditionExpression"] = json!("Part = :p");

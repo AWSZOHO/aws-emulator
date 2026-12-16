@@ -6,15 +6,18 @@
 //! THE RULE, over the two classes this suite drives:
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged is refused with the
-//!    invalid-token sentence ALONE ("The provided starting key is invalid"): the whole message
-//!    is that class's fixed text, so the clause the `Key` MEMBER of a keyed call earns for the
-//!    same mismatch ("The provided key element does not match the schema") is not appended
-//!    behind it, and nothing of the token, the key schema or the index is named;
+//!    invalid-token sentence ("The provided starting key is invalid"): that sentence is the
+//!    whole message for a token that is no key of the schema AT ALL — one naming an attribute
+//!    the schema declares no key for, a spare attribute beside the key, or no attribute at
+//!    all — while a token that names only key attributes of the TABLE and is not that key (a
+//!    declared element left out, or one in another type) carries the key schema's own mismatch
+//!    behind it on the read that DETAILS a mismatch (`Scan`) and that sentence alone on the
+//!    read that does not (`Query`); nothing of the token, the key schema or the index is named
+//!    either way;
 //! 2. a text an `N` carries that denotes no number is refused with that class's fixed text
-//!    THROUGH its separator ("The parameter cannot be converted to a numeric value: ") and the
-//!    text the request sent after it — so a request that sent no characters at all still
-//!    carries the separator, because the separator is fixed text and only the value is the
-//!    request's.
+//!    ("The parameter cannot be converted to a numeric value") and, behind a `: ` separator,
+//!    the text the request sent — so a request that sent no characters at all names nothing
+//!    and the sentence stands alone, the separator arriving with the text it introduces.
 //!
 //! The rows span what each rule generalises over: for rule 1, HOW the token fails to be that
 //! key (an attribute the schema declares no key for, a declared key attribute left out, a
@@ -45,16 +48,21 @@ use crate::emulator::{
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The clause a `Key` MEMBER that is not the table's primary key earns, which rule 1 asserts is
-/// NOT carried behind the sentence above.
+/// carried behind the sentence above only where the read details a mismatch.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
+
+/// The whole message that read states for such a token: the two halves, joined.
+const START_KEY_MISMATCH_DETAILED: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The sibling sentence a token that IS that key but falls outside the query's own sort-key
 /// comparison earns, read back so rule 1 does not collapse the two classes into one.
 const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match the range key \
                                      predicate";
 
-/// The fixed text of the numeric-conversion class, through its separator.
-const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value: ";
+/// The fixed text of the numeric-conversion class, which the text the request sent follows
+/// behind a `: ` separator.
+const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// The table rule 1 pages WITHOUT an index: `pk` (S) HASH, `sk` (N) RANGE.
 const PAGED: &str = "RefusalHalvesPaged";
@@ -187,39 +195,52 @@ fn paged_request(table: &str, index: Option<&str>, operation: &str, token: &Valu
 async fn a_cursor_that_is_no_key_of_the_table_states_the_invalid_token_sentence_alone() {
     let router = paged_table().await;
 
-    // Each row: HOW the token fails to be a key of this schema. Every one of them is a map
-    // that is not that key, so every one earns the one sentence.
-    let tokens: Vec<(&str, Value)> = vec![
+    // Each row: HOW the token fails to be a key of this schema, and the whole message each
+    // read states for it — the one that details a mismatch against the key schema (`Scan`)
+    // and the one that states the token invalid for every token it cannot place (`Query`).
+    let tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema declares no key for",
             json!({"nope": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
-        ("a declared key attribute left out", json!({"pk": {"S": "one"}})),
+        (
+            "a declared key attribute left out",
+            json!({"pk": {"S": "one"}}),
+            START_KEY_MISMATCH_DETAILED,
+        ),
         (
             "a spare attribute beside the key",
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
+            START_KEY_INVALID,
         ),
         (
             "the sort key carrying the partition key's type",
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "the partition key carrying the sort key's type",
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
+            START_KEY_MISMATCH_DETAILED,
         ),
-        ("no attribute at all", json!({})),
+        ("no attribute at all", json!({}), START_KEY_INVALID),
     ];
 
-    for (case, token) in tokens {
+    for (case, token, by_scan) in tokens {
         for operation in ["Query", "Scan"] {
+            let expected = match operation {
+                "Query" => START_KEY_INVALID,
+                _ => by_scan,
+            };
             let case = format!("{case} on {operation}");
             let request = paged_request(PAGED, None, operation, &token);
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
-                stated, START_KEY_INVALID,
-                "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {stated:?}"
+                stated, expected,
+                "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            for borrowed in [KEY_SCHEMA_MISMATCH, "pk", "sk", "spare", "nope"] {
+            for borrowed in ["pk", "sk", "spare", "nope"] {
                 assert!(
                     !stated.contains(borrowed),
                     "case {case:?}: the sentence must not carry {borrowed:?}, got {stated:?}"
@@ -418,8 +439,8 @@ fn positions(text: &str, clause: &str) -> Vec<(&'static str, &'static str, Value
     ]
 }
 
-/// Rule 2: the separator is fixed text, so the text the request sent follows it whatever that
-/// text is — the text of no characters at all included.
+/// Rule 2: the text the request sent follows the separator whatever that text is — and the
+/// text of no characters at all names nothing, so the sentence stands alone.
 #[tokio::test]
 async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     let router = emulator();
@@ -431,9 +452,12 @@ async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     .await;
 
     // The forms a text that denotes no number takes, the empty text among them: it is the one
-    // that shows the separator is structure and not data.
+    // that shows the separator arrives with the text it introduces.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000", "NaN"] {
-        let clause = format!("{NOT_NUMERIC}{text}");
+        let clause = match text.is_empty() {
+            true => NOT_NUMERIC.to_string(),
+            false => format!("{NOT_NUMERIC}: {text}"),
+        };
         for (position, operation, request, expected) in positions(text, &clause) {
             let case = format!("the text {text:?} as {position}");
             let stated = refusal(&router, &case, operation, request).await;

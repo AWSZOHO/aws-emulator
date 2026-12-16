@@ -58,11 +58,14 @@ const TABLE: &str = "RefusedValueEchoes";
 /// introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// That sentence over `text`: the sentence, the separator and the text the request sent — a
-/// request that carried no characters fills the variable half with nothing and the separator
-/// stays, because it is part of the fixed half.
+/// That sentence over `text`: the sentence, and behind the separator the text the request
+/// sent — a request that carried no characters has nothing to name, so the separator goes with
+/// the text it introduces and the sentence stands alone.
 fn not_numeric(text: &str) -> String {
-    format!("{NOT_NUMERIC}: {text}")
+    match text.is_empty() {
+        true => NOT_NUMERIC.to_string(),
+        false => format!("{NOT_NUMERIC}: {text}"),
+    }
 }
 
 /// The cap both transactional action lists declare.

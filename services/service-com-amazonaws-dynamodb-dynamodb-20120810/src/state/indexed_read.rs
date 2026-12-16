@@ -625,22 +625,25 @@ pub enum EmptyStartKeyElement<'i> {
     NamesTheIndexKey(&'i str),
 }
 
-/// Which sentence a paged read states for an element of the `ExclusiveStartKey` it was
-/// handed that carries another type than the table's `AttributeDefinitions` declare for that
-/// key attribute, where the read pages a secondary INDEX.
+/// Which sentence a paged read states for an `ExclusiveStartKey` that is a MISMATCH against
+/// the key schema being paged: one that leaves out a key attribute that schema declares, or
+/// carries one in another type than the table's `AttributeDefinitions` declare for it.
 ///
 /// Like the empty element above, this is one rule stated in two wordings, and which of them
 /// a token earns follows the READ it was handed to rather than the token: a table WALK
-/// DETAILS what it found — the index being walked beside the attribute and the two types —
-/// while a QUERY states the one fixed invalid-token refusal for every token it cannot place
-/// in the schema it pages, that element included. So each reader names its own
-/// ([`resume_from`]).
+/// DETAILS what it found — the mismatch it was turned down against, with the index being
+/// walked and the two types where the cursor pages one — while a QUERY states the one fixed
+/// invalid-token refusal for every token it cannot place in the schema it pages, that element
+/// included. So each reader names its own ([`resume_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MistypedStartKeyElement {
+pub enum StartKeyMismatchDetail {
     /// The invalid-token refusal ([`crate::state::START_KEY_INVALID_MESSAGE`]): what
     /// `Query` states, whichever schema it pages.
     InvalidToken,
-    /// The sentence that details the element: what `Scan` states.
+    /// The sentence that details the element: what `Scan` states — the key-element mismatch
+    /// behind the invalid-token lead-in for a cursor of the table's own key
+    /// ([`crate::state::Table::key_of_start_key`]), and the element with the index and the
+    /// two types for a cursor of a secondary index.
     NamesTheMismatch,
 }
 
@@ -651,23 +654,23 @@ pub enum MistypedStartKeyElement {
 /// types are allowed" — and for an index read the token is the index's key together with
 /// the table's, because that pair is what addresses one entry of an index.
 ///
-/// `empty_element` and `mistyped` are the two wordings the READERS differ in, each named by
+/// `empty_element` and `detail` are the two wordings the READERS differ in, each named by
 /// the reader that was handed the token ([`EmptyStartKeyElement`],
-/// [`MistypedStartKeyElement`]).
+/// [`StartKeyMismatchDetail`]).
 pub fn resume_from(
     table: &Table,
     index: Option<&SecondaryIndex<'_>>,
     start: Option<&Item>,
     empty_element: EmptyStartKeyElement<'_>,
-    mistyped: MistypedStartKeyElement,
+    detail: StartKeyMismatchDetail,
 ) -> Result<Option<ReadResume>, RequestError> {
     match (start, index) {
         (None, _) => Ok(None),
         (Some(start), None) => Ok(Some(ReadResume::Table(
-            table.key_of_start_key(start, empty_element)?,
+            table.key_of_start_key(start, empty_element, detail)?,
         ))),
         (Some(start), Some(index)) => Ok(Some(ReadResume::Index(
-            table.index_key_of_start_key(index, start, empty_element, mistyped)?,
+            table.index_key_of_start_key(index, start, empty_element, detail)?,
         ))),
     }
 }
