@@ -133,7 +133,7 @@ pub(crate) fn instance_refusal(
 /// ARN has nothing refused here. Neither has an ARN whose resource portion names no resource
 /// kind this service mints, nor one of another account, which names no resource this
 /// emulator holds at all; both stay with the caller's not-found
-/// ([`crate::state::resource_not_found_message`]).
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::resource_not_found_message`]).
 pub(crate) fn arn_instance_refusal(
     store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
     resource_arn: &str,

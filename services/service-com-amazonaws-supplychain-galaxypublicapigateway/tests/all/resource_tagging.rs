@@ -228,6 +228,20 @@ impl Emulator {
         );
     }
 
+    /// `GetDataLakeDataset` for one dataset of `instance_id`'s `namespace` — the READ of the
+    /// very resource a dataset ARN names, so a case can hold the tagging routes' refusal
+    /// against the one the dataset's own route answers with.
+    async fn get_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> (u16, Value) {
+        self.send(
+            "GET",
+            &format!(
+                "/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets/{name}"
+            ),
+            None,
+        )
+        .await
+    }
+
     /// A data-integration flow of `instance_id`, created through
     /// `CreateDataIntegrationFlow` with the smallest pipeline the model admits.
     async fn given_flow(&self, instance_id: &str, name: &str) {
@@ -836,6 +850,165 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
             .is_empty(),
         "case \"the live instance\": a refused tag call must persist nothing"
     );
+}
+
+/// RULE: a resource ARN is resolved the way a request addressed to that resource is, so one
+/// naming a resource INSIDE a namespace the instance's data lake does not hold is refused
+/// `ResourceNotFoundException` (404) with the single sentence every operation addressed to
+/// that namespace answers — "Namespace <name> not exist" — and the resource family's own
+/// not-found is reserved for a resource missing inside a namespace the data lake HOLDS. A
+/// tagging call and the read of the very same resource therefore report ONE not-found, not
+/// two.
+#[tokio::test]
+async fn a_resource_inside_an_absent_namespace_is_refused_about_the_namespace() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance("tag-absent-namespace").await;
+    // One namespace this data lake DOES hold, carrying one dataset: the rows below differ in
+    // whether the namespace the ARN names is held, so one that is held must stay served.
+    emulator.given_namespace(&instance_id, "orders").await;
+    emulator.given_dataset(&instance_id, "orders", "lines").await;
+
+    // Namespace names spanning the modelled `DataLakeNamespaceName` shape — `@length` 1..50
+    // and `@pattern ^[a-z0-9_]+$`
+    // (`smithy_query(query="shape", shape="DataLakeNamespaceName", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`)
+    // — none of which this data lake holds: a single character, a word, digits and
+    // underscores, and the 50-character upper bound.
+    let absent_namespaces: Vec<(&str, String)> = vec![
+        ("single character", "n".to_string()),
+        ("a word nobody created", "shipments".to_string()),
+        ("digits and underscores", "zone_42_raw".to_string()),
+        (
+            "name at the modelled 50-character maximum",
+            format!("z{}", "_9".repeat(24) + "0"),
+        ),
+    ];
+    // Dataset names spanning `DataLakeDatasetName` (`@length` 1..75, `^[a-z0-9_]+$`): which
+    // dataset the ARN names inside the namespace never changes this refusal.
+    let dataset_names: Vec<(&str, String)> = vec![
+        ("single character", "d".to_string()),
+        ("underscored name", "order_line_items_2024".to_string()),
+        (
+            "name at the modelled 75-character maximum",
+            format!("d{}", "_9".repeat(37)),
+        ),
+    ];
+
+    for (namespace_case, namespace) in &absent_namespaces {
+        let expected = namespace_not_found_sentence(namespace);
+        for (dataset_case, dataset) in &dataset_names {
+            let case = format!("namespace {namespace_case:?} / dataset {dataset_case:?}");
+            let arn = format!(
+                "{}/namespaces/{namespace}/datasets/{dataset}",
+                instance_arn(&instance_id)
+            );
+
+            // What the READ of that very dataset answers: the sentence every tagging route
+            // below has to report for the same condition.
+            let (status, body) = emulator.get_dataset(&instance_id, namespace, dataset).await;
+            assert_eq!(
+                (status, error_message(&body)),
+                (404, expected.clone()),
+                "case {case:?}: GetDataLakeDataset must name the absent namespace, got \
+                 {status} with {body}"
+            );
+
+            for (what, status, body) in [
+                (
+                    "TagResource",
+                    emulator
+                        .tag_as(ACCOUNT_KEY_ID, &arn, json!({ "team": "sim2real" }))
+                        .await,
+                ),
+                (
+                    "ListTagsForResource",
+                    emulator.list_tags_as(ACCOUNT_KEY_ID, &arn).await,
+                ),
+                (
+                    "UntagResource",
+                    emulator
+                        .untag_as(ACCOUNT_KEY_ID, &arn, &["team".to_string()])
+                        .await,
+                ),
+            ]
+            .map(|(what, (status, body))| (what, status, body))
+            {
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {case:?}: {what} expected 404 ResourceNotFoundException, got \
+                     {status} with {body}"
+                );
+                assert_eq!(
+                    error_message(&body),
+                    expected,
+                    "case {case:?}: {what} must report the one sentence the read of the same \
+                     resource does, got {body}"
+                );
+            }
+        }
+    }
+
+    // The other side of the rule: inside a namespace this data lake HOLDS, the dataset
+    // family's own sentence is what an absent dataset is refused with — by the read and by
+    // every tagging route alike — and a dataset the lake holds is still served.
+    for (case, dataset, expected) in [
+        (
+            "a dataset missing from a namespace the lake holds",
+            "never_created",
+            Some(dataset_not_found_sentence("never_created", "orders")),
+        ),
+        ("a dataset the lake holds", "lines", None),
+    ] {
+        let arn = format!(
+            "{}/namespaces/orders/datasets/{dataset}",
+            instance_arn(&instance_id)
+        );
+        let (status, body) = emulator.get_dataset(&instance_id, "orders", dataset).await;
+        match &expected {
+            Some(sentence) => assert_eq!(
+                (status, error_message(&body)),
+                (404, sentence.clone()),
+                "case {case:?}: GetDataLakeDataset must name the dataset, got {status} with \
+                 {body}"
+            ),
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: GetDataLakeDataset must serve the stored dataset, got \
+                 {status} with {body}"
+            ),
+        }
+        let (status, body) = emulator
+            .tag_as(ACCOUNT_KEY_ID, &arn, json!({ "team": "sim2real" }))
+            .await;
+        match &expected {
+            Some(sentence) => {
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {case:?}: TagResource expected 404 ResourceNotFoundException, got \
+                     {status} with {body}"
+                );
+                assert_eq!(
+                    error_message(&body),
+                    *sentence,
+                    "case {case:?}: TagResource must report the dataset's own not-found, got \
+                     {body}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: TagResource must write onto the stored dataset, got \
+                     {status} with {body}"
+                );
+                assert_eq!(
+                    emulator.tags_of(case, &arn).await,
+                    BTreeMap::from([("team".to_string(), "sim2real".to_string())]),
+                    "case {case:?}: the read must report what the write persisted"
+                );
+            }
+        }
+    }
 }
 
 /// The tags a removal starts from.

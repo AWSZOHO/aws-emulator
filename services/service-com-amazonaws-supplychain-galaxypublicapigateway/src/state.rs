@@ -1706,26 +1706,20 @@ pub fn tagged_resource(arn: &str) -> Option<TaggedResource> {
 /// declares for an input the service cannot satisfy.
 pub const MAX_TAGS_PER_RESOURCE: usize = 200;
 
-/// How a tagging operation refuses a `resourceArn` that is well formed for this service
-/// but names a resource the store does not hold (`ResourceNotFoundException`, HTTP 404).
+/// The not-found sentence the KIND of resource `arn` names is refused with, for a resource
+/// whose existence is decided by one lookup of its own: an instance ARN gets
+/// [`INSTANCE_NOT_FOUND_MESSAGE`], a namespace ARN [`namespace_not_found_message`], a flow
+/// ARN [`flow_not_found_message`], and an ARN whose resource portion names no resource kind
+/// this service mints ([`tagged_resource`] reads none) gets
+/// [`RESOURCE_NOT_FOUND_MESSAGE`] — the same sentence stated for the resource it failed to
+/// name, which keeps the family's form: a fixed sentence naming the resource and echoing
+/// nothing from the request.
 ///
-/// The sentence is the one this service answers a read of THAT KIND of resource with, so a
-/// tag call and a read of the same resource report one not-found rather than two: an
-/// instance ARN gets [`INSTANCE_NOT_FOUND_MESSAGE`], a namespace ARN
-/// [`namespace_not_found_message`], a dataset ARN [`dataset_not_found_message`], a flow ARN
-/// [`flow_not_found_message`]. An ARN whose resource portion names no resource kind this
-/// service mints ([`tagged_resource`] reads none) gets the same sentence stated for the
-/// resource it failed to name, which keeps the family's form — a fixed sentence naming the
-/// resource and echoing nothing from the request.
-///
-/// Which is why the instance is not what the namespace and dataset sentences name: a
-/// resource-WITHIN-an-instance ARN is reached only once the addressed instance is authorized
-/// ([`crate::service::instance_authorization::arn_instance_refusal`]), exactly as a read of
-/// that resource is, so by the time this states a sentence the instance is one of this
-/// account's and what is missing is the resource the sentence names. The flow sentence names
-/// it all the same, because the flow family's own not-found does
-/// ([`flow_not_found_message`]), and the id it names is that authorized instance.
-pub fn resource_not_found_message(arn: &str) -> String {
+/// A DATASET ARN is addressed INSIDE a namespace, so its sentence is not decided here but by
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::resource_not_found_message`], which
+/// asks this store whether that namespace exists first; this function states only the
+/// sentence for a dataset missing from a namespace the data lake HOLDS.
+fn resource_kind_not_found_message(arn: &str) -> String {
     match tagged_resource(arn) {
         Some(TaggedResource::Instance(_)) => INSTANCE_NOT_FOUND_MESSAGE.to_string(),
         Some(TaggedResource::Namespace((_, name))) => namespace_not_found_message(&name),
@@ -1980,6 +1974,35 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         self.namespace(instance_id, name)
             .is_none()
             .then(|| namespace_not_found_message(name))
+    }
+
+    /// How a tagging operation refuses a `resourceArn` that is well formed for this service
+    /// but names a resource this store does not hold (`ResourceNotFoundException`, HTTP 404).
+    ///
+    /// The sentence is the one this service answers a read of THAT resource with, so a tag
+    /// call and a read of the same resource report one not-found rather than two. Which is
+    /// why it is asked of the STORE: an ARN addressing a resource inside a namespace is
+    /// answered about the namespace first ([`Self::namespace_refusal`], the one predicate
+    /// every operation addressed to a namespace asks), exactly as the dataset routes answer
+    /// it, and only a dataset missing from a namespace this data lake HOLDS is refused the
+    /// dataset family's own sentence. Every other kind of resource is decided by one lookup
+    /// of its own and takes its family's sentence unchanged
+    /// ([`resource_kind_not_found_message`]).
+    ///
+    /// Which is why the instance is not what the namespace and dataset sentences name: a
+    /// resource-WITHIN-an-instance ARN is reached only once the addressed instance is
+    /// authorized ([`crate::service::instance_authorization::arn_instance_refusal`]), exactly
+    /// as a read of that resource is, so by the time this states a sentence the instance is
+    /// one of this account's and what is missing is the resource the sentence names. The flow
+    /// sentence names it all the same, because the flow family's own not-found does
+    /// ([`flow_not_found_message`]), and the id it names is that authorized instance.
+    pub fn resource_not_found_message(&self, arn: &str) -> String {
+        if let Some(TaggedResource::Dataset((instance_id, namespace, _))) = tagged_resource(arn) {
+            if let Some(message) = self.namespace_refusal(&instance_id, &namespace) {
+                return message;
+            }
+        }
+        resource_kind_not_found_message(arn)
     }
 
     /// Put the namespaces an instance COMES WITH into its data lake: one record per

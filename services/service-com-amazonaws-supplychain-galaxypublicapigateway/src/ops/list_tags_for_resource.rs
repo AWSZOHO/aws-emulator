@@ -206,11 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             }),
+            // The sentence is asked of the STORE, so an ARN addressing a resource inside a
+            // namespace this data lake does not hold is answered about THAT namespace — the
+            // same predicate the dataset routes ask before they look a dataset up — and this
+            // read and a read of the same resource through its own route report one
+            // not-found, not two.
             None => Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(
-                        input.resource_arn.as_str(),
-                    )),
+                    message: Some(store.resource_not_found_message(input.resource_arn.as_str())),
                 },
             )
             .into()),

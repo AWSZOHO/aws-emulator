@@ -201,7 +201,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let not_found = crate::state::resource_not_found_message(input.resource_arn.as_str());
+        // The sentence an unheld resource is refused with is asked of the STORE, so an ARN
+        // addressing a resource inside a namespace is answered about the namespace this data
+        // lake does not hold before the resource inside it is looked up — the same predicate,
+        // in the same order, the dataset routes ask, so this removal and a read of the same
+        // resource report one not-found, not two.
+        let not_found = store.resource_not_found_message(input.resource_arn.as_str());
         let Some(tags) = store.resource_tags_mut(input.resource_arn.as_str()) else {
             return Err(UntagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
