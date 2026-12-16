@@ -425,11 +425,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         candidates.retain(|candidate| candidate.reference.account_id == account_id);
 
         // The preferences in force for each service, resolved from this service's own
-        // preference store by the scope precedence every preference read uses.
-        {
-            let preferences = state.lock();
-            crate::state::ecs_candidate_preferences(&preferences, &mut candidates);
-        }
+        // preference store by the scope precedence every preference read uses. The records are
+        // COPIED OUT of that store under its own lock, which is released at the end of this
+        // statement — before the metric store below is locked, so no two stores are held at
+        // once ([`crate::state::AnalysisInputs`]).
+        crate::state::ecs_candidate_preferences(
+            &crate::state::AnalysisInputs::snapshot(&state.lock()),
+            &mut candidates,
+        );
 
         let now = cloudwatch::state::now_secs();
         let mut recommendations: Vec<ECSServiceRecommendation> = Vec::new();

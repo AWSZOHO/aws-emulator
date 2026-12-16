@@ -294,11 +294,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|preferences| preferences.cpu_vendor_architectures.clone())
             .unwrap_or_default();
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below and the preference records the projected options
+        // are admitted under. The lock is released at the end of this statement, before the
+        // analysis locks the Amazon EC2 inventory and the metric store, so no two stores are
+        // ever held at once — the lock order this crate states for every read that spans
+        // another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
         // that opted back out — reads no recommendation and no projection of one.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetEC2RecommendationProjectedMetricsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -320,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let analysed = crate::state::analysed_instances(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             ::engine::emulator_account_id(),
             crate::state::now_secs(),
@@ -342,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recommendation resolves them ([`crate::state::effective_preferences_for`]): the
         // account's preferred-resource lists narrow which candidate types are considered at
         // all, so they narrow the options there are projected metrics for.
-        let preferences = guard.effective_preferences_for(
+        let preferences = analysis_inputs.effective_preferences_for(
             &input.instance_arn,
             crate::state::RESOURCE_TYPE_EC2_INSTANCE,
             &instance.account_id,

@@ -149,12 +149,15 @@ pub fn ecs_named_candidate(
 /// every preference no record sets.
 ///
 /// The resolution is the preference store's OWN
-/// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_preferences_for`]) —
+/// ([`AnalysisInputs::effective_preferences_for`]) —
 /// "the ONE resolution in this service", which `GetEffectiveRecommendationPreferences` and
 /// every other recommendation reader state their preferences from — so no surface that serves
 /// these recommendations can drift from another on the precedence or on the defaults.
+///
+/// `store` is what was copied out of this service's store before its lock was released, so the
+/// preferences are resolved without that lock being held while the ECS inventory is.
 pub fn ecs_candidate_preferences(
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     candidates: &mut [EcsServiceCandidate],
 ) {
     for candidate in candidates {
@@ -188,7 +191,7 @@ pub fn ecs_candidate_preferences(
 /// writes to neither, nor to this service's own store.
 pub fn analysed_ecs_services<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -210,7 +213,7 @@ pub fn analysed_ecs_services<Eng: Send + Sync + 'static>(
 /// database, volume and function surfaces of this service are summarised by.
 pub fn analysed_ecs_service_resources<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -231,7 +234,7 @@ pub fn analysed_ecs_service_resources<Eng: Send + Sync + 'static>(
 /// say about the same service.
 pub fn analysed_ecs_service_rows<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -251,7 +254,7 @@ pub fn analysed_ecs_service_rows<Eng: Send + Sync + 'static>(
 /// two that could select differently.
 fn analysed_ecs_service_analyses<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,

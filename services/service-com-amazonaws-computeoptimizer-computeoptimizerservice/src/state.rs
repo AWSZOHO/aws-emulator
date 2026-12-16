@@ -66,6 +66,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 pub mod export;
+// What an inventory analysis reads out of THIS service's store, copied under this service's
+// lock so no other service's store is ever locked while this one is.
+mod analysis_inputs;
+pub use analysis_inputs::*;
 mod ecs_analysis;
 mod ecs_recommendations;
 mod volumes;
@@ -4312,16 +4316,12 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         resource_type: &str,
         account_id: &str,
     ) -> Vec<&PreferenceRecord> {
-        let mut applicable: Vec<(u8, &PreferenceRecord)> = self
-            .preferences
-            .iter()
-            .filter(|(key, _)| key.resource_type == resource_type)
-            .filter_map(|(key, record)| {
-                scope_precedence(key, resource_arn, account_id).map(|rank| (rank, record))
-            })
-            .collect();
-        applicable.sort_by_key(|(rank, _)| *rank);
-        applicable.into_iter().map(|(_, record)| record).collect()
+        records_applying_to_resource_in(
+            &self.preferences,
+            resource_arn,
+            resource_type,
+            account_id,
+        )
     }
 
     /// The stored records that apply to a resource of `resource_type` owned by
@@ -4334,26 +4334,14 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         resource_type: &str,
         account_id: &str,
     ) -> Vec<&PreferenceRecord> {
-        let mut applicable: Vec<(u8, &PreferenceRecord)> = self
-            .preferences
-            .iter()
-            .filter(|(key, _)| key.resource_type == resource_type)
-            .filter_map(|(key, record)| {
-                account_scope_precedence(key, account_id).map(|rank| (rank, record))
-            })
-            .collect();
-        applicable.sort_by_key(|(rank, _)| *rank);
-        applicable.into_iter().map(|(_, record)| record).collect()
+        records_for_account_in(&self.preferences, resource_type, account_id)
     }
 
     /// The look-back period in force for a resource of `resource_type` owned by
     /// `account_id`: the value the most specific record that sets it carries, or
     /// [`DEFAULT_LOOK_BACK_PERIOD`] when none does.
     pub fn effective_look_back_period(&self, resource_type: &str, account_id: &str) -> String {
-        self.records_for_account(resource_type, account_id)
-            .into_iter()
-            .find_map(|record| record.look_back_period.clone())
-            .unwrap_or_else(|| DEFAULT_LOOK_BACK_PERIOD.to_string())
+        effective_look_back_period_in(&self.preferences, resource_type, account_id)
     }
 
     /// Whether the savings members net of Savings Plans and Reserved Instances discounts are
@@ -4414,8 +4402,7 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// [`visible_auto_scaling_group_analyses`]: Self::visible_auto_scaling_group_analyses
     /// [`analysed_resources_by_type`]: Self::analysed_resources_by_type
     pub fn visible_analysed_resources(&self) -> impl Iterator<Item = &AnalysedResource> {
-        let visible = self.enrollment.analysis_visible();
-        self.analysed_resources.iter().filter(move |_| visible)
+        visible_if(self.enrollment.analysis_visible(), &self.analysed_resources).iter()
     }
 }
 
@@ -4462,63 +4449,7 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         resource_type: &str,
         account_id: &str,
     ) -> EffectivePreferences {
-        let applicable = self.records_applying_to_resource(resource_arn, resource_type, account_id);
-        let effective = |field: fn(&PreferenceRecord) -> bool| {
-            applicable.iter().copied().find(|record| field(record))
-        };
-        // The records a preference whose own documentation names only the ACCOUNT and
-        // ORGANIZATION levels resolves over, with no resource level in the walk at all
-        // ([`records_for_account`](Self::records_for_account)); the scope levels a
-        // preference considers are the ones that preference's own documentation names, not
-        // the operation's.
-        let account_and_organization = self.records_for_account(resource_type, account_id);
-        let effective_account_level = |field: fn(&PreferenceRecord) -> bool| {
-            account_and_organization
-                .iter()
-                .copied()
-                .find(|record| field(record))
-        };
-        EffectivePreferences {
-            enhanced_infrastructure_metrics: effective(|record| {
-                record.enhanced_infrastructure_metrics.is_some()
-            })
-            .and_then(|record| record.enhanced_infrastructure_metrics.clone())
-            .unwrap_or_else(|| DEFAULT_ENHANCED_INFRASTRUCTURE_METRICS.to_string()),
-            inferred_workload_types: effective(|record| record.inferred_workload_types.is_some())
-                .and_then(|record| record.inferred_workload_types.clone())
-                .unwrap_or_else(|| INFERRED_WORKLOAD_TYPES_ACTIVE.to_string()),
-            // "Considers all applicable preferences that you might have set at the account
-            // and organization level" — the one preference of this resolution whose own
-            // documentation leaves the resource level OUT, so a `ResourceArn`-scoped record
-            // takes no part in resolving it and, where no account-level or
-            // organization-level record sets it, nothing is in force to report ("if the
-            // preference isn't applied to the recommendations already, then this object
-            // doesn't appear in the response").
-            external_metrics_preference: effective_account_level(|record| {
-                record.external_metrics_preference.is_some()
-            })
-            .and_then(|record| record.external_metrics_preference.clone()),
-            look_back_period: effective(|record| record.look_back_period.is_some())
-                .and_then(|record| record.look_back_period.clone())
-                .unwrap_or_else(|| DEFAULT_LOOK_BACK_PERIOD.to_string()),
-            // "You can only set CPU and memory utilization preferences for the Amazon EC2
-            // instance resource type", so for any other resource type there is no default
-            // to report and the list is empty.
-            utilization_preferences: effective(|record| !record.utilization_preferences.is_empty())
-                .map(|record| record.utilization_preferences.clone())
-                .unwrap_or_else(|| {
-                    if resource_type == RESOURCE_TYPE_EC2_INSTANCE {
-                        default_utilization_preferences()
-                    } else {
-                        Vec::new()
-                    }
-                }),
-            preferred_resources: effective(|record| !record.preferred_resources.is_empty())
-                .map(|record| record.preferred_resources.clone())
-                .unwrap_or_else(default_preferred_resources),
-            savings_estimation_mode: effective(|record| record.savings_estimation_mode.is_some())
-                .and_then(|record| record.savings_estimation_mode.clone()),
-        }
+        effective_preferences_in(&self.preferences, resource_arn, resource_type, account_id)
     }
 
     /// The enrollment this service holds for the member account `account_id`: the record an
@@ -4668,10 +4599,10 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// itself is [`Enrollment::analysis_visible`], which every surface that serves this
     /// service's analysis asks.
     pub fn visible_auto_scaling_group_analyses(&self) -> &[AnalyzedAutoScalingGroup] {
-        if !self.enrollment.analysis_visible() {
-            return &[];
-        }
-        &self.auto_scaling_group_analyses
+        visible_if(
+            self.enrollment.analysis_visible(),
+            &self.auto_scaling_group_analyses,
+        )
     }
 
     /// The analysed resources `account_id` owns, grouped by `RecommendationSourceType` and

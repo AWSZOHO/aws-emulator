@@ -172,7 +172,7 @@ const SQL_SERVER_BILLING_PLATFORMS: &[(&str, &str, &str)] = &[
 /// Amazon EC2 store.
 pub fn analysed_licenses<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,

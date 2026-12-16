@@ -270,11 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the look-back periods in force, the preference
+        // records each sweep resolves a resource's window from, and the analyses this store
+        // holds. The lock is released at the end of this statement, before the sweeps below
+        // lock the inventories of the services that own the resources, so no two stores are
+        // ever held at once — the lock order this crate states for every read that spans
+        // another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did —
         // or that opted back out — reads no findings at all.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetRecommendationSummariesErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -297,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // summarised are the ones of the region the request was signed for.
         let databases = crate::state::analysed_databases(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -308,11 +315,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // findings it reports for them, so the two cannot disagree about how many there are or
         // about any one's finding, risk or cost. The look-back period in force is the one that
         // reader analyses them under, so the two agree on each volume's figures as well.
-        let volume_look_back_period = guard
+        let volume_look_back_period = analysis_inputs
             .effective_look_back_period(crate::state::RESOURCE_TYPE_EBS_VOLUME, &account_id);
         let volumes: Vec<crate::state::AnalysedResource> = crate::state::analysed_volumes(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -328,13 +335,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // force is the one that reader analyses them under, so the two agree on each
         // function's figures as well. A function version the analysis reached no finding for
         // is no row at all: `Summary$name` cannot carry `Unavailable`.
-        let function_look_back_period = guard.effective_look_back_period(
+        let function_look_back_period = analysis_inputs.effective_look_back_period(
             crate::state::SOURCE_TYPE_LAMBDA_FUNCTION,
             &account_id,
         );
         let functions: Vec<crate::state::AnalysedResource> = crate::state::analysed_functions(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -352,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let ecs_services: Vec<crate::state::AnalysedResource> =
             crate::state::analysed_ecs_service_resources(
                 &*self.engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 &account_id,
                 crate::state::now_secs(),
@@ -365,7 +372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request was signed for, which is the region that reader analyses.
         let licenses: Vec<crate::state::AnalysedResource> = crate::state::analysed_licenses(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -385,11 +392,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports for the same instances.
         let observed_instances = crate::state::analysed_instances(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
         );
+        // The whole idle analysis of the account: the resources of its own live inventory the
+        // analysis finds idle and the records this service holds for the resource kinds it
+        // reads no inventory of ([`crate::state::analysed_idle_resources`], the ONE idle
+        // analysis of this service) — so a group's idle counts and savings are exactly the
+        // records `GetIdleRecommendations` reports for the same moment. Swept here, with the
+        // other inventory sweeps, so every store another service owns is read before this
+        // service's own is locked again.
+        let idle_analyses = crate::state::analysed_idle_resources(
+            &*self.engine,
+            &analysis_inputs,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        );
+
+        // This service's own store again, now that every inventory the sweeps read is
+        // unlocked: what it holds for the account — the rows projected from its own analyses
+        // and its findings catalog — is read without any other store being locked, so the two
+        // locks are still never held at once.
+        let guard = state.lock();
         let instances: Vec<crate::state::AnalysedResource> = guard
             .analysed_instance_resources(&observed_instances, &region);
         // The Auto Scaling groups the account owns, by the crate's one rule for it
@@ -456,19 +483,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::SOURCE_TYPE_AUTO_SCALING_GROUP,
             groups.iter().collect(),
         );
-        // The whole idle analysis of the account, grouped by the resource type a summary of it
-        // is reported under: the resources of its own live inventory the analysis finds idle
-        // and the records this service holds for the resource kinds it reads no inventory of
-        // ([`crate::state::analysed_idle_resources`], the ONE idle analysis of this service) —
-        // so a group's idle counts and savings are exactly the records
-        // `GetIdleRecommendations` reports for the same moment.
-        let idle_analyses = crate::state::analysed_idle_resources(
-            &*self.engine,
-            &guard,
-            &region,
-            &account_id,
-            crate::state::now_secs(),
-        );
+        // The idle analysis swept above, grouped by the resource type a summary of it is
+        // reported under.
         let idle = crate::state::idle_analyses_by_source_type(&idle_analyses, &account_id);
         // One summary per resource type this service TRACKS — every value of the
         // `RecommendationSourceType` vocabulary `RecommendationSummary$recommendationResourceType`

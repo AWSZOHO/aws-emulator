@@ -273,8 +273,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
-        if !guard.enrollment.is_opted_in() {
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the refresh every reader reports and the
+        // preference records a recommendation is generated under. The lock is released at the
+        // end of this statement, before the analysis locks the Amazon EC2 inventory and the
+        // metric store, so no two stores are ever held at once — the lock order this crate
+        // states for every read that spans another service's store
+        // ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetEC2InstanceRecommendationsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -292,7 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was written. Derived from the store, so every read reports the same instant — the
         // rule every recommendation reader of this service reports its refresh with
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
         // The instances this request asks about: the account's whole analysed inventory in
         // this Region — the Amazon EC2 instances it runs there, analysed from that service's
@@ -302,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of it.
         let analysed = crate::state::analysed_instances(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -330,7 +337,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|instance| {
                 let arn = instance.instance_arn(&region);
-                let preferences = guard.effective_preferences_for(
+                let preferences = analysis_inputs.effective_preferences_for(
                     &arn,
                     crate::state::RESOURCE_TYPE_EC2_INSTANCE,
                     &instance.account_id,
@@ -389,7 +396,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
             .collect();
-        drop(guard);
 
         Ok(GetEC2InstanceRecommendationsOutput {
             next_token,

@@ -113,7 +113,7 @@ const RECORD_OPENING: char = '{';
 /// [`MAX_ANALYSED_RUN_REPORTS`] and [`MAX_ANALYSED_SAMPLES`] bound every one of them.
 pub fn analysed_functions<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,

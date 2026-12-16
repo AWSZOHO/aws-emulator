@@ -26,7 +26,9 @@
 //!
 //! Reads only: the Amazon EC2 inventory and the CloudWatch series are another service's state,
 //! and nothing here writes to either, nor to this service's own store. Each store is read
-//! under its OWN lock, taken and released in turn, so no two of them are ever held at once;
+//! under its OWN lock, taken and released in turn, so no two of them are ever held at once —
+//! this service's store included, which the caller copies what the analysis needs out of
+//! before it calls ([`AnalysisInputs`]);
 //! and the sweep is bounded by [`MAX_ANALYSED_INSTANCES`], so no number of instances another
 //! service's store holds can size the work one request does.
 
@@ -191,10 +193,12 @@ const MIB_PER_GIB: f64 = 1_024.0;
 ///
 /// Two bounded passes, each under ONE store's lock: WHICH instances this endpoint analyses and
 /// what each runs is snapshotted from the Amazon EC2 store, then what was published for each is
-/// read from the metric store.
+/// read from the metric store. What this service itself holds for the account was copied out of
+/// its store before the call ([`AnalysisInputs`]), so none of those locks is taken while this
+/// service's own is held.
 pub fn analysed_instances<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -468,7 +472,7 @@ const WORKLOAD_DAEMONS: &[(&str, &[&str])] = &[
 /// One instance of the account's Amazon EC2 inventory as the analysis this service reports, or
 /// `None` for one it has nothing to compute a recommendation from (see [`analysed_instances`]).
 fn observed_instance(
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
     candidate: AnalysedCandidate,
     region: &str,

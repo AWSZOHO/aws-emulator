@@ -331,6 +331,39 @@ pub const MISSING_DESTINATION_MESSAGE: &str =
 pub const EXPORT_JOB_LIMIT_MESSAGE: &str = "Export job limit exceeded. You can only have one \
      active job per resource type at a time.";
 
+/// Why `jobs` may not take a new export job of `resource_type` at the endpoint of `region` at
+/// `now`, or `None` when it may: the ONE admission rule of this surface.
+///
+/// Two conditions, both of them about what the store already holds: an export of the same
+/// resource type is still in flight at this endpoint ("You can only have one active job per
+/// resource type at a time", [`EXPORT_JOB_LIMIT_MESSAGE`]), and the store is at the number of
+/// jobs this emulator holds ([`super::MAX_EXPORT_JOBS`]), past which a new job would grow the
+/// store without bound.
+///
+/// Stated once and applied by [`create_export_job`] under the lock that STORES the job, so the
+/// two bounds decide the insert itself rather than a moment before it, and applied again before
+/// the analysis is swept so a request already over them is refused without that work.
+fn export_admission_rejection(
+    jobs: &super::ExportJobStore,
+    region: &str,
+    resource_type: &str,
+    now: f64,
+) -> Option<ExportRefusal> {
+    if jobs.in_progress_in(region, resource_type, now).is_some() {
+        return Some(ExportRefusal::LimitExceeded(
+            EXPORT_JOB_LIMIT_MESSAGE.to_string(),
+        ));
+    }
+    if !jobs.can_hold() {
+        return Some(ExportRefusal::LimitExceeded(format!(
+            "The request exceeds a limit of the service: this emulator holds at most {} \
+             recommendation export jobs.",
+            super::MAX_EXPORT_JOBS
+        )));
+    }
+    None
+}
+
 /// The columns of an export file: the fields the request asked for, in the order it asked for
 /// them, or — for a request that names none — every field the resource type's
 /// `Exportable*Field` enum declares.
@@ -577,7 +610,6 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
     let region = super::request_region(ctx);
     let now = super::now_secs();
 
-    let mut guard = state.lock();
     // `includeMemberAccounts` asks for "recommendations for resources in all member accounts
     // of the organization", which only an organization's management account or delegated
     // administrator has, so a caller that manages none is refused rather than handed a job
@@ -591,28 +623,6 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
     {
         return Err(ExportRefusal::InvalidParameter(message.to_string()));
     }
-    if !guard.enrollment.is_opted_in() {
-        return Err(ExportRefusal::OptInRequired);
-    }
-
-    guard.export_jobs.prune_expired(now);
-
-    if guard
-        .export_jobs
-        .in_progress_in(&region, request.resource_type, now)
-        .is_some()
-    {
-        return Err(ExportRefusal::LimitExceeded(
-            EXPORT_JOB_LIMIT_MESSAGE.to_string(),
-        ));
-    }
-    if !guard.export_jobs.can_hold() {
-        return Err(ExportRefusal::LimitExceeded(format!(
-            "The request exceeds a limit of the service: this emulator holds at most {} \
-             recommendation export jobs.",
-            super::MAX_EXPORT_JOBS
-        )));
-    }
 
     // `recommendationPreferences$cpuVendorArchitectures` is a list of the modelled
     // `CpuVendorArchitecture` enum, so the request boundary has already refused any value
@@ -623,7 +633,31 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         .and_then(|preferences| preferences.cpu_vendor_architectures)
         .unwrap_or_default();
 
-    let job_id = guard.export_jobs.mint_job_id();
+    // Phase one, under THIS service's lock alone: the gates that read this store, the expiry
+    // the clock already owes its export jobs, the id this job is minted with, and the inputs
+    // the analyses below read out of this store. The lock is released at the end of this
+    // block, before any analysis locks the inventory of the service that owns the resources,
+    // so no two stores are ever held at once ([`super::AnalysisInputs`], the lock order every
+    // read of this crate that spans another service's store follows).
+    let (job_id, analysis_inputs) = {
+        let mut guard = state.lock();
+        if !guard.enrollment.is_opted_in() {
+            return Err(ExportRefusal::OptInRequired);
+        }
+
+        guard.export_jobs.prune_expired(now);
+
+        if let Some(refusal) =
+            export_admission_rejection(&guard.export_jobs, &region, request.resource_type, now)
+        {
+            return Err(refusal);
+        }
+
+        let job_id = guard.export_jobs.mint_job_id();
+        let analysis_inputs = super::AnalysisInputs::snapshot(&guard);
+        (job_id, analysis_inputs)
+    };
+
     let (key, metadata_key) = super::export_destination_keys(
         request.destination.key_prefix.as_deref(),
         ::engine::emulator_account_id(),
@@ -653,7 +687,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_databases: if request.resource_type == RESOURCE_TYPE_RDS_DB_INSTANCE {
             super::analysed_databases(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -668,7 +702,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_ecs_services: if request.resource_type == RESOURCE_TYPE_ECS_SERVICE {
             super::analysed_ecs_services(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -685,7 +719,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_volumes: if request.resource_type == RESOURCE_TYPE_EBS_VOLUME {
             super::analysed_volumes(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -702,7 +736,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_functions: if request.resource_type == RESOURCE_TYPE_LAMBDA_FUNCTION {
             super::analysed_functions(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -719,7 +753,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_instances: if request.resource_type == RESOURCE_TYPE_EC2_INSTANCE {
             super::analysed_instances(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -734,7 +768,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         analysed_licenses: if request.resource_type == RESOURCE_TYPE_LICENSE {
             super::analysed_licenses(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -752,7 +786,7 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         ) {
             super::analysed_idle_resources(
                 &**engine,
-                &guard,
+                &analysis_inputs,
                 &region,
                 ::engine::emulator_account_id(),
                 now,
@@ -761,6 +795,21 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
             Vec::new()
         },
     };
+    // Phase two, under THIS service's lock alone again, now that every inventory the sweeps
+    // above read is unlocked: the job is recorded with the files computed from the analysis as
+    // it stood, so the two locks are still never held at once.
+    //
+    // The admission rule is applied HERE, under the lock that stores the job, so the bound on
+    // how many jobs this store holds and the one in-progress export per region and resource
+    // type both decide the insert itself: two requests admitted at the same instant cannot both
+    // be stored past the limit. Phase one applies the same rule so a request that is already
+    // over it is refused before the analysis is swept, rather than after.
+    let mut guard = state.lock();
+    if let Some(refusal) =
+        export_admission_rejection(&guard.export_jobs, &region, request.resource_type, now)
+    {
+        return Err(refusal);
+    }
     // The destination this call answers is the job's own, so it names exactly the objects
     // `DescribeRecommendationExportJobs` reports for the job and exactly the objects the
     // completed job writes.

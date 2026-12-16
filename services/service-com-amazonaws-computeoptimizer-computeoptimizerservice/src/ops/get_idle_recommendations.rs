@@ -354,8 +354,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::IDLE_MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
-        if !guard.enrollment.is_opted_in() {
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the refresh every reader reports and the
+        // preference records the analysis resolves each resource's look-back window from. The
+        // lock is released at the end of this statement, before the idle analysis locks the
+        // inventories of the services that own the resources, so no two stores are ever held
+        // at once — the lock order this crate states for every read that spans another
+        // service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(GetIdleRecommendationsErrorModeled::OptInRequiredException(
                 OptInRequiredException {
                     message: Some("The account is not opted in to Compute Optimizer.".to_string()),
@@ -369,7 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was written. Derived from the store, so every read reports the same instant — the
         // same rule the other recommendation readers of this service report their refresh
         // with ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
         // Every idle resource recommendation this endpoint has to report: the whole idle
         // analysis of the requested account, as the endpoint in this Region reports it — the
@@ -399,29 +406,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account (see [`foreign_account`]), so a recommendation recorded against another
         // account is not part of what this caller can be told — scoping, not a selection the
         // request can widen.
-        let analysed: Vec<IdleRecommendation> = crate::state::analysed_idle_resources(
+        let idle_analyses = crate::state::analysed_idle_resources(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
-        )
-        .iter()
-        .map(|analysis| {
-            let after_discounts = guard.reports_savings_after_discounts(
-                &analysis.arn_in(&region),
-                crate::state::RESOURCE_TYPE_IDLE,
-                &analysis.account_id,
-            );
-            let look_back_period = crate::state::idle_look_back_period(&guard, analysis, &region);
-            analysis.to_recommendation(
-                &region,
-                &look_back_period,
-                after_discounts,
-                last_refresh_timestamp,
-            )
-        })
-        .collect();
+        );
+        // This service's own store again, now that the inventories the sweep read are no
+        // longer locked: the preferences in force for each idle resource are this store's own
+        // record and reading them locks nothing else, so the two locks are still never held at
+        // once.
+        let guard = state.lock();
+        let analysed: Vec<IdleRecommendation> = idle_analyses
+            .iter()
+            .map(|analysis| {
+                let after_discounts = guard.reports_savings_after_discounts(
+                    &analysis.arn_in(&region),
+                    crate::state::RESOURCE_TYPE_IDLE,
+                    &analysis.account_id,
+                );
+                let look_back_period =
+                    crate::state::idle_look_back_period(&guard, analysis, &region);
+                analysis.to_recommendation(
+                    &region,
+                    &look_back_period,
+                    after_discounts,
+                    last_refresh_timestamp,
+                )
+            })
+            .collect();
 
         // The resources the request NAMED that this endpoint has no idle recommendation for:
         // the entries of the answer's `errors` list, which the model declares as the resources

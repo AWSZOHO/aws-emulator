@@ -252,11 +252,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the look-back period in force and the refresh
+        // every reader reports. The lock is released at the end of this statement, before the
+        // analysis locks the AWS Lambda inventory and the metric store, so no two stores are
+        // ever held at once — the lock order this crate states for every read that spans
+        // another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
         // that opted back out — reads no recommendations at all.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetLambdaFunctionRecommendationsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -276,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `PutRecommendationPreferences`), so no stored record can move it off the service
         // default — resolving it here rather than naming the default is what keeps that a
         // property of the preference rules instead of a second rule stated here.
-        let look_back_period = guard
+        let look_back_period = analysis_inputs
             .effective_look_back_period(crate::state::SOURCE_TYPE_LAMBDA_FUNCTION, &account_id);
 
         // When these recommendations were last generated: the analysis the account's
@@ -284,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was written. Derived from the store, so every read reports the same instant — the
         // same rule this service's other recommendation readers report their refresh with
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
         // The functions this request asks about: the account's whole analysed inventory in
         // this Region — the function versions AWS Lambda holds for it, each with the
@@ -298,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answer.
         let analysed = crate::state::analysed_functions(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -328,7 +334,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching: Vec<LambdaFunctionRecommendation> = selected
             .into_iter()
             .map(|function| {
-                let after_discounts = guard.reports_savings_after_discounts(
+                let after_discounts = analysis_inputs.reports_savings_after_discounts(
                     &function.function_arn(&region),
                     crate::state::SOURCE_TYPE_LAMBDA_FUNCTION,
                     &function.account_id,

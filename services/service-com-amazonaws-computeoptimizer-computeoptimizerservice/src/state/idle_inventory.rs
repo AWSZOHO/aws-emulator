@@ -396,9 +396,13 @@ pub fn idle_auto_scaling_group_analysis(
 /// The live records are ordered by the resource's own identity, so the sequence a page of this
 /// analysis walks is the same sequence on every call, whatever order another service's store
 /// iterates its resources in.
+///
+/// `store` is what the caller copied out of this service's store before releasing its lock
+/// ([`AnalysisInputs`]), so none of the inventories swept below is locked while this service's
+/// own store is.
 pub fn analysed_idle_resources<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,

@@ -249,8 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
-        if !guard.enrollment.is_opted_in() {
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the look-back period in force and the refresh
+        // every reader reports. The lock is released at the end of this statement, before the
+        // analysis locks the Amazon EC2 inventory and the metric store, so no two stores are
+        // ever held at once — the lock order this crate states for every read that spans
+        // another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetEBSVolumeRecommendationsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -265,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The look-back period in force for this account's EBS volumes decides which
         // samples each recommendation analyses, so it is resolved once per request.
-        let look_back_period = guard
+        let look_back_period = analysis_inputs
             .effective_look_back_period(crate::state::RESOURCE_TYPE_EBS_VOLUME, &account_id);
 
         // When these recommendations were last generated: the analysis the account's
@@ -273,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was written. Derived from the store, so every read reports the same instant —
         // the same rule `GetAutoScalingGroupRecommendations` reports its refresh with
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
         // The volumes this request asks about: the account's analysed inventory in this
         // Region — the Amazon EBS volumes Amazon EC2 holds for it, each with the utilization
@@ -292,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it rejected — so it reports no error.
         let analysed = crate::state::analysed_volumes(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
@@ -321,7 +327,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching: Vec<VolumeRecommendation> = selected
             .into_iter()
             .map(|volume| {
-                let after_discounts = guard.reports_savings_after_discounts(
+                let after_discounts = analysis_inputs.reports_savings_after_discounts(
                     &volume.volume_arn(&region),
                     crate::state::RESOURCE_TYPE_EBS_VOLUME,
                     &volume.account_id,

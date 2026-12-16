@@ -143,7 +143,7 @@ pub const RDS_REASON_CPU_UNDERPROVISIONED: &str = "CPUUnderprovisioned";
 /// and this never writes to either, nor to this service's own store.
 pub fn analysed_databases<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -215,7 +215,7 @@ pub fn analysed_databases<Eng: Send + Sync + 'static>(
 /// `arn_resource` is the instance's REGION-FREE identity (`db:<identifier>`), which the
 /// caller already holds because it is what it selects a recorded row by.
 fn analysed_database(
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
     record: &rds::state::DbInstanceRecord,
     arn_resource: String,

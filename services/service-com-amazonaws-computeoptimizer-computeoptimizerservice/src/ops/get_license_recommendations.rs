@@ -308,11 +308,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the look-back period in force and the refresh
+        // every reader reports. The lock is released at the end of this statement, before the
+        // analysis locks the Amazon EC2 inventory and the application registry, so no two
+        // stores are ever held at once — the lock order this crate states for every read that
+        // spans another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
         // that opted back out — reads no recommendations at all.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(GetLicenseRecommendationsErrorModeled::OptInRequiredException(
                 OptInRequiredException {
                     message: Some("The account is not opted in to Compute Optimizer.".to_string()),
@@ -325,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // period each recommendation reports as analysed, resolved once per request through
         // this service's ONE resolution, so a reader and
         // `GetEffectiveRecommendationPreferences` cannot disagree about it.
-        let look_back_period = guard
+        let look_back_period = analysis_inputs
             .effective_look_back_period(crate::state::SOURCE_TYPE_LICENSE, &account_id);
 
         // When these recommendations were last generated: the analysis the account's
@@ -333,7 +339,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was written. Derived from the store, so every read reports the same instant — the
         // same rule this service's other recommendation readers report their refresh with
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
         // The account's licensed instances in this Region, each with the ARN it is reported
         // under, resolved through the ONE rule every license surface of this service reads
@@ -343,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // enrollment started is due, the same gate that rule applies for every reader.
         let analysed = crate::state::analysed_licenses(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),

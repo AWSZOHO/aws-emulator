@@ -115,7 +115,7 @@ const ROOT_DEVICE_NAMES: [&str; 2] = [
 /// and this never writes to either, nor to this service's own store.
 pub fn analysed_volumes<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,
@@ -144,7 +144,7 @@ pub fn analysed_volumes<Eng: Send + Sync + 'static>(
 /// and this never writes to either, nor to this service's own store.
 pub fn observed_volumes<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    store: &AnalysisInputs,
     region: &str,
     account_id: &str,
     now: f64,

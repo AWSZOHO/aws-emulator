@@ -348,11 +348,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below and the preference records the analysis resolves
+        // each database's look-back window from. The lock is released at the end of this
+        // statement, before the analysis locks the Amazon RDS inventory and the metric store,
+        // so no two stores are ever held at once — the lock order this crate states for every
+        // read that spans another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
         // that opted back out — reads no recommendations at all.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetRDSDatabaseRecommendationsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -364,7 +370,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        let store = &*guard;
 
         // The databases the request selects: those the account it asks about holds an analysis
         // for, of the named resources, whose recommendation satisfies every filter. WHICH
@@ -381,11 +386,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recommendation, so they select on exactly the values the response carries.
         let analysed = crate::state::analysed_databases(
             &*self.engine,
-            store,
+            &analysis_inputs,
             &region,
             &account_id,
             crate::state::now_secs(),
         );
+        // This service's own store again, now that the inventory and the metric store are no
+        // longer locked: how a row is REPORTED is this store's own rule and reads no other
+        // service's state, so the two locks are still never held at once.
+        let guard = state.lock();
+        let store = &*guard;
         // Each selected database with the ARN this endpoint reports it under, which is also the
         // BOUNDARY the walk below resumes by: the ARN is derived from the analysed row itself
         // ([`crate::state::AnalysedResource::arn_in`]), so every item of this sequence carries

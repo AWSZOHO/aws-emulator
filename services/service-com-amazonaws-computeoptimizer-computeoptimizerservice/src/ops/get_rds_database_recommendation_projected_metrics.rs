@@ -290,11 +290,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|preferences| preferences.cpu_vendor_architectures.clone())
             .unwrap_or_default();
 
-        let guard = state.lock();
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below and the preference records the analysis resolves
+        // each database's look-back window from. The lock is released at the end of this
+        // statement, before the analysis locks the Amazon RDS inventory and the metric store,
+        // so no two stores are ever held at once — the lock order this crate states for every
+        // read that spans another service's store ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
         // that opted back out — reads no recommendation and no projection of one.
-        if !guard.enrollment.is_opted_in() {
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetRDSDatabaseRecommendationProjectedMetricsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -319,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly as one this service holds no analysis for.
         let analysed = crate::state::analysed_databases(
             &*self.engine,
-            &guard,
+            &analysis_inputs,
             &region,
             ::engine::emulator_account_id(),
             crate::state::now_secs(),
