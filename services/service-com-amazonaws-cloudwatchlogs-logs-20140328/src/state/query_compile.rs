@@ -382,18 +382,19 @@ fn compile_stage(
         // it acts on. It is the clause a compile failure about the command itself points at
         // ([`already_defined_failure`]).
         let clause = (command_offset, command_offset + trimmed.chars().count());
-        // What the command ACTS ON, as a span: its operand, without the command word before it.
-        let operand = {
-            let trimmed_arguments = arguments.trim();
-            let at = arguments_offset + leading_blank_chars(arguments);
-            (at, at + trimmed_arguments.chars().count())
+        // The clause a compile failure about the OPERANDS of a call inside the stage points at:
+        // the whole command, because a command acts on ONE operand clause and its calls are
+        // counted in it — except in the one command whose operand is a LIST of expressions the
+        // compiler reads as expressions of its own, the aggregations a `stats` folds and the
+        // keys it groups by, where each of those expressions is counted on its own, so the
+        // clause is the offending CALL (recorded: a call given a number of arguments its
+        // function does not take is placed at the whole command, and at the offending call
+        // alone inside a `stats`).
+        let call_clause = if lowercased == STATS {
+            functions::ArgumentCountClause::OffendingCall
+        } else {
+            functions::ArgumentCountClause::Command(clause)
         };
-        // The clause a compile failure about a CALL inside the stage points at: the whole
-        // command, except in the one command whose operand is a list of EXPRESSIONS the
-        // compiler reads as expressions of its own — the aggregation a `stats` folds — where it
-        // is that list (recorded: a call given a number of arguments its function does not take
-        // is placed at the whole command, and at the aggregation alone inside a `stats`).
-        let call_clause = if lowercased == STATS { operand } else { clause };
         if lowercased == PARSE || lowercased == FILTER {
             check_regex_pattern(&lowercased, arguments, arguments_offset)?;
         }

@@ -7,8 +7,10 @@
 //! CALL — a function it resolves by name, and a function whose grammar form is written over a
 //! list of operands, the list being part of that form — has its operand count judged, so a call
 //! short of the operands its signature requires is refused with `MalformedQueryException`,
-//! `Too Few Arguments` and the span of the offending command in the query the service compiled,
-//! and starts nothing. Only a function the grammar writes in a FIXED operand form (a
+//! `Too Few Arguments` and the span, in the query the service compiled, of the clause whose
+//! operands it counted: the offending command, or the offending call itself inside the one
+//! command acting on a LIST of expressions each read on its own (`stats`), and starts nothing.
+//! Only a function the grammar writes in a FIXED operand form (a
 //! one-operand arithmetic operation, a selection a `stats` command computes over its group) is
 //! no call at all when it is written with operands that form does not admit, and its query
 //! carries the fixed sentence of a compile failure the service states no diagnosis for.
@@ -138,7 +140,7 @@ async fn refused(logs: &Logs, case: &str, group: &str, window: (i64, i64), query
     without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED)
 }
 
-/// The place the refusal states for the command `clause` of `query_string`: the offsets of its
+/// The place the refusal states for the `clause` of `query_string`: the offsets of its
 /// first and its last character in the query the service COMPILED for the request.
 fn clause_span(group: &str, window: (i64, i64), query_string: &str, clause: &str) -> (usize, usize) {
     let byte = query_string
@@ -151,7 +153,8 @@ fn clause_span(group: &str, window: (i64, i64), query_string: &str, clause: &str
 
 /// RULE: a call the compiler reads as a call — including one whose grammar form is written over
 /// a LIST of operands — and that is short of the operands its signature requires is refused with
-/// `Too Few Arguments` and the span of the offending command in the compiled query.
+/// `Too Few Arguments` and the span, in the compiled query, of the clause whose operands it
+/// counted.
 #[tokio::test]
 async fn a_list_form_call_given_no_operand_is_refused_with_too_few_arguments_and_the_span() {
     let logs = Logs::new();
@@ -202,12 +205,13 @@ async fn a_list_form_call_given_no_operand_is_refused_with_too_few_arguments_and
         ),
         (
             // Inside the one command whose operand is a list of EXPRESSIONS the compiler reads
-            // on their own, the span is that list: the command word is no part of the
-            // expression it could not build (recorded for the aggregations of a `stats`).
+            // on their own, each is counted on its own, so the span is the offending CALL: the
+            // aggregation standing before it is no part of the expression that could not be
+            // built (recorded for a call in the grouping clause of a `stats`).
             "a list-form call in an aggregation's grouping clause",
             GROUP,
             "stats count(*) as n by greatest()",
-            "count(*) as n by greatest()",
+            "greatest()",
         ),
     ];
 

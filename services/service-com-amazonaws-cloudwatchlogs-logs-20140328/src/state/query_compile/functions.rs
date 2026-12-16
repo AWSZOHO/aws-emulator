@@ -128,16 +128,23 @@ fn is_named_function(name: &str) -> bool {
 /// `command` says which command's arguments these are, because that decides what text inside
 /// them is a LITERAL rather than something to read as a call: the pattern a `parse` or
 /// `filter` command matches with is the caller's own text and names no function
-/// ([`masked_literals`]). `operand` is the span of what the command ACTS ON — the arguments
-/// without the command word — which is what a failure about the CALL'S PLACE in it, rather than
-/// about its name, points at.
+/// ([`masked_literals`]). `counted` says which clause a failure about the CALL'S OPERANDS,
+/// rather than about its name, points at ([`ArgumentCountClause`]).
 pub(super) fn function_call_failure(
     command: &str,
     arguments: &str,
     arguments_offset: usize,
-    operand: (usize, usize),
+    counted: ArgumentCountClause,
 ) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    // Where a failure about the operands of `call` is placed, read off the clause the stage
+    // counts them in ([`ArgumentCountClause`]).
+    let counted_clause = |call: &Call| match counted {
+        ArgumentCountClause::Command(span) => span,
+        ArgumentCountClause::OffendingCall => {
+            (arguments_offset + call.at, arguments_offset + call.end)
+        }
+    };
     for call in calls(&characters) {
         if !is_named_function(&call.name) {
             // The offending clause is the whole CALL — the name, its brackets and the
@@ -167,11 +174,9 @@ pub(super) fn function_call_failure(
         // A function computes over the arguments it is DEFINED to take, so a call handing it a
         // number of them its signature does not admit — fewer than it requires, or more than it
         // is written over — computes nothing ([`FUNCTION_ARITIES`]). What is wrong is not the
-        // name but the CALL, so the text at fault is what the offending COMMAND ACTS ON — the
-        // operand it was given, which is the clause this service points such a failure at
-        // (recorded: the pair spans the command's operand and not the command word before it) —
-        // and WHICH SENTENCE it states follows from how the compiler reads the call
-        // ([`argument_count_failure`]).
+        // name but the CALL, so the text at fault is the clause whose operands the compiler
+        // counted ([`ArgumentCountClause`]) — and WHICH SENTENCE it states follows from how the
+        // compiler reads the call ([`argument_count_failure`]).
         if let Some(arity) = function_arity(&call.name) {
             let given = argument_count(&characters, &call);
             if let Some(detail) = arity.unmet_by(&call.name, given) {
@@ -179,22 +184,21 @@ pub(super) fn function_call_failure(
                     &call.name,
                     given < arity.least,
                     detail,
-                    operand,
+                    counted_clause(&call),
                 ));
             }
         }
         // A PERIOD is the span of time a call buckets or truncates to, written as a number and a
         // unit (`1m`, `1h`): text that is no span of time is no period, so the call is short of
         // an argument it is defined over, which is the same fault — and is stated at the same
-        // clause — as handing it a count its signature does not admit: the offending COMMAND,
-        // which is what this service points every argument-count failure at.
+        // clause — as handing it a count its signature does not admit.
         if let Some(period) = period_argument(&characters, &call) {
             if !is_written_as_a_period(&period.text) {
                 return Some(argument_count_failure(
                     &call.name,
                     true,
                     format!("The function {} takes a period, such as 1m.", call.name),
-                    operand,
+                    counted_clause(&call),
                 ));
             }
         }
@@ -494,17 +498,35 @@ fn call_end(characters: &[char], open: usize) -> usize {
 /// The fixed text such a refusal opens with, the name the call used following it.
 const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
 
+/// The clause a failure about the OPERANDS a call was given points at
+/// ([`argument_count_failure`]) — which is the clause whose operands the compiler counted, and
+/// that follows from the grammar of the command the call stands in.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ArgumentCountClause {
+    /// The span given: the offending COMMAND, which is what a command acting on ONE operand
+    /// clause has its calls counted in (recorded: the pair spans the whole command, the command
+    /// word before the call included).
+    Command((usize, usize)),
+    /// The offending CALL itself — its name through the bracket that closes it — which is what a
+    /// command acting on a LIST of expressions, each read as an expression of its own, has its
+    /// calls counted in (recorded: a bucketing call in the grouping clause of a `stats` is
+    /// reported from its own name to its own closing bracket, and not from the aggregation
+    /// before it).
+    OffendingCall,
+}
+
 /// A call handed a number of arguments its function is not written over, as the failure the
 /// query is refused with: `detail` is the compiler's own account of what is wrong, which the
 /// modelled `QueryCompileError` carries beside the place, `too_few` says which way the count is
-/// wrong, and `clause` is the span of the command that writes the call.
+/// wrong, and `clause` is the span of the text whose operands the compiler counted
+/// ([`ArgumentCountClause`]).
 ///
 /// WHICH SENTENCE the refusal states follows from how the compiler reads the call:
 ///
 /// * a function the compiler reads AS A CALL — one it resolves by name, and one whose grammar
 ///   form is written over a LIST of operands, where the list itself is what that form writes —
 ///   has its operands counted after the call is read, so the refusal names which way the count
-///   is wrong and the span of the offending command, the way this service's positional
+///   is wrong and the span of that clause, the way this service's positional
 ///   diagnostics state one ([`TOO_FEW_ARGUMENTS_LABEL`], [`super::already_defined_failure`]);
 /// * a function the query grammar admits only in a FIXED operand form of its own
 ///   ([`is_fixed_operand_form`]) is not read as a call at all when its operands are not the
@@ -543,7 +565,7 @@ fn argument_count_failure(
 }
 
 /// The fixed text a call given FEWER arguments than its function takes is refused with, the
-/// span of the offending command following it. It states which way the call is wrong and
+/// span of the clause at fault following it. It states which way the call is wrong and
 /// nothing else: neither the name the call used nor how many arguments either side counted.
 const TOO_FEW_ARGUMENTS_LABEL: &str = "Too Few Arguments";
 
@@ -905,7 +927,8 @@ fn is_name_character(character: char) -> bool {
 mod tests {
     use super::{
         aggregate_call_failure, argument_count, calls, function_call_failure, is_named_function,
-        masked_literals, NAMED_FUNCTIONS,
+        masked_literals, ArgumentCountClause, NAMED_FUNCTIONS, TOO_FEW_ARGUMENTS_LABEL,
+        TOO_MANY_ARGUMENTS_LABEL,
     };
     use crate::state::insights::expression::{GROUPING_FUNCTIONS, SCALAR_FUNCTIONS};
 
@@ -992,7 +1015,12 @@ mod tests {
             ),
         ];
         for (case, command, arguments, expected) in cases {
-            let found = function_call_failure(command, arguments, 0, (0, arguments.len()));
+            let found = function_call_failure(
+                command,
+                arguments,
+                0,
+                ArgumentCountClause::Command((0, arguments.len())),
+            );
             assert_eq!(
                 found.is_some(),
                 expected,
@@ -1152,12 +1180,95 @@ mod tests {
             // The clause the refusal points at is the whole command; these rows state the
             // arguments alone, so the clause spans the text in hand.
             let clause = (0, arguments.chars().count() + 1);
-            let found = function_call_failure(command, arguments, 0, clause);
+            let found =
+                function_call_failure(command, arguments, 0, ArgumentCountClause::Command(clause));
             let said = found.as_ref().and_then(|failure| failure.refusal.clone());
             assert_eq!(
                 said.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// RULE: a refusal about the OPERANDS a call was given is placed at the clause whose
+    /// operands the compiler counted — the offending CALL itself, its own name through its own
+    /// closing bracket, where each expression of the clause is counted on its own, and the span
+    /// of the whole clause where the command acts on ONE operand clause.
+    ///
+    /// The rows span which way the operands are wrong (too few, too many, and a period that
+    /// names no span of time), where the offending call stands (the aggregation, the grouping
+    /// clause, aliased, and nested inside another call), and both placements over the same text.
+    #[test]
+    fn an_operand_count_failure_is_placed_at_the_clause_whose_operands_were_counted() {
+        // (case, the arguments text, the call the span covers where each expression is counted
+        // on its own, the label the refusal states)
+        let cases: [(&str, &str, &str, &str); 6] = [
+            (
+                "a bucket whose period names no unit",
+                " count(*) as n by bin(5)",
+                "bin(5)",
+                TOO_FEW_ARGUMENTS_LABEL,
+            ),
+            (
+                "an aliased bucket whose period names no unit",
+                " count(*) as n by bin(5) as slot",
+                "bin(5)",
+                TOO_FEW_ARGUMENTS_LABEL,
+            ),
+            (
+                "a bucket whose period is separated from its unit",
+                " count(*) as n by bin(5 m)",
+                "bin(5 m)",
+                TOO_FEW_ARGUMENTS_LABEL,
+            ),
+            (
+                "an aggregation given no field",
+                " sum() as total by bin(1m)",
+                "sum()",
+                TOO_FEW_ARGUMENTS_LABEL,
+            ),
+            (
+                "a nested call given one argument too many",
+                " sum(ispresent(v, note)) as n",
+                "ispresent(v, note)",
+                TOO_MANY_ARGUMENTS_LABEL,
+            ),
+            (
+                "a bucketing call given one argument too many",
+                " count(*) as n by bin(a, b, 1m)",
+                "bin(a, b, 1m)",
+                TOO_MANY_ARGUMENTS_LABEL,
+            ),
+        ];
+        for (case, arguments, clause, label) in cases {
+            let byte = arguments
+                .find(clause)
+                .unwrap_or_else(|| panic!("case {case:?}: the row's text carries {clause:?}"));
+            let first = arguments[..byte].chars().count();
+            let at_the_call = format!(
+                "{label} ([{first},{}])",
+                first + clause.chars().count() - 1
+            );
+            let found =
+                function_call_failure("stats", arguments, 0, ArgumentCountClause::OffendingCall);
+            let said = found.as_ref().and_then(|failure| failure.refusal.clone());
+            assert_eq!(
+                said.as_deref(),
+                Some(at_the_call.as_str()),
+                "case {case:?}: expected {at_the_call:?}, got {found:?}"
+            );
+            // The same text counted in ONE operand clause is placed at that clause instead; the
+            // rows state the arguments alone, so the clause spans the text in hand.
+            let whole = (0, arguments.chars().count() + 1);
+            let placed =
+                function_call_failure("fields", arguments, 0, ArgumentCountClause::Command(whole));
+            let at_the_clause = format!("{label} ([0,{}])", arguments.chars().count());
+            let stated = placed.as_ref().and_then(|failure| failure.refusal.clone());
+            assert_eq!(
+                stated.as_deref(),
+                Some(at_the_clause.as_str()),
+                "case {case:?}: expected {at_the_clause:?}, got {placed:?}"
             );
         }
     }

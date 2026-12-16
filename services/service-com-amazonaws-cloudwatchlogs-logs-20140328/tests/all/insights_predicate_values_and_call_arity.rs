@@ -403,12 +403,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields isIpInSubnet(v, '10.0.0.0/8', 1) as i",
         ),
         (
-            // The span is the command's operand wherever the call stands in it, for the one
-            // command whose operand is a list of expressions the compiler reads on their own.
+            // Inside the one command whose operand is a LIST of expressions the compiler reads
+            // on their own, each expression is counted on its own, so the span is the offending
+            // CALL — here the nested presence test, not the aggregation that carries it.
             "a call that is wrong further along the pipeline",
             "fields @message | stats sum(ispresent(v, note)) as n",
             TOO_MANY_ARGUMENTS,
-            "sum(ispresent(v, note)) as n",
+            "ispresent(v, note)",
         ),
     ];
 

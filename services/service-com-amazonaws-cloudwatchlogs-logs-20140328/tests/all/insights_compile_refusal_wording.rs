@@ -518,12 +518,14 @@ async fn an_undiagnosed_compile_fault_is_refused_with_the_fixed_text_alone() {
 }
 
 /// RULE: a call handed a number of arguments its function does not take is refused with WHICH
-/// WAY the count is wrong and the span of the offending command in the compiled query — for a
+/// WAY the count is wrong and the span, in the compiled query, of the clause whose operands the
+/// compiler counted — the offending command, or the offending call itself inside the one command
+/// acting on a LIST of expressions each read on its own — for a
 /// function the compiler resolves BY NAME; a function the grammar admits only in a form of its
 /// own (the arithmetic functions, and the selections a `stats` command computes) is no
 /// expression at all when it is written that way, so its query is refused with the fixed text of
 /// a compile failure the service states no diagnosis for. Either way the modelled detail carries
-/// the offending command's place.
+/// that clause's place.
 #[tokio::test]
 async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_direction_and_the_span() {
     let logs = Logs::new();
@@ -575,13 +577,14 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
             "fields jsonParse(raw, i, j) as m",
         ),
         (
-            // Inside the one command whose operand is a list of EXPRESSIONS, the clause is that
-            // list: the command word is no part of the expression the compiler could not build.
+            // Inside the one command whose operand is a list of EXPRESSIONS, each is counted on
+            // its own, so the clause is the offending CALL: neither the command word nor the
+            // aggregation beside it is part of the expression the compiler could not build.
             "a call given two arguments inside an aggregation's grouping",
             GROUP,
             "fields @message | stats count(*) as n by jsonParse(@message, items)",
             Some(TOO_MANY),
-            "count(*) as n by jsonParse(@message, items)",
+            "jsonParse(@message, items)",
         ),
         (
             // An ARITHMETIC function: the grammar writes it as an arithmetic expression, so a
@@ -601,19 +604,19 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
         ),
         (
             // A selection a `stats` command computes over its group, on the same terms — placed,
-            // like every other call inside that command, at the aggregation list it stands in.
+            // like every other call inside that command, at the call itself.
             "a selection given no field",
             GROUP,
             "stats earliest() as e by k",
             None,
-            "earliest() as e by k",
+            "earliest()",
         ),
         (
             "another selection given no field",
             GROUP,
             "stats sortsFirst() as first_v",
             None,
-            "sortsFirst() as first_v",
+            "sortsFirst()",
         ),
     ];
 

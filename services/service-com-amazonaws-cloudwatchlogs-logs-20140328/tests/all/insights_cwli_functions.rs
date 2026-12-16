@@ -927,8 +927,8 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
     }
 
     // A period that is no span of time is the same fault, stated at the same clause as every
-    // other argument-count refusal of this service: the whole command, and inside a `stats` the
-    // list of expressions it folds.
+    // other argument-count refusal of this service: the whole command, and inside a `stats` —
+    // whose operand is a LIST of expressions each read on its own — the offending call alone.
     for (case, query_string, clause) in [
         (
             "a date truncation whose period is no span of time",
@@ -938,12 +938,19 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         (
             "a bucket whose period names no unit",
             "stats count(*) as n by bin(5)",
-            "count(*) as n by bin(5)",
+            "bin(5)",
         ),
         (
             "a bucket whose period is separated from its unit",
             "stats count(*) as n by bin(5 m)",
-            "count(*) as n by bin(5 m)",
+            "bin(5 m)",
+        ),
+        (
+            // The same fault with the bucket ALIASED, so the call's own closing bracket is not
+            // the last character of the command either.
+            "an aliased bucket whose period names no unit",
+            "stats count(*) as n by bin(5) as slot",
+            "bin(5)",
         ),
     ] {
         let said = refused(&logs, case, GROUP, window, query_string).await;
