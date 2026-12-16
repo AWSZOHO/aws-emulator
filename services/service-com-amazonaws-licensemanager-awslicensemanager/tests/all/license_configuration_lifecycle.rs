@@ -2058,35 +2058,80 @@ async fn a_value_below_zero_is_refused_naming_the_field_and_echoing_nothing() {
         );
     }
 
-    // The same sentence on the update path, and zero is accepted on both.
+    // A replacement count on the UPDATE path is judged against the configuration it
+    // addresses rather than against a bare floor, which is its own rule and its own
+    // sentence: see
+    // [`a_license_count_below_what_the_configuration_consumed_is_refused`].
+}
+
+#[tokio::test]
+async fn a_license_count_below_what_the_configuration_consumed_is_refused() {
+    // An update cannot take a configuration's count below the licenses already
+    // consumed through it, and the refusal states that consumed count and the ARN the
+    // request named the configuration by. Nothing has been consumed through a freshly
+    // created configuration, so every count below zero is refused and zero itself is
+    // the accepted boundary; the rows are counts far below it, just below it, the
+    // boundary, and one above.
     let router = emulator();
     let arn = create_ok(
         &router,
-        "zero is accepted",
-        &json!({"Name": "zeroed", "LicenseCountingType": "Core", "LicenseCount": 0, "LicenseExpiry": 0}),
+        "the configuration a count is updated on",
+        &json!({"Name": "counted", "LicenseCountingType": "Core", "LicenseCount": 0}),
     )
     .await;
-    let (status, response) = call(
-        &router,
-        "UpdateLicenseConfiguration",
-        &json!({"LicenseConfigurationArn": arn, "LicenseCount": -7}),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case \"update with a negative LicenseCount\": expected a 400, got {status} {response}"
-    );
-    assert_eq!(
-        message("update with a negative LicenseCount", &response),
-        "Field 'licenseCount' cannot be lesser than 0.",
-        "case \"update with a negative LicenseCount\": unexpected sentence in {response}"
-    );
-    let stored = get_ok(&router, "update with a negative LicenseCount", &arn).await;
-    assert_eq!(
-        stored["LicenseCount"].as_i64(),
-        Some(0),
-        "a refused update changed the stored LicenseCount: {stored}"
-    );
+    let consumed = 0_i64;
+
+    for (case, count, accepted) in [
+        ("a count far below the consumed count", -9_007_199_254_740_991_i64, false),
+        ("a count just below the consumed count", -1, false),
+        ("the consumed count itself", 0, true),
+        ("a count above the consumed count", 5, true),
+    ] {
+        let (status, response) = call(
+            &router,
+            "UpdateLicenseConfiguration",
+            &json!({"LicenseConfigurationArn": arn, "LicenseCount": count}),
+        )
+        .await;
+        if accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the update to be accepted, got {status} {response}"
+            );
+            let stored = get_ok(&router, case, &arn).await;
+            assert_eq!(
+                stored["LicenseCount"].as_i64(),
+                Some(count),
+                "case {case:?}: the accepted count was not stored: {stored}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            message(case, &response),
+            format!(
+                "New license count value cannot be lower than already consumed ({consumed}) \
+                 licenses for license configuration {arn}."
+            ),
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
+        // The refusal states the consumed count and the configuration, and no number
+        // the request asked for: the sentence is checked whole above.
+        let stored = get_ok(&router, case, &arn).await;
+        assert_eq!(
+            stored["LicenseCount"].as_i64(),
+            Some(0),
+            "case {case:?}: a refused update changed the stored LicenseCount: {stored}"
+        );
+    }
 }
 
 /// One row of the enforcement table: the `LicenseCountHardLimit` and `LicenseCount`

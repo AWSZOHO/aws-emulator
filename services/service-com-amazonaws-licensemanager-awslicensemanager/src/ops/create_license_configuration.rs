@@ -186,10 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // A count a create carries is judged against a bare floor: the configuration
+        // it would mint has consumed nothing to judge it against.
+        if let Some(why) = crate::state::created_license_count_rejection(input.license_count) {
+            return Err(invalid_parameter(why));
+        }
+
         if let Some(why) = crate::state::configuration_input_rejection(
             Some(&input.name),
             input.description.as_deref(),
-            input.license_count,
             input.license_expiry,
             input.license_rules.as_deref(),
             input.product_information_list.as_deref(),

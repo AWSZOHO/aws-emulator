@@ -93,6 +93,11 @@ pub use tokens::*;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+/// The rule a replacement license count is judged by, over a consumed count no
+/// operation of this service can produce yet.
+#[cfg(test)]
+mod license_count_tests;
+
 /// The ARN service namespace for this service: the model's `arnNamespace` and sigv4
 /// name, `license-manager`
 /// (`smithy_query(query="service_info")`).
@@ -1865,6 +1870,50 @@ pub fn invalid_value_message(member: &str) -> String {
     format!("Invalid value of {member}.")
 }
 
+/// How this service states that a request carried a parameter it requires with a
+/// blank value: fixed text around the one variable part, the member's name as the
+/// MODEL declares it.
+///
+/// This is the front-end check on the request itself rather than a judgement about
+/// stored state: a parameter that names the resource an operation acts on carries no
+/// name at all when it is blank, so there is nothing to look up and the refusal says
+/// the parameter was not supplied. It names the member the way the model spells it,
+/// which is how this class of refusal names one, where the sentences about a
+/// parameter's VALUE ([`invalid_value_message`] and its neighbours) name the member by
+/// its lowerCamel wire name.
+pub fn blank_parameter_message(member: &str) -> String {
+    format!("Required request parameter is blank: {member}.")
+}
+
+/// Why a parameter that names the resource an operation acts on is unacceptable
+/// BEFORE any lookup, or `None` when it carries a name to look up.
+///
+/// A value of only whitespace is as blank as an empty one: neither names a resource,
+/// and the request has to be fixed before the store can be asked anything about it.
+/// `member` is the member's name as the model declares it, which is the name the
+/// sentence states.
+pub fn blank_parameter_rejection(member: &str, value: &str) -> Option<String> {
+    value.trim().is_empty().then(|| blank_parameter_message(member))
+}
+
+/// The model's own name for the member a license consumption token arrives at, which
+/// both operations that resolve a checkout by one refuse a blank value at
+/// (`smithy_query(query="operation",operation="CheckInLicense,ExtendLicenseConsumption")`).
+pub const LICENSE_CONSUMPTION_TOKEN_MEMBER: &str = "LicenseConsumptionToken";
+
+/// The model's own name for the member a token's id arrives at
+/// (`smithy_query(query="operation",operation="DeleteToken")`).
+pub const TOKEN_ID_MEMBER: &str = "TokenId";
+
+/// The model's own name for the member a product SKU arrives at, one half of the pair
+/// a checkout names its license by
+/// (`smithy_query(query="operation",operation="CheckoutLicense")`).
+pub const PRODUCT_SKU_MEMBER: &str = "ProductSKU";
+
+/// The model's own name for the member an issuer key fingerprint arrives at, the
+/// other half of that pair. See [`PRODUCT_SKU_MEMBER`].
+pub const KEY_FINGERPRINT_MEMBER: &str = "KeyFingerprint";
+
 /// How this service refuses a parameter whose value it will not accept and will not
 /// echo: fixed text around the member's own wire name.
 ///
@@ -2026,6 +2075,32 @@ pub fn enforced_license_count_rejection(
     .then(|| ENFORCED_LICENSE_COUNT_MESSAGE.to_string())
 }
 
+/// How this service refuses a replacement license count a configuration has already
+/// consumed past, or `None` when the count it would end up with still covers what is
+/// consumed.
+///
+/// A configuration cannot be given a count lower than the number of licenses already
+/// consumed through it: the licenses are out, so the lower count could never be
+/// honoured. The refusal states the count already consumed, read off the stored
+/// configuration, and the ARN the request named it by — the two things an operator
+/// needs to decide what to do next. A count a request omits leaves the stored one in
+/// place and so is nothing to judge.
+pub fn consumed_license_count_rejection(
+    license_configuration_arn: &str,
+    consumed: i64,
+    license_count: Option<i64>,
+) -> Option<String> {
+    license_count
+        .filter(|count| *count < consumed)
+        .map(|_| {
+            format!(
+                "New license count value cannot be lower than already consumed \
+                 ({consumed}) licenses for license configuration \
+                 {license_configuration_arn}."
+            )
+        })
+}
+
 /// How this service refuses an ARN that names no resource of the kind the parameter
 /// it arrived at identifies: fixed text around that resource's own name and the ARN
 /// exactly as the request supplied it.
@@ -2049,6 +2124,9 @@ const GENERIC_RESOURCE: &str = "resource";
 /// The resource a `licenseAssetGroupArn` identifies.
 const ASSET_GROUP_RESOURCE: &str = "license asset group";
 
+/// The resource a `grantArn` identifies.
+const GRANT_RESOURCE: &str = "grant";
+
 /// The resource a `licenseAssetRulesetArn` identifies. AWS spells it as two words in
 /// this sentence where the model's own member documentation spells it as one
 /// (`smithy_query(query="doc",shape="DeleteLicenseAssetRulesetRequest",member="LicenseAssetRulesetArn")`),
@@ -2071,6 +2149,7 @@ type ArnSentence = fn(&str) -> String;
 /// operations beside it); a parameter absent from the catalog is one this service
 /// states no sentence for.
 const ARN_PARAMETER_SENTENCES: &[(&str, ArnSentence)] = &[
+    ("grantArn", invalid_grant_arn_message),
     ("licenseAssetGroupArn", invalid_asset_group_arn_message),
     ("licenseAssetRulesetArn", invalid_asset_ruleset_arn_message),
     ("licenseConfigurationArn", invalid_configuration_arn_message),
@@ -2090,6 +2169,19 @@ pub fn arn_parameter_message(parameter: &str, arn: &str) -> Option<String> {
 /// group.
 pub fn invalid_asset_group_arn_message(arn: &str) -> String {
     invalid_arn_message(ASSET_GROUP_RESOURCE, arn)
+}
+
+/// How this service refuses a grant ARN: fixed text around the value the request
+/// supplied.
+///
+/// One sentence for both refusals of the grant parameter — a value whose grammar no
+/// ARN could have and an ARN that resolves to no stored grant — which differ only in
+/// the class that carries it: the grammar is judged before any handler runs and keeps
+/// the pre-handler class ([`crate::service::modelled_refusal`]), while an ARN that
+/// parses and names nothing is answered by the handler in the modelled
+/// `ValidationException`.
+pub fn invalid_grant_arn_message(arn: &str) -> String {
+    invalid_arn_message(GRANT_RESOURCE, arn)
 }
 
 /// How this service refuses a license-configuration ARN it resolves to no stored
@@ -2188,15 +2280,29 @@ pub fn selection_list_size_rejection(member: &str, len: usize) -> Option<String>
     })
 }
 
+/// Why a license count a CREATE carries is unacceptable, or `None` when it is not
+/// negative.
+///
+/// The create path alone judges the count against a bare floor, because the
+/// configuration it would mint has consumed nothing: there is no consumed count to
+/// judge it against. The update path judges its replacement count against the
+/// configuration it addresses instead ([`consumed_license_count_rejection`]).
+pub fn created_license_count_rejection(license_count: Option<i64>) -> Option<String> {
+    negative_rejection("licenseCount", license_count)
+}
+
 /// Why the members `CreateLicenseConfiguration` and `UpdateLicenseConfiguration`
 /// store are unacceptable, or `None` when every one of them fits the store.
 ///
 /// Both operations accept the same members and persist them into the same record, so
 /// the rule lives once here. Pass `None` for a member the request omitted.
+///
+/// `LicenseCount` is NOT among them: the two operations judge it differently — see
+/// [`created_license_count_rejection`] and [`consumed_license_count_rejection`] — so
+/// each states its own guard where it is applied.
 pub fn configuration_input_rejection(
     name: Option<&str>,
     description: Option<&str>,
-    license_count: Option<i64>,
     license_expiry: Option<i64>,
     license_rules: Option<&[String]>,
     product_information_list: Option<&[ProductInformation]>,
@@ -2204,7 +2310,6 @@ pub fn configuration_input_rejection(
 ) -> Option<String> {
     text_rejection("Name", name)
         .or_else(|| text_rejection("Description", description))
-        .or_else(|| negative_rejection("licenseCount", license_count))
         .or_else(|| negative_rejection("licenseExpiry", license_expiry))
         .or_else(|| {
             list_rejection(

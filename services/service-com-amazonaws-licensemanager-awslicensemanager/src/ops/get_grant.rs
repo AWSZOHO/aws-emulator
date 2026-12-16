@@ -162,9 +162,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
+        // An ARN that names no stored grant is a refusal about the ARN the request
+        // supplied, which this service answers in the modelled `ValidationException`
+        // for the grant surface, stating the ARN it could not resolve.
         let grant = store.grant(&input.grant_arn).ok_or_else(|| {
-            GetGrantErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
-                message: Some(format!("no grant exists with the ARN '{}'", input.grant_arn)),
+            GetGrantErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::invalid_grant_arn_message(&input.grant_arn)),
             })
         })?;
 

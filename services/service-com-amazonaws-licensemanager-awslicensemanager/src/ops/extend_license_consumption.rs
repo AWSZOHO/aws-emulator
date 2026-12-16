@@ -152,6 +152,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The token is the one thing this request names its consumption by, so a
+        // blank one names no consumption at all: it is refused here, before the
+        // store is asked anything, because there is nothing to look up.
+        if let Some(why) = crate::state::blank_parameter_rejection(
+            crate::state::LICENSE_CONSUMPTION_TOKEN_MEMBER,
+            &input.license_consumption_token,
+        ) {
+            return Err(blank_parameter(why));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let mut store = state.lock();
 
@@ -203,6 +213,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn store_unavailable() -> ExtendLicenseConsumptionError {
     ExtendLicenseConsumptionErrorModeled::ServerInternalException(ServerInternalException {
         message: Some("the license store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 for a parameter this request names its resource by that arrived
+/// blank: the request itself is what is wrong, which is the class
+/// `ValidationException` carries, and the sentence names the member the model
+/// declares rather than any state.
+fn blank_parameter(message: String) -> ExtendLicenseConsumptionError {
+    ExtendLicenseConsumptionErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
     })
     .into()
 }

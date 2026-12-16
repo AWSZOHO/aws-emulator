@@ -1862,9 +1862,11 @@ async fn an_arn_the_grammar_does_not_admit_is_refused_as_that_resource_s_arn() {
     // The rule generalises over the operation and over the way the value breaks the
     // modelled `Arn` shape: every operation that reaches a resource through the same
     // ARN parameter states the same sentence, naming the resource that parameter
-    // identifies — the group operations the issue cites, and the readers of both
-    // resources, which it does not.
+    // identifies — the group operations the issue cites, the readers of both
+    // resources, which it does not, and the grant reader, whose parameter states the
+    // same sentence in the same class when the value is no ARN at all.
     let rows: Vec<(&str, &str, &str, &str)> = vec![
+        ("GetGrant", "GrantArn", "grant", "grant"),
         (
             "DeleteLicenseAssetGroup",
             "LicenseAssetGroupArn",
@@ -2743,10 +2745,19 @@ async fn get_grant_answers_only_from_what_is_stored() {
     )
     .await;
 
-    for (case, body) in [
+    // A grant parameter is refused in ONE sentence — `Invalid grant ARN <value>.` —
+    // whichever way the value fails, and the class says WHICH way: a value whose
+    // grammar no ARN could have is refused before the handler runs, in the class this
+    // service answers a refused parameter value under, while an ARN that parses and
+    // names no stored grant is the handler's own refusal, in the modelled
+    // `ValidationException`. A version the stored grant does not have is neither: the
+    // ARN resolved, so the refusal is about the version.
+    for (case, body, code, message) in [
         (
             "an ARN that was never minted",
             json!({"GrantArn": format!("{arn}-nope")}),
+            "ValidationException",
+            Some(format!("Invalid grant ARN {arn}-nope.")),
         ),
         (
             "a grant ARN with another id",
@@ -2754,14 +2765,29 @@ async fn get_grant_answers_only_from_what_is_stored() {
                 "arn:aws:license-manager::{ACCOUNT_ID}:grant:g-{}",
                 "0".repeat(32)
             )}),
+            "ValidationException",
+            Some(format!(
+                "Invalid grant ARN arn:aws:license-manager::{ACCOUNT_ID}:grant:g-{}.",
+                "0".repeat(32)
+            )),
         ),
         (
             "the ARN of the license the grant was made on",
             json!({"GrantArn": license_arn.clone()}),
+            "ValidationException",
+            Some(format!("Invalid grant ARN {license_arn}.")),
+        ),
+        (
+            "a bare grant id, which is no ARN at all",
+            json!({"GrantArn": "g-f072ad3a6059ce8da4246009edc694f6"}),
+            "InvalidParameterValueException",
+            Some("Invalid grant ARN g-f072ad3a6059ce8da4246009edc694f6.".to_string()),
         ),
         (
             "a stored grant at a version it does not have",
             json!({"GrantArn": arn.clone(), "Version": "2"}),
+            "InvalidParameterValueException",
+            None,
         ),
     ] {
         let (status, response) = call(&router, "GetGrant", &body).await;
@@ -2771,9 +2797,16 @@ async fn get_grant_answers_only_from_what_is_stored() {
         );
         assert_eq!(
             error_code(&response),
-            "InvalidParameterValueException",
-            "case {case:?}: expected InvalidParameterValueException, got {response}"
+            code,
+            "case {case:?}: expected {code}, got {response}"
         );
+        if let Some(message) = message {
+            assert_eq!(
+                refusal_message(case, &response),
+                message,
+                "case {case:?}: unexpected refusal sentence in {response}"
+            );
+        }
     }
 
     // The version the create minted is still readable, and reports that grant.

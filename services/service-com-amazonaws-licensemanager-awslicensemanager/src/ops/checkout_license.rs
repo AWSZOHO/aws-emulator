@@ -183,6 +183,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The product SKU and the issuer key fingerprint are the pair this request
+        // names its license by, so a blank one names no license at all: it is refused
+        // here, before the store is asked anything, because there is nothing to look
+        // up. The pair is judged in the order the model declares it.
+        if let Some(why) = crate::state::blank_parameter_rejection(
+            crate::state::PRODUCT_SKU_MEMBER,
+            &input.product_sku,
+        )
+        .or_else(|| {
+            crate::state::blank_parameter_rejection(
+                crate::state::KEY_FINGERPRINT_MEMBER,
+                &input.key_fingerprint,
+            )
+        }) {
+            return Err(blank_parameter(why));
+        }
+
         // Every modelled constraint has already been refused by the centralized walk;
         // the rejection below is this handler's own guard, because the model publishes
         // no length for any string a checkout carries and no size for its entitlement
@@ -289,6 +306,17 @@ fn checkout_output(
         expiration: grant.expiration.clone(),
         license_arn: Some(license.arn.clone()),
     }
+}
+
+/// The modelled 400 for a parameter this request names its license by that arrived
+/// blank: the request itself is what is wrong, which is the class
+/// `ValidationException` carries, and the sentence names the member the model
+/// declares rather than any state.
+fn blank_parameter(message: String) -> CheckoutLicenseError {
+    CheckoutLicenseErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }
 
 /// The modelled server error for a store this handler cannot reach.

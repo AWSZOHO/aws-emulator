@@ -185,7 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(why) = crate::state::configuration_input_rejection(
             input.name.as_deref(),
             input.description.as_deref(),
-            input.license_count,
             input.license_expiry,
             input.license_rules.as_deref(),
             input.product_information_list.as_deref(),
@@ -201,6 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .configuration(&input.license_configuration_arn)
             .ok_or_else(unresolved_configuration)?;
 
+        // A replacement count is judged against what the configuration has already
+        // consumed: the licenses are out, so a count below them could never be
+        // honoured, and the refusal states that count and the configuration it is
+        // about. A count that is not positive is covered by the same rule, because
+        // nothing has ever been consumed below zero.
+        let consumed = crate::state::consumed_license_count_rejection(
+            &input.license_configuration_arn,
+            stored.consumed_licenses(),
+            input.license_count,
+        );
         // Hard enforcement needs a positive count to enforce, judged on what the
         // record would carry ONCE THIS UPDATE LANDED: a member the request omits
         // keeps its stored value, so turning the limit on over a stored count is
@@ -217,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.license_rules.as_deref(),
             input.product_information_list.as_deref(),
         );
-        if let Some(why) = dimension.or(enforcement) {
+        if let Some(why) = consumed.or(dimension).or(enforcement) {
             return Err(invalid_parameter(why));
         }
 
