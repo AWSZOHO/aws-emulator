@@ -222,6 +222,131 @@ fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/{name}")
 }
 
+/// Every value `TipStatus` accepts
+/// (`smithy_query(query="shape", shape="TipStatus")`,
+/// `model_path="services/service-com-amazonaws-rolesanywhere-rolesanywhere/smithy-model/com-amazonaws-rolesanywhere-rolesanywhere.json"`).
+const TIP_STATUSES: &[&str] = &["ENABLED", "DISABLED"];
+
+/// Every value `TipSubjectSource` accepts, plus the case a write names none
+/// (`smithy_query(query="shape", shape="TipSubjectSource")`).
+const TIP_SUBJECT_SOURCES: &[Option<&str>] = &[None, Some("x509SAN/URI"), Some("x509Subject/CN")];
+
+/// Every value `TipSubjectType` accepts, plus the case a write names none
+/// (`smithy_query(query="shape", shape="TipSubjectType")`).
+const TIP_SUBJECT_TYPES: &[Option<&str>] = &[None, Some("user"), Some("workload")];
+
+/// One row per set of trusted identity propagation settings a create can carry: the
+/// settings a create names nothing at all (`None`), then every combination the model
+/// allows — each `TipStatus` value, with and without each `TipSubjectSource` value, with
+/// and without each `TipSubjectType` value.
+fn modelled_tip_rows() -> Vec<(String, Option<Value>)> {
+    let mut rows: Vec<(String, Option<Value>)> = vec![("tip-configuration-absent".into(), None)];
+    for status in TIP_STATUSES {
+        for subject_source in TIP_SUBJECT_SOURCES {
+            for subject_type in TIP_SUBJECT_TYPES {
+                let mut submitted = json!({ "status": status });
+                let fields = submitted.as_object_mut().expect("an object");
+                if let Some(subject_source) = subject_source {
+                    fields.insert("subjectSource".to_string(), json!(subject_source));
+                }
+                if let Some(subject_type) = subject_type {
+                    fields.insert("subjectType".to_string(), json!(subject_type));
+                }
+                rows.push((
+                    format!(
+                        "status={status} subjectSource={subject_source:?} \
+                         subjectType={subject_type:?}"
+                    ),
+                    Some(submitted),
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// Every set of TIP settings the model allows reaches a listed element whole: the listing
+/// projects each element through the complete `ProfileDetail` serializer, so each element
+/// reports the settings its own write left on the record — the submitted fields as
+/// submitted, each omitted field at its own documented default — and reports them
+/// identically to the scalar read, on every page size.
+///
+/// The rows span what the rule generalises over inside the structure: both `TipStatus`
+/// values, each `TipSubjectSource` value and none, each `TipSubjectType` value and none,
+/// plus a create naming no settings at all.
+#[tokio::test]
+async fn every_modelled_tip_configuration_reaches_a_listed_element_whole() {
+    let client = Client::new();
+    let rows = modelled_tip_rows();
+
+    let mut stored: Vec<(String, Option<Value>, String)> = Vec::new();
+    for (index, (case, submitted)) in rows.iter().enumerate() {
+        // `ResourceName` is `^[ a-zA-Z0-9-_]*$` of 1-255 characters
+        // (`smithy_query(query="shape", shape="ProfileDetail")`, member `name`), so the row
+        // index names the profile.
+        let mut body = json!({
+            "name": format!("tip row {index}"),
+            "roleArns": [role_arn("TipRow")],
+        });
+        if let Some(submitted) = submitted {
+            body.as_object_mut()
+                .expect("an object")
+                .insert("tipConfiguration".to_string(), submitted.clone());
+        }
+        let created = client.create_profile(body).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected CreateProfile 201, got {created:?}"
+        );
+        let id = created
+            .profile(case)
+            .get("profileId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("case {case:?}: a create must mint a profileId"));
+        stored.push((case.clone(), submitted.clone(), id));
+    }
+
+    for page_size in [None, Some(1), Some(7)] {
+        let paging = match page_size {
+            None => "whole listing".to_string(),
+            Some(size) => format!("pageSize={size}"),
+        };
+        let elements = client.listed_elements(&paging, page_size).await;
+        assert_eq!(
+            elements.len(),
+            stored.len(),
+            "case {paging:?}: expected {} elements, got {elements:?}",
+            stored.len()
+        );
+
+        for (row, submitted, id) in &stored {
+            let case = format!("{paging}/{row}");
+            let listed = element_for(&case, &elements, id);
+            let expected = expected_tip_configuration(submitted.as_ref());
+            let actual = listed.get("tipConfiguration").cloned();
+            assert_eq!(
+                actual.as_ref(),
+                Some(&expected),
+                "case {case:?}: the listed element must carry tipConfiguration {expected:?}, \
+                 got {actual:?}"
+            );
+
+            let read = client.get_profile(id).await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}: expected GetProfile 200, got {read:?}"
+            );
+            assert_eq!(
+                listed,
+                read.profile(&case),
+                "case {case:?}: the listed element must report the record GetProfile answers \
+                 with, got {listed:?}"
+            );
+        }
+    }
+}
+
 /// The `tipConfiguration` a profile holds once `submitted` (the `tipConfiguration` member
 /// of the write that last carried it, or `None` when no write carried one) is written to
 /// it: the submitted settings with every field they omit at that field's own default, and
