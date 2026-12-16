@@ -4,14 +4,14 @@
 //! back, end to end, on an emulator that is served on an endpoint of its own.
 //!
 //! The rule asserted here: **the value published as `CreateAccessPointOutput$DNSName` — the
-//! one name a Classic client is given, reported again on every `LoadBalancerDescription` — is
-//! a name of THIS LOAD BALANCER that the client handed it reaches this load balancer's own
-//! data plane by, and a request sent to it is relayed to a registered instance the load
+//! one address a Classic client is given, reported again on every `LoadBalancerDescription` —
+//! is an address of THIS EMULATOR that the client handed it reaches this load balancer's own
+//! data plane at, and a request sent to it is relayed to a registered instance the load
 //! balancer's own health checks report `InService`, so the client is handed that BACKEND's own
 //! status and bytes.** Both ways a client on this machine can send that request are exercised
-//! for every row, because both are things a client handed one name does: carrying it as the
-//! request's `Host` on the endpoint it is already reaching this emulator on, and dialling the
-//! socket kept beside that name over TCP with the same `Host`.
+//! for every row, because both are things a client handed one address does: dialling it over
+//! TCP as it stands, and carrying it as the request's `Host` on the endpoint it is already
+//! reaching this emulator on.
 //!
 //! Where the backend's answer comes from is EC2's: an instance of this account runs the server
 //! its own user data installed and started
@@ -41,7 +41,7 @@ use service_common::static_web_servers::APACHE_DEFAULT_DOCUMENT;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    assert_published_dns_name, call, dial_http, dialled_authority, ec2_call,
+    assert_published_address, call, dial_http, dialled_authority, ec2_call,
     emulator_with_ec2_served_at, find, kid_text, launch_backend, members, param, parse,
     serving_user_data, settle_ec2_transition, Element, SERVED_BODY,
 };
@@ -466,7 +466,7 @@ async fn the_published_address_serves_the_zone_of_a_vpc_load_balancer_that_has_a
     let doc = parse(&created.body);
     let dns = kid_text(created.result(&doc), "DNSName")
         .unwrap_or_else(|| panic!("case {CASE:?}: no DNSName in {}", created.body));
-    assert_published_dns_name(CASE, REGION, NAME, Some("internet-facing"), &dns);
+    assert_published_address(CASE, &dns);
 
     // Nothing is registered yet: the load balancer has no instance it may send a request to,
     // whichever zone it is in.
@@ -554,7 +554,7 @@ async fn the_published_address_relays_the_registered_backends_own_answer() {
     let mut published: Vec<String> = Vec::new();
     for (case, instance_id) in cases.iter().zip(&backends) {
         let dns = create_load_balancer(&router, case).await;
-        assert_published_dns_name(case.case, REGION, case.name, case.scheme, &dns);
+        assert_published_address(case.case, &dns);
         configure_and_register(&router, case.case, case.name, case.check_path, instance_id).await;
         published.push(dns);
     }

@@ -19,7 +19,7 @@
 //!   removes it.
 
 use super::wire::{
-    assert_published_dns_name, call, emulator, kid, kid_text, member_texts, members, param, parse,
+    assert_published_address, call, emulator, kid, kid_text, member_texts, members, param, parse,
     Element,
 };
 
@@ -156,18 +156,18 @@ const PUBLISHED_HOSTED_ZONE_IDS: &[(&str, &str)] = &[
     ("ap-southeast-2", "Z1GM3OXH4ZPM65"),
 ];
 
-/// The published `DNSName` is "the DNS name of the load balancer": a bare host name minted for
-/// THAT load balancer — the `internal-` prefix of the `internal` scheme, its own name, a
-/// generated id, the region and a zone this emulator may announce in — and never a host in a
-/// zone AWS serves, which resolves nowhere near this process. The alias target reported beside
-/// it is the same name ([`assert_hosted_zone_name`]), and that the name is served, over the
-/// socket kept beside it as well, is pinned in `classic_data_plane.rs`.
+/// The published `DNSName` is the ONE address a Classic client is handed: the `host:port` of
+/// the socket this emulator opened for THAT load balancer, which the client that received it
+/// can dial as it stands, and never a host in a zone AWS serves, which resolves nowhere near
+/// this process. The alias target reported beside it is the same value
+/// ([`assert_hosted_zone_name`]), and that the address is served, over a real connection to it
+/// as well, is pinned in `classic_data_plane.rs`.
 fn assert_dns_name(case: &Case, dns_name: &str) {
-    assert_published_dns_name(case.name, case.region, case.name, case.scheme, dns_name);
+    assert_published_address(case.name, dns_name);
 }
 
 /// `CanonicalHostedZoneName` is "the DNS name of the load balancer" as a Route 53 alias
-/// record points at it: the SAME name the load balancer publishes as its `DNSName`, so an
+/// record points at it: the SAME value the load balancer publishes as its `DNSName`, so an
 /// alias pointed at it reaches the load balancer. It is reported only for a load balancer
 /// that has such an alias target — an internet-facing one; an `internal` load balancer
 /// reports no `CanonicalHostedZoneName` at all.
@@ -1196,7 +1196,7 @@ async fn a_scope_region_that_names_no_region_is_attributed_to_the_default_region
         let dns_name = kid_text(created.result(&doc), "DNSName").unwrap_or_default();
         // The published name is the one minted for this load balancer in the region the
         // request was ATTRIBUTED to, whatever region the credential scope named.
-        assert_published_dns_name(bogus, "us-east-1", "defaulted-elb", None, &dns_name);
+        assert_published_address(bogus, &dns_name);
 
         // It landed in the default region's partition, and nowhere else.
         let described = call(&router, "us-east-1", "DescribeLoadBalancers", &[]).await;
@@ -1705,7 +1705,7 @@ async fn published_dns_names_are_served_addresses_and_carry_an_alias_target_only
         );
         let created_doc = parse(&created.body);
         let published = kid_text(created.result(&created_doc), "DNSName").unwrap_or_default();
-        assert_published_dns_name(case.what, case.region, case.name, case.scheme, &published);
+        assert_published_address(case.what, &published);
 
         let reads: [(&str, Vec<(String, String)>); 2] = [
             (
