@@ -41,6 +41,11 @@ use crate::support::{
 const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/one-user-reading";
 /// The tracking id the group's event tracker is addressed by.
 const TRACKING_ID: &str = "tracker-one-user-reading";
+/// The group's Action interactions dataset (a dataset ARN's resource is
+/// `dataset/<dataset group name>/<DATASET_TYPE>`): the action-interaction stream belongs to
+/// it, so the tracking id ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/one-user-reading/ACTION_INTERACTIONS";
 
 /// `PutEvents`: `POST /events` on the Amazon Personalize Events data plane.
 const EVENTS: &str = "/events";
@@ -246,6 +251,9 @@ fn seeded() -> Emulator {
         store
             .register_event_tracker(TRACKING_ID, Some(GROUP.to_string()))
             .expect("the ingestion store accepts the event tracker");
+        store
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the ingestion store accepts the dataset");
     }
 
     // Fitted BEFORE anything is recorded, so every interaction below is live data the

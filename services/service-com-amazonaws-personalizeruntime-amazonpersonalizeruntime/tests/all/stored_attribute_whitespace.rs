@@ -603,6 +603,12 @@ const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/pa
 /// The tracking id the interaction suite records through.
 const TRACKING_ID: &str = "tracker-padded-rows";
 
+/// The group's Action interactions dataset (a dataset ARN's resource is
+/// `dataset/<dataset group name>/<DATASET_TYPE>`): the action-interaction stream belongs to
+/// it, so the tracking id ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/padded-rows/ACTION_INTERACTIONS";
+
 /// The user the recorded interactions name, and the user those requests personalize for.
 const INTERACTION_USER: &str = "user-padded-interaction";
 
@@ -671,6 +677,9 @@ async fn an_interaction_clause_compares_the_text_the_recorded_row_holds() {
         store
             .register_event_tracker(TRACKING_ID, Some(GROUP.to_string()))
             .expect("the ingestion store accepts the event tracker");
+        store
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the ingestion store accepts the dataset");
     }
 
     // Both campaigns were fitted BEFORE anything is recorded, the way `CreateCampaign`

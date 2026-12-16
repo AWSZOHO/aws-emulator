@@ -8,8 +8,11 @@
 //! the wording Amazon Personalize uses for that stream: `PutEvents` states the account
 //! the call is authenticated to and `PutActionInteractions` states that action
 //! interactions are not supported, and neither echoes the id the caller submitted.
-//! Registering the tracker is the only difference the identical call needs to be
-//! ingested.
+//! Seeding what the stream is ingested through — the tracker, and for action interactions
+//! the Action interactions dataset the stream belongs to, which
+//! `crate::state::EventTracker::ingests_action_interactions` is the rule for and
+//! `action_interactions_capability` the suite for — is the only difference the identical
+//! call needs to be ingested.
 //!
 //! Every call goes over the wire through the same [`MultiServiceRouter`] the production
 //! emulator mounts, so what is asserted is what a client sees: the status, the
@@ -41,6 +44,14 @@ const REGION: &str = "us-east-1";
 /// The sigv4 signing name from the model (`smithy_query(query="service_info")`: sigv4Name
 /// `personalize`).
 const SIGNING_NAME: &str = "personalize";
+
+/// The dataset group every tracker this suite seeds belongs to, and the Action interactions
+/// dataset of that group: an action-interaction stream belongs to such a dataset, so a
+/// tracking id ingests one only where the group behind it holds one, and the control plane
+/// registers the pair together.
+const DATASET_GROUP: &str = "arn:aws:personalize:us-east-1:123456789012:dataset-group/demo";
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:123456789012:dataset/demo/ACTION_INTERACTIONS";
 
 /// The one modelled client-input error of both ingestion puts (`smithy_query(
 /// operation="PutEvents,PutActionInteractions")`: `InvalidInputException`, httpError 400).
@@ -123,14 +134,36 @@ impl Emulator {
         }
     }
 
-    /// Register an event tracker, as `CreateEventTracker` in the Personalize control
-    /// plane would.
+    /// Register an event tracker and the Action interactions dataset of its dataset group,
+    /// as the Personalize control plane registers the pair.
     fn seed_tracker(&self, tracking_id: &str) {
+        let state = self.engine.state::<PersonalizeEventsState>();
+        let mut state = state.lock();
+        state
+            .register_event_tracker(tracking_id, Some(DATASET_GROUP.to_string()))
+            .unwrap_or_else(|| panic!("the store accepts the tracker {tracking_id}"));
+        state
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the store accepts the group's Action interactions dataset");
+    }
+
+    /// Register ONLY the event tracker, as `CreateEventTracker` does for a plain event
+    /// tracker of a dataset group that holds no Action interactions dataset.
+    fn seed_tracker_without_the_dataset(&self, tracking_id: &str) {
         self.engine
             .state::<PersonalizeEventsState>()
             .lock()
-            .register_event_tracker(tracking_id, None)
+            .register_event_tracker(tracking_id, Some(DATASET_GROUP.to_string()))
             .unwrap_or_else(|| panic!("the store accepts the tracker {tracking_id}"));
+    }
+
+    /// Register the group's Action interactions dataset, as `CreateDataset` does.
+    fn seed_action_interactions_dataset(&self) {
+        self.engine
+            .state::<PersonalizeEventsState>()
+            .lock()
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the store accepts the group's Action interactions dataset");
     }
 
     /// Mark a registered tracker busy, the way an import job holding it would.
@@ -297,8 +330,8 @@ async fn an_unusable_tracking_id_is_an_input_fault_worded_the_way_aws_words_it()
                 stream.stored(&emulator, &tracking_id)
             );
 
-            // The positive control: the identical call against a registered tracker is
-            // served and its record is in that tracker's own stream.
+            // The positive control: the identical call against a seeded target is served
+            // and its record is in that tracker's own stream.
             emulator.seed_tracker(&tracking_id);
             let served = emulator.post(stream.route(), &stream.body(&tracking_id)).await;
             assert_eq!(
@@ -396,6 +429,73 @@ async fn a_resolvable_tracker_answers_its_own_state_and_not_the_input_fault() {
         "case \"in-use tracker /events\": expected the event to be persisted, got {}",
         emulator.stored_events(tracking_id)
     );
+}
+
+/// RULE: ingesting action interactions is a capability of what the `trackingId` names — the
+/// stream belongs to an Action interactions dataset — so a tracker whose dataset group holds
+/// no such dataset is refused with that same capability sentence, however well the id
+/// resolves, and registering the dataset is the only difference the identical call needs to
+/// be ingested. `PutEvents` through the very same tracker is served, which is the bound of
+/// the rule: the item-interaction stream is the event tracker's own.
+#[tokio::test]
+async fn a_tracker_with_no_action_interactions_dataset_behind_it_cannot_ingest_that_stream() {
+    let stream = Stream::ActionInteractions;
+    for (form, tracking_id) in tracking_id_forms() {
+        let case = format!("a registered tracker with no Action interactions dataset, id {form}");
+        // A fresh emulator per row, so the row's own calls are all its store holds.
+        let emulator = Emulator::new();
+        emulator.seed_tracker_without_the_dataset(&tracking_id);
+
+        let refused = emulator.post(stream.route(), &stream.body(&tracking_id)).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400, got {} / {:?} {:?}",
+            refused.status, refused.error_type, refused.body
+        );
+        assert_eq!(
+            refused.error_type, INVALID_INPUT,
+            "case {case:?}: expected the error type {INVALID_INPUT:?}, got {:?}",
+            refused.error_type
+        );
+        let expected = stream.unusable_tracking_id_message();
+        assert_eq!(
+            refused.message, expected,
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            refused.message
+        );
+        assert_eq!(
+            stream.stored(&emulator, &tracking_id),
+            0,
+            "case {case:?}: a refused call must persist nothing, got {} record(s)",
+            stream.stored(&emulator, &tracking_id)
+        );
+
+        // The bound: the same tracker ingests the stream that IS its own.
+        let events = emulator
+            .post(Stream::Events.route(), &Stream::Events.body(&tracking_id))
+            .await;
+        assert_eq!(
+            events.status, 200,
+            "case {case:?}: expected /events to be served with HTTP 200, got {} / {:?} {:?}",
+            events.status, events.error_type, events.body
+        );
+
+        // Registering the dataset the stream belongs to is the only difference.
+        emulator.seed_action_interactions_dataset();
+        let served = emulator.post(stream.route(), &stream.body(&tracking_id)).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: expected the call to be served once the dataset stands behind the \
+             tracking id, got {} / {:?} {:?}",
+            served.status, served.error_type, served.body
+        );
+        assert_eq!(
+            stream.stored(&emulator, &tracking_id),
+            1,
+            "case {case:?}: expected the one record it carried to be persisted, got {}",
+            stream.stored(&emulator, &tracking_id)
+        );
+    }
 }
 
 /// RULE: the account the `PutEvents` refusal names is the account this emulator serves —

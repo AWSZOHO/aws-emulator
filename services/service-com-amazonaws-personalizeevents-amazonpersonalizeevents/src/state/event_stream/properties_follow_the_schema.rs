@@ -628,17 +628,24 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
 /// group holding no dataset of the stream's own type, and a dataset registered without a
 /// schema each check a record against NO columns — so a record that the seeded schema would
 /// have refused is ingested.
+///
+/// Two of those three seeds leave the action-interaction stream with no Action interactions
+/// dataset behind its tracking id, which is what makes that stream ingestible at all
+/// (`crate::state::EventTracker::ingests_action_interactions`), so for that stream they are
+/// the capability refusal rather than an unconstrained record — the rows state which, and
+/// `action_interactions_capability` is where that refusal is pinned.
 #[tokio::test]
 async fn a_stream_whose_columns_are_unknown_judges_no_record() {
     for stream in Stream::ALL {
         // Each row seeds one of the three ways the columns are unknown, over a store that
-        // otherwise looks exactly like the seeded one.
+        // otherwise looks exactly like the seeded one, and states whether the stream's own
+        // interaction dataset is registered for the tracker's group after it.
         type Seed = fn(&Emulator, Stream);
-        let unknown: [(&str, Seed); 3] = [
+        let unknown: [(&str, Seed, bool); 3] = [
             ("a tracker registered with no dataset group", |emulator, stream| {
                 emulator.seed_dataset(stream.dataset_arn(), Some(stream.schema()));
                 emulator.seed_tracker(None);
-            }),
+            }, false),
             ("a group holding no dataset of the stream's type", |emulator, stream| {
                 // The group's dataset of ANOTHER type, carrying the schema the stream's own
                 // dataset would have carried: a record of this stream is no record of it.
@@ -647,17 +654,37 @@ async fn a_stream_whose_columns_are_unknown_judges_no_record() {
                     Some(stream.schema()),
                 );
                 emulator.seed_tracker(Some(GROUP));
-            }),
+            }, false),
             ("a dataset registered without a schema", |emulator, stream| {
                 emulator.seed_dataset(stream.dataset_arn(), None);
                 emulator.seed_tracker(Some(GROUP));
-            }),
+            }, true),
         ];
 
-        for (label, seed) in unknown {
+        for (label, seed, own_dataset_stands_behind_the_tracker) in unknown {
             let case = format!("{} with {label}", stream.route());
             let emulator = Emulator::new();
             seed(&emulator, stream);
+
+            if stream == Stream::ActionInteractions && !own_dataset_stands_behind_the_tracker {
+                let reply = emulator
+                    .post(stream.route(), &stream.body(vec![stream.record(None)]))
+                    .await;
+                assert_eq!(
+                    (reply.status, reply.message().as_str()),
+                    (400, "ActionInteractions is not supported."),
+                    "case {case:?}: expected the capability refusal, got {} {:?} {:?}",
+                    reply.status,
+                    reply.error_type,
+                    reply.body
+                );
+                assert!(
+                    emulator.stored_properties(stream).is_empty(),
+                    "case {case:?}: a refused call must persist nothing, got {:?}",
+                    emulator.stored_properties(stream)
+                );
+                continue;
+            }
 
             let reply = emulator
                 .post(stream.route(), &stream.body(vec![stream.record(None)]))
@@ -690,6 +717,11 @@ async fn a_dataset_of_another_group_judges_no_record_of_this_groups_stream() {
         let case = format!("{} against the dataset {elsewhere}", stream.route());
         let emulator = Emulator::new();
         emulator.seed_dataset(&elsewhere, Some(stream.schema()));
+        // The tracker's OWN group holds the stream's dataset too, registered without a
+        // schema: that is what the action-interaction stream is ingestible through at all,
+        // and a dataset without a schema declares no column, so the only columns anywhere
+        // in the store are the other group's.
+        emulator.seed_dataset(stream.dataset_arn(), None);
         emulator.seed_tracker(Some(GROUP));
 
         let reply = emulator

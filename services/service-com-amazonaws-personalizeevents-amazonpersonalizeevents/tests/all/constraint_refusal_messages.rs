@@ -57,6 +57,14 @@ const ACTIONS_DATASET: &str = "arn:aws:personalize:us-east-1:123456789012:datase
 /// The tracking id the event-stream rows address.
 const TRACKING_ID: &str = "tracker-1";
 
+/// The dataset group that tracker belongs to, and the Action interactions dataset of that
+/// group: an action-interaction stream belongs to such a dataset, so a tracking id ingests
+/// one only where the group behind it holds one, and the control plane registers the pair
+/// together.
+const DATASET_GROUP: &str = "arn:aws:personalize:us-east-1:123456789012:dataset-group/demo";
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:123456789012:dataset/demo/ACTION_INTERACTIONS";
+
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
 struct Reply {
@@ -124,14 +132,17 @@ impl Emulator {
             .await
     }
 
-    /// Register an event tracker, as `CreateEventTracker` in the Personalize control plane
-    /// would.
+    /// Register an event tracker and the Action interactions dataset of its dataset group,
+    /// as the Personalize control plane registers the pair.
     fn seed_tracker(&self, tracking_id: &str) {
-        self.engine
-            .state::<PersonalizeEventsState>()
-            .lock()
-            .register_event_tracker(tracking_id, None)
+        let state = self.engine.state::<PersonalizeEventsState>();
+        let mut state = state.lock();
+        state
+            .register_event_tracker(tracking_id, Some(DATASET_GROUP.to_string()))
             .unwrap_or_else(|| panic!("the store accepts the tracker {tracking_id}"));
+        state
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the store accepts the group's Action interactions dataset");
     }
 
     /// Register a dataset, as `CreateDataset` would.

@@ -50,6 +50,12 @@ const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/re
 /// The tracking id the group's event tracker is addressed by.
 const TRACKING_ID: &str = "tracker-recommendation-id";
 
+/// The group's Action interactions dataset, whose ARN resource is
+/// `dataset/<dataset group name>/<DATASET_TYPE>`: the action-interaction stream belongs to
+/// it, so the tracking id ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/recommendation-id/ACTION_INTERACTIONS";
+
 /// The user every row records its one interaction for.
 const USER: &str = "user-1";
 
@@ -206,12 +212,21 @@ fn campaign_arn(name: &str) -> String {
 /// interaction every row reads back is PUT over the wire.
 fn seeded(subject: &str, column: &str) -> Emulator {
     let emulator = Emulator::new();
-    emulator
-        .engine
-        .state::<ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState>()
-        .lock()
-        .register_event_tracker(TRACKING_ID, Some(GROUP.to_string()))
-        .expect("the ingestion store accepts the event tracker");
+    {
+        let store = emulator
+            .engine
+            .state::<ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState>();
+        let mut store = store.lock();
+        store
+            .register_event_tracker(TRACKING_ID, Some(GROUP.to_string()))
+            .expect("the ingestion store accepts the event tracker");
+        // The dataset the action-interaction stream belongs to, registered as
+        // `CreateDataset` registers it with the tracking id it mints: without it that
+        // stream is not ingestible at all. No schema, so it constrains no record.
+        store
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the ingestion store accepts the dataset");
+    }
 
     // Every campaign was fitted before this row records anything, so the interaction it
     // records is one the fitted catalog does not count yet.

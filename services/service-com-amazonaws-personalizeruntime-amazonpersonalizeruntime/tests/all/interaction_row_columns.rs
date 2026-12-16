@@ -43,6 +43,12 @@ const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/sh
 /// The tracking id both streams are recorded through.
 const TRACKING_ID: &str = "tracker-shared-row";
 
+/// The group's Action interactions dataset (a dataset ARN's resource is
+/// `dataset/<dataset group name>/<DATASET_TYPE>`): the action-interaction stream belongs to
+/// it, so the tracking id ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/shared-row/ACTION_INTERACTIONS";
+
 /// A `USER_PERSONALIZATION` campaign of the group, read by `GetRecommendations`.
 const CAMPAIGN_ITEMS: &str =
     "arn:aws:personalize:us-east-1:000000000000:campaign/shared-row-items";
@@ -198,6 +204,9 @@ fn seeded(rows: &[Row]) -> Emulator {
         store
             .register_event_tracker(TRACKING_ID, Some(GROUP.to_string()))
             .expect("the ingestion store accepts the event tracker");
+        store
+            .register_dataset(ACTION_INTERACTIONS_DATASET)
+            .expect("the ingestion store accepts the dataset");
     }
 
     // Both campaigns were fitted BEFORE this suite records anything, the way

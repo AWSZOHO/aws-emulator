@@ -48,6 +48,16 @@
 //! [`ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE`]. Like the dataset refusal, neither
 //! echoes the value the caller submitted.
 //!
+//! What "the requested stream" asks of the tracking id differs by stream, because the two
+//! streams are reached through tracking ids of two different provenances: the item
+//! interactions a tracker ingests are the event tracker's own, so resolving the id IS the
+//! whole question `PutEvents` asks, while an action-interaction stream belongs to an
+//! Action interactions dataset, whose tracking id the control plane mints with that
+//! dataset ([`EventTracker::ingests_action_interactions`]) — so `PutActionInteractions`
+//! asks the capability question too, exactly as a metadata put asks whether its dataset is
+//! of the type its records are, and answers it before the tracker's transient busy state
+//! for the same reason.
+//!
 //! ## What this store retains
 //!
 //! Ingestion never stops, so every place this store can grow is bounded and the bound
@@ -346,6 +356,28 @@ impl EventTracker {
         );
     }
 
+    /// Whether an Action interactions dataset stands behind this tracker's tracking id,
+    /// which is what makes its action-interaction stream ingestible at all
+    /// ([`ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE`]).
+    ///
+    /// The dataset GROUP is what ties the two together: an Action interactions dataset's
+    /// tracking id is minted with the dataset itself, against that dataset's group, so the
+    /// dataset standing behind a tracking id is the group's dataset of that type
+    /// ([`dataset_group_dataset`]) — there exactly while the control plane reports that
+    /// dataset, since the seam registering the pair withdraws both together.
+    ///
+    /// A pure read of the registry, and the same question
+    /// [`dataset_group_schema_columns`] asks to find the dataset a stream's records are
+    /// records OF, which is why both go through one resolution.
+    pub fn ingests_action_interactions(&self, datasets: &BTreeMap<String, Dataset>) -> bool {
+        dataset_group_dataset(
+            datasets,
+            self.dataset_group_arn.as_deref(),
+            DatasetType::ActionInteractions,
+        )
+        .is_some()
+    }
+
     /// Append an action-interaction event, retaining the most recent
     /// [`MAX_ACTION_INTERACTIONS_PER_TRACKER`] under the same
     /// [`push_retaining_most_recent`].
@@ -380,11 +412,12 @@ pub fn invalid_tracking_id_message() -> String {
 /// stream this service cannot ingest into.
 ///
 /// Ingesting action interactions is a capability of what the tracking id names — a
-/// tracking id serves them only where an Action interactions dataset stands behind it —
-/// so a tracking id this service cannot ingest that stream through is reported as the
-/// capability fault it is (`InvalidInputException`, 400) rather than as a missing
-/// resource. The whole sentence is fixed: nothing from the request or from state is
-/// interpolated into it, so it carries no tracking id and no account.
+/// tracking id serves them only where an Action interactions dataset stands behind it
+/// ([`EventTracker::ingests_action_interactions`]) — so a tracking id this service cannot
+/// ingest that stream through is reported as the capability fault it is
+/// (`InvalidInputException`, 400) rather than as a missing resource. The whole sentence is
+/// fixed: nothing from the request or from state is interpolated into it, so it carries no
+/// tracking id and no account.
 pub const ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE: &str = "ActionInteractions is not supported.";
 
 /// One stored metadata record — an item, a user or an action — of a dataset.
@@ -528,17 +561,34 @@ pub fn dataset_group_schema_columns(
     dataset_group_arn: Option<&str>,
     dataset_type: DatasetType,
 ) -> Vec<SchemaColumn> {
-    let Some(group_arn) = dataset_group_arn else {
-        return Vec::new();
-    };
-    datasets
-        .values()
-        .find(|dataset| {
-            dataset.dataset_type == Some(dataset_type) && in_dataset_group(&dataset.arn, group_arn)
-        })
+    dataset_group_dataset(datasets, dataset_group_arn, dataset_type)
         .and_then(|dataset| dataset.schema.as_deref())
         .map(schema::schema_columns)
         .unwrap_or_default()
+}
+
+/// The registered dataset of type `dataset_type` belonging to the dataset group
+/// `dataset_group_arn`, or `None` when the group holds none — and when the caller knows no
+/// group at all, since a dataset stands behind nothing this service was told no group for.
+///
+/// A dataset group holds at most one dataset of each type — a dataset's identity inside its
+/// group IS its type, which is what its own ARN records ([`in_dataset_group`]) — so this is
+/// the one dataset of that type standing behind anything reached through the group.
+///
+/// The one resolution of "the group's dataset of this type", because every caller asking it
+/// is asking about a dataset addressed through a tracking id rather than by its own ARN:
+/// which dataset's schema an event-stream record is validated against
+/// ([`dataset_group_schema_columns`]), and whether the dataset a stream belongs to stands
+/// behind the tracker at all ([`EventTracker::ingests_action_interactions`]).
+pub fn dataset_group_dataset<'a>(
+    datasets: &'a BTreeMap<String, Dataset>,
+    dataset_group_arn: Option<&str>,
+    dataset_type: DatasetType,
+) -> Option<&'a Dataset> {
+    let group_arn = dataset_group_arn?;
+    datasets.values().find(|dataset| {
+        dataset.dataset_type == Some(dataset_type) && in_dataset_group(&dataset.arn, group_arn)
+    })
 }
 
 /// A registered dataset and the metadata records put into it. `BTreeMap` so a reader
@@ -928,3 +978,9 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "state/metadata_put_target_refusal_order.rs"]
 mod metadata_put_target_refusal_order;
+
+/// Which tracking ids an action-interaction stream can be ingested through, driven through
+/// the router.
+#[cfg(test)]
+#[path = "state/action_interactions_capability.rs"]
+mod action_interactions_capability;

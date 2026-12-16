@@ -38,6 +38,10 @@ const ITEMS_DATASET: &str = "arn:aws:personalize:us-east-1:000000000000:dataset/
 /// The group's Actions dataset.
 const ACTIONS_DATASET: &str =
     "arn:aws:personalize:us-east-1:000000000000:dataset/propagation/ACTIONS";
+/// The group's Action interactions dataset: an action-interaction stream belongs to it, so
+/// a tracking id of the group ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/propagation/ACTION_INTERACTIONS";
 /// A dataset of ANOTHER group, to pin that the join is by group and not by account.
 const OTHER_ITEMS_DATASET: &str =
     "arn:aws:personalize:us-east-1:000000000000:dataset/elsewhere/ITEMS";
@@ -196,7 +200,12 @@ fn register_ingestion_targets(engine: &::engine::InMemoryEngine) {
             .register_event_tracker(tracking_id, Some(GROUP.to_string()))
             .expect("the ingestion store accepts the event tracker");
     }
-    for dataset in [ITEMS_DATASET, ACTIONS_DATASET, OTHER_ITEMS_DATASET] {
+    for dataset in [
+        ITEMS_DATASET,
+        ACTIONS_DATASET,
+        ACTION_INTERACTIONS_DATASET,
+        OTHER_ITEMS_DATASET,
+    ] {
         store
             .register_dataset(dataset)
             .unwrap_or_else(|| panic!("the ingestion store accepts the dataset {dataset}"));

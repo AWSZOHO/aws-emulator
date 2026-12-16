@@ -15,7 +15,10 @@
 //! schema"), so they are checked against that dataset's columns — each refused with
 //! `InvalidInputException` (400).
 //!
-//! A `trackingId` whose action-interaction stream this service cannot ingest into is
+//! A `trackingId` whose action-interaction stream this service cannot ingest into — one
+//! that resolves to no event tracker, and one that resolves to a tracker with no Action
+//! interactions dataset behind it, that dataset being what the stream belongs to
+//! ([`crate::state::EventTracker::ingests_action_interactions`]) — is
 //! refused with `InvalidInputException` (400) and
 //! [`crate::state::ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE`], not with the
 //! `ResourceNotFoundException` (404) the model also declares: whether action
@@ -205,6 +208,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tracker = event_trackers.get_mut(&input.tracking_id).ok_or_else(|| {
             invalid_input(crate::state::ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE)
         })?;
+        // Resolving the id is only half of what the target is asked, because ingesting
+        // action interactions is a CAPABILITY of what the tracking id names rather than of
+        // the registry holding it: the stream belongs to an Action interactions dataset, so
+        // a tracking id with no such dataset behind it
+        // ([`crate::state::EventTracker::ingests_action_interactions`]) can ingest no
+        // action-interaction stream however well it resolves. Both faults are one fault to
+        // the caller — this operation cannot serve the submitted id — so both answer the
+        // same sentence, as the items and users puts answer one message for an unresolvable
+        // ARN and for one naming a dataset of the wrong type. Asked BEFORE the tracker's
+        // busy state, a passing condition, so a call no retry could serve is never reported
+        // as one that is merely busy.
+        if !tracker.ingests_action_interactions(datasets) {
+            return Err(invalid_input(
+                crate::state::ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE,
+            ));
+        }
         if tracker.in_use {
             return Err(PutActionInteractionsErrorModeled::ResourceInUseException(
                 ResourceInUseException {

@@ -38,6 +38,12 @@ use crate::support::{actions, ids, items, Emulator, ACTION_RECOMMENDATIONS, RECO
 /// dataset group's ARN resource is `dataset-group/<name>`.
 const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/row-order";
 
+/// The group's Action interactions dataset (a dataset ARN's resource is
+/// `dataset/<dataset group name>/<DATASET_TYPE>`): the action-interaction stream belongs to
+/// it, so a tracking id of the group ingests one only while the control plane reports it.
+const ACTION_INTERACTIONS_DATASET: &str =
+    "arn:aws:personalize:us-east-1:000000000000:dataset/row-order/ACTION_INTERACTIONS";
+
 /// The tracking ids this suite's rows are spread over, in the ASCENDING key order the
 /// group's trackers are held in — so a case that records through a later id first makes
 /// tracker order and recorded order disagree.
@@ -184,7 +190,8 @@ fn seeded() -> Emulator {
 }
 
 /// Register `tracking_ids` as trackers of [`GROUP`], the way the control plane's
-/// `CreateEventTracker` mints them.
+/// `CreateEventTracker` mints them — with the group's Action interactions dataset, which
+/// `CreateDataset` mints an action-interaction tracking id with.
 fn register_trackers(engine: &::engine::InMemoryEngine, tracking_ids: &[String]) {
     let store =
         engine.state::<ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState>();
@@ -196,6 +203,9 @@ fn register_trackers(engine: &::engine::InMemoryEngine, tracking_ids: &[String])
                 panic!("the ingestion store accepts the event tracker {tracking_id}")
             });
     }
+    store
+        .register_dataset(ACTION_INTERACTIONS_DATASET)
+        .expect("the ingestion store accepts the dataset");
 }
 
 /// The `properties` one row carries: its position in the order the rows were recorded,
