@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProjects
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProjects`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProjects::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the ML projects `CreateProject` stored in
+//! `crate::state`, reporting one `ProjectSummary` per project off its own record, and
+//! materialises the terminal `ProjectStatus` the clock and the resources each project
+//! provisions already owe it — the same transition `DescribeProject` settles, so a client
+//! that polls this listing observes the lifecycle rather than a status frozen until
+//! somebody describes the project. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -69,6 +66,9 @@
 //!   results. The default is CreationTime.
 //! * `SortOrder` (ProjectSortOrder, one of: Ascending | Descending) — The sort order for
 //!   results. The default is Ascending.
+//! * `ProjectType` (ProjectType, one of: CLASSIC | STANDARD) — A filter that returns only
+//!   projects of the specified type. A CLASSIC filter also returns projects that have no
+//!   project type.
 //!
 //! ## Output
 //!
@@ -131,6 +131,80 @@ impl<Eng> ListProjects<Eng> {
     }
 }
 
+/// `SortBy`'s member that orders a result set by project name. Its other member is
+/// `crate::state::DEFAULT_SORT_BY` (`CreationTime`), which is this operation's documented
+/// default ("The field by which to sort results. The default is CreationTime").
+const SORT_BY_NAME: &str = "Name";
+
+/// `SortOrder`'s documented default for THIS operation ("The sort order for results. The
+/// default is Ascending"), named apart from `crate::state::DEFAULT_SORT_ORDER`, which is the
+/// `Descending` default other listings document.
+const DOCUMENTED_DEFAULT_SORT_ORDER: &str = crate::state::ORDER_ASCENDING;
+
+/// The field `SortBy` names, resolved once per request from the member the caller sent.
+#[derive(Clone, Copy)]
+enum SortField {
+    Name,
+    CreationTime,
+}
+
+/// One project's sort key, computed once per project. The variants never mix within a
+/// request: every key of one result set comes from the same [`SortField`].
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Text(String),
+    Instant((i64, u32)),
+}
+
+impl SortField {
+    /// `project`'s key under this field.
+    fn key_of(self, project: &crate::state::Project) -> SortKey {
+        match self {
+            Self::Name => SortKey::Text(project.name.clone()),
+            Self::CreationTime => SortKey::Instant(crate::state::timestamp_key(
+                crate::state::timestamp(project.creation_time),
+            )),
+        }
+    }
+}
+
+/// Whether the phase this project is in has still to settle, i.e. the clock and the
+/// resources it provisions may owe it a move out of a non-terminal `ProjectStatus`: its
+/// removal once a `DeleteProject` has asked for one, and its creation until then.
+///
+/// What it selects is which projects this listing has anything to resolve for: a project
+/// whose phase has settled carries a terminal status that no further read can move, so the
+/// services that own its infrastructure are not asked about it again.
+fn settlement_pending(project: &crate::state::Project) -> bool {
+    if project.is_deleting() {
+        !project.deletion_settled()
+    } else {
+        !project.creation_settled()
+    }
+}
+
+/// Whether `project` is of the `ProjectType` a request filtered on. "A `CLASSIC` filter also
+/// returns projects that have no project type" (`ListProjectsInput$ProjectType`), so that
+/// member selects a project whose own type is unrecorded as well.
+fn is_of_type(project: &crate::state::Project, wanted: &str) -> bool {
+    project.project_type == wanted
+        || (wanted == crate::state::PROJECT_TYPE_CLASSIC && project.project_type.is_empty())
+}
+
+/// One stored project as this listing summarises it: every member taken off the project's
+/// own record, so a summary reports exactly what `DescribeProject` replays for it.
+fn summary(project: &crate::state::Project) -> ProjectSummary {
+    ProjectSummary {
+        project_name: project.name.clone(),
+        project_arn: project.arn.clone(),
+        project_id: project.id.clone(),
+        project_description: project.description.clone(),
+        creation_time: crate::state::timestamp(project.creation_time),
+        project_status: project.status.clone(),
+        project_type: Some(project.project_type.clone()),
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListProjects<Eng>
 {
@@ -148,18 +222,197 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProjects` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProjectsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProjects"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` are resolved to the field and direction this handler orders
+        // by. A value neither enum declares is refused against the model itself before this
+        // handler runs; the arms below are what keeps a member the model may ADD from being
+        // silently ordered by another key. The messages list the members the model generates,
+        // so they cannot drift from the enums either.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        let sort_field = match sort_by {
+            SORT_BY_NAME => SortField::Name,
+            crate::state::DEFAULT_SORT_BY => SortField::CreationTime,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortBy must be one of {}; got \"{other}\".",
+                    PROJECT_SORT_BY_VALUES.join(", ")
+                )))
+            }
+        };
+        let descending = match input
+            .sort_order
+            .as_deref()
+            .unwrap_or(DOCUMENTED_DEFAULT_SORT_ORDER)
+        {
+            crate::state::ORDER_DESCENDING => true,
+            crate::state::ORDER_ASCENDING => false,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortOrder must be one of {}; got \"{other}\".",
+                    PROJECT_SORT_ORDER_VALUES.join(", ")
+                )))
+            }
+        };
+        // `ProjectType` selects on exactly one member of its modelled enum, so a value that is
+        // not a member is refused rather than quietly matching nothing and reporting an empty
+        // page as "no such projects" — the same guard the sort members have above, for the same
+        // reason.
+        if let Some(project_type) = input.project_type.as_deref() {
+            if !PROJECT_TYPE_VALUES.contains(&project_type) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "ProjectType must be one of {}; got \"{project_type}\".",
+                    PROJECT_TYPE_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        // What each project still in flight provisions, read off the store with the guard held
+        // only for as long as that takes: a template provider's stack is CloudFormation's
+        // resource and a provisioned product is Service Catalog's, so what they have reached is
+        // read THERE rather than kept here. A project whose phase has already settled carries a
+        // terminal status, so nothing is asked about it.
+        let pending: Vec<(
+            String,
+            Vec<Option<crate::state::ProvisionedStack>>,
+            Option<crate::state::ProvisionedProduct>,
+        )> = {
+            let store = state.lock();
+            store
+                .projects
+                .values()
+                .filter(|project| settlement_pending(project))
+                .map(|project| {
+                    (
+                        project.name.clone(),
+                        project.provisioned_stacks(),
+                        project.provisioned_product.clone(),
+                    )
+                })
+                .collect()
+        };
+        // The only write a reporting call makes: for each of those projects, the transition the
+        // clock and that project's own infrastructure already owed. Each was due at a stored
+        // instant whether or not anybody listed the projects, so no caller's read changes what
+        // a later one sees. The owning services are asked with NO guard held — they await.
+        let mut settled: Vec<String> = Vec::new();
+        for (name, stacks, product) in pending {
+            let reports = crate::state::stack_reports(ctx, &region, &stacks).await;
+            let product_report = crate::state::product_report(ctx, &region, product.as_ref()).await;
+            let mut store = state.lock();
+            if let Some(project) = store.projects.get_mut(&name) {
+                if project.settle(
+                    ::std::time::SystemTime::now(),
+                    &reports,
+                    product_report.as_ref(),
+                ) {
+                    settled.push(project.arn.clone());
+                }
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+
+        let store = state.lock();
+        // Every filter selects on the project's STORED value, and an omitted filter selects
+        // every project.
+        let matching: Vec<&crate::state::Project> = store
+            .projects
+            .values()
+            .filter(|project| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| project.name.contains(needle))
+            })
+            .filter(|project| {
+                // Both bounds are INCLUSIVE: a project created at the bound itself is on the
+                // reported side of it, so a bound naming a stored instant does not silently
+                // drop the project it names.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(project.creation_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .filter(|project| {
+                input
+                    .project_type
+                    .as_deref()
+                    .is_none_or(|wanted| is_of_type(project, wanted))
+            })
+            .collect();
+
+        // The sort key is computed ONCE per project rather than on every comparison, and
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `ProjectName` ascending in
+        // both directions, so two projects sharing a key keep one order whichever way the page
+        // is sorted — and a `NextToken` resolved against a freshly computed result set lands on
+        // the same boundary.
+        let mut keyed: Vec<(SortKey, &crate::state::Project)> = matching
+            .into_iter()
+            .map(|project| (sort_field.key_of(project), project))
+            .collect();
+        keyed.sort_by(|(left_key, left), (right_key, right)| {
+            let by_key = left_key.cmp(right_key);
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+        let matching: Vec<&crate::state::Project> =
+            keyed.into_iter().map(|(_, project)| project).collect();
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|project| project.name == name))
+                    .ok_or_else(|| {
+                        // A token naming no boundary of the result set is the one unusable
+                        // token every paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or
+        // larger `MaxResults` still cannot make one call serialise the whole store. The token
+        // below is emitted whenever anything is left, so a paginating client walks the full
+        // result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let retrieved = &matching[start..end];
+
+        let next_token = match retrieved.last() {
+            // A token only where a further page exists, so a paginating client stops. It names
+            // the last reported project, so the next page resumes after it.
+            Some(last) if end < matching.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        let output = ListProjectsOutput {
+            project_summary_list: retrieved.iter().copied().map(summary).collect(),
+            next_token,
+        };
+        drop(store);
+
+        for arn in settled {
+            // Each transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }
