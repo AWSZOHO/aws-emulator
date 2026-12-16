@@ -24,7 +24,12 @@
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::{LengthTrait, PatternTrait, RangeTrait};
 use aws_smithy_schema_server::{Violation, ViolationKind};
-use std::collections::{BTreeMap, BTreeSet};
+use service_common::validation::list_of_element;
+use service_common::validation_message::{
+    collection_clause, element_constraint_set, element_set_requirement, envelope_over, requirement,
+    submitted_collection, valueless_clause,
+};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 /// The error CODE every refusal of a request this service could not accept carries.
@@ -44,7 +49,7 @@ pub(super) const REFUSAL_CODE: &str = "InvalidInputException";
 /// among the violations found — the service refuses the rule that was broken rather than
 /// reporting a constraint envelope beside it — and the first such violation in the
 /// walk's own order decides the sentence. Everything else is the shared envelope, with
-/// each clause rendered as this service renders it ([`stated_clause`]).
+/// each clause rendered as this service renders it ([`stated_clause_text`]).
 pub(super) fn message(violations: &[Violation]) -> String {
     let stated: Vec<(Violation, Option<String>)> = violations
         .iter()
@@ -59,10 +64,12 @@ pub(super) fn message(violations: &[Violation]) -> String {
 /// Each violation is paired with the collection a clause stated at its member quotes, or `None`
 /// where the framework's own rendering of the value stands
 /// (`service_common::validation_message::quoting_the_submitted_collection` is what decides
-/// which). The pairing is what keeps the two halves apart: a sentence of CodeBuild's OWN is
-/// chosen from the violation as the WALK found it — the walk's `<n> items` summary is how an
-/// empty list and an over-long one are told apart — while the shared envelope's clause states
-/// the quoted collection.
+/// which). A violation the walk reported at one ELEMENT of a list is paired with that LIST,
+/// because the clause for it is stated at the list member ([`stated_clause_text`]). The pairing
+/// is what keeps the two halves apart: a sentence of CodeBuild's OWN is chosen from the
+/// violation as the WALK found it — the walk's `<n> items` summary is how an empty list and an
+/// over-long one are told apart — while the shared envelope's clause states the quoted
+/// collection.
 ///
 /// The one seam the collection-quoting layer needs ([`super::quoted_collection`]): it re-reads
 /// the request for ITS operation, so both the input and the collections are in hand there, and
@@ -80,11 +87,19 @@ pub(super) fn message_quoting(
     {
         return stated;
     }
-    let stated: Vec<Violation> = violations
-        .iter()
-        .map(|(violation, quoted)| stated_clause(violation, quoted.as_deref()))
-        .collect();
-    aws_smithy_schema_server::envelope(&stated).unwrap_or_else(|| "Invalid input".to_string())
+    // One clause per violation, with an identical clause stated once: a constraint that two
+    // elements of one list broke is ONE validation error about one member, so the clause
+    // naming that member is not repeated. Recognised through a set, so the cost stays linear
+    // in the clause count.
+    let mut clauses: Vec<String> = Vec::with_capacity(violations.len());
+    let mut already: HashSet<String> = HashSet::with_capacity(violations.len());
+    for (violation, quoted) in violations {
+        let clause = stated_clause_text(violation, quoted.as_deref());
+        if already.insert(clause.clone()) {
+            clauses.push(clause);
+        }
+    }
+    envelope_over(&clauses).unwrap_or_else(|| "Invalid input".to_string())
 }
 
 /// The sentence CodeBuild states for `violation`, when that violation is of a rule it
@@ -422,7 +437,14 @@ type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Opti
 /// constrains the value instead — `CreateProjectInput$name` targets `ProjectName`, which
 /// carries the `@pattern` and the `@length` — the walk's own refusal stands, worded by the
 /// rules keyed to those traits.
-const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 17] = [
+///
+/// A member whose rule the service applies to one ELEMENT of a list is not here unless its
+/// sentence is recorded for that list: recorded behaviour refuses an empty compute type among a
+/// batch build's restrictions with the shared constraint report stated at the list
+/// ([`stated_clause_text`]) rather than with the sentence the handler states for every other
+/// value that is no compute type, so the compute types a batch may be restricted to are judged
+/// where the request reaches the handler and nowhere else.
+const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 15] = [
     (None, "reportArns.member", crate::state::report_arn_violation),
     (
         Some("BatchGetBuildBatchesInput"),
@@ -468,16 +490,6 @@ const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 17] = [
         Some("UpdateReportGroupInput"),
         ARN_MEMBER,
         crate::state::report_group_arn_violation,
-    ),
-    (
-        None,
-        "buildBatchConfig.restrictions.computeTypesAllowed.member",
-        crate::state::batch_compute_type_violation,
-    ),
-    (
-        None,
-        "buildBatchConfigOverride.restrictions.computeTypesAllowed.member",
-        crate::state::batch_compute_type_violation,
     ),
     (None, "serviceRole", crate::state::service_role_violation),
     (
@@ -882,6 +894,149 @@ fn stated_clause(violation: &Violation, quoted: Option<&str>) -> Violation {
     }
 }
 
+/// The whole clause the shared constraint envelope states for `violation`, as CodeBuild words
+/// it: WHERE the violation is reported, and WHETHER the clause states a value at all.
+///
+/// Two renderings beside the framework's own, each applied wherever it holds rather than to
+/// the members one recording exercises:
+///
+/// * a constraint one SCALAR ELEMENT of a list broke is reported once at the LIST member, with
+///   the whole constraint set the element shape declares nested inside `Member must satisfy
+///   constraint: [ … ]` and the list the request carried as the value — the framework reports
+///   it at the element (`<list>.<position>.member`), which names a position of a list that may
+///   hold no such element at all, and states only the one constraint that failed. The set is
+///   read off the MODEL ([`element_requirements`]) because the refusal carries only the
+///   constraints that failed, and the nesting and the clause are the tree's own spellings of
+///   them, so no two services word one grouped clause differently.
+/// * a clause stated at a member whose value this service does not DISCLOSE states no value
+///   at all ([`WITHHELD_MEMBERS`]), and so does one about a COLLECTION the walk could only
+///   summarise: a list and a map have no scalar rendering, so the walk's own `<n> items`
+///   summary is wire text no caller sent and AWS never emits. The clause that quotes the
+///   collection the request carried states that collection instead ([`message_quoting`]), and
+///   every other member's clause states the value the framework worded it with.
+fn stated_clause_text(violation: &Violation, quoted: Option<&str>) -> String {
+    if let Some(collection) = list_of_element(&violation.path) {
+        if let Some(requirements) = element_requirements(collection) {
+            return collection_clause(
+                collection,
+                quoted,
+                &element_set_requirement(&requirements),
+            );
+        }
+        // No set to nest — no shape of this service declares an element constraint set for
+        // that member — so the clause stays at the element the walk reported it on, where the
+        // collection quoted for the LIST is not the value that element carried.
+        return member_clause(violation, None);
+    }
+    member_clause(violation, quoted)
+}
+
+/// The clause stated at the member the walk reported `violation` on, with the value half
+/// dropped where this service states none.
+///
+/// The clause itself — the member path, the requirement and the punctuation around them — is
+/// the framework's, and the drop is the tree's own
+/// (`service_common::validation_message::valueless_clause`), so only the choice is made here.
+fn member_clause(violation: &Violation, quoted: Option<&str>) -> String {
+    let stated = stated_clause(violation, quoted);
+    if withholds_the_rejected_value(violation, quoted) {
+        if let Some(clause) = valueless_clause(&stated) {
+            return clause;
+        }
+    }
+    stated.message()
+}
+
+/// Whether the clause stated for `violation` states NO value: a member whose value this
+/// service does not disclose, or a collection the walk could only summarise — outside the one
+/// case a clause about a collection quotes what the request carried.
+fn withholds_the_rejected_value(violation: &Violation, quoted: Option<&str>) -> bool {
+    if quoted.is_some() {
+        return false;
+    }
+    if WITHHELD_MEMBERS.contains(&member_path_of(&violation.path).as_str()) {
+        return true;
+    }
+    // A COLLECTION whose `@length` was broken, where all the walk stored for it is its own
+    // count of what it held: a list and a map have no scalar rendering, so none is invented.
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && submitted_collection(violation).is_some()
+}
+
+/// The members whose value this service does not DISCLOSE, by the validation path of the
+/// member itself — the position of a list element dropped, so one entry covers the member
+/// wherever in a list it was carried ([`member_path_of`]).
+///
+/// A clause stated at one of them names the member and the requirement and no value at all:
+/// neither the text the request carried nor the `null` the framework writes for a member that
+/// was absent. Recorded behaviour, and the reason is the kind of value each holds rather than
+/// the operation it arrived on, so one entry covers every input of this service that declares
+/// it:
+///
+/// * the POLICY DOCUMENT a resource is shared under (`PutResourcePolicy$policy`) — a document
+///   this service stores for the caller and never reads back into an error string;
+/// * the KEY and the VALUE of a TAG (`Tag$key`, `Tag$value`, carried by every operation of
+///   this service that tags a resource) — caller-chosen text about the resource rather than a
+///   value of the API, which AWS does not echo back either.
+///
+/// Every other member's clause states the value the request carried — the bucket a report
+/// group exports to, the ARNs and names it addresses resources by, the numbers it bounds — so
+/// this is the exception and not the rule.
+const WITHHELD_MEMBERS: [&str; 3] = ["policy", "tags.member.key", "tags.member.value"];
+
+/// The requirements the ELEMENT shape of the collection member `collection` declares, in the
+/// order a grouped clause nests them — or `None` where no shape of this service declares an
+/// element constraint set for that member.
+///
+/// The set and every sentence in it are the tree's readings of the same schemas
+/// (`service_common::validation_message::element_constraint_set` over [`member_shapes`],
+/// `requirement` over each constraint it reads), so a requirement nested into a grouped clause
+/// reads exactly like one a reported member gets. `collection` is the member as a violation
+/// path spells it, and the shapes are looked up by the member's OWN name, which is how a member
+/// nested inside a structure is found in the shape that declares it.
+fn element_requirements(collection: &str) -> Option<Vec<String>> {
+    let member = collection
+        .rsplit_once('.')
+        .map_or(collection, |(_, name)| name);
+    let declared = element_constraint_set(member_shapes(), member)?;
+    Some(declared.into_iter().map(requirement).collect())
+}
+
+/// The shapes of this service whose own members an element constraint set is read off: every
+/// operation input, and the structures those inputs nest that declare a collection of
+/// constrained scalars.
+///
+/// Codegen emits a member schema without its target's own members (`Schema::new_member` takes a
+/// shape type and a name), so a structure an input nests has to be named here to be looked into
+/// at all; `tests::every_nested_collection_shape_is_looked_into` rebuilds the set from the
+/// Smithy model that ships beside this crate and fails when one is missing.
+fn member_shapes() -> &'static [&'static Schema] {
+    static SHAPES: LazyLock<Vec<&'static Schema>> = LazyLock::new(|| {
+        let mut shapes: Vec<&'static Schema> = super::INPUT_SCHEMAS.to_vec();
+        shapes.extend(NESTED_COLLECTION_SHAPES);
+        shapes
+    });
+    &SHAPES
+}
+
+/// The structures this service's inputs NEST that declare a collection of constrained scalars:
+/// the compute types and fleets a batch build may be restricted to, the subnets and security
+/// groups a VPC configuration and a docker server name, the modes a cache runs in, and the
+/// roles that may approve a pull-request build.
+///
+/// Derived from the model rather than from the members one recording exercises — see
+/// `tests::every_nested_collection_shape_is_looked_into`, which rebuilds it from the model and
+/// fails on a structure this service's inputs reach that is missing from it.
+const NESTED_COLLECTION_SHAPES: [&Schema; 5] = [
+    crate::ops::types::BATCH_RESTRICTIONS_SCHEMA,
+    crate::ops::types::DOCKER_SERVER_SCHEMA,
+    crate::ops::types::PROJECT_CACHE_SCHEMA,
+    crate::ops::types::PULL_REQUEST_BUILD_POLICY_SCHEMA,
+    crate::ops::types::VPC_CONFIG_SCHEMA,
+];
+
 /// The listings whose refused sort CRITERION is reported through the shared constraint
 /// envelope rather than with CodeBuild's own sentence, keyed as
 /// [`ENVELOPED_IDENTIFIER_LISTS`] is: the input shape and the member that carries it.
@@ -986,7 +1141,350 @@ const COLLECTION_STEP: &str = "member";
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The model reading, the shape-name spelling and the element-constraint question are the
+    // crate's, shared with the sibling suites that ask the same of the same model
+    // (`super::super::tests`).
+    use super::super::tests::{constrains_its_elements, model_shapes, simple_name, MAX_MEMBER_DEPTH};
     use aws_smithy_schema_server::constraints::EnumTrait;
+
+    /// Every member of a STRUCTURE reachable from `shape_id` that carries a collection of
+    /// constrained scalars, as the pair (the declaring structure's simple name, the member's
+    /// own name).
+    fn collection_members(
+        shapes: &serde_json::Map<String, serde_json::Value>,
+        shape_id: &str,
+        depth: usize,
+        found: &mut BTreeSet<(String, String)>,
+    ) {
+        if depth == 0 {
+            return;
+        }
+        let Some(shape) = shapes.get(shape_id) else {
+            return;
+        };
+        let Some(members) = shape["members"].as_object() else {
+            return;
+        };
+        for (name, member) in members {
+            let Some(target) = member["target"].as_str() else {
+                continue;
+            };
+            let Some(targeted) = shapes.get(target) else {
+                continue;
+            };
+            if constrains_its_elements(shapes, targeted) {
+                found.insert((simple_name(shape_id).to_string(), name.clone()));
+            }
+            if targeted["type"] == "structure" {
+                collection_members(shapes, target, depth - 1, found);
+            }
+        }
+    }
+
+    /// Every (structure, member) pair of this model's operation INPUTS, and the structures
+    /// they nest, that carries a collection of constrained scalars.
+    fn element_constrained_members() -> BTreeSet<(String, String)> {
+        let shapes = model_shapes();
+        let mut declared: BTreeSet<(String, String)> = BTreeSet::new();
+        for shape in shapes.values() {
+            if shape["type"] != "operation" {
+                continue;
+            }
+            if let Some(input) = shape["input"]["target"].as_str() {
+                collection_members(&shapes, input, MAX_MEMBER_DEPTH, &mut declared);
+            }
+        }
+        declared
+    }
+
+    /// RULE applied to the whole model: every structure this service's inputs NEST that
+    /// declares a collection of constrained scalars is a shape an element constraint set is
+    /// read off, and no shape that declares none is named — so a structure the model gains
+    /// such a collection on fails here instead of silently answering a clause stated at the
+    /// offending element rather than at the list.
+    ///
+    /// The inputs themselves are reached through `super::super::INPUT_SCHEMAS`, which is
+    /// pinned against the model elsewhere, so only the NESTED half is derived here.
+    #[test]
+    fn every_nested_collection_shape_is_looked_into() {
+        let inputs: BTreeSet<String> = super::super::INPUT_SCHEMAS
+            .iter()
+            .map(|input| input.shape_id().shape_name().to_string())
+            .collect();
+        // An input is looked into through `INPUT_SCHEMAS`; what has to be NAMED is every
+        // other structure.
+        let nested: BTreeSet<String> = element_constrained_members()
+            .into_iter()
+            .map(|(shape, _)| shape)
+            .filter(|shape| !inputs.contains(shape))
+            .collect();
+        let named: BTreeSet<String> = NESTED_COLLECTION_SHAPES
+            .iter()
+            .map(|shape| shape.shape_id().shape_name().to_string())
+            .collect();
+        assert_eq!(
+            named, nested,
+            "the structures an element constraint set is read off must be exactly the ones \
+             this service's inputs nest that declare a collection of constrained scalars; \
+             named {named:?}, the model says {nested:?}"
+        );
+    }
+
+    /// RULE applied to the whole model: every collection of constrained scalars this
+    /// service's inputs declare resolves to ONE element constraint set — so a model in which
+    /// two shapes gave one member name different sets, which the shared reading answers `None`
+    /// for, fails here rather than silently falling back to a clause stated at the offending
+    /// element.
+    #[test]
+    fn every_element_constrained_member_resolves_to_one_set() {
+        for (shape, member) in element_constrained_members() {
+            // The casing of a validation path segment belongs to the path, so it is spelled by
+            // the framework module that owns that spelling.
+            let path = aws_smithy_schema_server::constraints::path::member(&member);
+            let requirements = element_requirements(&path);
+            assert!(
+                requirements.as_ref().is_some_and(|set| !set.is_empty()),
+                "case {shape}${member}: expected the element constraint set the model declares, \
+                 got {requirements:?}"
+            );
+        }
+    }
+
+    /// RULE: a constraint one SCALAR ELEMENT of a list broke is stated once at the LIST
+    /// member, quoting the list the request carried and nesting the whole constraint set the
+    /// element shape declares; every other violation keeps the member the walk reported it
+    /// on.
+    ///
+    /// The rows span the forms such a list takes in this model — a top-level list of
+    /// identifiers, and one nested two structures deep — plus the two negatives: a member
+    /// INSIDE a structure element of a list, which is no element of it, and a list no shape
+    /// of this service declares a set for.
+    #[test]
+    fn an_element_constraint_is_stated_at_the_list_with_its_declared_set() {
+        // (case, the path the walk reported, the collection the request carried, the clause
+        // expected)
+        let rows: [(&str, &str, Option<&str>, &str); 5] = [
+            (
+                "a top-level list of identifiers",
+                "ids.1.member",
+                Some("[]"),
+                "Value '[]' at 'ids' failed to satisfy constraint: Member must satisfy \
+                 constraint: [Member must have length greater than or equal to 1]",
+            ),
+            (
+                "a list nested two structures deep",
+                "buildBatchConfigOverride.restrictions.computeTypesAllowed.1.member",
+                Some("[BUILD_GENERAL1_SMALL, ]"),
+                "Value '[BUILD_GENERAL1_SMALL, ]' at \
+                 'buildBatchConfigOverride.restrictions.computeTypesAllowed' failed to satisfy \
+                 constraint: Member must satisfy constraint: [Member must have length greater \
+                 than or equal to 1]",
+            ),
+            (
+                "the same list with no collection to quote",
+                "buildBatchConfig.restrictions.fleetsAllowed.2.member",
+                None,
+                "Value at 'buildBatchConfig.restrictions.fleetsAllowed' failed to satisfy \
+                 constraint: Member must satisfy constraint: [Member must have length greater \
+                 than or equal to 1]",
+            ),
+            (
+                "a member inside a structure element, which is no element of the list",
+                "tags.1.member.key",
+                None,
+                "Value at 'tags.1.member.key' failed to satisfy constraint: Member must have \
+                 length greater than or equal to 1",
+            ),
+            (
+                "an element of a list no shape of this service declares a set for",
+                "noSuchList.1.member",
+                None,
+                "Value '' at 'noSuchList.1.member' failed to satisfy constraint: Member must \
+                 have length greater than or equal to 1",
+            ),
+        ];
+
+        for (case, path, quoted, expected) in rows {
+            let violation = Violation {
+                path: path.to_string(),
+                kind: ViolationKind::MinLength(1),
+                value: Some(String::new()),
+                sensitive: false,
+            };
+            let stated = stated_clause_text(&violation, quoted);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        // A list whose elements are an enumerated TYPE nests that type's whole value set,
+        // which the model declares rather than this test: every value it admits is stated,
+        // inside the one wrapper a grouped clause uses.
+        let modes = Violation {
+            path: "cacheOverride.modes.1.member".to_string(),
+            kind: ViolationKind::EnumValue(vec!["LOCAL_SOURCE_CACHE".to_string()]),
+            value: Some("NO_CACHE".to_string()),
+            sensitive: false,
+        };
+        let stated = stated_clause_text(&modes, Some("[NO_CACHE]"));
+        assert!(
+            stated.starts_with(
+                "Value '[NO_CACHE]' at 'cacheOverride.modes' failed to satisfy constraint: \
+                 Member must satisfy constraint: [Member must satisfy enum value set: ["
+            ),
+            "an element of an enumerated list: expected the grouped clause nesting the value \
+             set, got {stated:?}"
+        );
+        for value in crate::ops::types::CACHE_MODE_VALUES {
+            assert!(
+                stated.contains(value),
+                "an element of an enumerated list: expected the set to state {value:?}, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a clause stated at a member whose value this service does not disclose — the
+    /// policy document a resource is shared under, a tag's key and its value — states no value
+    /// at all, and so does one about a collection the walk could only count; every other
+    /// member's clause states the value the request carried, and a clause quoting the
+    /// collection the request carried states that collection.
+    ///
+    /// The rows span the classes: a withheld member under its floor, past its ceiling and
+    /// absent altogether, a member of the same kind of value that is NOT withheld, the walk's
+    /// own count summary of a collection, that same collection quoted, an absent member and a
+    /// numeric bound.
+    #[test]
+    fn a_clause_states_no_value_for_a_member_this_service_does_not_disclose() {
+        // (case, the violation as the walk found it, the collection a clause quotes, the
+        // clause expected)
+        let rows: [(&str, Violation, Option<&str>, &str); 8] = [
+            (
+                "the policy document a resource is shared under",
+                length_violation("policy", ViolationKind::MinLength(1), Some("")),
+                None,
+                "Value at 'policy' failed to satisfy constraint: Member must have length \
+                 greater than or equal to 1",
+            ),
+            (
+                "the same document, absent altogether",
+                length_violation("policy", ViolationKind::MissingRequiredMember, None),
+                None,
+                "Value at 'policy' failed to satisfy constraint: Member must not be null",
+            ),
+            (
+                "a tag key past its ceiling",
+                length_violation("tags.1.member.key", ViolationKind::MaxLength(127), Some("kk")),
+                None,
+                "Value at 'tags.1.member.key' failed to satisfy constraint: Member must have \
+                 length less than or equal to 127",
+            ),
+            (
+                "a tag value past its ceiling, on another element",
+                length_violation(
+                    "tags.7.member.value",
+                    ViolationKind::MaxLength(255),
+                    Some("vv"),
+                ),
+                None,
+                "Value at 'tags.7.member.value' failed to satisfy constraint: Member must have \
+                 length less than or equal to 255",
+            ),
+            (
+                "a member this service does disclose, under the same floor",
+                length_violation(
+                    "exportConfig.s3Destination.bucket",
+                    ViolationKind::MinLength(1),
+                    Some(""),
+                ),
+                None,
+                "Value '' at 'exportConfig.s3Destination.bucket' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1",
+            ),
+            (
+                "a collection the walk only counted",
+                length_violation("tags", ViolationKind::MaxLength(50), Some("51 items")),
+                None,
+                "Value at 'tags' failed to satisfy constraint: Member must have length less \
+                 than or equal to 50",
+            ),
+            (
+                "the same collection, quoted",
+                length_violation("ids", ViolationKind::MaxLength(100), Some("101 items")),
+                Some("[one, two]"),
+                "Value '[one, two]' at 'ids' failed to satisfy constraint: Member must have \
+                 length less than or equal to 100",
+            ),
+            (
+                "a number past its ceiling",
+                length_violation(
+                    "maxResults",
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("101"),
+                ),
+                None,
+                "Value '101' at 'maxResults' failed to satisfy constraint: Member must have \
+                 value less than or equal to 100",
+            ),
+        ];
+
+        for (case, violation, quoted, expected) in rows {
+            let stated = stated_clause_text(&violation, quoted);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: every member whose value this service withholds is one the MODEL declares, keyed
+    /// by the path a violation at it normalises to — so an entry cannot withhold the value of a
+    /// member no input of this service carries, nor sit at a path no violation ever matches.
+    #[test]
+    fn every_withheld_member_is_one_the_model_declares() {
+        for path in WITHHELD_MEMBERS {
+            // The member the path names, with each collection step dropped: a tag's key is
+            // declared on `Tag`, which an input reaches through the member carrying the list.
+            let top = path.split('.').next().unwrap_or(path);
+            assert!(
+                super::super::INPUT_SCHEMAS.iter().any(|input| input
+                    .members()
+                    .iter()
+                    .any(|member| member.member_name() == Some(top))),
+                "case {path}: no input of this service declares the member {top:?}"
+            );
+        }
+        // The path a violation at a tag's own members normalises to is the path the entries
+        // are keyed by, wherever in the list the offending tag sat.
+        for (reported, keyed) in [
+            ("tags.1.member.key", "tags.member.key"),
+            ("tags.9.member.value", "tags.member.value"),
+            ("policy", "policy"),
+        ] {
+            assert_eq!(
+                member_path_of(reported),
+                keyed,
+                "case {reported}: expected the entry key {keyed:?}, got {:?}",
+                member_path_of(reported)
+            );
+            assert!(
+                WITHHELD_MEMBERS.contains(&keyed),
+                "case {reported}: expected {keyed:?} among the withheld members"
+            );
+        }
+    }
+
+    /// One violation at `path` of the class `kind`, holding `value`, as the constraint walk
+    /// reports one.
+    fn length_violation(path: &str, kind: ViolationKind, value: Option<&str>) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: value.map(str::to_string),
+            sensitive: false,
+        }
+    }
 
     /// RULE: every list this service refuses empty in CodeBuild's own words is a list the
     /// MODEL declares and bounds below at one — so an entry cannot claim that sentence for a

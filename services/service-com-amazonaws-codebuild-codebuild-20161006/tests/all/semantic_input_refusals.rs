@@ -64,16 +64,18 @@ async fn assert_refused(
 /// The compute types that DO exist are the model's own `ComputeType` value set
 /// (`COMPUTE_TYPE_VALUES`, asserted as the accepted side below), so these rows span how a
 /// value misses it: a size that was never declared, a modelled value in the wrong case or
-/// carrying whitespace, a value of another enumerated type of this service, and the empty
-/// string — which the model's own `@length(min: 1)` on the list's member refuses, and which
-/// is therefore the value that arrives through the constraint walk rather than the handler.
-const UNKNOWN_COMPUTE_TYPES: [(&str, &str); 6] = [
+/// carrying whitespace, and a value of another enumerated type of this service.
+///
+/// The EMPTY value is not among them: the model's own `@length(min: 1)` on the list's member
+/// refuses it before any handler runs, and recorded behaviour states that refusal as the
+/// constraint report at the LIST rather than as this service's compute-type sentence (the
+/// suite that owns that rule is `constraint_report_rendering`).
+const UNKNOWN_COMPUTE_TYPES: [(&str, &str); 5] = [
     ("a size that was never declared", "BUILD_GENERAL1_HUGE"),
     ("a modelled value in lower case", "build_general1_small"),
     ("a modelled value with a trailing space", "BUILD_GENERAL1_SMALL "),
     ("a lambda size that does not exist", "BUILD_LAMBDA_16GB"),
     ("an environment type rather than a compute type", "LINUX_CONTAINER"),
-    ("the empty value", ""),
 ];
 
 /// A `buildBatchConfig` whose restrictions allow exactly `compute_types`.
@@ -90,9 +92,7 @@ fn restricted_to(compute_types: &[&str]) -> Value {
 /// RULE: a batch build may be restricted only to compute types this service HAS — the
 /// model's own `ComputeType` value set — so `CreateProject` refuses a restriction naming
 /// anything else with 400 `InvalidInputException` and CodeBuild's fixed sentence, and stores
-/// no project for it. The sentence is the same whichever layer saw the value: the empty
-/// element the model's `@length(min: 1)` refuses is an invalid compute type too, not a
-/// length to pad.
+/// no project for it.
 #[tokio::test]
 async fn create_project_refuses_a_compute_type_the_service_does_not_have() {
     let router = emulator();

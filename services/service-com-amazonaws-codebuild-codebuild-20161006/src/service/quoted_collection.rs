@@ -63,15 +63,21 @@
 //! bounds the summary stands too. The clause still names the member, the requirement and the
 //! bound that was broken.
 //!
-//! The operations served through this pass are the ones whose input declares a bounded list
-//! whose elements the walk can render ([`quoting_submitted_collections`]): an operation whose
-//! model declares none can never produce such a clause, and a request to it is not read twice
-//! for nothing.
+//! A clause about a constraint one ELEMENT of a list broke quotes that list as well. Such a
+//! clause is stated at the LIST member ([`super::refusal`]), so the value it quotes is the
+//! whole list the request carried — which no violation carries at all, since the walk checked
+//! the element shape's constraint on one element and recorded that element's own value.
+//!
+//! The operations served through this pass are the ones whose input declares a list whose
+//! elements the walk can render and whose clause can quote one — a list the model BOUNDS, or
+//! one whose element shape carries constraints of its own ([`quoting_submitted_collections`]):
+//! an operation whose model declares neither can never produce such a clause, and a request to
+//! it is not read twice for nothing.
 
 use ::std::marker::PhantomData;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use ::service_common::validation::refusing_violations_with_echoes;
+use ::service_common::validation::{list_of_element, refusing_violations_with_mapped_echoes};
 use ::service_common::validation_message::quoting_the_submitted_collection;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
@@ -138,7 +144,8 @@ impl<Op: Operation> ErasedOperation for QuotingSubmittedCollection<Op> {
 /// including one these constraints refuse only by clauses this changes nothing about, so the
 /// framework's own channel answers it exactly as before.
 fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-    let refusing = refusing_violations_with_echoes::<Op>(svc.definition().protocol(), req);
+    let (refusing, lists) =
+        refusing_violations_with_mapped_echoes::<Op>(svc.definition().protocol(), req);
     let mut quoted_a_collection = false;
     // Each violation as the walk found it, paired with the collection a clause stated at its
     // member quotes: the sentence this service states is chosen from the former and the
@@ -151,6 +158,11 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         // clause still names the member, the requirement and the bound that was broken.
         let collection = if violation.sensitive {
             None
+        } else if let Some(list) = list_of_element(&violation.path) {
+            // A constraint one of a list's ELEMENTS broke is stated at the LIST member, whose
+            // clause quotes the whole list — which no violation carries, because the walk
+            // checked that constraint on one element and reported the element's own value.
+            lists.get(list).cloned()
         } else {
             let quoted = quoting_the_submitted_collection(violation.clone(), echo);
             (quoted.value != violation.value)
@@ -200,14 +212,15 @@ macro_rules! quoting_operations {
     };
 }
 
-/// The operations this service serves through the quoting pass: the ones whose input
-/// declares a list the model BOUNDS whose elements have a text rendering, which are the only
+/// The operations this service serves through the quoting pass: the ones whose input declares
+/// a list whose elements have a text rendering and whose clause can quote the list — one the
+/// model BOUNDS, or one whose element shape carries constraints of its own — which are the only
 /// ones a clause quoting a collection can arise on.
 ///
 /// Derived from the model rather than from the members one recording exercises:
-/// `tests::every_bounded_collection_input_is_served_through_the_pass` rebuilds the set from
-/// the Smithy model that ships beside this crate and fails when an input the model bounds a
-/// collection on is missing from this table, or when one that bounds none is in it.
+/// `tests::every_quotable_collection_input_is_served_through_the_pass` rebuilds the set from
+/// the Smithy model that ships beside this crate and fails when an input the model declares such
+/// a collection on is missing from this table, or when one that declares none is in it.
 ///
 /// Keyed by the routing key the protocol resolves — the operation's own modelled name — so a
 /// wrapped operation cannot land under a key the protocol never resolves. Every other
@@ -225,10 +238,15 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>() -> Ope
         batch_get_projects::BatchGetProjects,
         batch_get_report_groups::BatchGetReportGroups,
         batch_get_reports::BatchGetReports,
+        batch_get_sandboxes::BatchGetSandboxes,
         create_fleet::CreateFleet,
         create_project::CreateProject,
+        create_webhook::CreateWebhook,
+        start_build::StartBuild,
+        start_build_batch::StartBuildBatch,
         update_fleet::UpdateFleet,
         update_project::UpdateProject,
+        update_webhook::UpdateWebhook,
     );
     table
 }
@@ -236,18 +254,10 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>() -> Ope
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
-    /// than embedded: it is megabytes of JSON that no non-test build needs.
-    const MODEL_PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/smithy-model/com-amazonaws-codebuild-codebuild-20161006.json"
-    );
-
-    /// How deep a member chain is followed looking for a bounded collection: an input's own
-    /// members, and the members of the structures they target, which is where this model's
-    /// nested bounded lists sit (`vpcConfig.subnets`).
-    const MAX_MEMBER_DEPTH: usize = 4;
+    // The model reading, the shape-name spelling and the element-constraint question are the
+    // crate's, shared with the sibling suites that ask the same of the same model
+    // (`super::super::tests`).
+    use super::super::tests::{constrains_its_elements, model_shapes, simple_name, MAX_MEMBER_DEPTH};
 
     /// The Smithy types a value has a TEXT rendering for, and so the element types a
     /// collection the shared walk can render is made of: the simple shapes, the enumerated
@@ -271,25 +281,36 @@ mod tests {
         "string",
     ];
 
-    /// Whether `shape` is a LIST the model bounds above whose elements have a text rendering —
-    /// the only kind of collection a clause of this service can be asked to quote.
+    /// Whether `shape` is a LIST whose elements have a text rendering and whose clause can
+    /// quote the list — the only kind of collection a clause of this service can be asked to
+    /// quote.
+    ///
+    /// Two reasons a clause about such a list arises: the model BOUNDS the list, so its own
+    /// `@length` can be broken, or its ELEMENT shape carries constraints of its own, so one
+    /// element can break them and the clause is stated at the list
+    /// (`super::super::refusal`). Either bound counts: a list the model bounds BELOW is one a
+    /// request can break with too few elements.
     fn is_quotable_collection(
         shapes: &serde_json::Map<String, serde_json::Value>,
         shape: &serde_json::Value,
     ) -> bool {
-        if shape["type"] != "list" || shape["traits"]["smithy.api#length"]["max"].is_null() {
+        if shape["type"] != "list" {
             return false;
         }
-        shape["member"]["target"]
+        let renders = shape["member"]["target"]
             .as_str()
             .and_then(|target| shapes.get(target))
             .and_then(|element| element["type"].as_str())
-            .is_some_and(|element| RENDERED_ELEMENT_TYPES.contains(&element))
+            .is_some_and(|element| RENDERED_ELEMENT_TYPES.contains(&element));
+        if !renders {
+            return false;
+        }
+        !shape["traits"]["smithy.api#length"].is_null() || constrains_its_elements(shapes, shape)
     }
 
     /// Whether the structure `shape` declares a quotable collection, at its own members or
     /// below them.
-    fn declares_a_bounded_collection(
+    fn declares_a_quotable_collection(
         shapes: &serde_json::Map<String, serde_json::Value>,
         shape: &serde_json::Value,
         depth: usize,
@@ -306,50 +327,40 @@ mod tests {
                 .and_then(|target| shapes.get(target))
                 .is_some_and(|target| {
                     is_quotable_collection(shapes, target)
-                        || declares_a_bounded_collection(shapes, target, depth - 1)
+                        || declares_a_quotable_collection(shapes, target, depth - 1)
                 })
         })
     }
 
-    /// The simple name of a Smithy shape id (`com.amazonaws.codebuild#StopBuild` ->
-    /// `StopBuild`).
-    fn simple_name(shape_id: &str) -> &str {
-        shape_id.rsplit('#').next().unwrap_or(shape_id)
-    }
-
-    /// RULE applied to the whole model: every operation whose input declares a collection the
-    /// model bounds is served through the quoting pass, and no operation that declares none
-    /// is — so an input the model gains a bounded collection on fails here instead of
-    /// silently answering a clause with the framework's count summary in it.
+    /// RULE applied to the whole model: every operation whose input declares a collection a
+    /// clause of this service can quote is served through the quoting pass, and no operation
+    /// that declares none is — so an input the model gains such a collection on fails here
+    /// instead of silently answering a clause with the framework's count summary, or with no
+    /// value where the list the request carried belongs.
     ///
     /// The table is built over the unit engine: the wrappers hold no engine, so which engine
     /// type the table is instantiated for decides nothing about its membership.
     #[test]
-    fn every_bounded_collection_input_is_served_through_the_pass() {
-        let model = std::fs::read_to_string(MODEL_PATH)
-            .expect("the model that generated this crate ships beside it");
-        let model: serde_json::Value =
-            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
-        let shapes = model["shapes"]
-            .as_object()
-            .expect("the model declares shapes");
+    fn every_quotable_collection_input_is_served_through_the_pass() {
+        let shapes = model_shapes();
         let table = quoting_submitted_collections::<()>();
-        for (shape_id, shape) in shapes {
+        for (shape_id, shape) in &shapes {
             if shape["type"] != "operation" {
                 continue;
             }
             let operation = simple_name(shape_id);
-            let bounded = shape["input"]["target"]
+            let quotable = shape["input"]["target"]
                 .as_str()
                 .and_then(|target| shapes.get(target))
                 .is_some_and(|input| {
-                    declares_a_bounded_collection(shapes, input, MAX_MEMBER_DEPTH)
+                    declares_a_quotable_collection(&shapes, input, MAX_MEMBER_DEPTH)
                 });
             assert_eq!(
                 table.get(operation).is_some(),
-                bounded,
-                "case {operation:?}: an input that bounds a collection is served through the \
-                 pass and one that does not is not; the model says bounded={bounded}"
+                quotable,
+                "case {operation:?}: an input that declares a quotable collection is served \
+                 through the pass and one that does not is not; the model says \
+                 quotable={quotable}"
             );
         }
     }

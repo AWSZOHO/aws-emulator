@@ -293,6 +293,72 @@ fn input_schema(operation: &str) -> Option<&'static Schema> {
 mod tests {
     use super::*;
 
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is megabytes of JSON that no non-test build needs.
+    ///
+    /// `pub(super)` so the suites of this module's children read the ONE model the crate was
+    /// generated from, rather than each naming the path again.
+    pub(super) const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-codebuild-codebuild-20161006.json"
+    );
+
+    /// How deep a member chain is followed looking for a collection: an input's own members,
+    /// and the members of the structures they target, which is where this model's nested
+    /// collections sit (`buildBatchConfig.restrictions.computeTypesAllowed`).
+    pub(super) const MAX_MEMBER_DEPTH: usize = 4;
+
+    /// The shapes [`MODEL_PATH`] declares, as the one reading of that model this crate's
+    /// suites share.
+    pub(super) fn model_shapes() -> serde_json::Map<String, serde_json::Value> {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        match model["shapes"] {
+            serde_json::Value::Object(ref shapes) => shapes.clone(),
+            _ => panic!("the model declares shapes"),
+        }
+    }
+
+    /// The simple name of a Smithy shape id (`com.amazonaws.codebuild#VpcConfig` ->
+    /// `VpcConfig`).
+    pub(super) fn simple_name(shape_id: &str) -> &str {
+        shape_id.rsplit('#').next().unwrap_or(shape_id)
+    }
+
+    /// The traits that constrain a scalar shape, as the model writes them — an enumerated
+    /// shape carries its membership in its MEMBERS instead, which is its own row below.
+    const ELEMENT_CONSTRAINT_TRAITS: [&str; 3] = [
+        "smithy.api#length",
+        "smithy.api#pattern",
+        "smithy.api#range",
+    ];
+
+    /// Whether `shape` is a LIST whose element shape the model constrains, so that one
+    /// element can break a constraint whose clause is stated at the list.
+    ///
+    /// The ONE reading of that question in this crate's suites: the table of operations
+    /// served through the collection-quoting pass and the shapes an element constraint set is
+    /// read off are both derived from it, and two readings could disagree.
+    pub(super) fn constrains_its_elements(
+        shapes: &serde_json::Map<String, serde_json::Value>,
+        shape: &serde_json::Value,
+    ) -> bool {
+        if shape["type"] != "list" {
+            return false;
+        }
+        shape["member"]["target"]
+            .as_str()
+            .and_then(|target| shapes.get(target))
+            .is_some_and(|element| {
+                element["type"] == "enum"
+                    || ELEMENT_CONSTRAINT_TRAITS
+                        .iter()
+                        .any(|constraint| !element["traits"][constraint].is_null())
+            })
+    }
+
     /// RULE: a routing key resolves to the input shape the model gives that operation, and a
     /// name no operation of this service carries resolves to nothing.
     ///
