@@ -33,7 +33,19 @@ pub struct DescribeUsersInput {
     pub marker: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#Filter")]
+// `skip_validation = ["Values"]`: a filter's values are the "property values to filter on",
+// so they are MATCHED against the reported users' properties rather than held to a form.
+// `FilterValueList`'s element targets `FilterValue`, whose `@pattern("\\S")` admits no value
+// made only of whitespace, and the list itself carries `@length(min: 1)`; a value a filter
+// matches nothing on is still a legal value, so one outside those constraints is answered
+// with the users it selects (none) rather than refused before the handler runs, under the
+// generic validation code no operation of this service models. `Name` keeps its constraints:
+// that member names the PROPERTY being filtered, which the handler resolves against the
+// user's own members and refuses — as the bad parameter value it is — when it names none.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#Filter",
+    skip_validation = ["Values"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     pub name: String,

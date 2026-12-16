@@ -15,8 +15,10 @@
 //! stored (lowercased) name — one zero-padded, 1-based numbered RDB file per shard
 //! of the captured data set (`<name>/<name>-0001.rdb`) and beside them the
 //! companion document that describes them (`<name>/<name>-config.json`) — and
-//! answers with the persisted snapshot, which the export leaves exactly as it
-//! stands. It is refused, and writes nothing, when the
+//! answers with the persisted snapshot in the status this call leaves it in: an
+//! export is work STARTED on the snapshot, so the accepted call takes it out of
+//! `available` into the in-progress status and the clock owes it `available` back
+//! once the export's span has passed. It is refused, and writes nothing, when the
 //! account holds no snapshot under the name (the modelled not-found fault, HTTP
 //! 404), when the snapshot has not settled yet and so has no finished data set
 //! (the modelled snapshot-state fault, HTTP 400), and when the object store will
@@ -350,11 +352,18 @@ async fn every_stored_snapshot_is_exported_into_the_bucket_the_request_names() {
             "case {}: ExportServerlessCacheSnapshot must answer 200, got {} {}",
             case.case, exported.status, exported.body
         );
+        // The export leaves the snapshot in flight and the clock owes it its
+        // settled status back; that owed change is held out of reach while the
+        // reads below run, so what they assert does not depend on how fast or
+        // how loaded the host is. It is released before the row waits for the
+        // snapshot to settle.
+        hold_pending_changes(&emulator);
         // The export answers with the PERSISTED snapshot: its stored name, the
-        // status it is in and the configuration of the cache it was taken of.
+        // status this call left it in and the configuration of the cache it was
+        // taken of.
         for (member, expected) in [
             ("ServerlessCacheSnapshotName", case.snapshot_stored_name),
-            ("Status", state::STATUS_AVAILABLE),
+            ("Status", state::SERVERLESS_SNAPSHOT_STATUS_EXPORTING),
             ("SnapshotType", state::SERVERLESS_SNAPSHOT_TYPE_MANUAL),
             ("Engine", case.engine),
         ] {
@@ -468,12 +477,14 @@ async fn every_stored_snapshot_is_exported_into_the_bucket_the_request_names() {
             case.case
         );
 
-        // Nothing about the snapshot changed: an export copies the data set out
-        // and leaves the resource as it stands.
+        // What the snapshot IS did not change: an export copies the data set out
+        // and the snapshot keeps its identity and the moment it captured. Only
+        // its status moved, and the next read sees the same in-progress status
+        // the export answered with, because a describe reports stored state
+        // rather than minting one.
         let after = describe_snapshot(&emulator, case).await;
         for member in [
             "ServerlessCacheSnapshotName",
-            "Status",
             "SnapshotType",
             "ARN",
             "CreateTime",
@@ -487,6 +498,33 @@ async fn every_stored_snapshot_is_exported_into_the_bucket_the_request_names() {
                 before.text(member)
             );
         }
+        assert_eq!(
+            before.text("Status"),
+            Some(state::STATUS_AVAILABLE),
+            "case {}: the snapshot must have been available before the export, got {:?}",
+            case.case,
+            before.text("Status")
+        );
+        // The transition is PERSISTED, not just worded into the response: the
+        // read that follows reports the same in-progress status, because a
+        // describe reports stored state. The settle-back the clock owes is held
+        // out of reach above, so this is a read of the stored status and not a
+        // race against the span.
+        assert_eq!(
+            after.text("Status"),
+            Some(state::SERVERLESS_SNAPSHOT_STATUS_EXPORTING),
+            "case {}: the describe after the export must report the stored in-progress status, \
+             got {:?} ({})",
+            case.case,
+            after.text("Status"),
+            after.body
+        );
+
+        // The export is not forever: the clock owes the snapshot its settled
+        // status back, so the suite makes that owed change due and looks again
+        // until it holds rather than waiting a fixed time.
+        release_pending_changes(&emulator);
+        await_settled_snapshot(&emulator, case).await;
     }
 
     // The bucket is a parameter, not a property of the snapshot: the same

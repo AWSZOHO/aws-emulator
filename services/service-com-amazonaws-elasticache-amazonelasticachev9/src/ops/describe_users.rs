@@ -206,18 +206,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         // "The property being filtered. For example, UserId": a filter names a
-        // property of the resource being reported, so one that names something
-        // else is refused instead of quietly matching nothing.
-        let filters = input.filters.unwrap_or_default();
-        if let Some(unknown) = filters
-            .iter()
-            .find(|filter| !crate::state::USER_FILTER_NAMES.contains(&filter.name.as_str()))
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Invalid value {} for Filters.Name: must be one of {}.",
-                unknown.name,
-                crate::state::USER_FILTER_NAMES.join(" | ")
-            )));
+        // property of the resource being reported, so each `Name` is RESOLVED to
+        // that property ([`filter_property`]) and one that names no property of
+        // a user carries a value this read cannot be served with, which is the
+        // `InvalidParameterValue` the sibling members above are refused with.
+        // The VALUES are not resolved and not validated: they are "the property
+        // values to filter on", so they are compared with the property's value
+        // and one no user carries simply keeps no user.
+        let mut filters: Vec<(&'static str, Vec<String>)> = Vec::new();
+        for filter in input.filters.unwrap_or_default() {
+            let Some(property) = filter_property(&filter.name) else {
+                return Err(invalid_parameter_value(format!(
+                    "Invalid value {} for Filters.Name: must be one of {}.",
+                    filter.name,
+                    crate::state::USER_FILTER_NAMES.join(" | ")
+                )));
+            };
+            filters.push((property, filter.values));
         }
         // The engine is stored lowercased, so the filter compares lowercased too.
         let engine = input.engine.map(|engine| engine.to_ascii_lowercase());
@@ -226,9 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             engine
                 .as_deref()
                 .is_none_or(|wanted| user.engine == wanted)
-                && filters.iter().all(|filter| {
-                    user.property(&filter.name)
-                        .is_some_and(|value| filter.values.iter().any(|want| want == value))
+                && filters.iter().all(|(property, values)| {
+                    user.property(property)
+                        .is_some_and(|value| values.iter().any(|want| want == value))
                 })
         };
 
@@ -312,4 +317,31 @@ fn invalid_parameter_value(message: String) -> DescribeUsersError {
         message: Some(message),
     })
     .into()
+}
+
+/// The `User` property a filter `name` names, spelled as
+/// `crate::state::UserRecord::property` reads it, or `None` when no property of
+/// a user is named.
+///
+/// `Filter$Name` is "the property being filtered. For example, UserId", so the
+/// name identifies a property — and a property is named by the WORDS it is made
+/// of, not by how those words are punctuated: a client names it the way the
+/// model spells the member (`UserId`) or the way this API's own filter names are
+/// written (`user-id`), and both name the same property. The resolution is
+/// therefore over the letters and digits of the name, with letter case and the
+/// separators between the words ignored ([`compacted_name`]).
+fn filter_property(name: &str) -> Option<&'static str> {
+    let wanted = compacted_name(name);
+    crate::state::USER_FILTER_NAMES
+        .into_iter()
+        .find(|property| compacted_name(property) == wanted)
+}
+
+/// `name` reduced to the ASCII letters and digits it is made of, lowercased —
+/// the part of a property's name that identifies the property.
+fn compacted_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
 }

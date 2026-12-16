@@ -24,6 +24,17 @@ pub const SERVERLESS_STATUS_AVAILABLE: &str = STATUS_AVAILABLE;
 /// owes it ([`ServerlessCacheRecord::pending_deletion`]).
 pub const SERVERLESS_STATUS_DELETING: &str = STATUS_DELETING;
 
+/// What a serverless cache SNAPSHOT reports while an export of its data set is
+/// in flight — the status an `ExportServerlessCacheSnapshot` leaves it in
+/// ([`ServerlessCacheSnapshotRecord::begin_export`]) until the clock owes it
+/// [`SERVERLESS_STATUS_AVAILABLE`] again.
+///
+/// `ServerlessCacheSnapshot$Status` is "the current status of the serverless
+/// cache" and carries no modelled enum, so the spelling is this service's own
+/// wire spelling: lower case, like every other status this slice writes (see
+/// [`SERVERLESS_STATUS_CREATING`]), and the word for the work the export is.
+pub const SERVERLESS_SNAPSHOT_STATUS_EXPORTING: &str = "exporting";
+
 /// How ElastiCache refuses a `CreateServerlessCache` whose name is one the
 /// account already holds: `ServerlessCacheAlreadyExistsFault` states only that a
 /// cache of that name is already there, naming neither the name the request used
@@ -1120,6 +1131,23 @@ impl ServerlessCacheSnapshotRecord {
         self.status = pending.status.clone();
         self.pending_status = None;
         Some(settled)
+    }
+
+    /// Put this snapshot into [`SERVERLESS_SNAPSHOT_STATUS_EXPORTING`] and let
+    /// the clock owe it [`STATUS_AVAILABLE`] once the export's span has passed.
+    ///
+    /// An export is work STARTED on the snapshot, so the call that accepts it
+    /// leaves the snapshot in the in-progress status and answers with it — the
+    /// same posture [`Self::begin_deletion`] holds for the other operation that
+    /// only begins something — and the clock owes the snapshot its settled
+    /// status back [`SNAPSHOT_TRANSITION`] later, since an exported snapshot is
+    /// still a snapshot once its data set has been written out.
+    pub fn begin_export(&mut self, now: SystemTime) {
+        self.status = SERVERLESS_SNAPSHOT_STATUS_EXPORTING.to_string();
+        self.pending_status = Some(PendingTransition {
+            due: now + SNAPSHOT_TRANSITION,
+            status: STATUS_AVAILABLE.to_string(),
+        });
     }
 
     /// Put this snapshot into [`STATUS_DELETING`] and let the clock owe its

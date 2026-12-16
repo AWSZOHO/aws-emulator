@@ -151,12 +151,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This operation EXPORTS: it "provides the functionality to export the
         // serverless cache snapshot data to Amazon S3", so it reads the stored
         // snapshot and WRITES its data set into the bucket the request names —
-        // a write into the service that owns objects, not into this store. The
-        // snapshot itself is left as it stands: nothing about an export changes
-        // what the snapshot is, and the only status vocabulary this API
-        // publishes for a snapshot (`Snapshot$SnapshotStatus`: "creating |
-        // available | restoring | copying | deleting") has no value for one
-        // being exported.
+        // a write into the service that owns objects — and it STARTS work on the
+        // snapshot itself, which is what takes the snapshot out of its settled
+        // status for the span that work runs
+        // (`crate::state::ServerlessCacheSnapshotRecord::begin_export`). The
+        // response therefore reports the snapshot as this call leaves it, not as
+        // it stood before it.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::STORE_UNAVAILABLE,
@@ -231,13 +231,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The response is read back out of the store, so it reports the
-        // persisted snapshot — the one whose data set was just written.
+        // persisted snapshot — the one whose data set was just written, in the
+        // status this call leaves it in. The instant is taken AFTER the write:
+        // the export's span runs from the moment the data set was written out,
+        // not from the moment the request arrived, so however long the object
+        // store took, a caller reading straight back still meets the
+        // in-progress status this call answers with.
+        let written_at = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let Some(snapshot) = store.serverless_cache_snapshots.get(&stored_name) else {
+        let Some(snapshot) = store.serverless_cache_snapshots.get_mut(&stored_name) else {
             // The snapshot was there a moment ago and is not any more, so there
             // is nothing left to report the export of.
             return Err(snapshot_not_found());
         };
+        // The export has been accepted and its data set written, so the snapshot
+        // is in flight: it reports the in-progress status from this call, and the
+        // clock owes it its settled status back once the export's span has
+        // passed. A refused export never reaches here, so nothing it refused is
+        // moved out of `available`.
+        snapshot.begin_export(written_at);
         let serverless_cache_snapshot = snapshot.to_modeled();
         // Exporting a snapshot is one of the events this service records, under
         // the snapshot itself; see
@@ -249,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Serverless cache snapshot exported to Amazon S3 bucket {}",
                 input.s3_bucket_name
             ),
-            now,
+            written_at,
         );
         Ok(ExportServerlessCacheSnapshotOutput {
             serverless_cache_snapshot: Some(serverless_cache_snapshot),
