@@ -3114,9 +3114,9 @@ pub const UPDATE_PARAM_POD_IDENTITY_ASSOCIATIONS: &str = "PodIdentityAssociation
 /// `CreateAddon` publishes no duration for the install, so this span is CHOSEN
 /// rather than cited: an install is one step of a flow a client drives — install,
 /// reconfigure, read the workload, remove — so it settles in
-/// [`DRIVEN_MOVE_SETTLEMENT_DELAY`], the span that leaves such a client the
-/// session to drive the rest of it. The due instant is stored on the record;
-/// nothing sleeps for it.
+/// [`DRIVEN_MOVE_SETTLEMENT_DELAY`], the span that outlasts the calls such a client
+/// makes next, so the `CREATING` this call answers with is a status those calls
+/// read. The due instant is stored on the record; nothing sleeps for it.
 pub const ADDON_ACTIVATION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
 
 /// How long an add-on `DeleteAddon` has taken off its cluster reports `DELETING`

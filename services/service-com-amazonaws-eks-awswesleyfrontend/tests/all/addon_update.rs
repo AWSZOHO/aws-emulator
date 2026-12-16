@@ -17,8 +17,7 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState, ADDON_ACTIVATION_DELAY,
-    CLUSTER_ACTIVATION_DELAY, OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
+    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState, OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -26,7 +25,12 @@ use crate::addon_lifecycle::{create_addon, describe_addon};
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
 use crate::wire::{
     call, emulator, emulator_with_engine, encode_label, error_code, read_until, Answer,
+    POLL_INTERVAL,
 };
+
+/// How long a polled condition of this suite is given before it is a failure — generous,
+/// because what it bounds is a condition that has already fallen due, not a span.
+const WAIT_CEILING: Duration = Duration::from_secs(60);
 
 /// The region every request in this suite is signed for — the one the shared
 /// add-on helpers use.
@@ -86,7 +90,25 @@ async fn active_cluster(router: &MultiServiceRouter, name: &str) {
         answer.status, 200,
         "setup CreateCluster {name:?}: got {answer:?}"
     );
-    tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+    let deadline = std::time::Instant::now() + WAIT_CEILING;
+    loop {
+        let described = call(
+            router,
+            REGION,
+            "GET",
+            &format!("/clusters/{}", encode_label(name)),
+            "",
+        )
+        .await;
+        if described.cluster()["status"] == serde_json::json!("ACTIVE") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup: the clock owes cluster {name:?} its ACTIVE status, got {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
     let nodes = create_nodegroup_in(router, REGION, name, &nodegroup_request("nodes")).await;
     assert_eq!(
         nodes.status, 200,
@@ -94,7 +116,7 @@ async fn active_cluster(router: &MultiServiceRouter, name: &str) {
     );
 }
 
-/// Install one add-on and wait out the span the clock owes it, so it is `ACTIVE`
+/// Install one add-on and look again until the clock has settled it, so it is `ACTIVE`
 /// and can take an update.
 async fn active_addon(
     router: &MultiServiceRouter,
@@ -106,18 +128,23 @@ async fn active_addon(
         answer.status, 200,
         "setup CreateAddon {body}: got {answer:?}"
     );
-    tokio::time::sleep(ADDON_ACTIVATION_DELAY + Duration::from_millis(250)).await;
-    let described = describe_addon(
-        router,
-        cluster,
-        body["addonName"].as_str().expect("an addon name"),
-    )
-    .await;
-    assert_eq!(
-        described.status, 200,
-        "setup DescribeAddon {body}: got {described:?}"
-    );
-    described.addon().clone()
+    let addon = body["addonName"].as_str().expect("an addon name");
+    let deadline = std::time::Instant::now() + WAIT_CEILING;
+    loop {
+        let described = describe_addon(router, cluster, addon).await;
+        assert_eq!(
+            described.status, 200,
+            "setup DescribeAddon {body}: got {described:?}"
+        );
+        if described.addon()["status"] == serde_json::json!("ACTIVE") {
+            return described.addon().clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup: the clock owes add-on {addon:?} its ACTIVE status, got {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 async fn update_addon(
@@ -185,9 +212,25 @@ async fn list_associations(router: &MultiServiceRouter, cluster: &str) -> Answer
     .await
 }
 
-/// Wait out the span the clock owes an in-flight update before it is `Successful`.
-async fn wait_for_update() {
-    tokio::time::sleep(UPDATE_COMPLETION_DELAY + Duration::from_millis(250)).await;
+/// Look again until the clock has finished the add-on update `id` — the CONDITION the
+/// waits in this suite are for, rather than a span of the wall clock. An update the clock
+/// has finished reports a terminal status (`Successful` or `Failed`); which of the two it
+/// is, is what each caller asserts for itself.
+async fn wait_for_update(router: &MultiServiceRouter, cluster: &str, addon: &str, id: &str) {
+    let deadline = std::time::Instant::now() + WAIT_CEILING;
+    loop {
+        let described = describe_update(router, cluster, id, &format!("addonName={addon}")).await;
+        let status = described.body["update"]["status"].clone();
+        if described.status == 200 && status != serde_json::json!("InProgress") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the clock owes update {id:?} of add-on {addon:?} a terminal status, got \
+             {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Move the instant one add-on update is owed its completion at — on the update
@@ -777,7 +820,7 @@ async fn an_addon_update_is_reported_for_that_addon_alone() {
             "case {when:?}: the cluster stays ACTIVE, got {:?}",
             cluster_answer.cluster()["status"]
         );
-        wait_for_update().await;
+        wait_for_update(&router, cluster, "vpc-cni", &id).await;
     }
 }
 
@@ -1192,7 +1235,7 @@ async fn an_update_whose_change_can_no_longer_be_made_fails() {
         "the competing association must be created, got {taken:?}"
     );
 
-    wait_for_update().await;
+    wait_for_update(&router, cluster, "vpc-cni", &id).await;
 
     let completed = describe_update(&router, cluster, &id, "addonName=vpc-cni").await;
     assert_eq!(
@@ -1282,7 +1325,7 @@ async fn an_update_whose_change_can_no_longer_be_made_fails() {
         remediation.status, 200,
         "an add-on whose update failed takes another one, got {remediation:?}"
     );
-    wait_for_update().await;
+    wait_for_update(&router, cluster, "vpc-cni", &update_id(&remediation)).await;
     let remediated = describe_addon(&router, cluster, "vpc-cni").await;
     assert_eq!(
         remediated.addon()["status"],
@@ -1360,7 +1403,18 @@ async fn an_addon_that_is_not_active_cannot_take_an_update() {
     }
 
     // Once the clock has made it `ACTIVE` the same request is taken.
-    tokio::time::sleep(ADDON_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+    let deadline = std::time::Instant::now() + WAIT_CEILING;
+    loop {
+        let described = describe_addon(&router, cluster, "vpc-cni").await;
+        if described.addon()["status"] == serde_json::json!("ACTIVE") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the clock owes this add-on its ACTIVE status, got {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
     let accepted = update_addon(
         &router,
         cluster,

@@ -356,13 +356,22 @@ pub struct ServiceAccountObject {
 ///
 /// A pod is scheduled by the control plane and then handed to the node it was
 /// bound to, so the move is owed a span rather than being instant: the create
-/// answers with the phase a pod the node has not taken yet is in. The span is the
-/// one this service owes the moves a client DRIVES A FLOW THROUGH
-/// ([`DRIVEN_MOVE_SETTLEMENT_DELAY`]) — a client applies a workload and then polls
-/// the pods it runs, and the replicas of an add-on's workload are owed their start
-/// from the instant that install was applied — it is non-zero, and the due instant
-/// is stored on the pod: nothing sleeps for it.
-pub const POD_START_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
+/// answers with the phase a pod the node has not taken yet is in.
+///
+/// This span is SHORTER than the one the control plane's own moves take
+/// ([`DRIVEN_MOVE_SETTLEMENT_DELAY`]), and deliberately so: what the control plane
+/// reports about a resource is keyed to the in-cluster objects underneath it — an
+/// add-on the control plane reports settled already runs a converged rollout — and
+/// each pod's start is owed from the instant its pod and its NODE were both there,
+/// which can be earlier than the call that installed the workload. A pod move owed
+/// later than the control-plane move that reads it would make the control plane
+/// report a workload converged that its own objects say is not. It is a phase of a
+/// Kubernetes object besides, served by the in-cluster API to a client that WATCHES
+/// the object rather than one of this service's resource statuses that a caller
+/// polls and is refused against. It stays non-zero, so a client that reads the pod
+/// it has just created still sees the phase the create answered with, and the due
+/// instant is stored on the pod: nothing sleeps for it.
+pub const POD_START_DELAY: Duration = Duration::from_millis(1);
 
 /// The `Pod$status.phase` a pod reports before the node has taken it.
 pub const POD_PHASE_PENDING: &str = "Pending";
