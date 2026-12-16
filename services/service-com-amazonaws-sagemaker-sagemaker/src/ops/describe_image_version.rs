@@ -260,7 +260,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             base_image: Some(version.base_image.clone()),
             // The registry path the service RESOLVED the base image to, pinned to the
             // content digest the registry holding it reported when the version was created
-            // (`crate::state::ImageVersion::container_image`).
+            // (`crate::state::ImageVersion::container_image`). It is PROJECTED from that
+            // stored reference, whose registry and repository are the base image's own: the
+            // value names where the version's image lives, which is a property of the image
+            // rather than of the endpoint this read was answered at
+            // (`tests/all/image_version_container_image.rs`).
             container_image: Some(version.container_image.clone()),
             creation_time: Some(crate::state::timestamp(version.creation_time)),
             failure_reason: version.failure_reason.clone(),
