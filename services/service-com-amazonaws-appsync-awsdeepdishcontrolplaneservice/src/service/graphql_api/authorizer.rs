@@ -82,7 +82,11 @@ pub enum Decided {
     /// Told apart from a call the authorizer DENIED, because the two are different answers: a
     /// denial is a decision this mode took, and a handler that raised left the request
     /// undecided — a fault of the authorizer rather than of the caller.
-    Failed,
+    ///
+    /// Carries the SENTENCE the failed invocation reported ([`lambda::Ran::raised`]), which is
+    /// the only diagnostic there is about a broken authorizer: the answer states it rather
+    /// than a sentence of this service's own.
+    Failed { message: String },
     /// The call is served, under what the authorizer published about it.
     Admitted {
         /// What a resolver reads as `$context.identity` for this caller.
@@ -91,6 +95,67 @@ pub enum Decided {
         denied: Vec<(String, String)>,
     },
 }
+
+/// What a caller is ANSWERED when this mode did not admit the call: the status, the class and
+/// the sentence of that answer.
+///
+/// One reading of how each decision is worded, so the endpoint that answers the call states
+/// what the decision was rather than deciding again ([`Decided::refusal`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub error_type: &'static str,
+    pub message: String,
+}
+
+impl Decided {
+    /// The answer this decision is REFUSED with, or `None` for a decision that refuses nothing
+    /// — a call this mode does not decide, and one it admitted.
+    ///
+    /// Each of the three refusals is a different answer, because each is a different thing to
+    /// have happened: a call the authorizer DENIED earns the one sentence every unauthorized
+    /// call on this plane earns; one whose authorizer was still running when its span closed
+    /// earns the sentence that names the lapse ([`TIMED_OUT_MESSAGE`]), which is what tells a
+    /// hung authorizer from a deliberate denial; and one whose authorizer RAISED is the
+    /// authorizer's own failure, answered under the class that names it and carrying the
+    /// sentence the invocation reported.
+    #[must_use]
+    pub fn refusal(&self) -> Option<Refusal> {
+        let unauthorized = |message: &str| Refusal {
+            status: UNAUTHORIZED_STATUS,
+            error_type: crate::service::event_api::UNAUTHORIZED_ERROR_TYPE,
+            message: message.to_string(),
+        };
+        match self {
+            Self::NotApplicable | Self::Admitted { .. } => None,
+            Self::Refused => Some(unauthorized(crate::service::event_api::UNAUTHORIZED_MESSAGE)),
+            Self::TimedOut => Some(unauthorized(TIMED_OUT_MESSAGE)),
+            Self::Failed { message } => Some(Refusal {
+                status: AUTHORIZER_FAILURE_STATUS,
+                error_type: AUTHORIZER_FAILURE_ERROR_TYPE,
+                message: message.clone(),
+            }),
+        }
+    }
+}
+
+/// The status a call this mode did not authorize is answered with: the request reached no field
+/// of the API, so it is refused rather than served.
+pub const UNAUTHORIZED_STATUS: u16 = 401;
+
+/// The sentence a call whose authorizer was still RUNNING when its span closed is refused with:
+/// AppSync stops waiting for a Lambda authorizer after that span and states the lapse, which is
+/// a different answer from the denial a decided call earns — the one names a latency fault, the
+/// other an intended deny.
+pub const TIMED_OUT_MESSAGE: &str =
+    "You are not authorized to make this call because the lambda invocation timed out.";
+
+/// The status and the class a call whose authorizer RAISED is answered with: the authorizer did
+/// not decide the call, so the failure is this side of the exchange's rather than the caller's —
+/// which is what tells it apart from the call that was judged and refused.
+pub const AUTHORIZER_FAILURE_STATUS: u16 = 500;
+/// See [`AUTHORIZER_FAILURE_STATUS`].
+pub const AUTHORIZER_FAILURE_ERROR_TYPE: &str = "AuthorizerFailureException";
 
 /// What one request carries that the authorizer's event reports about it.
 #[derive(Debug, Clone)]
@@ -106,6 +171,9 @@ pub struct Presented<'a> {
     pub operation_name: Option<&'a str>,
     /// The variables that document is parameterised by.
     pub variables: &'a JsonMap<String, Json>,
+    /// The fields the viewer's own request carried, under the lowercase name HTTP gives each
+    /// one — the same reading of them a resolver of this API makes (`ctx.request.headers`).
+    pub headers: &'a JsonMap<String, Json>,
 }
 
 /// Decide `presented` under the `AWS_LAMBDA` mode of the API `context` serves.
@@ -176,7 +244,7 @@ pub async fn decided(
                 );
                 return Decided::Refused;
             };
-            let event = authorizer_event(context, presented);
+            let event = authorizer_event(&context.api_id, presented);
             // The decision is given the span AWS gives it ([`lambda::AUTHORIZER_DEADLINE`]): a
             // function still running then is cut off and the request it was invoked for is
             // refused, exactly as one that answered nothing else is.
@@ -217,8 +285,10 @@ pub async fn decided(
                 // The authorizer did not decide the call: it FAILED. Told apart from the
                 // denial it would have been had the function answered, because a caller
                 // cannot tell a request it may not make from an authorizer that is broken
-                // unless the two are answered differently.
-                return Decided::Failed;
+                // unless the two are answered differently — and carrying the function's own
+                // sentence, which is the only diagnostic there is about which authorizer
+                // broke and why.
+                return Decided::Failed { message };
             }
             let answer = ran.value();
             // The window the decision may be reused for is the function's own where it stated
@@ -294,11 +364,12 @@ fn authorizer_config(context: &PlaneContext) -> Option<LambdaAuthorizerConfig> {
 /// request itself was.
 ///
 /// The event MIRRORS the request: every member is what this request carried — the document it
-/// asked for, the operation of it it named (none where it named none) and the variables it
-/// sent, exactly as it sent them.
-fn authorizer_event(context: &PlaneContext, presented: &Presented<'_>) -> Json {
+/// asked for, the operation of it it named (none where it named none), the variables it sent,
+/// exactly as it sent them, and the FIELDS it carried, which is what an authorizer keying its
+/// decision or the context it publishes off a request header reads them from.
+fn authorizer_event(api_id: &str, presented: &Presented<'_>) -> Json {
     let mut request_context = JsonMap::new();
-    request_context.insert("apiId".to_string(), json!(context.api_id));
+    request_context.insert("apiId".to_string(), json!(api_id));
     request_context.insert(
         "accountId".to_string(),
         json!(::engine::emulator_account_id()),
@@ -318,8 +389,12 @@ fn authorizer_event(context: &PlaneContext, presented: &Presented<'_>) -> Json {
     json!({
         "authorizationToken": presented.token,
         "requestContext": Json::Object(request_context),
+        REQUEST_HEADERS_MEMBER: Json::Object(presented.headers.clone()),
     })
 }
+
+/// The member the event carries the viewer request's own fields under.
+const REQUEST_HEADERS_MEMBER: &str = "requestHeaders";
 
 /// Whether `token` satisfies the API's `identityValidationExpression`.
 ///
@@ -417,6 +492,186 @@ fn denied_field(entry: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the event the authorizer is invoked with MIRRORS the request — the token it
+    /// presented, what it asked for, and the fields it carried under `requestHeaders`.
+    #[test]
+    fn the_authorizer_event_mirrors_every_request_it_is_invoked_for() {
+        /// One row: what a failing assertion calls it, and the request the event is built for.
+        struct Row {
+            case: &'static str,
+            token: &'static str,
+            operation_name: Option<&'static str>,
+            query: &'static str,
+            variables: Json,
+            headers: Json,
+        }
+        /// The members of a JSON object, as a row states them.
+        fn members(value: &Json) -> JsonMap<String, Json> {
+            value.as_object().cloned().unwrap_or_default()
+        }
+        // The rows differ along what the rule generalises over: the fields the request carried
+        // (none, one custom field, several of them beside the ones every client sends), the
+        // operation it named, and the variables it sent.
+        let rows: &[Row] = &[
+            Row {
+                case: "a request carrying no field at all",
+                token: "tok-none",
+                operation_name: None,
+                query: "{ ping }",
+                variables: json!({}),
+                headers: json!({}),
+            },
+            Row {
+                case: "a request carrying one custom field",
+                token: "tok-one",
+                operation_name: Some("First"),
+                query: "query First($label: String) { echo(label: $label) }",
+                variables: json!({"label": "first"}),
+                headers: json!({"x-mirror-marker": "one"}),
+            },
+            Row {
+                case: "a request carrying several fields",
+                token: "tok-many",
+                operation_name: Some("Second"),
+                query: "query Second { ping }",
+                variables: json!({}),
+                headers: json!({
+                    "authorization": "tok-many",
+                    "content-type": "application/json",
+                    "x-mirror-marker": "many",
+                    "x-tenant": "t-7",
+                }),
+            },
+            Row {
+                case: "another value of the same field, with no operation named",
+                token: "tok-other",
+                operation_name: None,
+                query: "{ ping }",
+                variables: json!({"unused": 1}),
+                headers: json!({"x-mirror-marker": "other"}),
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let variables = members(&row.variables);
+            let headers = members(&row.headers);
+            let event = authorizer_event(
+                "anapiid",
+                &Presented {
+                    token: row.token,
+                    request_id: "a-request-id",
+                    query: row.query,
+                    operation_name: row.operation_name,
+                    variables: &variables,
+                    headers: &headers,
+                },
+            );
+            assert_eq!(
+                event.get("authorizationToken"),
+                Some(&json!(row.token)),
+                "case {case:?}: expected the token the request presented, got {event}"
+            );
+            assert_eq!(
+                event.get(REQUEST_HEADERS_MEMBER),
+                Some(&row.headers),
+                "case {case:?}: expected the request's own fields under \
+                 {REQUEST_HEADERS_MEMBER}, got {event}"
+            );
+            let context = event
+                .get("requestContext")
+                .cloned()
+                .unwrap_or(Json::Null);
+            let reported = (
+                context.get("apiId").cloned(),
+                context.get("queryString").cloned(),
+                context.get("operationName").cloned(),
+                context.get("variables").cloned(),
+            );
+            let expected = (
+                Some(json!("anapiid")),
+                Some(json!(row.query)),
+                Some(row.operation_name.map_or(Json::Null, |named| json!(named))),
+                Some(row.variables.clone()),
+            );
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the request context {expected:?}, got {event}"
+            );
+        }
+    }
+
+    /// RULE: each decision this mode did not admit is answered its own way — the plain denial
+    /// for a call the authorizer refused, the sentence naming the lapse for one it was still
+    /// deciding when its span closed, and the authorizer's OWN sentence under the failure class
+    /// for one whose handler raised.
+    #[test]
+    fn every_decision_this_mode_did_not_admit_is_answered_its_own_way() {
+        /// One row: what a failing assertion calls it, the decision taken, and the
+        /// `(status, errorType, message)` it is answered with — `None` for one that refuses
+        /// nothing.
+        type Row = (
+            &'static str,
+            Decided,
+            Option<(u16, &'static str, &'static str)>,
+        );
+        let rows: [Row; 6] = [
+            ("a call this mode does not decide", Decided::NotApplicable, None),
+            (
+                "a call the authorizer admitted",
+                Decided::Admitted {
+                    identity: json!({}),
+                    denied: Vec::new(),
+                },
+                None,
+            ),
+            (
+                "a call the authorizer denied",
+                Decided::Refused,
+                Some((
+                    401,
+                    "UnauthorizedException",
+                    "You are not authorized to make this call.",
+                )),
+            ),
+            (
+                "an authorizer still running when its span closed",
+                Decided::TimedOut,
+                Some((
+                    401,
+                    "UnauthorizedException",
+                    "You are not authorized to make this call because the lambda invocation \
+                     timed out.",
+                )),
+            ),
+            (
+                "an authorizer whose handler raised",
+                Decided::Failed {
+                    message: "the authorizer raised".to_string(),
+                },
+                Some((500, "AuthorizerFailureException", "the authorizer raised")),
+            ),
+            (
+                "another authorizer failure, stating its own sentence",
+                Decided::Failed {
+                    message: "no such table".to_string(),
+                },
+                Some((500, "AuthorizerFailureException", "no such table")),
+            ),
+        ];
+        for (case, decided, expected) in rows {
+            let actual = decided
+                .refusal()
+                .map(|refusal| (refusal.status, refusal.error_type, refusal.message));
+            let expected = expected.map(|(status, error_type, message)| {
+                (status, error_type, message.to_string())
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 
     /// A token is admitted only where the expression describes the WHOLE of it, and an
     /// expression this crate cannot compile admits none.

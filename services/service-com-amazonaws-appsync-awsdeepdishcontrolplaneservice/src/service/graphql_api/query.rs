@@ -601,72 +601,38 @@ async fn served_request(
         query: &request.query,
         operation_name: request.operation_name.as_deref(),
         variables: &request.variables,
+        headers: &request.headers,
     };
     let mut lambda_admitted = false;
-    match authorizer::decided(context, &presented, placed_by_a_token_mode).await {
-        authorizer::Decided::NotApplicable => {}
-        authorizer::Decided::Refused => {
-            ::tracing::info!(
-                api_id = %context.api_id,
-                "this API's Lambda authorizer did not authorize this call"
-            );
-            return refusal_logged(
-                context,
-                request_id,
-                started,
-                clock,
-                UNAUTHORIZED_STATUS,
-                event_api::UNAUTHORIZED_ERROR_TYPE,
-                event_api::UNAUTHORIZED_MESSAGE,
-            )
-            .await;
-        }
-        // The authorizer itself failed, so this call was never DECIDED: nothing of it ran, and
-        // the answer is the server's own failure rather than the refusal a decided call earns
-        // — a caller cannot tell a call it may not make from a broken authorizer otherwise.
-        authorizer::Decided::Failed => {
-            ::tracing::info!(
-                api_id = %context.api_id,
-                "this API's Lambda authorizer failed, so this call was not decided"
-            );
-            return refusal_logged(
-                context,
-                request_id,
-                started,
-                clock,
-                AUTHORIZER_FAILURE_STATUS,
-                AUTHORIZER_FAILURE_ERROR_TYPE,
-                AUTHORIZER_FAILURE_MESSAGE,
-            )
-            .await;
-        }
-        // The authorizer was cut off, so the call reaches no field of the API: it is refused as
-        // an unauthorized call, under the one sentence this mode words such a refusal with —
-        // the decision was never taken, and the caller is told no more than that it was not
-        // authorized.
-        authorizer::Decided::TimedOut => {
-            ::tracing::info!(
-                api_id = %context.api_id,
-                "this API's Lambda authorizer was still running when its span closed"
-            );
-            return refusal_logged(
-                context,
-                request_id,
-                started,
-                clock,
-                UNAUTHORIZED_STATUS,
-                event_api::UNAUTHORIZED_ERROR_TYPE,
-                event_api::UNAUTHORIZED_MESSAGE,
-            )
-            .await;
-        }
-        authorizer::Decided::Admitted { identity, denied } => {
-            // What the authorizer published about the caller IS this call's identity, and the
-            // fields it withheld resolve to nothing.
-            request.identity = identity;
-            request.unauthorized.extend(denied);
-            lambda_admitted = true;
-        }
+    let decided = authorizer::decided(context, &presented, placed_by_a_token_mode).await;
+    // A decision this mode did not admit is ANSWERED as that decision words it
+    // ([`authorizer::Decided::refusal`]): the plain denial for a call the authorizer refused,
+    // the sentence naming the lapse for one it was still deciding when its span closed, and the
+    // authorizer's own sentence under the failure class for one whose handler raised. Nothing of
+    // such a call reached a field of the API.
+    if let Some(refusal) = decided.refusal() {
+        ::tracing::info!(
+            api_id = %context.api_id,
+            status = refusal.status,
+            "this API's Lambda authorizer did not admit this call"
+        );
+        return refusal_logged(
+            context,
+            request_id,
+            started,
+            clock,
+            refusal.status,
+            refusal.error_type,
+            &refusal.message,
+        )
+        .await;
+    }
+    if let authorizer::Decided::Admitted { identity, denied } = decided {
+        // What the authorizer published about the caller IS this call's identity, and the
+        // fields it withheld resolve to nothing.
+        request.identity = identity;
+        request.unauthorized.extend(denied);
+        lambda_admitted = true;
     }
     // WHICH of the API's authorization modes this call is of, resolved once now that every
     // mode that decides a call has had its say: it is what the schema's own `@aws_*`
@@ -1418,20 +1384,7 @@ pub const PERMISSION_DENIED: &str = "Permission denied";
 /// The status a call this API's Lambda authorizer did not authorize is answered with: the
 /// request reached no field of the API, so it is refused rather than served — the status every
 /// unauthorized call on a GraphQL API's data plane is answered with.
-const UNAUTHORIZED_STATUS: u16 = 401;
-
-/// The status a call this API's Lambda authorizer FAILED to decide is answered with: the
-/// authorizer's own handler raised, so the request was never judged — a fault of this side of
-/// the exchange rather than of the caller, which is what tells it apart from the call that was
-/// judged and refused ([`UNAUTHORIZED_STATUS`]).
-const AUTHORIZER_FAILURE_STATUS: u16 = 500;
-
-/// The class and the sentence such an answer carries: the failure is the AUTHORIZER's, which is
-/// what the class names, and the sentence is the one AppSync words every failure of its own side
-/// of an exchange with — the one this endpoint already answers a contained fault with, rather
-/// than a second sentence of this emulator's own invention.
-const AUTHORIZER_FAILURE_ERROR_TYPE: &str = "AuthorizerFailureException";
-const AUTHORIZER_FAILURE_MESSAGE: &str = event_api::publish::INTERNAL_FAILURE_MESSAGE;
+const UNAUTHORIZED_STATUS: u16 = authorizer::UNAUTHORIZED_STATUS;
 
 /// How a request on an API that serves NO schema is refused: the class AppSync names such a
 /// failure by — the same `GraphQLSchemaException` the control-plane read of an unservable

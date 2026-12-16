@@ -21,8 +21,9 @@
 //!   mode's one sentence;
 //! * and a handler that RAISED instead of answering decided nothing at all, which is not that
 //!   refusal: the request is answered the AUTHORIZER's own failure — HTTP 500, no `data` member
-//!   and one `AuthorizerFailureException` — so a caller can tell a call it may not make from an
-//!   authorizer that is broken.
+//!   and one `AuthorizerFailureException` carrying the sentence the failed invocation reported —
+//!   so a caller can tell a call it may not make from an authorizer that is broken, and which
+//!   authorizer broke and why.
 //!
 //! So no request on such an API is ever left without an answer, and which answer it gets is the
 //! function's own.
@@ -111,13 +112,19 @@ struct Undecided {
     token: &'static str,
     status: u16,
     error_type: &'static str,
-    message: &'static str,
+    message: String,
 }
 
-/// The status, the class and the sentence an API whose authorizer FAILED to decide answers with.
+/// The status and the class an API whose authorizer FAILED to decide answers with. The sentence
+/// is the FUNCTION's own — the one the raise carried — so it is stated per row rather than here.
 const AUTHORIZER_FAILURE_STATUS: u16 = 500;
 const AUTHORIZER_FAILURE_ERROR_TYPE: &str = "AuthorizerFailureException";
-const AUTHORIZER_FAILURE_MESSAGE: &str = "An internal AppSync error occurred. Try your request again.";
+
+/// What the authorizer's own handler raises for a token of the failing kind, which is the
+/// sentence such a request is answered with: the marker is the rest of the token presented.
+fn raised_sentence(marker: &str) -> String {
+    format!("this authorizer decided nothing for {marker}")
+}
 
 /// RULE: the authorizer's own answer decides the request — an admitted call is served under what
 /// it published, with the schema's directives deciding each field, and every answer that is not a
@@ -230,30 +237,38 @@ async fn the_authorizers_answer_decides_every_request_of_a_lambda_provider_api()
             token: "deny-n1",
             status: UNAUTHORIZED_STATUS,
             error_type: UNAUTHORIZED_ERROR_TYPE,
-            message: UNAUTHORIZED_MESSAGE,
+            message: UNAUTHORIZED_MESSAGE.to_string(),
         },
         Undecided {
             case: "an answer stating no isAuthorized member at all",
             token: "silent-n1",
             status: UNAUTHORIZED_STATUS,
             error_type: UNAUTHORIZED_ERROR_TYPE,
-            message: UNAUTHORIZED_MESSAGE,
+            message: UNAUTHORIZED_MESSAGE.to_string(),
         },
         Undecided {
             case: "an answer that is no decision document",
             token: "scalar-n1",
             status: UNAUTHORIZED_STATUS,
             error_type: UNAUTHORIZED_ERROR_TYPE,
-            message: UNAUTHORIZED_MESSAGE,
+            message: UNAUTHORIZED_MESSAGE.to_string(),
         },
         // A handler that RAISED took no decision at all, so the answer is the authorizer's own
-        // failure rather than the refusal of a call this mode decided against.
+        // failure rather than the refusal of a call this mode decided against — carrying the
+        // sentence the raise itself worded, which is the only diagnostic a caller has.
         Undecided {
             case: "a handler that raised instead of answering",
             token: "boom-n1",
             status: AUTHORIZER_FAILURE_STATUS,
             error_type: AUTHORIZER_FAILURE_ERROR_TYPE,
-            message: AUTHORIZER_FAILURE_MESSAGE,
+            message: raised_sentence("n1"),
+        },
+        Undecided {
+            case: "the same handler raising over another token",
+            token: "boom-n2",
+            status: AUTHORIZER_FAILURE_STATUS,
+            error_type: AUTHORIZER_FAILURE_ERROR_TYPE,
+            message: raised_sentence("n2"),
         },
     ];
     for row in &undecided {
@@ -290,7 +305,7 @@ async fn the_authorizers_answer_decides_every_request_of_a_lambda_provider_api()
             .unwrap_or_default();
         assert_eq!(
             reported,
-            vec![(row.error_type.to_string(), row.message.to_string())],
+            vec![(row.error_type.to_string(), row.message.clone())],
             "case {case:?}: expected exactly the one error this answer earns, got {answered}"
         );
     }

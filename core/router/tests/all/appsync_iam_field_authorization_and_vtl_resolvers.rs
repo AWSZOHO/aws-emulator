@@ -1096,6 +1096,11 @@ async fn a_call_selecting_a_permitted_and_a_refused_field_is_served_in_part() {
             // — and the SOURCE that position is counted in, which for a request's own
             // document is nothing.
             "locations": [{"line": 1, "column": 17, "sourceName": Value::Null}],
+            // And the two members every error about the result carries beside those: a
+            // refusal carries no detail of its own, so both are reported as the null they
+            // hold rather than left out.
+            "data": Value::Null,
+            "errorInfo": Value::Null,
         }]),
         "case {case:?}: expected one error naming the refused field, got {answered}"
     );

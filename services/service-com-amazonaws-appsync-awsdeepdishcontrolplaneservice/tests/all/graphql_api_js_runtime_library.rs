@@ -480,6 +480,10 @@ async fn an_error_a_resolver_reports_cuts_its_data_to_the_selection_and_keeps_it
             }),
         },
         Row {
+            // A refusal carries no detail of its own, so both members are reported as the
+            // null they hold rather than left out — every error about the result states them
+            // (`graphql_api_field_error_envelope` asserts that rule over every way a field
+            // fails).
             case: "a nested field a response handler refused, addressed by aliases",
             query: "query { high: wallet { funds: balance } }",
             data: json!({"high": {"funds": Value::Null}}),
@@ -487,6 +491,8 @@ async fn an_error_a_resolver_reports_cuts_its_data_to_the_selection_and_keeps_it
                 "path": ["high", "funds"],
                 "errorType": "Unauthorized",
                 "message": "Not Authorized to access balance on type Wallet",
+                "data": Value::Null,
+                "errorInfo": Value::Null,
             }),
         },
     ];

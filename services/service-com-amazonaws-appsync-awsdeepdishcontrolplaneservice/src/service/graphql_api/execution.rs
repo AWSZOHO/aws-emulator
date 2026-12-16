@@ -2419,7 +2419,7 @@ impl Execution<'_> {
     /// the path and the sentence of each.
     fn fault(&mut self, error: Json) {
         if self.errors.len() < MAX_FIELD_ERRORS {
-            self.errors.push(error);
+            self.errors.push(reported_error(error));
             return;
         }
         if self.errors.len() == MAX_FIELD_ERRORS {
@@ -4509,6 +4509,39 @@ async fn returned(
 fn field_error(path: &[Json], message: &str) -> Json {
     json!({"path": path.to_vec(), "message": message})
 }
+
+/// One error about the RESULT as AppSync reports it: the entry its own class stated, carrying
+/// the two members every such error has beside those — the `data` the resolution carried and
+/// the `errorInfo` beside it, each `null` where there is nothing to report.
+///
+/// Applied once, where an error is reported ([`Execution::fault`]), so every class of them —
+/// a field the caller may not access, a bound the request met, what a definition raised and
+/// what it appended — carries the same members: a client reading `errors[0].errorInfo`, which
+/// is the channel a resolver reports its own error detail through, reads an explicit null
+/// rather than a member that is not there, and one comparing the whole envelope reads one
+/// shape.
+///
+/// An error about the DOCUMENT rather than the result — one that names no `path` at all,
+/// because nothing of the request was executed — carries neither, as the request-level
+/// refusals of this endpoint do.
+fn reported_error(error: Json) -> Json {
+    let Json::Object(mut entry) = error else {
+        return error;
+    };
+    if entry.contains_key(ERROR_PATH_MEMBER) {
+        for member in [ERROR_DATA_MEMBER, ERROR_INFO_MEMBER] {
+            entry.entry(member.to_string()).or_insert(Json::Null);
+        }
+    }
+    Json::Object(entry)
+}
+
+/// The members an error about the result carries beside its own class and sentence: where in
+/// the result it is about ([`ERROR_PATH_MEMBER`]), and the two a resolution reports its detail
+/// through.
+const ERROR_PATH_MEMBER: &str = "path";
+/// See [`ERROR_PATH_MEMBER`].
+const ERROR_INFO_MEMBER: &str = "errorInfo";
 
 /// The error AppSync reports for a field the caller may not access: its own path, the
 /// `Unauthorized` error type and the sentence naming the field and the type it belongs to —

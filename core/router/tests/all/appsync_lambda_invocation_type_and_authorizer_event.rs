@@ -9,10 +9,11 @@
 //! an API that holds no decision ("the default is 0 seconds, which disables caching"), and what
 //! that invocation returned is what the request is served under: the `resolverContext` a
 //! resolver reads as `$context.identity.resolverContext` is the one taken for THAT request, so
-//! several requests presenting ONE token each read their own. A decision the authorizer has not
-//! answered within the ten seconds AppSync allows one is CUT OFF: the request reaches no field
-//! of the API and is refused as an unauthorized call, however the function would have decided it
-//! had it answered.
+//! several requests presenting ONE token each read their own — including what the authorizer read
+//! off the `requestHeaders` of that request's own event, which carries the viewer request's own
+//! fields. A decision the authorizer has not answered within the ten seconds AppSync allows one is
+//! CUT OFF: the request reaches no field of the API and is refused as an unauthorized call under
+//! the sentence naming that lapse, however the function would have decided it had it answered.
 //!
 //! Two services have to agree for that to hold — Lambda runs the function and AppSync builds the
 //! event, applies the answer and publishes the endpoint — so this is the suite that can pin it.
@@ -24,8 +25,8 @@
 //! `graphql_api_lambda_invocation_type` suite.
 //!
 //! The rows span what the rule generalises over: three requests presenting one token, each
-//! naming its own operation and sending a marker of its own, and an authorizer still running
-//! when its span closes.
+//! naming its own operation and sending a marker of its own as a variable AND as a request field,
+//! and an authorizer still running when its span closes.
 
 use std::time::{Duration, Instant};
 
@@ -46,14 +47,23 @@ const BUDGET: Duration = Duration::from_secs(120);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The status, the class and the sentence an unauthorized call on a GraphQL API's data plane is
-/// refused with, which is what a request whose authorizer was cut off earns.
+/// refused with, where the refusal is a decision that was CUT OFF: AppSync stops waiting for a
+/// Lambda authorizer after the span it allows one and states that lapse, which is a different
+/// sentence from the plain denial an answered authorizer earns. The service's own copies are
+/// `service::graphql_api::authorizer::UNAUTHORIZED_STATUS` and `TIMED_OUT_MESSAGE`.
 const UNAUTHORIZED_STATUS: u16 = 401;
 const UNAUTHORIZED_ERROR_TYPE: &str = "UnauthorizedException";
+const TIMED_OUT_MESSAGE: &str =
+    "You are not authorized to make this call because the lambda invocation timed out.";
+
+/// The field of the viewer request the authorizer of this suite reads its marker off, which is
+/// what proves the event's `requestHeaders` carries the request's own fields.
+const MIRROR_FIELD: &str = "x-mirror-marker";
 
 /// The schema both APIs of this suite are created with: the one field a resolver reads the
 /// published context through.
 const SCHEMA: &str = "\
-type Seen {\n  marker: String\n  operation: String\n}\n\
+type Seen {\n  marker: String\n  operation: String\n  header: String\n}\n\
 \n\
 type Query {\n  seen: Seen\n}\n";
 
@@ -68,11 +78,13 @@ def handler(event, context):
     if isinstance(event, dict) and "authorizationToken" in event:
         request = event.get("requestContext") or {}
         variables = request.get("variables") or {}
+        headers = event.get("requestHeaders") or {}
         return {
             "isAuthorized": True,
             "resolverContext": {
                 "marker": str(variables.get("marker")),
                 "operation": str(request.get("operationName")),
+                "header": str(headers.get("x-mirror-marker")),
             },
             "deniedFields": [],
             "ttlOverride": 0,
@@ -81,6 +93,7 @@ def handler(event, context):
     return {
         "marker": published.get("marker"),
         "operation": published.get("operation"),
+        "header": published.get("header"),
     }
 "#;
 
@@ -183,7 +196,9 @@ async fn create_api(
 /// the variable that request sends.
 fn request_document(operation: &str, marker: &str) -> Value {
     json!({
-        "query": format!("query {operation}($marker: String) {{ seen {{ marker operation }} }}"),
+        "query": format!(
+            "query {operation}($marker: String) {{ seen {{ marker operation header }} }}"
+        ),
         "operationName": operation,
         "variables": {"marker": marker},
     })
@@ -211,11 +226,17 @@ async fn a_lambda_authorizers_answer_is_the_one_taken_for_that_request() {
         ("the second request under the same token", "Second", "m-second"),
         ("the first request again, with a third marker", "First", "m-third"),
     ] {
+        // The field this request carries of its own, which the authorizer reads off the event's
+        // `requestHeaders`: a value per request, so what the resolver reports is this request's.
+        let field_marker = format!("{marker}-header");
         let (status, answered) = post_published_uri(
             case,
             &graphql_uri,
             &request_document(operation, marker),
-            &[("authorization", "allow-the-call".to_string())],
+            &[
+                ("authorization", "allow-the-call".to_string()),
+                (MIRROR_FIELD, field_marker.clone()),
+            ],
         )
         .await;
         assert_eq!(
@@ -224,7 +245,11 @@ async fn a_lambda_authorizers_answer_is_the_one_taken_for_that_request() {
         );
         assert_eq!(
             answered["data"],
-            json!({"seen": {"marker": marker, "operation": operation}}),
+            json!({"seen": {
+                "marker": marker,
+                "operation": operation,
+                "header": field_marker,
+            }}),
             "case {case:?}: expected the resolverContext of this request's own authorizer \
              event, got {answered}"
         );
@@ -252,8 +277,12 @@ async fn a_lambda_authorizers_answer_is_the_one_taken_for_that_request() {
         "case {case:?}: expected no data, the request reaching no field, got {answered}"
     );
     assert_eq!(
-        answered["errors"][0]["errorType"].as_str(),
-        Some(UNAUTHORIZED_ERROR_TYPE),
-        "case {case:?}: expected the errorType {UNAUTHORIZED_ERROR_TYPE:?}, got {answered}"
+        (
+            answered["errors"][0]["errorType"].as_str(),
+            answered["errors"][0]["message"].as_str(),
+        ),
+        (Some(UNAUTHORIZED_ERROR_TYPE), Some(TIMED_OUT_MESSAGE)),
+        "case {case:?}: expected the sentence naming the lapse rather than the plain denial, \
+         got {answered}"
     );
 }
