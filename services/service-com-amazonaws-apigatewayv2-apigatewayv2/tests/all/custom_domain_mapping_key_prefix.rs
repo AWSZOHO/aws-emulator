@@ -14,7 +14,11 @@
 //! > — and the event reports the domain the CLIENT addressed: under payload format `2.0`
 //! > `rawPath` and `requestContext.http.path` are that key-stripped path and `routeKey` and
 //! > `pathParameters` are the route it matched there, while under `1.0` `path` keeps the whole
-//! > path the client wrote and `resource` is the matched route's own template. A path NO key of
+//! > path the client wrote and `resource` is the matched route's own template. The HOST the
+//! > event reports is the FRONT DOOR the request arrived at: `requestContext.domainName` is the
+//! > custom domain name for a request made through one and the api's OWN endpoint host for a
+//! > request made there, with `requestContext.domainPrefix` the first DNS label of whichever it
+//! > reports. A path NO key of
 //! > the record begins reaches no api at all and is refused `403` with the body
 //! > `{"message":"Forbidden"}`; a path a key does begin whose remainder matches no route of the
 //! > mapped stage reaches the api and is refused `404` with the body
@@ -24,6 +28,11 @@
 //! (`CreateApiMapping`); the payload documents and the two refusals are recorded behaviour, which
 //! this service already states once (`crate::service::data_plane`'s own
 //! `FORBIDDEN_MESSAGE`/`NOT_FOUND_MESSAGE`).
+//!
+//! The host-identity rows span what THAT half of the rule generalises over: the leading label of
+//! the custom domain name, how many labels it has, the depth of the key it binds the api under,
+//! and the OTHER front door of the same api — its own endpoint, whose request reports that
+//! endpoint's host rather than any name of the account.
 //!
 //! The rows span what the rule generalises over: the depth of the mapping key (one, two and
 //! three segments), the payload format the mapped integration carries (both values
@@ -79,6 +88,7 @@ const REPORT: &str = "import json\n\
      \x20           'resource': event.get('resource'),\n\
      \x20           'routeKey': event.get('routeKey'),\n\
      \x20           'domainName': context_of.get('domainName'),\n\
+     \x20           'domainPrefix': context_of.get('domainPrefix'),\n\
      \x20           'pathParameters': event.get('pathParameters') or {},\n\
      \x20       }),\n\
      \x20   }\n";
@@ -298,5 +308,147 @@ async fn an_api_mapping_key_is_stripped_before_the_mapped_stage_resolves_a_route
                 );
             }
         }
+    }
+}
+
+/// One custom domain name the host-identity rows below reach ONE api through: the name the
+/// client addresses, its leading DNS label — the `domainPrefix` a request made there owes — the
+/// mapping key that name binds the api under, and the id the row asks for under that key.
+struct Host {
+    case: &'static str,
+    domain: &'static str,
+    prefix: &'static str,
+    key: &'static str,
+    id: &'static str,
+}
+
+/// The names the rows reach the api through. They differ along what the rule generalises over:
+/// the leading label of the name, how many labels it has, and the depth of the key — so a row
+/// cannot be answered by a value fitted to one recorded host or one key.
+const HOSTS: &[Host] = &[
+    Host {
+        case: "a three-label name under a one-segment key",
+        domain: "tenant-one.mapped.example.com",
+        prefix: "tenant-one",
+        key: "live",
+        id: "3",
+    },
+    Host {
+        case: "a four-label name under a two-segment key",
+        domain: "tenant-two.eu.mapped.example.com",
+        prefix: "tenant-two",
+        key: "orders/v1",
+        id: "11",
+    },
+    Host {
+        case: "a two-label name under a three-segment key",
+        domain: "edge.example.net",
+        prefix: "edge",
+        key: "deep/a/b",
+        id: "7",
+    },
+];
+
+/// RULE: the host a `2.0` event reports is the FRONT DOOR the request arrived at — the custom
+/// domain name the client addressed for a request made through one, and the api's own endpoint
+/// host for a request made there — with `domainPrefix` the first DNS label of whichever it
+/// reports, while the path it reports has the whole mapping key of that front door removed.
+///
+/// One api behind every front door, so what differs between the rows is the ADDRESSING alone: a
+/// gateway that reported the api's own endpoint for every request, or echoed one recorded name,
+/// answers at most one row.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_event_reports_the_front_door_the_request_arrived_at() {
+    let case = "one api reached through three custom domain names and its own endpoint";
+    let (emulator, engine) = emulator_with_lambda();
+    let function = given_function(&emulator, &engine, case, "front-door-report", REPORT).await;
+    let (api, endpoint) = given_api(
+        &emulator,
+        case,
+        lambda_integration(&function, "2.0"),
+        ROUTE_2_0,
+        json!({ "stageName": "$default", "autoDeploy": true }),
+    )
+    .await;
+
+    for host in HOSTS {
+        let case = host.case;
+        let published = given_domain_name(&emulator, &engine, case, host.domain).await;
+        given_mapping(&emulator, case, host.domain, &api, "$default", Some(host.key)).await;
+
+        let asked = format!("/{}/items/{}", host.key, host.id);
+        let answer: Answer = request_as(case, &published, &asked, host.domain).await;
+        assert_eq!(
+            answer.status, SERVED,
+            "case {case:?}: expected {SERVED} for {asked:?} through {:?}, got {} {:?}",
+            host.domain, answer.status, answer.body
+        );
+        let event = answer.json();
+        // The name the client addressed, and its first label beside it.
+        assert_eq!(
+            reported(&event, "domainName"),
+            host.domain,
+            "case {case:?}: expected the event to report the custom domain name {:?}, got \
+             {event}",
+            host.domain
+        );
+        assert_eq!(
+            reported(&event, "domainPrefix"),
+            host.prefix,
+            "case {case:?}: expected the first label {:?} as the domainPrefix, got {event}",
+            host.prefix
+        );
+        // And the path the api was given, with the whole key of THIS name taken out of it.
+        let within = format!("/items/{}", host.id);
+        for member in ["rawPath", "httpPath"] {
+            assert_eq!(
+                reported(&event, member),
+                within,
+                "case {case:?}: expected the event's {member} to be {within:?}, got {event}"
+            );
+        }
+        assert_eq!(
+            event.pointer("/pathParameters/id").and_then(Value::as_str),
+            Some(host.id),
+            "case {case:?}: expected the route to capture id={:?}, got {event}",
+            host.id
+        );
+    }
+
+    // The OTHER front door of the same api: its own endpoint, whose request reports that
+    // endpoint's host — never a custom domain name of the account — and the path it was
+    // addressed at, since no mapping stands in front of it.
+    let case = "the api's own endpoint";
+    // The HOST of the address the endpoint announces: the port belongs to the transport rather
+    // than to the name the request was made to.
+    let own_host = endpoint
+        .split_once(':')
+        .map_or(endpoint.as_str(), |(host, _port)| host);
+    let answer =
+        crate::websocket_handshake_data_plane::send(&emulator, &endpoint, "GET", "/items/5", &[])
+            .await;
+    assert_eq!(
+        answer.status, SERVED,
+        "case {case:?}: expected {SERVED} from the api's own endpoint, got {}",
+        answer.summary()
+    );
+    let event: Value = serde_json::from_str(&answer.text).unwrap_or(Value::Null);
+    assert_eq!(
+        reported(&event, "domainName"),
+        own_host,
+        "case {case:?}: expected the api's own endpoint host {own_host:?}, got {event}"
+    );
+    assert_eq!(
+        reported(&event, "domainPrefix"),
+        own_host.split('.').next().unwrap_or(own_host),
+        "case {case:?}: expected the first label of {own_host:?} as the domainPrefix, got {event}"
+    );
+    for member in ["rawPath", "httpPath"] {
+        assert_eq!(
+            reported(&event, member),
+            "/items/5",
+            "case {case:?}: expected the event's {member} to be the path the endpoint was \
+             addressed at, got {event}"
+        );
     }
 }
