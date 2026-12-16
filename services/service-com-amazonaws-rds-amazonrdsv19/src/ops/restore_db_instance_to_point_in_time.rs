@@ -500,6 +500,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `AdditionalStorageVolumes` adds volumes beside the instance's own storage and
+        // `TagSpecifications` tags "resources associated with the DB instance". This service
+        // holds neither as state of a DB instance — no read of it answers for either — so
+        // claiming otherwise would report a configuration nothing stands behind, exactly as
+        // the sibling restore from Amazon S3 leaves them.
+        let _ = (&input.additional_storage_volumes, &input.tag_specifications);
+
+        // `KmsKeyId`: "If you specify a value for the KmsKeyId parameter, Amazon RDS encrypts
+        // the restored DB instance with the specified KMS key", so the restored instance is
+        // encrypted only under a key KMS ANSWERS for. The key is resolved against this
+        // emulator's own KMS over the in-process callback, which cannot be done under the
+        // store's guard — so it is asked here, with nothing stored yet — and a key KMS will
+        // not encrypt under is the modelled `KMSKeyNotAccessibleFault`: the same check and the
+        // same sentence `CreateDBInstance` and the DB CLUSTER restores answer
+        // ([`crate::state::kms_key_is_inaccessible`]).
+        if let Some(key_id) = input.kms_key_id.as_deref() {
+            if crate::state::kms_key_is_inaccessible(ctx, &region, key_id).await {
+                return Err(
+                    RestoreDBInstanceToPointInTimeErrorModeled::KMSKeyNotAccessibleFault(
+                        KMSKeyNotAccessibleFault {
+                            message: Some(crate::state::kms_key_not_accessible_message(key_id)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated instance.
@@ -935,11 +963,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .storage_throughput
                     .unwrap_or(source.storage_throughput),
                 storage_type,
-                // This operation has no `StorageEncrypted` or `KmsKeyId` member, so the
-                // restored instance's storage is encrypted exactly as the source's is, under
-                // the same key.
-                storage_encrypted: source.storage_encrypted,
-                kms_key_id: source.kms_key_id.clone(),
+                // "If you specify a value for the KmsKeyId parameter, Amazon RDS encrypts the
+                // restored DB instance with the specified KMS key" — which is what encrypts a
+                // restore of an UNENCRYPTED source, and re-encrypts an encrypted one under a
+                // different key. A restore that names none follows the source: "If the source
+                // DB instance in SourceDBInstanceIdentifier is encrypted, then Amazon RDS
+                // encrypts the restored DB instance with the KMS key that was used to encrypt
+                // the source DB instance", and if it "isn't encrypted, then the restored DB
+                // instance isn't encrypted". The identifier is resolved to the key's own ARN
+                // below, once this scope has released the store's guard.
+                storage_encrypted: input.kms_key_id.is_some() || source.storage_encrypted,
+                kms_key_id: input
+                    .kms_key_id
+                    .clone()
+                    .or_else(|| source.kms_key_id.clone()),
                 iops: input.iops.or(source.iops),
                 license_model: input
                     .license_model
@@ -1081,6 +1118,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.place_multi_az_standby();
             (record, restored_from, identifier_claim)
         };
+
+        // The key the restored instance's storage is encrypted under is reported as that key's
+        // own ARN, whichever of the four spellings `KmsKeyId` admits the request named it by,
+        // and an instance encrypted under no named key at all carries the account's default
+        // key for this service — never nothing, which would say encrypted storage is encrypted
+        // under no key. Resolved against the KMS this emulator mounts, which cannot be done
+        // under the store's guard and is done after every refusal above has been answered,
+        // exactly as `CreateDBInstance` resolves it
+        // ([`crate::state::storage_encryption_key_id`]).
+        record.kms_key_id = crate::state::storage_encryption_key_id(
+            ctx,
+            &region,
+            record.kms_key_id.take(),
+            record.storage_encrypted,
+        )
+        .await;
 
         // The restored instance's own ENGINE ENDPOINT, opened with the state lock released,
         // exactly as a create opens one: binding is asynchronous and the core owns the

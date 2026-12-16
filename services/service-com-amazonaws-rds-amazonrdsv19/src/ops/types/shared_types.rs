@@ -2414,7 +2414,7 @@ pub const D_B_CLUSTER_GROUP_SNAPSHOT_TYPE_VALUES: &[&str] = &["automated", "awsb
 
 
 /// The values `DBClusterGroupStatus` accepts on the wire.
-pub const D_B_CLUSTER_GROUP_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-restore", "modifying"];
+pub const D_B_CLUSTER_GROUP_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-restore", "modifying", "upgrading"];
 
 
 /// The values `DBProxyEndpointStatus` accepts on the wire.

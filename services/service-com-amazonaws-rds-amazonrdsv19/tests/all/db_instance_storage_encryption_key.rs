@@ -62,8 +62,11 @@ const RDS_DEFAULT_KEY_ALIAS: &str = "alias/aws/rds";
 const CLASS: &str = "db.t3.medium";
 
 /// What the `KmsKeyId` of one created instance must be.
+///
+/// `pub(crate)` so the sibling suite that asserts the same two members on a RESTORED instance
+/// states the expectation the same way rather than growing a second copy of it.
 #[derive(Debug)]
-enum ExpectedKey {
+pub(crate) enum ExpectedKey {
     /// The account's AWS managed key for this service: the request named none.
     AccountDefault,
     /// The ARN of the key the request named, whichever spelling it named it by.
@@ -183,17 +186,20 @@ fn the_snapshot(case: &str, xml: &str) -> String {
 }
 
 /// One key of this emulator's own KMS, in each of the four spellings `KmsKeyId` admits.
-struct CustomerKey {
-    key_id: String,
-    key_arn: String,
-    alias_name: String,
-    alias_arn: String,
+///
+/// `pub(crate)` with its fields, so the sibling suite that names a key on a RESTORE reaches
+/// the same four spellings of one key KMS really holds.
+pub(crate) struct CustomerKey {
+    pub(crate) key_id: String,
+    pub(crate) key_arn: String,
+    pub(crate) alias_name: String,
+    pub(crate) alias_arn: String,
 }
 
 /// A key this emulator's own KMS holds for the account, in the four forms that name it: its
 /// key id and its ARN as KMS itself reports them, and an alias of this account pointed at it,
 /// by name and by ARN.
-async fn customer_key(router: &MultiServiceRouter) -> CustomerKey {
+pub(crate) async fn customer_key(router: &MultiServiceRouter) -> CustomerKey {
     let created = kms(router)
         .create_key()
         .description("the key these rows name themselves")
@@ -225,7 +231,10 @@ async fn customer_key(router: &MultiServiceRouter) -> CustomerKey {
 /// The ARN of the account's AWS managed RDS key, as KMS reports it, having also asserted that
 /// KMS is the manager of that key — which is what makes it the ACCOUNT's default key for this
 /// service rather than one a caller created.
-async fn account_rds_key_arn(router: &MultiServiceRouter) -> String {
+///
+/// `pub(crate)` for the sibling suite that reads the key a RESTORE of an encrypted source
+/// carries over.
+pub(crate) async fn account_rds_key_arn(router: &MultiServiceRouter) -> String {
     let described = kms(router)
         .describe_key()
         .key_id(RDS_DEFAULT_KEY_ALIAS)
@@ -250,7 +259,9 @@ async fn account_rds_key_arn(router: &MultiServiceRouter) -> String {
 
 /// Assert the encryption members of one envelope: whether the storage is encrypted, and the
 /// key it is encrypted under.
-fn assert_storage_key(
+///
+/// `pub(crate)` so the RESTORE suite holds its own envelopes to this one reading.
+pub(crate) fn assert_storage_key(
     case: &str,
     envelope: &str,
     instance: &str,

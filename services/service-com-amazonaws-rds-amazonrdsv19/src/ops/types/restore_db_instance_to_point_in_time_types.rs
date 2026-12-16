@@ -65,6 +65,7 @@ pub struct RestoreDBInstanceToPointInTimeInput {
     pub engine_lifecycle_support: Option<String>,
     pub additional_storage_volumes: Option<Vec<AdditionalStorageVolume>>,
     pub tag_specifications: Option<Vec<TagSpecification>>,
+    pub kms_key_id: Option<String>,
     pub manage_master_user_password: Option<bool>,
     pub master_user_secret_kms_key_id: Option<String>,
 }
