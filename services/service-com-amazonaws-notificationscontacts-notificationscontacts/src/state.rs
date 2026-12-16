@@ -1003,16 +1003,38 @@ pub fn contact_conflict(arn: &str, why: String) -> ConflictException {
     }
 }
 
-/// The modelled 400 blaming one named input member.
-pub fn field_validation_failure(member: &str, why: &str) -> ValidationException {
+/// The ONE assembler for a handler-raised modelled 400 that blames exactly one named input
+/// member: `stated` is the sentence the body carries, `blamed` the sentence the one
+/// `fieldList` entry carries about `member`.
+///
+/// Every decision this envelope makes is made here and nowhere else — the `@required`
+/// `reason` is the field reason this crate answers for every value refusal, a refusal that
+/// names one member blames exactly that member, and it blames it under the member's own
+/// wire name — so a correction to how this service blames a single member reaches every
+/// refusal that blames one. The sentences stay with the refusals that state them, because
+/// WHICH member a 400 blames is the envelope's decision while WHAT it says is the handler's.
+///
+/// The constraint refusals this service answers are assembled elsewhere
+/// ([`crate::service::validation::boundary_exception`], reached from
+/// [`refuse_pattern_violations`] and [`refuse_map_over_its_entry_maximum`]): that one words
+/// a refusal whose blamed members are decided by the LAYER that answered, from none to
+/// several, while this one is the envelope a handler raises about a value no modelled
+/// constraint covers.
+fn blaming_one_member(member: &str, stated: String, blamed: String) -> ValidationException {
     ValidationException {
-        message: format!("{member} {why}"),
+        message: stated,
         reason: VALIDATION_REASON_FIELD.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: member.to_string(),
-            message: why.to_string(),
+            message: blamed,
         }]),
     }
+}
+
+/// The modelled 400 blaming one named input member, stating `member` and `why` as one
+/// sentence in the body and `why` alone in the entry that blames the member.
+pub fn field_validation_failure(member: &str, why: &str) -> ValidationException {
+    blaming_one_member(member, format!("{member} {why}"), why.to_string())
 }
 
 /// The input member an activation code arrives through, and the member a code that
@@ -1027,18 +1049,16 @@ const ACTIVATION_CODE_MEMBER: &str = "code";
 /// the request carried, so the refusal is told apart from the 404 a contact holding NO
 /// token answers ([`activation_token_not_found`]) by its words as well as its status. The
 /// submitted code is `@sensitive` and is never part of it.
+///
+/// The envelope around that sentence is the one every handler-raised 400 of this service
+/// blames a single member through ([`blaming_one_member`]); this refusal states its one
+/// sentence in the body and in the entry that blames `code`, because what the body reports
+/// and what is wrong with the member are the same fact here.
 pub fn activation_token_mismatch(arn: &str) -> ValidationException {
     let stated = format!(
         "Input token did not match stored {ACTIVATION_TOKEN_RESOURCE_TITLE} for arn {arn}"
     );
-    ValidationException {
-        message: stated.clone(),
-        reason: VALIDATION_REASON_FIELD.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: ACTIVATION_CODE_MEMBER.to_string(),
-            message: stated,
-        }]),
-    }
+    blaming_one_member(ACTIVATION_CODE_MEMBER, stated.clone(), stated)
 }
 
 /// A stored instant as the `date-time` timestamp `creationTime`/`updateTime` carry.

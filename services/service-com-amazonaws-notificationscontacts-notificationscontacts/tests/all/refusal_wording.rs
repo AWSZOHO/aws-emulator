@@ -60,6 +60,14 @@ mod one_assembler_words_every_validation_exception;
 #[path = "refusal_wording/a_counted_entry_maximum_reads_like_a_walked_one.rs"]
 mod a_counted_entry_maximum_reads_like_a_walked_one;
 
+/// That the single-member envelope a HANDLER of this service raises is one envelope too,
+/// driven through each operation that raises one: the refusal states its own sentences, while
+/// the `reason`, the decision to blame a member at all and WHICH member is blamed are the
+/// envelope's. A child module of this suite for the same reason as the ones above: it is the
+/// same rule about the same answers, and it reads this file's own readers.
+#[path = "refusal_wording/a_handler_raised_400_blames_one_member.rs"]
+mod a_handler_raised_400_blames_one_member;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
