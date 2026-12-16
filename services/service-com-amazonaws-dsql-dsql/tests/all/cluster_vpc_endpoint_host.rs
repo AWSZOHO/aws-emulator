@@ -2,24 +2,24 @@
 
 //! The `clusterVpcEndpoint` of `GetVpcEndpointServiceName`, end to end over the wire.
 //!
-//! The RULE under test: the VPC connection endpoint a read reports is the DNS name of the ONE
-//! cluster the request addressed — that cluster's identifier as the leading label, the `dsql-`
-//! label carrying the same per-cluster endpoint-service suffix the `serviceName` of the SAME
-//! reply carries, and the cluster's own Region — composed in the zone this emulator answers
-//! its own names in. So the member names the cluster it is the connection endpoint FOR, two
-//! clusters are never reported under one host, and the name leads back to this process: the
-//! zone is never one Amazon Web Services publishes its own endpoints in, and the loopback zone
-//! it falls back to is the interface the core bound that cluster's own PostgreSQL listener on.
+//! The RULE under test: the VPC connection endpoint a read reports is a host THIS emulator
+//! answers on — the host of the one endpoint it is served at, which is the very address the
+//! cluster's own data-plane `endpoint` carries — and nothing prepended to it. The member is
+//! an address a client resolves and then DIALS, and nothing in this process answers for a
+//! sub-name of the host it is reached at: a resolver answers the single name RFC 6761 reserves
+//! for the loopback interface and not labels prepended to it, and a zone an operator serves
+//! this emulator under answers for that host and not for sub-names of it. WHICH cluster a
+//! reply is about travels in the request's own `identifier` and in the endpoint service named
+//! beside this member.
 //!
 //! The sibling suite `tests/all/vpc_endpoint_service_name.rs` asserts the operation's whole
 //! contract at the one base the harness serves by default. What these cases add is twofold:
-//! the reported name is read off the addressed CLUSTER at every base this emulator can be
-//! served at, and a client takes the reported name, dials the interface it resolves to and
-//! runs SQL on the cluster it names — the end-to-end proof that the announced name leads to
-//! the plane this emulator serves that cluster at. The crate's own unit table in
-//! `src/state/cluster_addressing.rs` asserts the composition directly; what these rows add is
-//! the same composition driven THROUGH the operation — route, label binding, handler and
-//! serializer.
+//! the reported host is the address this emulator answers at, at every base it can be served
+//! at, and a client takes the reported host, dials it and runs SQL on the cluster it asked
+//! about — the end-to-end proof that the announced address leads to the plane this emulator
+//! serves that cluster at. The crate's own unit table in `src/state/cluster_addressing.rs`
+//! asserts the reading directly; what these rows add is the same reading driven THROUGH the
+//! operation — route, label binding, handler and serializer.
 //!
 //! `ClusterVpcEndpoint` admits a HOSTNAME and nothing else (`^[a-zA-Z0-9.-]+$`), so the
 //! member carries no port: the cases below take the cluster's port from the store, which is
@@ -43,77 +43,45 @@ use crate::cluster_data_plane_session::{
     auth_token, login, login_at, Cluster, Transport, ADMIN_USER, CLUSTER_DATABASE, POLL_INTERVAL,
     SETTLE_DEADLINE,
 };
-use crate::harness::{
-    is_cluster_id, is_cluster_vpc_endpoint, reported_endpoint_service_suffix, Answer, Dsql,
-};
+use crate::harness::{is_cluster_id, is_cluster_vpc_endpoint, Answer, Dsql};
 
-/// The bases this emulator can be served at, the DNS zone it may announce a name of its own
-/// in when it is served there, and the host it announces its own data plane at
-/// ([`crate::harness::Dsql::served_at`]). Hand-written from
-/// `service_common::data_plane_addressing::announced_zone_of_authority`'s and
-/// `served_endpoint_authority`'s published rules: the zone is the authority's own host name,
-/// and the loopback zone (`service_common::data_plane_addressing::LOOPBACK_ZONE`) wherever
-/// that authority is an address literal, a host Amazon Web Services publishes its own
-/// endpoints at, or no endpoint at all; the announced host is the authority without its port.
+/// The bases this emulator can be served at and the host it announces a cluster's connection
+/// endpoints at when it is served there ([`crate::harness::Dsql::served_at`]). Hand-written
+/// from `service_common::data_plane_addressing::announced_dns_host`'s published rule: the host
+/// of the served authority without its port, and the zone RFC 6761 reserves for the loopback
+/// interface (`service_common::data_plane_addressing::LOOPBACK_ZONE`) wherever that authority
+/// names no host a client can dial a name at — a bracketed IPv6 literal, a wildcard bind, a
+/// host Amazon Web Services publishes its own endpoints at, or no endpoint at all.
 ///
 /// The rows span the forms that base takes: a loopback literal with a port (the form a bind
 /// address is written in), the loopback NAME with another port, a dotted name with a port, a
 /// single-label name with no port, a routable address, a bracketed IPv6 literal, the base of
 /// an emulator served on no port at all, and a base in a zone Amazon Web Services serves.
-const SERVED_BASES: &[(&str, &str, &str, &str)] = &[
-    (
-        "a loopback literal",
-        "https://127.0.0.1:9297",
-        LOOPBACK_ZONE,
-        "127.0.0.1",
-    ),
-    (
-        "the loopback name",
-        "https://localhost:39355",
-        LOOPBACK_ZONE,
-        "localhost",
-    ),
-    (
-        "a dotted name",
-        "https://emulator.test:39355",
-        "emulator.test",
-        "emulator.test",
-    ),
-    (
-        "a single-label name",
-        "https://emulator-host",
-        "emulator-host",
-        "emulator-host",
-    ),
+const SERVED_BASES: &[(&str, &str, &str)] = &[
+    ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
+    ("the loopback name", "https://localhost:39355", "localhost"),
+    ("a dotted name", "https://emulator.test:39355", "emulator.test"),
+    ("a single-label name", "https://emulator-host", "emulator-host"),
     (
         "a routable address",
         "https://198.51.100.7:8443",
-        LOOPBACK_ZONE,
         "198.51.100.7",
     ),
-    (
-        "a bracketed IPv6 literal",
-        "https://[::1]:8443",
-        LOOPBACK_ZONE,
-        LOOPBACK_ZONE,
-    ),
+    ("a bracketed IPv6 literal", "https://[::1]:8443", LOOPBACK_ZONE),
     (
         "an emulator served on no port",
         ::smithy_server_runtime::UNSERVED_URL_BASE,
-        LOOPBACK_ZONE,
         LOOPBACK_ZONE,
     ),
     (
         "a base in a zone Amazon Web Services serves",
         "https://dsql.us-west-2.on.aws",
         LOOPBACK_ZONE,
-        LOOPBACK_ZONE,
     ),
 ];
 
 /// The Regions the rule is exercised in: the ids differ in length, in their number of
-/// hyphens and in their prefix, so the Region label of the reported name is read off the
-/// cluster rather than assumed.
+/// hyphens and in their prefix, so no case depends on one Region.
 const REGIONS: &[&str] = &["us-east-1", "eu-west-1", "ap-southeast-2", "us-gov-west-1"];
 
 /// How long an auth token a case mints is signed for: long enough that no case depends on
@@ -163,21 +131,21 @@ async fn reported_vpc_endpoint(dsql: &Dsql, case: &str, identifier: &str) -> Str
         .str("clusterVpcEndpoint")
 }
 
-/// RULE: the reported VPC connection endpoint is the addressed CLUSTER's own name —
-/// `{identifier}.dsql-{that cluster's endpoint-service suffix}.{that cluster's Region}` under
-/// the zone this emulator announces its names in — whatever base this emulator is served at,
-/// so two clusters of one process are never announced under one host.
+/// RULE: the reported VPC connection endpoint is the host this emulator is served at — the
+/// same address the cluster's own `endpoint` carries — whatever base it is served at, with no
+/// label of a cluster's own in front of it, so a client that resolves the value reaches this
+/// process.
 #[tokio::test]
-async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
-    for &(base_case, base, zone, announced) in SERVED_BASES {
-        // Two Regions per base: the Region label follows the CLUSTER, while the zone follows
-        // the endpoint this emulator is served at.
+async fn the_vpc_endpoint_is_a_host_this_emulator_answers_on() {
+    for &(base_case, base, announced) in SERVED_BASES {
+        // Two Regions per base: where this process answers is a property of the PROCESS, so
+        // the announced host follows the base and not the Region a request is signed for.
         for region in ["us-east-1", "eu-west-1"] {
             let case = format!("{base_case} ({base}) in {region}");
             let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
             let dsql = Dsql::sharing_at(&engine, region, base);
 
-            // Two clusters per case: each one is named by its OWN identifier and suffix.
+            // Two clusters per case: this process has ONE address, so both are reported at it.
             let mut announced_hosts: Vec<(String, String)> = Vec::new();
             for which in ["the first cluster", "the second cluster"] {
                 let case = format!("{case} / {which}");
@@ -195,25 +163,22 @@ async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
 
                 let answered = vpc_endpoint_reply(&dsql, &case, &identifier).await;
                 let reported = answered.str("clusterVpcEndpoint");
-                // The two members of one reply name ONE endpoint service: the suffix the host
-                // carries is the suffix the service name carries.
-                let suffix = reported_endpoint_service_suffix(&answered.str("serviceName"));
-                let expected = format!("{identifier}.dsql-{suffix}.{region}.{zone}");
                 assert_eq!(
-                    reported, expected,
-                    "case {case:?}: clusterVpcEndpoint must name this cluster \
-                     ({expected:?}), got {reported:?}"
-                );
-                assert_eq!(
-                    reported.split('.').next(),
-                    Some(identifier.as_str()),
-                    "case {case:?}: the leading label of clusterVpcEndpoint must be the \
-                     cluster {identifier:?}, got {reported:?}"
+                    reported, announced,
+                    "case {case:?}: clusterVpcEndpoint must be the host this emulator answers \
+                     on ({announced:?}), got {reported:?}"
                 );
                 assert!(
                     is_cluster_vpc_endpoint(&reported),
                     "case {case:?}: clusterVpcEndpoint must satisfy ^[a-zA-Z0-9.-]+$, got \
                      {reported:?}"
+                );
+                // No label of the cluster's own in front of the host: nothing in this process
+                // answers for a sub-name of the address it is reached at.
+                assert!(
+                    !reported.contains(&identifier),
+                    "case {case:?}: clusterVpcEndpoint must carry no cluster label \
+                     ({identifier:?}), got {reported:?}"
                 );
                 for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
                     assert!(
@@ -222,26 +187,19 @@ async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
                          Web Services' own ({suffix}), got {reported:?}"
                     );
                 }
-                // The name leads back here: the zone is this emulator's own, and the
-                // loopback zone it falls back to is the interface the core bound this
-                // cluster's listener on.
-                assert!(
-                    reported.ends_with(&format!(".{zone}")),
-                    "case {case:?}: clusterVpcEndpoint must sit in the zone {zone:?} this \
-                     emulator announces its names in, got {reported:?}"
-                );
                 let (bound_host, _) = listener_address(&engine, &identifier);
-                if zone == LOOPBACK_ZONE {
+                if announced == LOOPBACK_ZONE {
                     assert!(
                         names_the_loopback_interface(&reported)
                             && names_the_loopback_interface(&bound_host),
-                        "case {case:?}: the announced name {reported:?} must resolve to the \
+                        "case {case:?}: the announced host {reported:?} must resolve to the \
                          interface the core bound this cluster's listener on ({bound_host:?})"
                     );
                 }
 
                 // The round trip: the cluster the reply is about is the one the control
-                // plane holds, and its own data-plane endpoint is where this process answers.
+                // plane holds, and the VPC connection endpoint is the very address that
+                // cluster's own data-plane endpoint is published at.
                 let read_back = dsql.get(&identifier).await;
                 assert_eq!(
                     read_back.str("identifier"),
@@ -252,9 +210,9 @@ async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
                 );
                 assert_eq!(
                     read_back.str("endpoint"),
-                    announced,
-                    "case {case:?}: the cluster's data-plane endpoint must be the host this \
-                     emulator answers on, got {:?}",
+                    reported,
+                    "case {case:?}: the cluster's data-plane endpoint and its VPC connection \
+                     endpoint must be one address, got {:?} and {reported:?}",
                     read_back.str("endpoint")
                 );
                 announced_hosts.push((identifier, reported));
@@ -262,10 +220,11 @@ async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
 
             for (index, (identifier, host)) in announced_hosts.iter().enumerate() {
                 for (other_identifier, other_host) in announced_hosts.iter().skip(index + 1) {
-                    assert_ne!(
+                    assert_eq!(
                         host, other_host,
                         "case {case:?}: the clusters {identifier:?} and {other_identifier:?} \
-                         must not share a VPC connection endpoint, both got {host:?}"
+                         are served by one process, so both must be announced at its one \
+                         address, got {host:?} and {other_host:?}"
                     );
                 }
             }
@@ -273,9 +232,9 @@ async fn the_vpc_endpoint_is_the_name_of_the_addressed_cluster() {
     }
 }
 
-/// RULE (invariant): the reported name is read off the cluster and not off the call, so two
-/// reads of one cluster report one host — and a read signed for another Region reports the
-/// same one, in the cluster's own Region.
+/// RULE (invariant): the announced host is where this PROCESS answers, so it does not move
+/// with the call — two reads of one cluster report one host, and a read signed for another
+/// Region reports the same one.
 #[tokio::test]
 async fn two_reads_of_one_cluster_report_one_vpc_endpoint() {
     for region in REGIONS {
@@ -285,10 +244,10 @@ async fn two_reads_of_one_cluster_report_one_vpc_endpoint() {
         for which in ["the first cluster", "the second cluster"] {
             let case = format!("{which} in {region}");
             let identifier = at_home.create_settled().await;
-            let answered = vpc_endpoint_reply(&at_home, &case, &identifier).await;
-            let suffix = reported_endpoint_service_suffix(&answered.str("serviceName"));
-            let expected = format!("{identifier}.dsql-{suffix}.{region}.{LOOPBACK_ZONE}");
-            let first = answered.str("clusterVpcEndpoint");
+            // The harness serves this emulator on no endpoint of its own, so the host it
+            // announces is the zone the loopback interface its listeners are bound on owns.
+            let expected = LOOPBACK_ZONE.to_string();
+            let first = reported_vpc_endpoint(&at_home, &case, &identifier).await;
             let second = reported_vpc_endpoint(&at_home, &case, &identifier).await;
             let read_elsewhere = reported_vpc_endpoint(&elsewhere, &case, &identifier).await;
             for (reading, reported) in [
@@ -298,7 +257,7 @@ async fn two_reads_of_one_cluster_report_one_vpc_endpoint() {
             ] {
                 assert_eq!(
                     reported, &expected,
-                    "case {case:?}: {reading} must report the cluster's own name \
+                    "case {case:?}: {reading} must report the host this emulator answers on \
                      ({expected:?}), got {reported:?}"
                 );
             }
@@ -306,7 +265,7 @@ async fn two_reads_of_one_cluster_report_one_vpc_endpoint() {
     }
 }
 
-/// RULE: the announced name leads to the plane this emulator serves that cluster at — a
+/// RULE: the announced host leads to the plane this emulator serves that cluster at — a
 /// client that takes `clusterVpcEndpoint`, resolves it and connects opens a PostgreSQL
 /// session on that cluster and runs statements against that cluster's own storage.
 ///
@@ -327,10 +286,10 @@ async fn a_client_dialling_the_published_vpc_endpoint_reaches_the_cluster() {
         is_cluster_vpc_endpoint(&published),
         "clusterVpcEndpoint must satisfy ^[a-zA-Z0-9.-]+$, got {published:?}"
     );
-    assert!(
-        published.starts_with(&format!("{}.", cluster.identifier)),
-        "clusterVpcEndpoint must name the cluster {:?}, got {published:?}",
-        cluster.identifier
+    assert_eq!(
+        published, endpoint,
+        "clusterVpcEndpoint must be the address the cluster's own endpoint names \
+         ({endpoint:?}), got {published:?}"
     );
 
     for (case, transport) in [
@@ -380,9 +339,9 @@ async fn a_client_dialling_the_published_vpc_endpoint_reaches_the_cluster() {
     }
 }
 
-/// RULE: the published name and the cluster's own data-plane endpoint are two addresses
-/// of ONE cluster, so a row written over a session opened on the published VPC endpoint is
-/// read back by a session opened on the cluster's own endpoint.
+/// RULE: the published VPC connection endpoint and the cluster's own data-plane endpoint are
+/// two readings of ONE address, so a row written over a session opened on the published VPC
+/// endpoint is read back by a session opened on the cluster's own endpoint.
 #[tokio::test]
 async fn the_published_vpc_endpoint_and_the_clusters_endpoint_reach_one_cluster() {
     let cluster = Cluster::created().await;
@@ -453,11 +412,11 @@ async fn the_published_vpc_endpoint_and_the_clusters_endpoint_reach_one_cluster(
         .unwrap_or_else(|refusal| panic!("DROP TABLE must run, got {refusal:?}"));
 }
 
-/// RULE: the name is the cluster's own, so it does not depend on the status the clock has the
-/// cluster in — a caller that reads it while the cluster is still coming up is handed the
-/// name it is handed once the cluster is up.
+/// RULE: the announced host is where this process answers, so it does not depend on the status
+/// the clock has the cluster in — a caller that reads it while the cluster is still coming up
+/// is handed the host it is handed once the cluster is up.
 #[tokio::test]
-async fn the_endpoint_is_the_same_name_while_the_cluster_comes_up() {
+async fn the_endpoint_is_the_same_host_while_the_cluster_comes_up() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let dsql = Dsql::sharing(&engine, "us-east-1");
     let created = dsql.create(json!({"deletionProtectionEnabled": false})).await;
@@ -486,15 +445,13 @@ async fn the_endpoint_is_the_same_name_while_the_cluster_comes_up() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
-    let answered = vpc_endpoint_reply(&dsql, "ACTIVE", &identifier).await;
-    let when_active = answered.str("clusterVpcEndpoint");
-    let suffix = reported_endpoint_service_suffix(&answered.str("serviceName"));
-    let expected = format!("{identifier}.dsql-{suffix}.us-east-1.{LOOPBACK_ZONE}");
+    let when_active = reported_vpc_endpoint(&dsql, "ACTIVE", &identifier).await;
+    let expected = LOOPBACK_ZONE;
     for (case, reported) in [("CREATING", &while_creating), ("ACTIVE", &when_active)] {
         assert_eq!(
             reported, &expected,
-            "case {case:?}: clusterVpcEndpoint must be the cluster's own name ({expected:?}), \
-             got {reported:?}"
+            "case {case:?}: clusterVpcEndpoint must be the host this emulator answers on \
+             ({expected:?}), got {reported:?}"
         );
     }
 }

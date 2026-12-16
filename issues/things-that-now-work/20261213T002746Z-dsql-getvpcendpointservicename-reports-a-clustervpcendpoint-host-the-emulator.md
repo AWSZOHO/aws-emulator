@@ -13,6 +13,20 @@ Issue-Commit: 8d346f3e037a1112cf587079710956b498a9f7ba
 
 # dsql: GetVpcEndpointServiceName reports a clusterVpcEndpoint host the emulator does not serve
 
+## Resolution
+
+FIXED. `clusterVpcEndpoint` now carries the host this emulator is served at — the same reading
+the cluster's own data-plane `endpoint` uses (`src/state/cluster_addressing.rs`,
+`cluster_vpc_endpoint` delegating to `cluster_endpoint`, over
+`service_common::data_plane_addressing::announced_dns_host`) — instead of prepending the
+cluster's identifier, the `dsql-` suffix label and its Region to a zone nothing resolves. A
+bare hostname member a client resolves and dials can only carry an address this process
+answers on: nothing here answers for a sub-name of that host, so the cluster-labelled form
+named an address that led nowhere. Which cluster a reply is about travels in the request's
+`identifier` and in the endpoint service's name beside the member, both unchanged. Pinned by
+`tests/all/cluster_vpc_endpoint_host.rs`, `tests/all/vpc_endpoint_service_name.rs`,
+`tests/all/cluster_lifecycle.rs` and the unit table in `src/state/cluster_addressing.rs`.
+
 > _Note: this issue was identified against the code base at commit `8d346f3e037a1112cf587079710956b498a9f7ba`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
