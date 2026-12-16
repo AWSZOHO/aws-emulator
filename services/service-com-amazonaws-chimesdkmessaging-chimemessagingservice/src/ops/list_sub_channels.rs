@@ -236,61 +236,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One stable ordered view: the channel's sub-channels in the order they were
         // created, each id unique within the channel, so successive pages agree.
-        let view = &channel.sub_channels;
+        let view: Vec<&str> = channel.sub_channels.iter().map(String::as_str).collect();
         // A `NextToken` names the last sub-channel of the previous page, so this page
-        // resumes at the one after it in THIS ordered view.
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                let cursor = crate::state::decode_next_token(token_key, token)
-                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
-                view.iter()
-                    .position(|sub_channel_id| *sub_channel_id == cursor)
-                    .ok_or_else(|| {
-                        bad_request(
-                            "NextToken does not resume this view: the sub-channel it names is no longer in it"
-                                .to_string(),
-                        )
-                    })?
-                    + 1
-            }
-        };
-
-        let page: Vec<&String> = view.iter().skip(start).take(page_size).collect();
-        let next_token = (start + page.len() < view.len())
-            .then(|| {
-                page.last().map(|sub_channel_id| {
-                    crate::state::encode_next_token(token_key, sub_channel_id)
-                })
-            })
-            .flatten();
+        // resumes at the one after it in THIS ordered view — the one paging rule every
+        // listing of this service cuts its page by ([`crate::state::page_of`]).
+        let page = crate::state::page_of(
+            &view,
+            page_size,
+            token_key,
+            input.next_token.as_deref(),
+            "sub-channel",
+            |sub_channel_id| sub_channel_id,
+        )
+        .map_err(|refusal| crate::state::page_refusal_error(Self::NAME, refusal, bad_request))?;
 
         Ok(ListSubChannelsOutput {
             channel_arn: Some(channel.arn.clone()),
             sub_channels: Some(
-                page.iter()
+                page.items
+                    .iter()
                     .map(|sub_channel_id| channel.sub_channel_summary(sub_channel_id))
                     .collect(),
             ),
-            next_token,
+            next_token: page.next_token,
         })
     }
 }
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
-
-/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
-/// refusal naming this operation and the reason the token failed
-/// ([`crate::state::pagination_token_exception`]).
-fn unresolvable_next_token(
-    operation: &str,
-    refusal: &crate::state::NextTokenRefusal,
-) -> ListSubChannelsError {
-    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
-        operation, refusal,
-    ))
-}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> ListSubChannelsError {

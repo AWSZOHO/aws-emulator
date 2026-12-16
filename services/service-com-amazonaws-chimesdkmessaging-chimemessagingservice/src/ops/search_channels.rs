@@ -262,36 +262,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         view.sort_by(|left, right| left.arn.cmp(&right.arn));
 
         // A `NextToken` names the last channel of the previous page, so this page resumes
-        // at the one after it in THIS ordered view.
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                let cursor = crate::state::decode_next_token(token_key, token)
-                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
-                view.iter()
-                    .position(|c| c.arn == cursor)
-                    .ok_or_else(|| {
-                        bad_request(
-                            "NextToken does not resume this view: the channel it names is no longer in it"
-                                .to_string(),
-                        )
-                    })?
-                    + 1
-            }
-        };
-
-        let page: Vec<&crate::state::ChannelRecord> =
-            view.iter().skip(start).take(page_size).copied().collect();
-        let next_token = (start + page.len() < view.len())
-            .then(|| {
-                page.last()
-                    .map(|c| crate::state::encode_next_token(token_key, &c.arn))
-            })
-            .flatten();
+        // at the one after it in THIS ordered view — the one paging rule every listing of
+        // this service cuts its page by ([`crate::state::page_of`]).
+        let page = crate::state::page_of(
+            &view,
+            page_size,
+            token_key,
+            input.next_token.as_deref(),
+            "channel",
+            |channel| channel.arn.as_str(),
+        )
+        .map_err(|refusal| crate::state::page_refusal_error(Self::NAME, refusal, bad_request))?;
 
         Ok(SearchChannelsOutput {
-            channels: Some(page.iter().map(|c| c.to_summary()).collect()),
-            next_token,
+            channels: Some(page.items.iter().map(|c| c.to_summary()).collect()),
+            next_token: page.next_token,
         })
     }
 }
@@ -335,18 +320,6 @@ fn matches_membership(channel: &crate::state::ChannelRecord, field: &SearchField
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
-
-/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
-/// refusal naming this operation and the reason the token failed
-/// ([`crate::state::pagination_token_exception`]).
-fn unresolvable_next_token(
-    operation: &str,
-    refusal: &crate::state::NextTokenRefusal,
-) -> SearchChannelsError {
-    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
-        operation, refusal,
-    ))
-}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> SearchChannelsError {

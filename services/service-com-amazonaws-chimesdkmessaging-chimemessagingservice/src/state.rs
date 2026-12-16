@@ -2545,6 +2545,11 @@ pub use channel_flow_processing::{
     SENT_MESSAGE_STATUS,
 };
 
+/// How every paginated listing of this service cuts a page out of its ordered view and
+/// names the position the next page resumes at, stated once — see [`paged_views`].
+mod paged_views;
+pub use paged_views::{not_in_view_message, page_of, page_refusal_error, Page, PageRefusal};
+
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
 /// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
 /// that serve the same routes. See [`tagging_refusal`].

@@ -213,56 +213,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         view.sort_by(|left, right| left.member_arn.cmp(&right.member_arn));
 
         // A `NextToken` names the last ban of the previous page, so this page resumes at
-        // the one after it in THIS ordered view.
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                let cursor = crate::state::decode_next_token(token_key, token)
-                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
-                view.iter()
-                    .position(|b| b.member_arn == cursor)
-                    .ok_or_else(|| {
-                        bad_request(
-                            "NextToken does not resume this view: the ban it names is no longer in it"
-                                .to_string(),
-                        )
-                    })?
-                    + 1
-            }
-        };
-
-        let page: Vec<&crate::state::ChannelBanRecord> =
-            view.iter().skip(start).take(page_size).copied().collect();
-        let next_token = (start + page.len() < view.len())
-            .then(|| {
-                page.last()
-                    .map(|b| crate::state::encode_next_token(token_key, &b.member_arn))
-            })
-            .flatten();
+        // the one after it in THIS ordered view — the one paging rule every listing of
+        // this service cuts its page by ([`crate::state::page_of`]).
+        let page = crate::state::page_of(
+            &view,
+            page_size,
+            token_key,
+            input.next_token.as_deref(),
+            "ban",
+            |ban| ban.member_arn.as_str(),
+        )
+        .map_err(|refusal| crate::state::page_refusal_error(Self::NAME, refusal, bad_request))?;
 
         let names = names.lock();
         Ok(ListChannelBansOutput {
             channel_arn: Some(channel.arn.clone()),
-            next_token,
-            channel_bans: Some(page.iter().map(|b| b.to_summary(&names)).collect()),
+            next_token: page.next_token,
+            channel_bans: Some(page.items.iter().map(|b| b.to_summary(&names)).collect()),
         })
     }
 }
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
-
-/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
-/// refusal naming this operation and the reason the token failed
-/// ([`crate::state::pagination_token_exception`]).
-fn unresolvable_next_token(
-    operation: &str,
-    refusal: &crate::state::NextTokenRefusal,
-) -> ListChannelBansError {
-    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
-        operation, refusal,
-    ))
-}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> ListChannelBansError {

@@ -257,38 +257,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `NextToken` names the last message of the previous page, so this page
         // resumes at the one after it in THIS ordered view and can never repeat or skip
-        // an entry.
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                let cursor = crate::state::decode_next_token(token_key, token)
-                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
-                view.iter()
-                    .position(|m| m.message_id == cursor)
-                    .ok_or_else(|| {
-                        bad_request(
-                            "NextToken does not resume this view: the message it names is no longer in it"
-                                .to_string(),
-                        )
-                    })?
-                    + 1
-            }
-        };
-
-        let page: Vec<&crate::state::ChannelMessageRecord> =
-            view.iter().skip(start).take(page_size).copied().collect();
-        let next_token = (start + page.len() < view.len())
-            .then(|| {
-                page.last()
-                    .map(|m| crate::state::encode_next_token(token_key, &m.message_id))
-            })
-            .flatten();
+        // an entry — the one paging rule every listing of this service cuts its page by
+        // ([`crate::state::page_of`]).
+        let page = crate::state::page_of(
+            &view,
+            page_size,
+            token_key,
+            input.next_token.as_deref(),
+            "message",
+            |message| message.message_id.as_str(),
+        )
+        .map_err(|refusal| crate::state::page_refusal_error(Self::NAME, refusal, bad_request))?;
 
         let names = names.lock();
         Ok(ListChannelMessagesOutput {
             channel_arn: Some(channel.arn.clone()),
-            next_token,
-            channel_messages: Some(page.iter().map(|m| m.to_summary(&names)).collect()),
+            next_token: page.next_token,
+            channel_messages: Some(page.items.iter().map(|m| m.to_summary(&names)).collect()),
             // Sub-channels are not served, so no sub-channel is echoed back.
             sub_channel_id: None,
         })
@@ -297,18 +282,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
-
-/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
-/// refusal naming this operation and the reason the token failed
-/// ([`crate::state::pagination_token_exception`]).
-fn unresolvable_next_token(
-    operation: &str,
-    refusal: &crate::state::NextTokenRefusal,
-) -> ListChannelMessagesError {
-    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
-        operation, refusal,
-    ))
-}
 
 /// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
 /// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
