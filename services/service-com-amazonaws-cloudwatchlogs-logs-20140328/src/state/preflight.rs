@@ -168,19 +168,50 @@ pub fn failed_to_parse_arn_message(value: &str) -> String {
     format!("Failed to parse {value} to ARN")
 }
 
-/// The refusal for a `logGroupIdentifier` read as a log group NAME that is longer than a log
-/// group name may be, or `None` for one this service would read.
+/// The resource type a log group's ARN names, and the suffix such an ARN carries when it names
+/// the group TOGETHER with everything under it — the form `LogGroup$arn` is reported in.
+const LOG_GROUP_ARN_RESOURCE_TYPE: &str = "log-group";
+const EVERYTHING_UNDER_THE_GROUP: &str = ":*";
+
+/// The log group NAME an identifier carries, whichever of the two forms "the name or ARN of the
+/// log group" it is written in: the value itself for a name, and the name segment for an ARN of
+/// a log group.
+///
+/// Read WITHOUT holding the name to what a log group name may be, because the point of reading
+/// it is to judge that ([`log_group_identifier_length_refusal`]):
+/// `service_common::cloudwatch_logs::log_group_of_arn` answers `None` for an ARN naming a name
+/// outside those bounds, which is exactly the case this has to see. `None` for an ARN that names
+/// no log group at all — another service's, or another resource type of this one — whose length
+/// says nothing about a log group name.
+fn log_group_name_of_identifier(identifier: &str) -> Option<&str> {
+    if !identifier.starts_with(crate::service::ARN_PREFIX) {
+        return Some(identifier);
+    }
+    let resource =
+        ::service_common::arn::resource_id_of_type(identifier, LOG_GROUP_ARN_RESOURCE_TYPE)?;
+    Some(
+        resource
+            .strip_suffix(EVERYTHING_UNDER_THE_GROUP)
+            .unwrap_or(resource),
+    )
+}
+
+/// The refusal for an identifier that names a log group NAME longer than a log group name may
+/// be, or `None` for one this service would read.
 ///
 /// `logGroupIdentifier` is "the name or ARN of the log group", and the operations that address
 /// a group by it read the value as whichever of the two it is before they look anything up: a
-/// NAME past the 512 characters a log group name may have names no log group, so it is
-/// refused with the sentence the service states that bound with
+/// NAME past the 512 characters a log group name may have names no log group — whether the
+/// caller wrote that name on its own or inside the ARN of a log group — so it is refused with
+/// the sentence the service states that bound with
 /// (`crate::service::log_name_length_message`) rather than resolved and reported missing. The
 /// member itself is bounded wider (`LogGroupIdentifier` is `@length(1, 2048)`, which an ARN
-/// needs), so the modelled walk reports only a value past THAT bound.
+/// needs), so the modelled walk reports only a value past THAT bound, and an ARN of a group
+/// whose name is over the bound is inside it.
 pub fn log_group_identifier_length_refusal(identifier: &str) -> Option<String> {
-    (!identifier.starts_with(crate::service::ARN_PREFIX)
-        && identifier.chars().count()
-            > ::service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS)
+    log_group_name_of_identifier(identifier)
+        .is_some_and(|name| {
+            name.chars().count() > ::service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS
+        })
         .then(crate::service::log_name_length_message)
 }

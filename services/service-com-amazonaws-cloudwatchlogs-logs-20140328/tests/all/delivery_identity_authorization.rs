@@ -363,6 +363,12 @@ pub(crate) async fn assumed_role_scoped(
 
 /// A delivery source over one log group of this account, answering the ARN the source carries.
 async fn delivery_source(aws: &Emulator, name: &str) -> String {
+    delivery_source_of(aws, name, "INSIGHTS_QUERY_LOGS").await
+}
+
+/// A delivery source over one log group of this account sending `log_type`, answering the ARN
+/// the source carries.
+async fn delivery_source_of(aws: &Emulator, name: &str, log_type: &str) -> String {
     let group = format!("/vended/{name}");
     aws.ok("CreateLogGroup", &json!({"logGroupName": &group}))
         .await;
@@ -376,13 +382,35 @@ async fn delivery_source(aws: &Emulator, name: &str) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("a log group carries logGroupArn, got {described}"))
         .to_string();
+    source_over(aws, name, &group_arn, log_type).await
+}
+
+/// A delivery source over a resource that vends its logs AS TRACES — an AgentCore workload
+/// identity, one of the kinds the `logType` catalogue publishes `TRACES` for
+/// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`) — which is
+/// what a delivery to the X-Ray trace destination carries.
+async fn trace_delivery_source(aws: &Emulator, name: &str) -> String {
+    let resource_arn = format!(
+        "arn:aws:bedrock-agentcore:{REGION}:{}:workload-identity/{name}",
+        engine::emulator_account_id()
+    );
+    source_over(aws, name, &resource_arn, "TRACES").await
+}
+
+/// One `PutDeliverySource` over `resource_arn`, answering the ARN the source carries.
+async fn source_over(
+    aws: &Emulator,
+    name: &str,
+    resource_arn: &str,
+    log_type: &str,
+) -> String {
     let put = aws
         .ok(
             "PutDeliverySource",
             &json!({
                 "name": name,
-                "resourceArn": group_arn,
-                "logType": "INSIGHTS_QUERY_LOGS",
+                "resourceArn": resource_arn,
+                "logType": log_type,
             }),
         )
         .await;
@@ -701,7 +729,7 @@ async fn update_delivery_configuration_is_decided_against_the_callers_identity_p
                 &json!({
                     "deliverySourceName": &source_name,
                     "deliveryDestinationArn": &destination_arn,
-                    "fieldDelimiter": "|",
+                    "fieldDelimiter": ",",
                 }),
             )
             .await;
@@ -720,7 +748,7 @@ async fn update_delivery_configuration_is_decided_against_the_callers_identity_p
         )
         .await;
 
-        let body = json!({"id": &id, "fieldDelimiter": ";"});
+        let body = json!({"id": &id, "fieldDelimiter": " "});
         let answered = aws.call_as(&caller.access_key_id, UPDATE, &body).await;
         match expected {
             Expected::Served => {
@@ -742,8 +770,8 @@ async fn update_delivery_configuration_is_decided_against_the_callers_identity_p
         // What the delivery carries afterwards: the update's value when it was served, and the
         // value the create stored when it was refused.
         let expected_delimiter = match expected {
-            Expected::Served => ";",
-            Expected::Refused { .. } => "|",
+            Expected::Served => " ",
+            Expected::Refused { .. } => ",",
         };
         let read = aws.ok(GET, &json!({"id": &id})).await;
         assert_eq!(
@@ -1081,18 +1109,23 @@ async fn create_delivery_is_decided_against_the_destination_policy_write() {
 #[tokio::test]
 async fn the_destination_policy_write_is_decided_only_for_a_destination_this_service_owns() {
     let account = engine::emulator_account_id();
-    // (case, the destination resource the destination represents, whether the create is served)
-    let rows: Vec<(&str, Option<String>, bool)> = vec![
+    // (case, the destination resource the destination represents, the log type the source sends,
+    // whether the create is served). The trace destination receives the TRACES a sender vends,
+    // so the row pointed at it sends that log type
+    // (`crate::delivery_configuration_admission`).
+    let rows: Vec<(&str, Option<String>, &str, bool)> = vec![
         (
             "a log group in CloudWatch Logs",
             Some(format!(
                 "arn:aws:logs:{REGION}:{account}:log-group:/aws/vendedlogs/owned"
             )),
+            "INSIGHTS_QUERY_LOGS",
             false,
         ),
         (
             "an Amazon S3 bucket",
             Some("arn:aws:s3:::vended-destination".to_string()),
+            "INSIGHTS_QUERY_LOGS",
             true,
         ),
         (
@@ -1100,15 +1133,20 @@ async fn the_destination_policy_write_is_decided_only_for_a_destination_this_ser
             Some(format!(
                 "arn:aws:firehose:{REGION}:{account}:deliverystream/vended-destination"
             )),
+            "INSIGHTS_QUERY_LOGS",
             true,
         ),
-        ("an X-Ray trace destination", None, true),
+        ("an X-Ray trace destination", None, "TRACES", true),
     ];
 
-    for (index, (case, destination_resource, served)) in rows.iter().enumerate() {
+    for (index, (case, destination_resource, log_type, served)) in rows.iter().enumerate() {
         let aws = Emulator::new();
         let source_name = format!("source-{index}");
-        delivery_source(&aws, &source_name).await;
+        if *log_type == "TRACES" {
+            trace_delivery_source(&aws, &source_name).await;
+        } else {
+            delivery_source_of(&aws, &source_name, log_type).await;
+        }
         let destination_arn = vendor_delivery_destination(
             &aws,
             &format!("destination-{index}"),

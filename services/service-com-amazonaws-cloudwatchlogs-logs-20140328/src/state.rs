@@ -2094,8 +2094,8 @@ pub use preflight::*;
 pub use vended_log_templates::{
     configuration_template_key, configuration_template_output_formats, configuration_templates,
     ConfigurationTemplateSource, CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER,
-    CONFIGURATION_TEMPLATE_DEFAULT_HIVE_COMPATIBLE_PATH, CONFIGURATION_TEMPLATE_SOURCES,
-    VENDED_LOG_ENVELOPE_FIELDS,
+    CONFIGURATION_TEMPLATE_DEFAULT_HIVE_COMPATIBLE_PATH, CONFIGURATION_TEMPLATE_FIELD_DELIMITERS,
+    CONFIGURATION_TEMPLATE_SOURCES, VENDED_LOG_ENVELOPE_FIELDS,
 };
 
 /// The log types a delivery source over `resource_arn` may send, or `None` when this service
@@ -2708,39 +2708,6 @@ fn is_log_group_name_pattern_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '/' | '#')
 }
 
-/// The longest `logGroupNamePattern` the search of `DescribeLogGroups` takes, from the
-/// member's own `LogGroupNamePattern` `@length(min: 0, max: 512)`
-/// (`smithy_query(query="shape",shape="LogGroupNamePattern")`).
-pub const LOG_GROUP_NAME_SUBSTRING_PATTERN_MAX_LEN: usize = 512;
-
-/// Judge a `logGroupNamePattern` of the search `DescribeLogGroups` selects by — "if you specify
-/// a string for this parameter, the operation returns only log groups that have names that
-/// match the string based on a case-sensitive substring search" — answering the message to
-/// refuse it with.
-///
-/// That value is MATCHED against the names the account holds rather than validated
-/// ([`LogGroupNameSearch`]), so the character class its shape declares is no bound on what the
-/// service takes: a value carrying a character a log group name can never hold matches no log
-/// group, which the service reports as an empty page rather than refusing. The member's own
-/// `@length(min: 0)` says the same thing from the other end — a zero-length value is legal,
-/// and a search for the empty expression matches every name.
-///
-/// What the service cannot take is a value LONGER than the member admits, which is enforced
-/// here because the member carries `skip_validation` and the boundary walk no longer sees it
-/// ([`crate::ops::types::DescribeLogGroupsInput`]).
-pub fn check_log_group_name_substring_pattern(pattern: &str) -> Result<(), String> {
-    if pattern.chars().count() > LOG_GROUP_NAME_SUBSTRING_PATTERN_MAX_LEN {
-        return Err(validation_message(
-            "logGroupNamePattern",
-            &format!(
-                "Member must have length less than or equal to \
-                 {LOG_GROUP_NAME_SUBSTRING_PATTERN_MAX_LEN}"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// The `LogGroupNameRegexPattern` expression as the SERVICE states it in a refusal, which
 /// is not the trait string the model carries: it is stated UNANCHORED, the form the
 /// pattern-rendering rule of `requirement` in `crate::service` states for every shape AWS
@@ -3003,11 +2970,12 @@ fn pattern_constraint() -> String {
 /// substring search" `DescribeLogGroups$logGroupNamePattern` documents for the same value.
 ///
 /// A value that is not a usable expression — an unbalanced bracket, a dangling quantifier,
-/// one that would compile to more than [`MAX_COMPILED_PATTERN_BYTES`] of program — selects NO
+/// one that would compile to more than [`MAX_COMPILED_PATTERN_BYTES`] of program, one whose
+/// TEXT is longer than any search this service compiles ([`MAX_PATTERN_CHARS`]) — selects NO
 /// log group, which a read reports as an empty page rather than a refusal: the pattern is
 /// matched against names rather than validated, which is why one carrying a character no log
-/// group name can hold is answered the same way
-/// ([`check_log_group_name_substring_pattern`]).
+/// group name can hold, and one longer than any log group name, are answered the same way
+/// (see `crate::ops::describe_log_groups`).
 #[derive(Debug)]
 pub struct LogGroupNameSearch {
     /// The compiled expression, or `None` for a value no name can be matched against.
@@ -3020,10 +2988,29 @@ pub struct LogGroupNameSearch {
 /// SIZE of the compiled program is the whole cost of one search.
 const MAX_COMPILED_PATTERN_BYTES: usize = 1 << 20;
 
+/// THE EMULATOR'S OWN CEILING on how long the pattern TEXT one search compiles may be, so what
+/// the expression parser reads is bounded by this rather than by the length of the value a
+/// client sent — [`MAX_COMPILED_PATTERN_BYTES`] bounds the program the parse produces, not the
+/// text it reads to get there.
+///
+/// It is the longest log group NAME this service holds
+/// (`service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS`), which is past every modelled
+/// bound the members carrying such a pattern declare: `LogGroupNameRegexPattern` is
+/// `@length(3, 129)` and `LogGroupNamePattern` `@length(0, 512)`
+/// (`smithy_query(query="shape",shape="LogGroupNamePattern")`), so no value either member admits
+/// reaches it. A longer value is a search that selects NOTHING — which is the answer a read
+/// gives such a pattern anyway (see `crate::ops::describe_log_groups`) — so the ceiling bounds
+/// the parse without deciding any answer.
+const MAX_PATTERN_CHARS: usize = ::service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS;
+
 impl LogGroupNameSearch {
     /// Compile `pattern` into the search it states. Infallible: a value that is not a usable
-    /// expression becomes a search no log group name matches.
+    /// expression, and one longer than any search this service compiles
+    /// ([`MAX_PATTERN_CHARS`]), become a search no log group name matches.
     pub fn compile(pattern: &str) -> Self {
+        if pattern.chars().count() > MAX_PATTERN_CHARS {
+            return Self { expression: None };
+        }
         Self {
             expression: ::regex::RegexBuilder::new(pattern)
                 .size_limit(MAX_COMPILED_PATTERN_BYTES)

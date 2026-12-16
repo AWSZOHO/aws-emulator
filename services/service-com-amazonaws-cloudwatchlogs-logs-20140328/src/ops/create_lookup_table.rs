@@ -204,14 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You must specify either tableBody or queryId, but not both" — a rule ACROSS two
-        // members, which no single member's constraint can express, so it is refused with
-        // the `ValidationException` this operation models rather than with its
-        // `InvalidParameterException`.
+        // members, which no single member's constraint can express, refused with the sentence
+        // the operation itself states for the pair
+        // ([`crate::state::LOOKUP_TABLE_SOURCE_EXCLUSIVE`]) under the
+        // `InvalidParameterException` it models for a parameter specified incorrectly.
         let source = crate::state::resolve_lookup_table_source(
             input.table_body.as_deref(),
             input.query_id.as_deref(),
         )
-        .map_err(validation)?;
+        .map_err(invalid)?;
         // A create builds the table "by uploading CSV data or from CloudWatch Logs query
         // results", so a request naming neither names nothing to build it from.
         let Some(source) = source else {
@@ -219,6 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::LOOKUP_TABLE_SOURCE_REQUIRED.to_string(),
             ));
         };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateLookupTableError::from(
+                CreateLookupTableErrorModeled::ServiceUnavailableException(
+                    ServiceUnavailableException {
+                        message: Some("the log store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
 
         // The table's content is read HERE, before anything is stored: the header row names
         // the table's columns and the rows after it are its records, so a body those cannot
@@ -240,11 +251,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (table_body, shape)
             }
             // `queryId` names "a completed or cancelled CloudWatch Logs query whose results
-            // populate the lookup table". `StartQuery` is still a scaffold stub, so this
-            // account holds no query and every id names one that is not there — refused with
-            // the message naming the id, never by inventing results nothing computed.
+            // populate the lookup table", so the table's content is THAT query's result set —
+            // the rows it computed when it ran — and an id naming no finished query of this
+            // account populates nothing and is refused with the message naming the id
+            // ([`crate::state::lookup_table_content_from_query`]). Resolved under its own
+            // guard, which is released before the KMS questions below.
             crate::state::LookupTableSource::QueryId(query_id) => {
-                return Err(invalid(crate::state::query_not_found_message(&query_id)));
+                let now_ms = crate::state::now_ms();
+                let mut store = state.lock();
+                crate::state::lookup_table_content_from_query(&mut store, &query_id, now_ms)
+                    .map_err(invalid)?
             }
         };
 
@@ -295,15 +311,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateLookupTableError::from(
-                CreateLookupTableErrorModeled::ServiceUnavailableException(
-                    ServiceUnavailableException {
-                        message: Some("the log store is unavailable".to_string()),
-                    },
-                ),
-            )
-        })?;
         let mut store = state.lock();
 
         // "The table name must be unique within your account and Region": a create under a

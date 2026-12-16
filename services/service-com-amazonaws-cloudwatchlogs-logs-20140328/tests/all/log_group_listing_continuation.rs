@@ -581,34 +581,20 @@ async fn a_pattern_that_cannot_match_is_an_empty_page_and_not_a_refusal() {
         );
     }
 
-    // The member's LENGTH is still a bound on what the service takes: one character past the
-    // maximum is refused, with the constraint the member declares.
-    let (status, refusal) = logs
-        .call(
+    // The member's LENGTH is NOT a bound on what the service takes either: the value is a match
+    // expression searched against the names the account holds, so one longer than any log group
+    // name matches nothing and the read answers an empty page — the same answer a pattern no
+    // name can hold gets, rather than a refusal.
+    let page = logs
+        .ok(
             DESCRIBE,
             &json!({"logGroupNamePattern": "z".repeat(PATTERN_MAX_LEN + 1)}),
         )
         .await;
     assert_eq!(
-        status, 400,
-        "case \"one character past the length bound\": expected a refusal, got {status} {refusal}"
-    );
-    assert_eq!(
-        error_code(&refusal),
-        INVALID_PARAMETER,
-        "case \"one character past the length bound\": expected {INVALID_PARAMETER}, got {refusal}"
-    );
-    assert_eq!(
-        refusal.get("message").and_then(Value::as_str),
-        Some(
-            format!(
-                "1 validation error detected: Value at 'logGroupNamePattern' failed to satisfy \
-                 constraint: Member must have length less than or equal to {PATTERN_MAX_LEN}"
-            )
-            .as_str()
-        ),
-        "case \"one character past the length bound\": expected the member's length \
-         constraint, got {refusal}"
+        names("one character past the length bound", &page),
+        Vec::<String>::new(),
+        "case \"one character past the length bound\": expected an empty page, got {page}"
     );
 }
 

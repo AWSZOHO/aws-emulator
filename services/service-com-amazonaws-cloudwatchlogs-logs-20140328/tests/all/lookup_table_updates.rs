@@ -33,12 +33,11 @@ use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     lookup_table_arn, mint_query_id, query_not_found_message,
-    ComAmazonawsCloudwatchlogsLogs20140328State, QueryRecord, DEFAULT_QUERY_LANGUAGE,
-    LOOKUP_TABLE_SOURCE_EXCLUSIVE, LOOKUP_TABLE_SOURCE_REQUIRED, MILLIS_PER_SECOND,
-    QUERY_STATUS_COMPLETE,
+    ComAmazonawsCloudwatchlogsLogs20140328State, LOOKUP_TABLE_SOURCE_EXCLUSIVE,
+    LOOKUP_TABLE_SOURCE_REQUIRED, MILLIS_PER_SECOND, QUERY_STATUS_COMPLETE,
 };
 
-use crate::harness::{error_code, now_ms, Logs, REGION};
+use crate::harness::{now_ms, Logs, REGION};
 
 /// The operations this suite drives: the create that stands a table up, the update under
 /// test, and the read it is observed with.
@@ -56,10 +55,6 @@ const VALIDATION: &str = "ValidationException";
 
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
-
-/// The code answered for a request this emulator's store cannot complete ("The service
-/// cannot complete the request").
-const SERVICE_UNAVAILABLE: &str = "ServiceUnavailableException";
 
 /// The KMS key the table is created under: "The ARN of the KMS key to use to encrypt the
 /// lookup table data."
@@ -500,7 +495,7 @@ fn refusals() -> Vec<Refusal> {
             case: "both content sources",
             own_arn: true,
             request: json!({"tableBody": "user\nalice\n", "queryId": unknown_query.clone()}),
-            code: VALIDATION,
+            code: INVALID_PARAMETER,
             in_message: LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string(),
         },
         Refusal {
@@ -717,69 +712,159 @@ async fn an_unfinished_query_replaces_nothing() {
     );
 }
 
-/// A `queryId` naming a query that HAS finished names a result set this emulator does not
-/// hold: nothing here runs a query over the stored events, so there are no rows to replace
-/// the table's content with. The request is refused through the error the operation models
-/// for a request the service cannot complete — never with rows nothing computed, and never by
-/// emptying the table on the caller's behalf.
+/// A `queryId` naming a query that HAS finished names the result set that query produced, and
+/// THAT is what replaces the table's content: `queryId` is "the ID of a completed or cancelled
+/// CloudWatch Logs query whose results replace the lookup table content", so the rows the query
+/// computed become the table's rows and every member the read reports about the content — the
+/// body, its column names and its record count — is re-derived from them.
 #[tokio::test]
-async fn a_finished_query_has_no_results_to_write() {
+async fn a_finished_querys_results_replace_the_content() {
     let logs = Logs::new();
+    const GROUP: &str = "update_finished_query_group";
     const NAME: &str = "update_finished_query";
-    let (arn, created_at) = create_table(&logs, NAME).await;
-
-    // A query the store holds in a terminal status, through the same record constructor
-    // `StartQuery` uses: the rule is about the STATUS the store holds it in, so waiting out
-    // the clock that would move it there is not what is under test here.
-    let query_id = mint_query_id(7);
-    {
-        let state = logs
-            .engine()
-            .state::<ComAmazonawsCloudwatchlogsLogs20140328State>();
-        let mut store = state.lock();
-        let now = now_ms();
-        let now_secs = now / MILLIS_PER_SECOND;
-        let mut record = QueryRecord::new(
-            &query_id,
-            DEFAULT_QUERY_LANGUAGE,
-            "fields @timestamp, @message",
-            Vec::new(),
-            now_secs - 3_600,
-            now_secs,
-            now,
-        );
-        record.status = QUERY_STATUS_COMPLETE.to_string();
-        record.running_due_ms = None;
-        record.complete_due_ms = None;
-        store.queries.insert(query_id.clone(), record);
-    }
-
-    let (status, body) = logs
-        .call(UPDATE, &json!({"lookupTableArn": arn, "queryId": query_id}))
+    logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
         .await;
+    logs.ok(
+        "CreateLogStream",
+        &json!({"logGroupName": GROUP, "logStreamName": "s1"}),
+    )
+    .await;
+    let base = now_ms() - 60 * 60 * 1_000;
+    logs.ok(
+        "PutLogEvents",
+        &json!({
+            "logGroupName": GROUP,
+            "logStreamName": "s1",
+            "logEvents": [
+                {"timestamp": base, "message": "first"},
+                {"timestamp": base + 1_000, "message": "second"},
+            ],
+        }),
+    )
+    .await;
+    let (arn, _created_at) = create_table(&logs, NAME).await;
+
+    // A window around the present, in the epoch SECONDS `StartQuery` takes.
+    let now_secs = now_ms() / MILLIS_PER_SECOND;
+    let started = logs
+        .ok(
+            "StartQuery",
+            &json!({
+                "logGroupName": GROUP,
+                "queryString": "fields @timestamp, @message",
+                "startTime": now_secs - 7_200,
+                "endTime": now_secs + 60,
+            }),
+        )
+        .await;
+    let query_id =
+        member(&started, "queryId").expect("a started query answers the id it is read by");
+
+    // The query's own result set, read the way a client reads it, once the clock has completed
+    // the query: the table's content has to BE these rows.
+    let results = completed_results(&logs, &query_id).await;
+    let rows = results
+        .as_array()
+        .unwrap_or_else(|| panic!("GetQueryResults answers a results list, got {results}"));
+    let projected: Vec<String> = rows
+        .first()
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("the query produced at least one row, got {results}"))
+        .iter()
+        .filter_map(|field| field["field"].as_str())
+        .filter(|field| *field != "@ptr")
+        .map(str::to_string)
+        .collect();
+
+    logs.ok(UPDATE, &json!({"lookupTableArn": &arn, "queryId": &query_id}))
+        .await;
+
+    let read = logs.ok(GET, &json!({"lookupTableArn": &arn})).await;
+    let body = member(&read, "tableBody")
+        .unwrap_or_else(|| panic!("a table reports its content, got {read}"));
+    let header = body
+        .lines()
+        .next()
+        .unwrap_or_else(|| panic!("the content carries a header row, got {body:?}"));
     assert_eq!(
-        status, 500,
-        "case \"a finished query whose results this emulator does not hold\": expected HTTP \
-         500, got {status} {body}"
+        header,
+        projected.join(","),
+        "case \"a finished query's results\": the header row names the fields the query \
+         projected, got {body:?}"
     );
-    let code = error_code(&body);
     assert_eq!(
-        code, SERVICE_UNAVAILABLE,
-        "case \"a finished query whose results this emulator does not hold\": expected \
-         {SERVICE_UNAVAILABLE}, got {code} {body}"
+        body.lines().filter(|line| !line.is_empty()).count(),
+        rows.len() + 1,
+        "case \"a finished query's results\": one line per result row plus the header, got \
+         {body:?}"
+    );
+    for row in rows {
+        let message = row
+            .as_array()
+            .and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|field| field["field"].as_str() == Some("@message"))
+            })
+            .and_then(|field| field["value"].as_str())
+            .unwrap_or_else(|| panic!("every result row carries @message, got {row}"));
+        assert!(
+            body.contains(message),
+            "case \"a finished query's results\": the content carries the row the query \
+             computed ({message:?}), got {body:?}"
+        );
+    }
+    assert_eq!(
+        number(&read, "sizeBytes"),
+        Some(i64::try_from(body.len()).expect("the size fits")),
+        "case \"a finished query's results\": the size is the content's own, got {read}"
     );
 
-    let read = logs.ok(GET, &json!({"lookupTableArn": arn})).await;
+    // `tableFields` and `recordsCount` are members of the model's `LookupTable` shape, which
+    // `GetLookupTable` has no members for, so they are read through the enumeration that
+    // reports that shape.
+    let page = logs.ok("DescribeLookupTables", &json!({})).await;
+    let reported = page["lookupTables"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the enumeration reports a lookupTables list, got {page}"))
+        .iter()
+        .find(|table| table["lookupTableName"].as_str() == Some(NAME))
+        .unwrap_or_else(|| panic!("the enumeration reports the table, got {page}"))
+        .clone();
     assert_eq!(
-        member(&read, "tableBody").as_deref(),
-        Some(CREATED_BODY),
-        "case \"a finished query whose results this emulator does not hold\": the table's \
-         content is untouched, got {read}"
+        reported["recordsCount"].as_i64(),
+        Some(i64::try_from(rows.len()).expect("the row count fits")),
+        "case \"a finished query's results\": the record count is the query's row count, got \
+         {reported}"
     );
     assert_eq!(
-        number(&read, "lastUpdatedTime"),
-        Some(created_at),
-        "case \"a finished query whose results this emulator does not hold\": the table is \
-         not stamped, expected {created_at}, got {read}"
+        reported["tableFields"].as_array().map(|fields| fields
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<String>>()),
+        Some(projected.clone()),
+        "case \"a finished query's results\": the table's columns are the fields the query \
+         projected, got {reported}"
     );
+}
+
+/// The `results` of a query, once the clock has completed it: polled for the CONDITION — the
+/// query reporting a terminal status — rather than waited out for a fixed time, with a deadline
+/// generous enough that a loaded host cannot fail it.
+async fn completed_results(logs: &Logs, query_id: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let answer = logs
+            .ok("GetQueryResults", &json!({"queryId": query_id}))
+            .await;
+        if answer["status"].as_str() == Some(QUERY_STATUS_COMPLETE) {
+            return answer["results"].clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the query {query_id} never completed, last answer {answer}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }

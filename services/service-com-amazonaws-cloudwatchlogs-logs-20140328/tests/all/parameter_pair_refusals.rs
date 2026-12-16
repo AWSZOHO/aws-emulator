@@ -209,19 +209,10 @@ fn cases() -> Vec<Case> {
             message: metric_pair,
             sent: vec!["Latency".to_string()],
         },
-        // The lookup table's content sources, both and neither.
-        Case {
-            name: "CreateLookupTable naming both content sources",
-            operation: "CreateLookupTable",
-            body: json!({
-                "lookupTableName": "pairs",
-                "tableBody": "user\nalice\n",
-                "queryId": "11112222-3333-4444-5555-666677778888",
-            }),
-            code: VALIDATION,
-            message: mutually_exclusive("tableBody", "queryId"),
-            sent: vec!["11112222-3333-4444-5555-666677778888".to_string()],
-        },
+        // The lookup table's content sources: the NEITHER half, which is worded by the
+        // either-required form. Naming BOTH is not in this class — those two operations state
+        // their own sentence for that pair ("You must specify either tableBody or queryId, but
+        // not both"), which `crate::lookup_tables` and `crate::lookup_table_updates` pin.
         Case {
             name: "CreateLookupTable naming neither content source",
             operation: "CreateLookupTable",

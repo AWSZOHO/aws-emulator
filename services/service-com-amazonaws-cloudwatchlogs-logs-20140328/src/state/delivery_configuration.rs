@@ -283,3 +283,103 @@ pub fn delivery_suffix_path_refusal(
         )
     })
 }
+
+/// The whole message a delivery write naming a field delimiter the service does not offer is
+/// refused with ([`invalid_field_delimiter_message`]).
+///
+/// Fixed text for that error class: it names neither the delimiter that was asked for, nor the
+/// set the service offers, nor the member it arrived on — the way every other refusal about a
+/// delivery's configuration carries nothing of the request
+/// ([`INVALID_RECORD_FIELDS_MESSAGE`], [`REPEATED_RECORD_FIELDS_MESSAGE`]).
+pub const INVALID_FIELD_DELIMITER_MESSAGE: &str = "Provided field delimiter is not offered";
+
+/// Why a delivery's `fieldDelimiter` is refused, or `None` for one the service accepts.
+///
+/// `allowedFieldDelimiters` is "the valid values that a caller can use as field delimiters [...]
+/// on a delivery that delivers in Plain, W3C, or Raw format", and the service publishes that set
+/// through the configuration-template catalogue alone — the SAME set on every row, whatever
+/// receives the delivery ([`CONFIGURATION_TEMPLATE_FIELD_DELIMITERS`]). So the delimiters a
+/// delivery may be configured with are exactly the offered ones, and a value outside that set is
+/// refused rather than stored on a delivery that would never write a record separated by it. The
+/// member's own `@length(0, 5)` admits far more than the offered set does, which is why the
+/// boundary walk's reading of it is not the whole rule.
+///
+/// The EMPTY delimiter is accepted whatever that set holds: it names NO delimiter, and it is the
+/// value a template publishes as the default for a delivery that states none
+/// ([`CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER`]).
+///
+/// Shared by the create and the configuration update, so a delimiter the create refuses cannot
+/// be stored by the update.
+pub fn invalid_field_delimiter_message(field_delimiter: &str) -> Option<String> {
+    if field_delimiter == CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER {
+        return None;
+    }
+    (!CONFIGURATION_TEMPLATE_FIELD_DELIMITERS.contains(&field_delimiter))
+        .then(|| INVALID_FIELD_DELIMITER_MESSAGE.to_string())
+}
+
+/// Why a delivery pairing `source` with a destination of `delivery_destination_type` is refused
+/// for the KINDS it pairs, or `None` for a pair the catalogue publishes a delivery of.
+///
+/// The X-Ray destination receives the TRACES a sender vends
+/// ([`super::TRACE_DELIVERY_DESTINATION_TYPE`], "a delivery destination that will receive [...]
+/// traces") rather than a record this service renders, and a configuration template carries "the
+/// valid and default values that are used when creating [...] deliveries" of ONE log type to ONE
+/// kind of destination: so the log types that may be paired with it are exactly the ones the
+/// catalogue publishes a trace-destination template for. A create pointing any OTHER log type at
+/// it asks for a delivery of records to a destination that receives none, so it is refused
+/// rather than stored as a delivery nothing would ever carry.
+///
+/// Only that pairing is judged here. Which destinations that RECEIVE A RECORD a sender writes to
+/// is a property of the sender's own pipeline, and nothing published says a log type may not
+/// reach one of them, so a delivery to a bucket, a log group or a stream is not refused on the
+/// catalogue's say-so.
+///
+/// Judged on the (service, log type, destination type) triple rather than on the template that
+/// would GOVERN the delivery ([`delivery_configuration_template`], which also narrows by the kind
+/// of resource sending the logs): what a log type may be delivered TO is published per log type,
+/// so a source whose resource ARN spells its kind some other way is still held to it.
+///
+/// A log type the catalogue publishes nothing for at all is not judged: nothing published says
+/// which destinations it is delivered to, so there is no basis to refuse any of them.
+pub fn unsupported_delivery_destination_type_message(
+    source: &DeliverySourceRecord,
+    delivery_destination_type: &str,
+) -> Option<String> {
+    if delivery_destination_type != TRACE_DELIVERY_DESTINATION_TYPE {
+        return None;
+    }
+    let service = source.service.as_deref()?;
+    let published: Vec<crate::ops::types::ConfigurationTemplate> = configuration_templates()
+        .into_iter()
+        .filter(|template| {
+            template.service.as_deref() == Some(service)
+                && template.log_type.as_deref() == Some(source.log_type.as_str())
+        })
+        .collect();
+    if published.is_empty() {
+        return None;
+    }
+    published
+        .iter()
+        .all(|template| {
+            template.delivery_destination_type.as_deref() != Some(delivery_destination_type)
+        })
+        .then(|| {
+            unsupported_delivery_destination_type(delivery_destination_type, &source.log_type)
+        })
+}
+
+/// The whole message that refusal carries: the kind of destination the create pointed at and the
+/// log type its source sends, which are the two things the pair is judged by, around fixed text.
+/// Both variable parts come from the request and the stored source rather than from the
+/// catalogue.
+fn unsupported_delivery_destination_type(
+    delivery_destination_type: &str,
+    log_type: &str,
+) -> String {
+    format!(
+        "Delivery of {log_type} to a {delivery_destination_type} delivery destination is not \
+         offered"
+    )
+}

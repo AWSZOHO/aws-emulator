@@ -219,16 +219,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DisassociateKmsKeyError::validation(message));
         }
         // "Specify the resourceIdentifier parameter with [...] a query-result resource": the
-        // member is read AS AN ARN before any target is resolved, so a value that is not an
-        // ARN at all is refused as the one the surface could not parse
-        // ([`crate::state::failed_to_parse_arn_message`]) — a request-validation failure of
-        // that surface, which is the class it answers — rather than reported as a target of
-        // neither kind.
-        if let Some(identifier) = input
-            .resource_identifier
-            .as_deref()
-            .filter(|identifier| !crate::state::is_arn(identifier))
-        {
+        // member is read AS AN ARN before any target is resolved, so a value this surface cannot
+        // read as the ARN of a target is refused as the one it could not parse
+        // ([`crate::state::failed_to_parse_arn_message`]) — a request-validation failure of that
+        // surface, which is the class it answers — rather than reported as a target of neither
+        // kind. A value that is no ARN at all is one such; so is an ARN of a log group whose
+        // NAME is longer than a log group name may be
+        // ([`crate::state::log_group_identifier_length_refusal`]), which names no log group this
+        // surface could resolve the ARN to.
+        if let Some(identifier) = input.resource_identifier.as_deref().filter(|identifier| {
+            !crate::state::is_arn(identifier)
+                || crate::state::log_group_identifier_length_refusal(identifier).is_some()
+        }) {
             return Err(DisassociateKmsKeyError::validation(
                 crate::state::failed_to_parse_arn_message(identifier),
             ));

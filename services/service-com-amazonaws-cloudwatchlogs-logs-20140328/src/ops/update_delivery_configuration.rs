@@ -313,10 +313,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "The field delimiter to use between record fields": the delimiters a delivery may be
+        // configured with are the ones this service PUBLISHES as allowed, so a reconfiguration
+        // naming one outside that set leaves the delivery as it was
+        // ([`crate::state::invalid_field_delimiter_message`]) — the same rule the create holds a
+        // delimiter to, so a delimiter the create refuses cannot be stored by this update.
+        if let Some(message) = input
+            .field_delimiter
+            .as_deref()
+            .and_then(crate::state::invalid_field_delimiter_message)
+        {
+            return Err(
+                UpdateDeliveryConfigurationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(delivery) = store.delivery_mut(&region, &input.id) else {
             return Err(not_found());
         };
-
         // "Use this operation to update the configuration of a delivery to change EITHER the
         // S3 path pattern OR the format of the delivered logs": each configuration member
         // stands on its own, so one this request names is stored as given and one it does

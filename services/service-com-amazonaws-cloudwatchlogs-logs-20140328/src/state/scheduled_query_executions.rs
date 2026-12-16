@@ -1184,21 +1184,10 @@ fn refresh_lookup_table(
     DeliveryOutcome::complete(Some(arn))
 }
 
-/// The fields of one result row a DESTINATION is handed: the ones the query PROJECTED.
-///
-/// `@ptr` is not among them: "the fields you specify in your query are returned, along with a
-/// @ptr field, which is the identifier for the log record. You can use the value of @ptr in a
-/// GetLogRecord operation to get the full log record" (`GetQueryResults`) — that pointer is the
-/// handle the interactive read hands a caller for fetching the whole record, not a field of the
-/// result set a delivery carries.
-fn delivered_fields(row: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
-    row.iter()
-        .filter(|(field, _)| field != super::insights::FIELD_PTR)
-}
-
 /// One run's results as the JSON document the run's Amazon S3 destination is handed: an array
-/// holding one object per result row, each carrying exactly the fields that row projected, in
-/// the order the query ordered the rows.
+/// holding one object per result row, each carrying exactly the fields that row projected
+/// ([`super::projected_fields`], the one reading of which fields a result ROW carries), in the
+/// order the query ordered the rows.
 ///
 /// A run that produced no rows delivers the empty array: the run settled, and the object it owes
 /// its destination holds the result set it produced, which holds nothing.
@@ -1208,7 +1197,7 @@ fn results_json(execution: &super::insights::Execution) -> String {
         .iter()
         .map(|row| {
             ::serde_json::Value::Object(
-                delivered_fields(row)
+                super::projected_fields(row)
                     .map(|(field, value)| {
                         (field.clone(), ::serde_json::Value::String(value.clone()))
                     })
@@ -1219,30 +1208,9 @@ fn results_json(execution: &super::insights::Execution) -> String {
     ::serde_json::Value::Array(rows).to_string()
 }
 
-/// One run's results as the CSV a lookup-table destination holds: a header row naming the fields
-/// the first row carries, then one row per result in the order the query ordered them.
-///
-/// `None` for a run that produced no rows: there is no header row to name, so there is nothing
-/// to deliver.
+/// One run's results as the CSV a lookup-table destination holds, which is the one rendering of
+/// a result set as a lookup table's content ([`super::query_results_table_content`]): the lookup
+/// table a scheduled run refreshes holds what a lookup table created from the same query would.
 fn results_csv(execution: &super::insights::Execution) -> Option<String> {
-    let fields: Vec<String> = delivered_fields(execution.rows.first()?)
-        .map(|(field, _)| field.clone())
-        .collect();
-    let mut writer = ::csv::Writer::from_writer(Vec::new());
-    // Writing to a `Vec` cannot fail, and neither can finishing the records over one.
-    writer.write_record(&fields).ok()?;
-    for row in &execution.rows {
-        let values: Vec<&str> = fields
-            .iter()
-            .map(|field| {
-                row.iter()
-                    .find(|(name, _)| name == field)
-                    .map(|(_, value)| value.as_str())
-                    .unwrap_or_default()
-            })
-            .collect();
-        writer.write_record(&values).ok()?;
-    }
-    let body = writer.into_inner().ok()?;
-    String::from_utf8(body).ok()
+    super::query_results_table_content(execution).map(|(body, _shape)| body)
 }

@@ -67,9 +67,9 @@ const UNCHANGEABLE_MEMBERS: [&str; 6] = [
     "tags",
 ];
 
-/// The longest `fieldDelimiter` the model admits: `FieldDelimiter` is `@length(min: 0, max:
-/// 5)`.
-const LONGEST_DELIMITER: &str = "|||||";
+/// A field delimiter the service OFFERS (`allowedFieldDelimiters`: a tab, a space and a comma —
+/// `crate::delivery_configuration_admission`).
+const LONGEST_DELIMITER: &str = ",";
 
 /// How many record fields one delivery may carry: `RecordFields` is `@length(min: 0, max:
 /// 128)`.
@@ -224,8 +224,8 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
             json!({"recordFields": every_published_field}),
         ),
         (
-            // `FieldDelimiter` is `@length(min: 0, max: 5)`: both published bounds.
-            "the longest delimiter only",
+            // A delimiter is one of the offered set; the empty value names none.
+            "an offered delimiter only",
             json!({"fieldDelimiter": LONGEST_DELIMITER}),
         ),
         (
@@ -426,9 +426,14 @@ async fn an_update_outside_a_published_bound_is_refused() {
     // (case, the members this update names) — one past each published bound.
     let cases: Vec<(&str, Value)> = vec![
         (
-            // `FieldDelimiter` is `@length(max: 5)`.
-            "a delimiter one character past the longest",
-            json!({"fieldDelimiter": format!("{LONGEST_DELIMITER}|")}),
+            // A delimiter is one of the set the service offers, and `FieldDelimiter` is
+            // `@length(max: 5)`: a value outside either is refused.
+            "a delimiter the service does not offer",
+            json!({"fieldDelimiter": "|"}),
+        ),
+        (
+            "a delimiter past the member's own length bound",
+            json!({"fieldDelimiter": LONGEST_DELIMITER.repeat(6)}),
         ),
         (
             // `RecordFields` is `@length(max: 128)`.

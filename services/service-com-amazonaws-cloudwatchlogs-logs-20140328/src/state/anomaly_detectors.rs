@@ -488,21 +488,22 @@ pub enum LookupTableSource {
     QueryId(String),
 }
 
-/// The refusal for a request that names BOTH of a lookup table's content sources. Like the
-/// log-group selector pair ([`LOG_GROUP_SELECTORS_EXCLUSIVE`]) this is checked ACROSS two
-/// members, which no single member's constraint can express, so it is answered with the
-/// `ValidationException` the lookup-table operations model rather than with their
-/// `InvalidParameterException`.
-pub static LOOKUP_TABLE_SOURCE_EXCLUSIVE: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| {
-        super::parameter_pairs::mutually_exclusive("tableBody", "queryId")
-    });
+/// The refusal for a request that names BOTH of a lookup table's content sources.
+///
+/// The sentence is the one the operations themselves state for the pair — "You must specify
+/// either `tableBody` or `queryId`, but not both"
+/// (`smithy_query(query="doc",shape="CreateLookupTableRequest",member="queryId")`) — rather than
+/// this service's generic exclusive-pair form, and it names the two members and nothing of the
+/// request. It is answered with the `InvalidParameterException` these operations model for a
+/// parameter specified incorrectly.
+pub const LOOKUP_TABLE_SOURCE_EXCLUSIVE: &str =
+    "You must specify either tableBody or queryId, but not both.";
 
 /// The refusal for a lookup-table write that names neither content source: a table is
 /// created "by uploading CSV data or from CloudWatch Logs query results" and updated by
 /// "replacing all of its content with new CSV data or CloudWatch Logs query results", so a
-/// create or an update naming neither names nothing to fill the table from. See
-/// [`LOOKUP_TABLE_SOURCE_EXCLUSIVE`] for the error shape.
+/// create or an update naming neither names nothing to fill the table from. Answered with the
+/// `ValidationException` those operations model, as its recorded refusal carries.
 pub static LOOKUP_TABLE_SOURCE_REQUIRED: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| super::parameter_pairs::either_required("tableBody", "queryId"));
 
@@ -520,20 +521,22 @@ pub fn resolve_lookup_table_source(
     match (table_body, query_id) {
         (Some(body), None) => Ok(Some(LookupTableSource::TableBody(body.to_string()))),
         (None, Some(query_id)) => Ok(Some(LookupTableSource::QueryId(query_id.to_string()))),
-        (Some(_), Some(_)) => Err(LOOKUP_TABLE_SOURCE_EXCLUSIVE.clone()),
+        (Some(_), Some(_)) => Err(LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string()),
         (None, None) => Ok(None),
     }
 }
 
-/// The refusal for a `queryId` that names no query whose results could populate a lookup
-/// table — "The ID of a completed or cancelled CloudWatch Logs query". The message is built
-/// from the request so a caller can attribute it to the id it sent.
+/// The refusal for a `queryId` that names no result set a lookup table could be populated from
+/// — "The ID of a completed or cancelled CloudWatch Logs query". The message is built from the
+/// request so a caller can attribute it to the id it sent: the fixed text states that the
+/// provided id is not a valid one, around the id itself.
 ///
-/// `StartQuery` is still a scaffold stub, so this account holds no query at all and EVERY
-/// `queryId` names one that is not there. Implementing that operation is what gives this
-/// service a query store to resolve an id against.
+/// One sentence covers the whole class, because from the caller's side the conditions are one —
+/// the id names no results: an id no query of this account was ever minted under, and an id
+/// naming a query that has neither finished nor been stopped, are both ids this member will not
+/// take.
 pub fn query_not_found_message(query_id: &str) -> String {
-    format!("Query with id [{query_id}] is not a completed or cancelled query.")
+    format!("The provided queryId = {query_id} is invalid")
 }
 
 /// The refusal `StopQuery` answers for a query that has already ENDED: it "stops a CloudWatch
@@ -632,6 +635,124 @@ pub fn parse_table_body(body: &str) -> Result<TableBodyShape, TableBodyRejection
         fields,
         records_count,
     })
+}
+
+/// The fields of one result row that are the ROW: the ones the query PROJECTED.
+///
+/// `@ptr` is not among them: "the fields you specify in your query are returned, along with a
+/// `@ptr` field, which is the identifier for the log record. You can use the value of `@ptr` in a
+/// `GetLogRecord` operation to get the full log record" (`GetQueryResults`) — that pointer is the
+/// handle the interactive read hands a caller for fetching the whole record, not a field of the
+/// result set itself.
+///
+/// `pub(super)` because every rendering of a result set for something OTHER than the interactive
+/// read drops the same field: the lookup-table content below, and the JSON document a scheduled
+/// run's Amazon S3 destination is handed ([`super::scheduled_query_executions`]).
+pub(super) fn projected_fields(row: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    row.iter()
+        .filter(|(field, _)| field != super::insights::FIELD_PTR)
+}
+
+/// One query run's results as the CSV a lookup table holds, with the SHAPE that content
+/// describes: a header row naming the fields the first result row carries, then one row per
+/// result in the order the query ordered them, and the column names and row count a reader
+/// reports for it.
+///
+/// A lookup table is populated "by uploading CSV data or from CloudWatch Logs query results"
+/// (`CreateLookupTable`), so the two sources produce the one kind of content and a table built
+/// from a query is read back — `tableBody`, `tableFields`, `recordsCount` — exactly as one
+/// uploaded as CSV is. The shape is taken from the result set itself rather than by reading the
+/// CSV back ([`parse_table_body`]), because the fields and the rows are what was rendered.
+///
+/// `None` for a run that produced no rows: there is no header row to name, so there is no
+/// content to build a table from.
+///
+/// The ONE rendering of a result set as table content in this service, shared by the
+/// lookup-table writes that name a `queryId` and by the scheduled query that delivers its run
+/// into a lookup table, so a table filled from a query holds the same content however it was
+/// filled.
+pub fn query_results_table_content(
+    execution: &super::insights::Execution,
+) -> Option<(String, TableBodyShape)> {
+    let fields: Vec<String> = projected_fields(execution.rows.first()?)
+        .map(|(field, _)| field.clone())
+        .collect();
+    let mut writer = ::csv::Writer::from_writer(Vec::new());
+    // Writing to a `Vec` cannot fail, and neither can finishing the records over one.
+    writer.write_record(&fields).ok()?;
+    for row in &execution.rows {
+        let values: Vec<&str> = fields
+            .iter()
+            .map(|field| {
+                row.iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or_default()
+            })
+            .collect();
+        writer.write_record(&values).ok()?;
+    }
+    let body = writer.into_inner().ok()?;
+    let body = String::from_utf8(body).ok()?;
+    let records_count = i64::try_from(execution.rows.len()).unwrap_or(i64::MAX);
+    Some((
+        body,
+        TableBodyShape {
+            fields,
+            records_count,
+        },
+    ))
+}
+
+/// The refusal for a `queryId` naming a finished query whose result set is EMPTY.
+///
+/// A lookup table's content cannot be empty — `tableBody` is `@length(min: 1, max: 10485760)`
+/// (`smithy_query(query="shape",shape="TableBody")`), so every table a read reports carries at
+/// least a header row — and a query that produced no rows names no header row either
+/// ([`query_results_table_content`]). So such a write populates nothing and is refused, with the
+/// id it named, rather than storing a table with no content or inventing rows for it. Built from
+/// the request so a caller can attribute it to the id it sent, the way the refusal for a query
+/// that is not finished is ([`query_not_found_message`]).
+pub fn query_without_results_message(query_id: &str) -> String {
+    format!("Query with id [{query_id}] produced no results.")
+}
+
+/// The content a lookup-table write that names a `queryId` populates its table with, or the
+/// message to refuse the write with.
+///
+/// `queryId` is "the ID of a completed or cancelled CloudWatch Logs query whose results populate
+/// the lookup table. A cancelled query populates the table with the partial results that were
+/// available when the query was stopped", so:
+///
+/// * an id naming no query of this account, or naming one that has neither finished nor been
+///   stopped, populates nothing — the write is refused with the message naming the id
+///   ([`query_not_found_message`]). A query's status is owed by the CLOCK, so the transitions it
+///   has already made due are materialised before it is read;
+/// * a query that has run holds the result set it produced ([`QueryRecord::snapshot`]), and THAT
+///   is the table's content ([`query_results_table_content`]) — the rows the query computed over
+///   the events the account held when it ran, never rows invented here;
+/// * a query that produced no rows (one stopped before it computed any) populates no table
+///   either ([`query_without_results_message`]).
+///
+/// Shared by the create and the update, so a table filled from a query holds the same content
+/// whichever write filled it.
+pub fn lookup_table_content_from_query(
+    store: &mut ComAmazonawsCloudwatchlogsLogs20140328State,
+    query_id: &str,
+    now_ms: i64,
+) -> Result<(String, TableBodyShape), String> {
+    store.materialize_due_query_transitions(now_ms);
+    let finished = store.queries.get(query_id).filter(|query| {
+        query.status == QUERY_STATUS_COMPLETE || query.status == QUERY_STATUS_CANCELLED
+    });
+    let Some(query) = finished else {
+        return Err(query_not_found_message(query_id));
+    };
+    query
+        .snapshot
+        .as_ref()
+        .and_then(query_results_table_content)
+        .ok_or_else(|| query_without_results_message(query_id))
 }
 
 /// The refusal for a CSV body the parser would not read, as the defect the parser reported:

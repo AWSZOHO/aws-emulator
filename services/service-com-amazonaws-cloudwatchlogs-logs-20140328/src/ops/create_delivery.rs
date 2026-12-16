@@ -363,6 +363,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .delivery_destination_by_arn(&region, &input.delivery_destination_arn)
             .and_then(|destination| destination.delivery_destination_type.clone());
 
+        // "The field delimiter to use between record fields": the delimiters a delivery may be
+        // configured with are the ones this service PUBLISHES as allowed, so a value outside
+        // that set is refused rather than stored on a delivery that would never write a record
+        // separated by it ([`crate::state::invalid_field_delimiter_message`]) — the same rule
+        // the configuration update holds a delimiter to.
+        if let Some(message) = input
+            .field_delimiter
+            .as_deref()
+            .and_then(crate::state::invalid_field_delimiter_message)
+        {
+            return Err(CreateDeliveryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // "Use CreateDelivery to create a delivery by pairing exactly one delivery source and
+        // one delivery destination": the KINDS the pair joins have to be a pairing the sending
+        // service makes, which is what the catalogue publishes a configuration template for, so
+        // a create pointing a source's log type at a kind of destination it is not delivered to
+        // is refused rather than stored
+        // ([`crate::state::unsupported_delivery_destination_type_message`]).
+        if let Some(message) = store
+            .delivery_source(&region, &input.delivery_source_name)
+            .zip(delivery_destination_type.as_deref())
+            .and_then(|(source, destination_type)| {
+                crate::state::unsupported_delivery_destination_type_message(
+                    source,
+                    destination_type,
+                )
+            })
+        {
+            return Err(CreateDeliveryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Which CONFIGURATION TEMPLATE governs this delivery: the one the catalogue publishes
         // for the log type this delivery's source sends, from the kind of resource it sends
         // them from, to the kind of destination this delivery pairs it with

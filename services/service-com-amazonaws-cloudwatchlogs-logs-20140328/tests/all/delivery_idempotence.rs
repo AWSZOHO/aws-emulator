@@ -170,8 +170,9 @@ async fn repeating_a_create_of_one_pair_answers_the_stored_delivery() {
                 // that a caller can use in the recordFields parameter"), in the published
                 // order: a selection may name no others.
                 "recordFields": ["event_timestamp", "query_id", "query_text"],
-                // `FieldDelimiter` is `len 0..5`: the maximum.
-                "fieldDelimiter": "|||||",
+                // A delimiter is one the service OFFERS
+                // (`crate::delivery_configuration_admission`).
+                "fieldDelimiter": ",",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}/{source-type}",
                     "enableHiveCompatiblePath": true,
@@ -180,7 +181,7 @@ async fn repeating_a_create_of_one_pair_answers_the_stored_delivery() {
             }),
             json!({
                 "recordFields": ["event_timestamp", "query_id", "query_text"],
-                "fieldDelimiter": "|||||",
+                "fieldDelimiter": ",",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}/{source-type}",
                     "enableHiveCompatiblePath": true,
@@ -324,7 +325,7 @@ async fn the_answer_to_a_repeat_is_the_delivery_as_stored() {
             "a repeat naming a configuration of its own",
             json!({
                 "recordFields": ["query_text"],
-                "fieldDelimiter": "|",
+                "fieldDelimiter": " ",
                 "s3DeliveryConfiguration": {"enableHiveCompatiblePath": false},
             }),
         ),

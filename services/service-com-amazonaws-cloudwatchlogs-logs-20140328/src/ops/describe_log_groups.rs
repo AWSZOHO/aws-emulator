@@ -280,18 +280,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
-        // The one modelled bound on `logGroupNamePattern` this operation judges itself, the
-        // member carrying `skip_validation`: its LENGTH. Its character class is not a bound on
-        // what the service takes — the value is literal text for a substring search, so one
-        // carrying a character no log group name can hold matches nothing and is answered with
-        // an empty page ([`crate::state::check_log_group_name_substring_pattern`]). Judged
-        // before the cross-member rules below, which is the order the boundary walk judged it
-        // in.
-        if let Some(pattern) = input.log_group_name_pattern.as_deref() {
-            if let Err(message) = crate::state::check_log_group_name_substring_pattern(pattern) {
-                return Err(invalid(&message));
-            }
-        }
+        // `logGroupNamePattern` is judged by NOTHING here, and the member carries
+        // `skip_validation` so the boundary walk judges it by nothing either: that value is
+        // the MATCH EXPRESSION this listing selects names by — "if you specify a string for
+        // this parameter, the operation returns only log groups that have names that match the
+        // string based on a case-sensitive substring search" — so it is matched against the
+        // names the account holds rather than validated. A pattern no name can match selects
+        // nothing, which this read answers with an EMPTY PAGE: that holds for a value carrying
+        // a character no log group name can hold, and equally for one LONGER than any log
+        // group name, which recorded behaviour shows is answered with an empty list rather
+        // than refused. Its own `@length(min: 0)` says the same from the other end — the empty
+        // expression matches every name ([`crate::state::LogGroupNameSearch`], which also
+        // bounds what one search compiles: the pattern TEXT it reads and the program that text
+        // produces are both capped there, so an unjudged value cannot grow this read's work).
 
         // "logGroupNamePattern and logGroupNamePrefix are mutually exclusive. Only one
         // of these parameters can be passed." The refusal is the service's one

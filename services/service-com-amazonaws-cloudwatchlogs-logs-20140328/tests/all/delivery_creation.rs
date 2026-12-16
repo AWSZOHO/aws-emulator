@@ -123,7 +123,7 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
             "CWL",
         ),
         (
-            "an S3 destination with record fields, the longest delimiter and a configuration",
+            "an S3 destination with record fields, a field delimiter and a configuration",
             "vpc-flow-logs",
             &s3_destination,
             json!({
@@ -132,8 +132,9 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
                 // parameter"), in the published order — here the Insights query logs every
                 // source of this suite is created over: a selection may name no others.
                 "recordFields": ["event_timestamp", "query_id", "query_text", "status"],
-                // `FieldDelimiter` is `len 0..5`: the maximum.
-                "fieldDelimiter": "|||||",
+                // A delimiter is one the service OFFERS
+                // (`crate::delivery_configuration_admission`).
+                "fieldDelimiter": ",",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}/{source-type}",
                     "enableHiveCompatiblePath": true,
@@ -143,7 +144,7 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
             "S3",
         ),
         (
-            "a Firehose destination with the empty record-field list and the shortest delimiter",
+            "a Firehose destination with the empty record-field list and no delimiter",
             "waf_logs",
             &firehose_destination,
             json!({

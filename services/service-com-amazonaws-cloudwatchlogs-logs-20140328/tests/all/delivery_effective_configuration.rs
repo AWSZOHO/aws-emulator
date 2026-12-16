@@ -418,9 +418,9 @@ async fn a_stated_configuration_member_is_the_callers_and_the_rest_is_resolved()
     let cases: Vec<(&str, Value, Value)> = vec![
         (
             "a delimiter only",
-            json!({"fieldDelimiter": "|||||"}),
+            json!({"fieldDelimiter": ","}),
             json!({
-                "fieldDelimiter": "|||||",
+                "fieldDelimiter": ",",
                 "recordFields": published.get("recordFields").cloned().unwrap_or(Value::Null),
             }),
         ),

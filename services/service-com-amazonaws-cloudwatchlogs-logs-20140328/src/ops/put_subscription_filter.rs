@@ -630,7 +630,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
                     .distribution
                     .unwrap_or_else(|| crate::state::DEFAULT_DISTRIBUTION.to_string()),
                 apply_on_transformed_logs: input.apply_on_transformed_logs,
-                field_selection_criteria: input.field_selection_criteria,
+                // An EMPTY criteria selects on nothing, so it is the same request as one that
+                // omits the member — the same reading `PutMetricFilter` gives the criteria it
+                // carries.
+                field_selection_criteria: input
+                    .field_selection_criteria
+                    .filter(|criteria| !criteria.is_empty()),
                 emit_system_fields: input.emit_system_fields,
                 creation_time_ms,
                 // This put IS the destination's re-validation: a filter whose destination

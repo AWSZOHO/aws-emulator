@@ -420,7 +420,7 @@ fn refusals() -> Vec<Refusal> {
                 "tableBody": "user\nalice\n",
                 "queryId": "11112222-3333-4444-5555-666677778888",
             }),
-            code: VALIDATION,
+            code: INVALID_PARAMETER,
             in_message: LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string(),
         },
         Refusal {

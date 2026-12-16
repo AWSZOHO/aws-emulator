@@ -98,6 +98,27 @@ const SOURCE_RESOURCES: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// The resource whose logs are vended AS TRACES, paired with the `TRACES` log type the
+/// catalogue of `PutDeliverySourceRequest$logType` publishes for it. The X-Ray destination
+/// receives those traces and no log type that is vended as records
+/// (`crate::delivery_configuration_admission`), so it is the sender a row pointed at that
+/// destination uses.
+const TRACE_SOURCE: (&str, &str, &str) = (
+    "agentcore",
+    "arn:aws:bedrock-agentcore:eu-west-2:123456789012:workload-identity/in-use",
+    "TRACES",
+);
+
+/// The sender one delivery to a destination of `vendor` is made from: the trace sender for the
+/// X-Ray destination, and the row of [`SOURCE_RESOURCES`] at `index` for every other.
+fn source_resource(vendor: &str, index: usize) -> (&'static str, &'static str, &'static str) {
+    if vendor == "xray" {
+        TRACE_SOURCE
+    } else {
+        SOURCE_RESOURCES[index % SOURCE_RESOURCES.len()]
+    }
+}
+
 /// Store one delivery source under `name`, over the resource `resource_arn` sending `log_type`.
 async fn put_source(logs: &Logs, name: &str, resource_arn: &str, log_type: &str) {
     logs.ok(
@@ -237,7 +258,7 @@ async fn an_in_use_delivery_destination_is_refused_with_the_services_fixed_text(
         let mut ids: Vec<String> = Vec::new();
         let mut sources: Vec<String> = Vec::new();
         for index in 0..fan_out {
-            let (sender, sender_arn, log_type) = SOURCE_RESOURCES[index % SOURCE_RESOURCES.len()];
+            let (sender, sender_arn, log_type) = source_resource(vendor, index);
             let source = format!("{name}-src-{index}-{sender}");
             let source = source[source.len().saturating_sub(MAX_NAME_LENGTH)..].to_string();
             put_source(&logs, &source, &format!("{sender_arn}-{source}"), log_type).await;

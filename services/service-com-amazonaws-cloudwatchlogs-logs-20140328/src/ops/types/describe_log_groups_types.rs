@@ -13,12 +13,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 
 // `skip_validation = ["logGroupNamePattern"]`: that member is the MATCH EXPRESSION a listing
 // selects log group names with ("the operation returns only log groups that have names that
-// match the string based on a case-sensitive substring search"), so the character class its
-// shape declares is no bound on what the service takes — a value carrying a character no log
-// group name can hold matches nothing, which is an empty page rather than a refusal. Its
-// `@length` still is a bound, and the handler enforces it off the boundary
-// ([`crate::state::check_log_group_name_substring_pattern`]). Re-apply this after a model
-// update: this file is rendered from the model, which declares the class as a `@pattern`.
+// match the string based on a case-sensitive substring search"), so NONE of the bounds its
+// shape declares is a bound on what the service takes — a value carrying a character no log
+// group name can hold, and a value longer than any log group name, both match nothing, which
+// is an empty page rather than a refusal (see `crate::ops::describe_log_groups`). Re-apply this
+// after a model update: this file is rendered from the model, which declares the class as a
+// `@pattern` and the length as an `@length`.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#DescribeLogGroupsRequest",
     skip_validation = ["logGroupNamePattern"]

@@ -200,14 +200,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You must specify either tableBody or queryId, but not both" — a rule ACROSS two
-        // members, which no single member's constraint can express, so it is refused with
-        // the `ValidationException` this operation models rather than with its
-        // `InvalidParameterException`.
+        // members, which no single member's constraint can express, refused with the sentence
+        // the operation itself states for the pair
+        // ([`crate::state::LOOKUP_TABLE_SOURCE_EXCLUSIVE`]) under the
+        // `InvalidParameterException` it models for a parameter specified incorrectly.
         let source = crate::state::resolve_lookup_table_source(
             input.table_body.as_deref(),
             input.query_id.as_deref(),
         )
-        .map_err(validation)?;
+        .map_err(invalid)?;
         // An update "replac[es] all of its content with new CSV data or CloudWatch Logs query
         // results", so a request naming neither names nothing to replace that content with.
         let Some(source) = source else {
@@ -239,28 +240,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
                 (table_body, shape)
             }
-            // `queryId` names "a completed or cancelled CloudWatch Logs query whose results
-            // replace the lookup table content", so an id naming no query of this account, or
-            // naming one that has not finished and was not stopped, replaces nothing — and is
-            // refused with the message naming the id. A query's status is owed by the CLOCK,
-            // so the transitions it has already made due are materialised before it is read.
+            // `queryId` names "a completed or cancelled CloudWatch Logs query whose results"
+            // replace the lookup table's content, so the replacement is THAT query's result
+            // set — the rows it computed when it ran — and an id naming no query of this
+            // account, or naming one that has not finished and was not stopped, replaces
+            // nothing and is refused with the message naming the id
+            // ([`crate::state::lookup_table_content_from_query`]). Resolved under its own
+            // guard, which is released before the KMS questions below.
             crate::state::LookupTableSource::QueryId(query_id) => {
                 let mut store = state.lock();
-                store.materialize_due_query_transitions(now_ms);
-                let finished = store.queries.get(&query_id).is_some_and(|query| {
-                    query.status == crate::state::QUERY_STATUS_COMPLETE
-                        || query.status == crate::state::QUERY_STATUS_CANCELLED
-                });
-                if !finished {
-                    return Err(invalid(crate::state::query_not_found_message(&query_id)));
-                }
-                // The content would be that query's RESULTS, and this service holds none:
-                // nothing here runs a query over the stored events, so there is no result set
-                // to replace the table's content with. The request is refused rather than
-                // answered with rows nothing computed or with a table emptied on its behalf.
-                return Err(unavailable(
-                    "The service cannot complete the request.".to_string(),
-                ));
+                crate::state::lookup_table_content_from_query(&mut store, &query_id, now_ms)
+                    .map_err(invalid)?
             }
         };
 

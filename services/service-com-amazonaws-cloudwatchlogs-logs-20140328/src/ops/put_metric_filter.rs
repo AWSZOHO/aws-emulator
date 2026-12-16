@@ -400,7 +400,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 filter_pattern: input.filter_pattern,
                 transformations,
                 apply_on_transformed_logs: input.apply_on_transformed_logs,
-                field_selection_criteria: input.field_selection_criteria,
+                // "The filter criteria... for the field to be selected": an EMPTY criteria
+                // selects on nothing, so it is the same request as one that omits the member —
+                // the filter carries none and a reader reports none, the way an empty
+                // `emitSystemFieldDimensions` list is the request that names no system field.
+                field_selection_criteria: input
+                    .field_selection_criteria
+                    .filter(|criteria| !criteria.is_empty()),
                 emit_system_field_dimensions: input
                     .emit_system_field_dimensions
                     .filter(|fields| !fields.is_empty()),
