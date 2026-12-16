@@ -158,6 +158,39 @@ fn unresolved_user_refusal(
     }
 }
 
+/// What a `ClientRequestToken` this store has already spent on a registered endpoint owes
+/// the request now presenting it: the first register's answer when it is the SAME request,
+/// the modelled conflict when it is another one, and nothing at all when the token is fresh.
+///
+/// A token stands for one REQUEST, so the comparison is against the request the token MADE
+/// (the fingerprint stored on the record), never against what the world holds now: the
+/// answer an already-served register owes its own retry is fixed at the moment it was
+/// served, so nothing that changed afterwards can turn that retry into a refusal.
+///
+/// Reads only — whichever way it answers, nothing is written — so it is asked both before
+/// the preconditions that can refuse this call and again under the lock that writes, and
+/// both askings answer identically.
+fn spent_token_answer(
+    store: &crate::state::ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    token: &str,
+    fingerprint: &str,
+) -> Option<Result<RegisterAppInstanceUserEndpointOutput, RegisterAppInstanceUserEndpointErrorModeled>>
+{
+    let registered = store.endpoint_registered_with(token)?;
+    if registered.request_fingerprint == fingerprint {
+        return Some(Ok(RegisterAppInstanceUserEndpointOutput {
+            app_instance_user_arn: Some(registered.app_instance_user_arn.clone()),
+            endpoint_id: Some(registered.endpoint_id.clone()),
+        }));
+    }
+    Some(Err(
+        RegisterAppInstanceUserEndpointErrorModeled::ConflictException(ConflictException {
+            code: Some("Conflict".to_string()),
+            message: Some(crate::state::TOKEN_ALREADY_ASSOCIATED_MESSAGE.to_string()),
+        }),
+    ))
+}
+
 /// The `RegisterAppInstanceUserEndpoint` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -230,6 +263,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The request this token stands for: every member the register persists, the
+        // `AppInstanceUserArn` the endpoint is registered under included.
+        let fingerprint = crate::state::endpoint_request_fingerprint(
+            &input.app_instance_user_arn,
+            &input.r#type,
+            &input.resource_arn,
+            &input.endpoint_attributes,
+            input.name.as_deref(),
+            input.allow_messages.as_deref(),
+        );
+
+        // Idempotency (`@idempotencyToken` on `ClientRequestToken`): a retry with the
+        // same token answers with the endpoint the first call registered and registers
+        // no second one. A token stands for one REQUEST, so the same token presented
+        // with different parameters is a mismatched reuse rather than a retry, and is
+        // refused with the modelled conflict instead of answering about an endpoint the
+        // caller did not ask for. The token is therefore looked up across every
+        // register this store has served, like the per-operation token key the create
+        // operations use: the user the register is addressed to is one of those
+        // parameters, so a token presented again under another user is a reuse too.
+        //
+        // The token is resolved BEFORE any precondition that can refuse this call — the
+        // Pinpoint application below — exactly as both sibling create operations resolve
+        // theirs before the parent and capacity refusals: what an already-spent token owes
+        // was settled by the register it made, so a change made to the world afterwards
+        // must not turn an honest retry into a failure. The guard is taken for this one
+        // lookup and released again before the hop below, which awaits.
+        {
+            let store = state.lock();
+            if let Some(answer) =
+                spent_token_answer(&store, &input.client_request_token, &fingerprint)
+            {
+                return answer.map_err(Into::into);
+            }
+        }
+
         // The Amazon Pinpoint application the `ResourceArn` names is resolved next, before
         // anything is minted: whether the caller may register against that application is
         // not this service's to decide from a value in the request. It is resolved where
@@ -259,45 +328,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The whole register runs under ONE lock — the token lookup, the state the
-        // `ResourceArn` implies, and the insert — so two registers carrying the same
-        // token cannot each find no endpoint and then each mint one.
+        // The REST of the register runs under ONE lock — the token lookup repeated, the
+        // state the `ResourceArn` implies, and the insert — so two registers carrying the
+        // same token cannot each find no endpoint and then each mint one.
         let mut state = state.lock();
 
-        // The request this token stands for: every member the register persists, the
-        // `AppInstanceUserArn` the endpoint is registered under included.
-        let fingerprint = crate::state::endpoint_request_fingerprint(
-            &input.app_instance_user_arn,
-            &input.r#type,
-            &input.resource_arn,
-            &input.endpoint_attributes,
-            input.name.as_deref(),
-            input.allow_messages.as_deref(),
-        );
-
-        // Idempotency (`@idempotencyToken` on `ClientRequestToken`): a retry with the
-        // same token answers with the endpoint the first call registered and registers
-        // no second one. A token stands for one REQUEST, so the same token presented
-        // with different parameters is a mismatched reuse rather than a retry, and is
-        // refused with the modelled conflict instead of answering about an endpoint the
-        // caller did not ask for. The token is therefore looked up across every
-        // register this store has served, like the per-operation token key the create
-        // operations use: the user the register is addressed to is one of those
-        // parameters, so a token presented again under another user is a reuse too.
-        if let Some(registered) = state.endpoint_registered_with(&input.client_request_token) {
-            if registered.request_fingerprint == fingerprint {
-                return Ok(RegisterAppInstanceUserEndpointOutput {
-                    app_instance_user_arn: Some(registered.app_instance_user_arn.clone()),
-                    endpoint_id: Some(registered.endpoint_id.clone()),
-                });
-            }
-            return Err(
-                RegisterAppInstanceUserEndpointErrorModeled::ConflictException(ConflictException {
-                    code: Some("Conflict".to_string()),
-                    message: Some(crate::state::TOKEN_ALREADY_ASSOCIATED_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+        // The token is resolved once more under the lock that writes: the guard was
+        // released for the hop above, so a concurrent register carrying this token may
+        // have minted its endpoint while this call awaited, and the answer that register
+        // owes is the same one whichever of the two askings finds it.
+        if let Some(answer) = spent_token_answer(&state, &input.client_request_token, &fingerprint) {
+            return answer.map_err(Into::into);
         }
 
         // `EndpointState` is a read-only field: the service computes it, the caller never

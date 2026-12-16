@@ -303,6 +303,23 @@ pub(crate) async fn app_instance_user(router: &MultiServiceRouter, label: &str) 
     user_under(router, &instance, label).await
 }
 
+/// `POST /app-instance-users/{AppInstanceUserArn}/endpoints` with `body` as the request,
+/// for a case that varies members [`register`] holds fixed.
+pub(crate) async fn register_body(
+    router: &MultiServiceRouter,
+    user_arn: &str,
+    body: &Value,
+) -> Reply {
+    call(
+        router,
+        CHIME,
+        "POST",
+        &format!("/app-instance-users/{}/endpoints", uri_encode(user_arn)),
+        Some(body),
+    )
+    .await
+}
+
 /// `POST /app-instance-users/{AppInstanceUserArn}/endpoints`.
 pub(crate) async fn register(
     router: &MultiServiceRouter,
@@ -311,17 +328,15 @@ pub(crate) async fn register(
     endpoint_type: &str,
     resource_arn: &str,
 ) -> Reply {
-    call(
+    register_body(
         router,
-        CHIME,
-        "POST",
-        &format!("/app-instance-users/{}/endpoints", uri_encode(user_arn)),
-        Some(&json!({
+        user_arn,
+        &json!({
             "ClientRequestToken": token,
             "Type": endpoint_type,
             "ResourceArn": resource_arn,
             "EndpointAttributes": { "DeviceToken": "d" },
-        })),
+        }),
     )
     .await
 }
