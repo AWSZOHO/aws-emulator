@@ -491,6 +491,19 @@ pub const ENCRYPTION_KEY_ARN_INVALID: &str = "The keyArn for encryptionConfig is
 /// `encryptionConfig` the caller sent is the parameter it has to drop.
 pub const ENCRYPTION_ALREADY_ENABLED: &str = "Encryption is already enabled on the cluster";
 
+/// The refusal an `encryptionConfig` carrying more than one entry earns. Entirely fixed
+/// text, echoing neither how many entries the request carried nor the cluster it named.
+///
+/// What this API reports is a FEATURE LIMITATION — a cluster takes one encryption
+/// configuration and Amazon EKS supports no more — rather than a broken schema bound,
+/// which is why the sentence states the unsupported thing instead of the
+/// `EncryptionConfigList` `@length {min: 0, max: 1}` the model declares for the member.
+/// It holds for every member of this API bound to that list, so a create carrying two
+/// configurations and an association of two onto a running cluster are refused alike
+/// (see [`crate::service::parameter_contract`], which words it for the validating walk).
+pub const MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED: &str =
+    "Multiple EncryptionConfigs are not supported";
+
 /// The refusal an `encryptionConfig` naming a resource Amazon EKS does not encrypt
 /// earns: the member's own documented value and the one the request named.
 pub fn unsupported_encryption_resource(resource: &str) -> String {

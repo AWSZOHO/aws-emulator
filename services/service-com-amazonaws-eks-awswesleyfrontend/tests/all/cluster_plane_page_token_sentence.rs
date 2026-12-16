@@ -39,7 +39,7 @@ use crate::wire::{call, emulator, encode_label, error_code, Answer};
 /// Amazon EKS's page-token sentence, written out here rather than only imported, so a
 /// change to the service's own constant cannot keep this suite green; the constant is
 /// tied to this same text once, at the end of the first test.
-const EXPECTED_SENTENCE: &str = "nextToken is not valid or expired.";
+const EXPECTED_SENTENCE: &str = "The nextToken is not valid or expired";
 
 /// The class and status such a refusal carries: a value the caller handed in that this
 /// service cannot decode is a malformed PARAMETER, not a state-dependent refusal.

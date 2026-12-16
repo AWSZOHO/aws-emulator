@@ -4660,8 +4660,9 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 /// It is NOT the sentence every listing of this service refuses such a token with: the
 /// wording belongs to the API plane that serves the operation, and the Kubernetes
 /// access-entry APIs word their own
-/// ([`ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE`]).
-pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "nextToken is not valid or expired.";
+/// ([`ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE`]). Entirely fixed text, written as that
+/// plane states it: the definite article, no trailing full stop.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The nextToken is not valid or expired";
 
 /// The sentence a listing of the Kubernetes ACCESS-ENTRY APIs refuses a `nextToken` it
 /// did not issue with.
@@ -4813,6 +4814,9 @@ mod access_entry_usernames;
 mod access_policy_associations;
 mod addon_catalog;
 mod addon_marketplace_listing;
+// The Kubernetes namespace an add-on is installed into: the RFC 1123 DNS label form
+// that member takes, and the sentence a value outside it earns.
+mod addon_namespace;
 // The managed-capability facts that are not written per request: the cluster
 // statuses a capability is managed in, its identifier, its ARN, the version of
 // the software Amazon EKS runs for its type, and the per-type ceiling.
@@ -4899,6 +4903,9 @@ mod oidc_provider;
 // The settlement of the moves this service's clock owes its records: what is still
 // owed at an instant, and the wait a reporting call makes for it.
 mod owed_moves;
+// The ceiling this API applies to an inbound page token, and the width of the token the
+// add-on listing mints.
+mod page_token_ceiling;
 mod pass_role;
 mod peers;
 // The workload identity an EKS Pod Identity association carries: its record, its
@@ -4922,6 +4929,7 @@ mod control_plane_component_config;
 use control_plane_component_config::*;
 use control_plane_scaling_tiers::control_plane_scaling_tiers;
 pub use addon_catalog::*;
+pub use addon_namespace::*;
 pub use access_entry_modes::*;
 pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;
@@ -4967,6 +4975,7 @@ pub use oidc_provider::*;
 pub use nodegroup_capacity::*;
 pub use nodegroups::*;
 pub use owed_moves::*;
+pub use page_token_ceiling::*;
 pub use pass_role::*;
 pub use peers::*;
 pub use pod_identity_workload_identity::*;

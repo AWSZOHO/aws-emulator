@@ -698,24 +698,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`CreateNodegroupRequest$nodegroupName`) — unique within the cluster,
             // which is what the key above spells, so the same name in another
             // cluster or another region is a different node group.
-            if let Some(existing) = guard.nodegroups.get(&nodegroup_key) {
-                // `clientRequestToken` is `@idempotencyToken`: an SDK generates it
-                // once per call and RESENDS the same value when it retries, so a
-                // retry of the call that created this node group must be absorbed
-                // and answered with that node group rather than with a conflict. A
-                // blank token identifies nothing, so it never matches. As in
-                // `CreateCluster`, the comparison is on the token alone.
-                let replayed_token = input
-                    .client_request_token
-                    .as_deref()
-                    .filter(|token| !token.trim().is_empty());
-                if let Some(token) = replayed_token {
-                    if existing.client_request_token.as_deref() == Some(token) {
-                        return Ok(CreateNodegroupOutput {
-                            nodegroup: Some(existing.to_nodegroup()),
-                        });
-                    }
-                }
+            if guard.nodegroups.contains_key(&nodegroup_key) {
+                // The NAME is the whole conflict key: a create addressed to a name the
+                // cluster already holds is refused whatever `clientRequestToken` it
+                // carries, including a byte-identical resend under the token that
+                // created the node group. `@idempotencyToken` says only that the member
+                // is "a unique, case-sensitive identifier that you provide to ensure the
+                // idempotency of the request"
+                // (`CreateNodegroupRequest$clientRequestToken`), and what this operation
+                // makes idempotent is the EFFECT — the resend adds no second node group,
+                // and the one the first call created keeps its ARN, its timestamps and
+                // its status — not the ANSWER: the second call is told the name is
+                // taken. Which is also the only answer that stays correct once the first
+                // node group has been deleted and re-created, when no stored token could
+                // identify the call being retried.
+                //
                 // The SENTENCE is this operation's own, not a shape shared with the
                 // other creates of this service: Amazon EKS words a taken node-group
                 // name as the two labels "with name " and " and cluster name "

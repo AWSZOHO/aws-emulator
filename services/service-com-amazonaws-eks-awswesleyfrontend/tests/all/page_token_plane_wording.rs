@@ -273,7 +273,7 @@ async fn every_plane_answers_the_same_token_in_its_own_sentence() {
     // And the cluster-management plane's: one sentence covering a token it cannot read
     // and one whose position is gone, naming no reason the caller has to act on.
     assert_eq!(
-        cluster_plane, "nextToken is not valid or expired.",
+        cluster_plane, "The nextToken is not valid or expired",
         "case the cluster-management plane: expected Amazon EKS's page-token sentence, got \
          {cluster_plane:?}"
     );

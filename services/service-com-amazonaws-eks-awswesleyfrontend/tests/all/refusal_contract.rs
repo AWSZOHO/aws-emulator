@@ -599,7 +599,7 @@ enum Transport {
 
 /// The sentence the CLUSTER-MANAGEMENT listings refuse a token no listing minted with:
 /// Amazon EKS's own page-token sentence, which names neither the member nor the token.
-const CLUSTER_PLANE_SENTENCE: &str = "nextToken is not valid or expired.";
+const CLUSTER_PLANE_SENTENCE: &str = "The nextToken is not valid or expired";
 
 /// The sentence the Kubernetes ACCESS-ENTRY listings refuse it with: the member at
 /// fault and what is wrong with it, the form that plane words a bad request member in.

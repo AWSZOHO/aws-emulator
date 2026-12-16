@@ -46,6 +46,20 @@ const MAX_RESULTS_MEMBER: &str = "maxResults";
 /// `clusterName` on the operations of a resource inside one.
 const CLUSTER_NAME_MEMBERS: &[&str] = &["name", "clusterName"];
 
+/// The member an add-on request names the Kubernetes namespace to install into in
+/// (`AddonNamespaceConfigRequest$namespace`, reached at `namespaceConfig.namespace`).
+const NAMESPACE_MEMBER: &str = "namespace";
+
+/// The member a request carries a cluster's secret-encryption configuration in
+/// (`CreateCluster$encryptionConfig`, `AssociateEncryptionConfig$encryptionConfig`,
+/// both `EncryptionConfigList`).
+const ENCRYPTION_CONFIG_MEMBER: &str = "encryptionConfig";
+
+/// The number of entries `EncryptionConfigList` holds at most, as the model declares it
+/// (`@length {min: 0, max: 1}`); a request carrying more asks for something this API
+/// does not support ([`crate::state::MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED`]).
+const MAX_ENCRYPTION_CONFIGS: i64 = 1;
+
 /// The member a violation is about: the last segment of the dotted path the walk
 /// spells its position with, or `None` when the position is INSIDE a collection.
 ///
@@ -123,6 +137,27 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
         // one the model declares for that member, read off the violation.
         ViolationKind::MaxLength(maximum) if CLUSTER_NAME_MEMBERS.contains(&member) => {
             Some(state::parameter_too_long_message(member, *maximum))
+        }
+        // The add-on namespace, whose form is an RFC 1123 DNS LABEL: the modelled length
+        // maximum is one half of that form, so a value broken on it is not a label and
+        // earns the member's own sentence — the same one the handler refuses a value
+        // broken on the label's character set or its first and last character with (see
+        // [`crate::state::NAMESPACE_NOT_A_DNS_LABEL_MESSAGE`]). A value shorter than the
+        // modelled minimum is the empty one, which is no label either.
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            if member == NAMESPACE_MEMBER =>
+        {
+            Some(state::NAMESPACE_NOT_A_DNS_LABEL_MESSAGE.to_string())
+        }
+        // An `encryptionConfig` carrying more than one entry: what this API reports is
+        // the feature limitation, not the list bound the model happens to express it
+        // with ([`crate::state::MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED`]). Only the
+        // modelled bound earns it, so a differently bounded list of some later model
+        // revision keeps the framework's report.
+        ViolationKind::MaxLength(maximum)
+            if member == ENCRYPTION_CONFIG_MEMBER && *maximum == MAX_ENCRYPTION_CONFIGS =>
+        {
+            Some(state::MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED.to_string())
         }
         // A page size outside its bounds. The bound the value broke is compared
         // against the published one, so a differently bounded member of some later
@@ -544,5 +579,88 @@ mod tests {
             "a length maximum on a member that carries no cluster name keeps the \
              framework's report"
         );
+    }
+
+    /// RULE: the add-on namespace is judged as an RFC 1123 DNS label, so a value broken
+    /// on the modelled length bound earns that member's own sentence rather than the
+    /// framework's constrained-leaf report.
+    #[test]
+    fn an_add_on_namespace_outside_the_label_form_earns_the_label_sentence() {
+        // (case, the violated bound, the value as sent)
+        let rows: [(&str, ViolationKind, String); 3] = [
+            (
+                "past the modelled maximum",
+                ViolationKind::MaxLength(state::MAX_DNS_LABEL_LEN as i64),
+                "n".repeat(state::MAX_DNS_LABEL_LEN + 1),
+            ),
+            (
+                "far past the modelled maximum",
+                ViolationKind::MaxLength(state::MAX_DNS_LABEL_LEN as i64),
+                "n".repeat(state::MAX_DNS_LABEL_LEN * 4),
+            ),
+            (
+                "below the modelled minimum, which is the empty value",
+                ViolationKind::MinLength(1),
+                String::new(),
+            ),
+        ];
+
+        for (case, kind, value) in rows {
+            let refused = refusal_message(&[violation(
+                "namespaceConfig.namespace",
+                kind,
+                Some(value.as_str()),
+            )]);
+            assert_eq!(
+                refused.as_deref(),
+                Some(state::NAMESPACE_NOT_A_DNS_LABEL_MESSAGE),
+                "case {case:?}: expected the DNS-label sentence, got {refused:?}"
+            );
+            assert!(
+                value.is_empty() || refused.is_none_or(|reported| !reported.contains(&value)),
+                "case {case:?}: the sentence echoes no value of the request"
+            );
+        }
+    }
+
+    /// RULE: an `encryptionConfig` carrying more than the one entry this API supports is
+    /// refused as the feature limitation it is, wherever the member sits; another list's
+    /// bound keeps the framework's report.
+    #[test]
+    fn a_second_encryption_config_earns_the_unsupported_sentence() {
+        // The member arrives at the same path in both operations that carry it, so the
+        // rows vary along the SUBMITTED SIZE the walk reports, which the sentence does
+        // not state.
+        for submitted in ["2 items", "3 items", "7 items"] {
+            let refused = refusal_message(&[violation(
+                "encryptionConfig",
+                ViolationKind::MaxLength(MAX_ENCRYPTION_CONFIGS),
+                Some(submitted),
+            )]);
+            assert_eq!(
+                refused.as_deref(),
+                Some(state::MULTIPLE_ENCRYPTION_CONFIGS_UNSUPPORTED),
+                "case {submitted:?}: expected the unsupported sentence, got {refused:?}"
+            );
+        }
+
+        for (case, path, kind) in [
+            (
+                "a bound this model does not publish for the member",
+                "encryptionConfig",
+                ViolationKind::MaxLength(5),
+            ),
+            (
+                "another list bounded at one entry",
+                "accessConfig",
+                ViolationKind::MaxLength(MAX_ENCRYPTION_CONFIGS),
+            ),
+        ] {
+            assert_eq!(
+                refusal_message(&[violation(path, kind, Some("2 items"))]),
+                None,
+                "case {case:?}: expected the framework's report"
+            );
+        }
     }
 }

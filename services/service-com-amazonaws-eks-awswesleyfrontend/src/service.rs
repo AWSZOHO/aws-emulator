@@ -67,6 +67,7 @@ pub mod cluster_oidc_provider;
 pub mod lenient_json;
 pub mod lenient_scalars;
 pub mod off_enum_member_contract;
+pub mod page_token_ceiling;
 pub mod parameter_contract;
 pub mod precedence;
 pub mod request_pipeline;

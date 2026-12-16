@@ -655,10 +655,11 @@ async fn names_conflict_within_the_cluster_and_a_replayed_token_is_absorbed() {
         );
     }
 
-    // A retry carries the SAME token and is absorbed; a different token on the
-    // same name still conflicts; a blank token identifies nothing.
+    // The NAME is the whole conflict key, so a second create of a name the cluster
+    // holds is refused whatever token it carries: the one that created the node
+    // group, another caller's, or a blank one.
     for (case, token, expected_status) in [
-        ("the same token, a retry", "token-retry", 200),
+        ("the same token, a resend", "token-retry", 409),
         ("a different token", "token-other", 409),
         ("a blank token", "", 409),
     ] {
@@ -676,14 +677,14 @@ async fn names_conflict_within_the_cluster_and_a_replayed_token_is_absorbed() {
             retried.status, expected_status,
             "case {case:?}: expected {expected_status}, got {retried:?}"
         );
-        if expected_status == 200 {
-            let described = describe_nodegroup(&router, "conflict-cluster", "tokened").await;
-            assert_eq!(
-                nodegroup(&retried)["nodegroupArn"],
-                nodegroup(&described)["nodegroupArn"],
-                "case {case:?}: an absorbed retry answers the stored node group"
-            );
-        }
+        // Whatever it was refused for, the node group the first call created still
+        // reads back exactly as that call reported it.
+        let described = describe_nodegroup(&router, "conflict-cluster", "tokened").await;
+        assert_eq!(
+            nodegroup(&described)["nodegroupName"],
+            serde_json::json!("tokened"),
+            "case {case:?}: the stored node group is unchanged, got {described:?}"
+        );
     }
 }
 

@@ -80,6 +80,31 @@ const LISTINGS: &[Listing] = &[
         path: concat!("/clusters/", "page-size-no-such-cluster", "/node-groups"),
         enforces_range: true,
     },
+    // The two listings whose model declares NO `InvalidParameterException` of their own:
+    // the recorded service answers a page size outside the published range with that
+    // class and this API's sentence all the same, so they are in the same half of the
+    // rule as every other paging listing. The principal is percent-encoded the way an
+    // SDK encodes a non-greedy `@httpLabel`.
+    Listing {
+        case: "a principal's associated access policies",
+        path: concat!(
+            "/clusters/",
+            "page-size-no-such-cluster",
+            "/access-entries/",
+            "arn%3Aaws%3Aiam%3A%3A000000000000%3Arole%2FeksAccessRole",
+            "/access-policies"
+        ),
+        enforces_range: true,
+    },
+    Listing {
+        case: "a cluster's EKS Pod Identity associations",
+        path: concat!(
+            "/clusters/",
+            "page-size-no-such-cluster",
+            "/pod-identity-associations"
+        ),
+        enforces_range: true,
+    },
 ];
 
 /// Ask `listing` for a page of `page_size` entries.

@@ -241,8 +241,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `nextToken` names the insight to resume AFTER. One this listing did not
         // issue — including a well-formed token another listing minted — is a bad
         // parameter, not an empty page.
+        //
+        // The CEILING this API applies to the member comes first: a token longer than
+        // [`state::MAX_NEXT_TOKEN_LEN`] cannot be carried at all, whichever listing it
+        // was sent to. This operation binds `nextToken` to its BODY rather than to the
+        // query string (`smithy_query(query="operation",operation="ListInsights")`), so
+        // the pre-dispatch layer that judges every query-bound one
+        // ([`crate::service::page_token_ceiling`]) does not see it and the ceiling is
+        // applied here, through the same state function.
         let resume_after = match input.next_token.as_deref() {
             None => None,
+            Some(token) if state::next_token_too_long(token) => {
+                return Err(invalid_parameter(state::next_token_too_long_message()));
+            }
             Some(token) => Some(
                 state::decode_scoped_page_token(INSIGHTS_LISTING, token).ok_or_else(|| {
                     invalid_parameter(state::INVALID_NEXT_TOKEN_MESSAGE.to_string())

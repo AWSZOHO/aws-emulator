@@ -63,7 +63,7 @@ fn too_long(member: &str, maximum: usize) -> String {
 /// The sentence a `maxResults` outside its modelled `@range` earns, whose two numbers
 /// are the bounds the model declares for every `maxResults` of this API.
 fn page_size_out_of_range() -> String {
-    format!("maxResults needs to be between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}")
+    format!("maxResults must be a number between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}.")
 }
 
 /// A request with `members` merged into the smallest body `CreateCluster` accepts.
@@ -439,7 +439,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused_in_the_services_own_
             );
             assert_eq!(
                 answer.message(),
-                "nextToken is not valid or expired.",
+                "The nextToken is not valid or expired",
                 "case {operation}/{case}: expected the page-token sentence, got {:?}",
                 answer.message()
             );

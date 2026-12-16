@@ -8,6 +8,12 @@
 //! the last name returned — so a token stays meaningful across installs and
 //! removals rather than indexing a transient vector.
 //!
+//! That token is as wide as this listing's own tokens are, which is wider than the
+//! ceiling this API applies to a `nextToken` a request carries
+//! (`crate::state::MAX_NEXT_TOKEN_LEN`): a caller that bounds a page and sends the token
+//! back is refused for its length, and a cluster's installed add-ons are read in one
+//! unpaged listing. See `crate::state::encode_addon_page_token`.
+//!
 //! This is a REPORTING operation: it writes nothing of its own, and the cluster it
 //! lists is the one in the region the request is signed for, because an add-on name
 //! identifies an add-on only within one cluster.
@@ -246,9 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_owned)
             .collect();
         // A token is returned only when something is left to resume from, so the last
-        // page omits it.
+        // page omits it. The token is this listing's own, whose width is wider than the
+        // ceiling this API applies to a `nextToken` a request sends IN
+        // ([`state::encode_addon_page_token`]), so a caller that sends it back is refused
+        // for its length and reads a cluster's installed add-ons unpaged.
         let next_token = match (remaining.next(), addons.last()) {
-            (Some(_), Some(last)) => Some(state::encode_scoped_page_token(ADDONS_LISTING, last)),
+            (Some(_), Some(last)) => Some(state::encode_addon_page_token(last)),
             _ => None,
         };
 

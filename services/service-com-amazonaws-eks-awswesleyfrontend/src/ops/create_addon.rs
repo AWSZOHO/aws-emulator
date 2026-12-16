@@ -606,8 +606,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
-        // `namespaceConfig.namespace` names a Kubernetes namespace in the cluster, so
-        // a value no Kubernetes namespace can be named is refused rather than stored.
+        // `namespaceConfig.namespace` is "the name of the Kubernetes namespace to install
+        // the addon in. Must be a valid RFC 1123 DNS label", so a value outside that
+        // LABEL form names no namespace any cluster could hold and is refused rather than
+        // stored — in the one sentence this API states for the member
+        // ([`state::NAMESPACE_NOT_A_DNS_LABEL_MESSAGE`]), which the pre-dispatch layer
+        // also words the modelled length bound of that member with (see
+        // [`crate::service::parameter_contract`]), so a value too long and a value
+        // carrying a character no label may carry earn the same answer.
         // The namespace the add-on goes into is also the namespace of the service
         // accounts its EKS Pod Identity associations are for.
         if let Some(namespace) = input
@@ -615,12 +621,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|config| config.namespace.as_deref())
         {
-            if !state::is_kubernetes_name(namespace) {
-                return Err(invalid_parameter(format!(
-                    "namespaceConfig.namespace {namespace:?} is not a Kubernetes object \
-                     name (pattern {}).",
-                    state::KUBERNETES_NAME_PATTERN
-                )));
+            if !state::is_rfc_1123_dns_label(namespace) {
+                return Err(invalid_parameter(
+                    state::NAMESPACE_NOT_A_DNS_LABEL_MESSAGE.to_string(),
+                ));
             }
         }
         // "The namespace configuration for the addon. If specified, this will

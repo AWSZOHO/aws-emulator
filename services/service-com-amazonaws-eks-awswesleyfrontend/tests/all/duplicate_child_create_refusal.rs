@@ -14,9 +14,11 @@
 //!
 //! The suite asserts that rule over a TABLE whose rows differ along what it
 //! generalises over: the length and the form of the node group's name, the cluster
-//! the pair names, and whether the name is taken in THIS cluster at all (the same
+//! the pair names, whether the name is taken in THIS cluster at all (the same
 //! name in another cluster is a different node group, which is created rather than
-//! refused).
+//! refused), and the `clientRequestToken` the second call carries — the conflict is
+//! keyed on the NAME, so a byte-identical resend under the token that created the node
+//! group earns it as well, and adds no second node group.
 //!
 //! The wire harness (`Answer`, `emulator`, `call`, `encode_label`) is the shared one
 //! in `tests/all/wire.rs`; the cluster and node group requests are the shared ones in
@@ -115,11 +117,12 @@ async fn a_taken_nodegroup_name_is_refused_with_this_operations_sentence() {
     }
 }
 
-/// The node group a replayed `clientRequestToken` identifies is answered with that
-/// node group rather than with the conflict — so the sentence above is what a SECOND
-/// caller's create earns, not what a retry does.
+/// The NAME is the whole conflict key: a create of a name the cluster already holds is
+/// refused whatever `clientRequestToken` it carries, including a byte-identical resend
+/// under the token that created the node group — and the resend adds no second node
+/// group, so what the token makes idempotent is the effect rather than the answer.
 #[tokio::test]
-async fn a_replayed_idempotency_token_is_answered_with_the_node_group() {
+async fn a_replayed_idempotency_token_is_refused_as_a_duplicate_too() {
     let router = emulator();
     create_cluster(&router, "dup-token-cluster").await;
 
@@ -134,36 +137,65 @@ async fn a_replayed_idempotency_token_is_answered_with_the_node_group() {
         "case the first create: expected 200, got {created:?}"
     );
 
-    let replayed = create_nodegroup_in(&router, REGION, "dup-token-cluster", &body).await;
-    assert_eq!(
-        replayed.status, 200,
-        "case the retry with the same token: expected 200, got {replayed:?}"
-    );
-    assert_eq!(
-        replayed.body["nodegroup"]["nodegroupArn"], created.body["nodegroup"]["nodegroupArn"],
-        "case the retry with the same token: expected the node group the create made, got \
-         {replayed:?}"
-    );
-
-    // Another caller's create of the same name, carrying its own token, is the
-    // conflict — with the sentence this operation words it in.
-    let other = {
-        let mut request = minimal_request("ng-token");
-        request["clientRequestToken"] = serde_json::json!("token-other");
-        request
-    };
-    let refused = create_nodegroup_in(&router, REGION, "dup-token-cluster", &other).await;
-    assert_eq!(
-        refused.status, 409,
-        "case another caller's create: expected HTTP 409, got {refused:?}"
-    );
+    // The rows differ along the token the SECOND call carries: the one that created the
+    // node group, another caller's own, a blank one, and none at all. Every one of them
+    // earns the same refusal, because the name is what is taken.
     let expected = expected_sentence("ng-token", "dup-token-cluster");
+    let replays: [(&str, Option<&str>); 4] = [
+        ("the token that created it", Some("token-ng")),
+        ("another caller's token", Some("token-other")),
+        ("a blank token", Some("   ")),
+        ("no token at all", None),
+    ];
+    for (case, token) in replays {
+        let mut replay = minimal_request("ng-token");
+        if let Some(token) = token {
+            replay["clientRequestToken"] = serde_json::json!(token);
+        }
+        let refused = create_nodegroup_in(&router, REGION, "dup-token-cluster", &replay).await;
+        assert_eq!(
+            (refused.status, error_code(&refused).as_str()),
+            (409, "ResourceInUseException"),
+            "case {case:?}: expected the taken-name conflict, got {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            expected,
+            "case {case:?}: expected message {expected:?}, got {:?}",
+            refused.message()
+        );
+    }
+
+    // And the node group the first call created is untouched by every refusal above:
+    // the cluster holds exactly it, with the ARN, the creation instant and the status
+    // that call reported.
+    let listed = call(
+        &router,
+        REGION,
+        "GET",
+        "/clusters/dup-token-cluster/node-groups",
+        "",
+    )
+    .await;
     assert_eq!(
-        refused.message(),
-        expected,
-        "case another caller's create: expected message {expected:?}, got {:?}",
-        refused.message()
+        listed.body["nodegroups"],
+        serde_json::json!(["ng-token"]),
+        "the refused replays add no node group, got {listed:?}"
     );
+    let described = call(
+        &router,
+        REGION,
+        "GET",
+        "/clusters/dup-token-cluster/node-groups/ng-token",
+        "",
+    )
+    .await;
+    for member in ["nodegroupArn", "createdAt", "status"] {
+        assert_eq!(
+            described.body["nodegroup"][member], created.body["nodegroup"][member],
+            "the refused replays leave {member} as the create reported it, got {described:?}"
+        );
+    }
 }
 
 /// The sentence belongs to the OPERATION: a cluster whose name is taken is refused

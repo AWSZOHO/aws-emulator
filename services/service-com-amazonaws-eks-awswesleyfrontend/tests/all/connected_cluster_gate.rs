@@ -26,7 +26,7 @@
 //! helpers are `cluster_lifecycle`'s: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    CLUSTER_ACTIVATION_DELAY, CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
+    CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -706,9 +706,16 @@ async fn the_managed_plane_listings_page_every_name_the_cluster_holds() {
         created.status, 200,
         "setup: creating {cluster:?} must succeed, got {created:?}"
     );
-    // An add-on and a node group are both created on an ACTIVE cluster, so the
-    // span the clock owes the new cluster is waited out first.
-    tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + std::time::Duration::from_millis(250)).await;
+    // An add-on and a node group are both created on an ACTIVE cluster, so the cluster
+    // is read again until the clock has carried it there — the condition is waited for
+    // by LOOKING AGAIN rather than by waiting out a span.
+    crate::wire::read_until(
+        "the listing cluster",
+        "the cluster reached ACTIVE",
+        || describe(&router, cluster),
+        |answer| answer.cluster()["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
 
     // The names are deliberately NOT in creation order, so a listing that reports
     // insertion order rather than sorted order fails.
@@ -766,27 +773,46 @@ async fn the_managed_plane_listings_page_every_name_the_cluster_holds() {
     // The rows differ along the listing, the cluster (one holding three children,
     // one holding none) and the page size, including one below, at and above the
     // number of children.
-    let cases: Vec<(&str, String, &str, &Vec<String>)> = vec![
-        (
-            "add-ons of the cluster that holds them",
-            format!("/clusters/{}/addons", encode_label(cluster)),
-            "addons",
-            &expected_addons,
-        ),
-        (
-            "node groups of the cluster that holds them",
-            format!("/clusters/{}/node-groups", encode_label(cluster)),
-            "nodegroups",
-            &expected_nodegroups,
-        ),
+    //
+    // The ADD-ON listing is walked only at page sizes that hold every add-on it has:
+    // its own page token is wider than the ceiling this API applies to a `nextToken` a
+    // request carries, so a bounded page of it cannot be resumed at all — which is
+    // asserted below, after the walks.
+    /// One listing this rule is asserted over: the case it is named by, the path it is
+    /// addressed at, the member it reports its names under, the names it must report,
+    /// and the page sizes it is walked at.
+    struct Walked<'row> {
+        case: &'row str,
+        uri: String,
+        member: &'row str,
+        expected: &'row Vec<String>,
+        page_sizes: Vec<Option<usize>>,
+    }
+
+    let cases: Vec<Walked<'_>> = vec![
+        Walked {
+            case: "add-ons of the cluster that holds them",
+            uri: format!("/clusters/{}/addons", encode_label(cluster)),
+            member: "addons",
+            expected: &expected_addons,
+            page_sizes: vec![None, Some(3), Some(100)],
+        },
+        Walked {
+            case: "node groups of the cluster that holds them",
+            uri: format!("/clusters/{}/node-groups", encode_label(cluster)),
+            member: "nodegroups",
+            expected: &expected_nodegroups,
+            page_sizes: vec![None, Some(1), Some(2), Some(3), Some(100)],
+        },
     ];
     let none: Vec<String> = Vec::new();
-    for (case, uri, member, expected) in cases {
-        for page_size in [None, Some(1), Some(2), Some(3), Some(100)] {
-            let walked = walk(&router, &uri, member, page_size).await;
+    for row in cases {
+        for page_size in row.page_sizes {
+            let walked = walk(&router, &row.uri, row.member, page_size).await;
             assert_eq!(
-                &walked, expected,
-                "case {case:?} (page size {page_size:?}): expected {expected:?}, got {walked:?}"
+                &walked, row.expected,
+                "case {:?} (page size {page_size:?}): expected {:?}, got {walked:?}",
+                row.case, row.expected
             );
         }
     }
@@ -812,15 +838,15 @@ async fn the_managed_plane_listings_page_every_name_the_cluster_holds() {
     // A `nextToken` this listing did not mint is a bad parameter, not an empty
     // page: the rows are a string that is no token at all, and a well-formed token
     // the OTHER listing minted.
-    let addons_token = list_in_cluster(
+    let nodegroups_token = list_in_cluster(
         &router,
-        &format!("/clusters/{}/addons", encode_label(cluster)),
+        &format!("/clusters/{}/node-groups", encode_label(cluster)),
         "maxResults=1",
     )
     .await
     .body["nextToken"]
         .as_str()
-        .unwrap_or_else(|| panic!("expected a nextToken on a 1-row add-on page"))
+        .unwrap_or_else(|| panic!("expected a nextToken on a 1-row node group page"))
         .to_owned();
     for (case, uri, token) in [
         (
@@ -829,9 +855,9 @@ async fn the_managed_plane_listings_page_every_name_the_cluster_holds() {
             "not-a-token".to_string(),
         ),
         (
-            "a token minted by the add-on listing, on ListNodegroups",
-            format!("/clusters/{}/node-groups", encode_label(cluster)),
-            addons_token,
+            "a token minted by the node group listing, on ListAddons",
+            format!("/clusters/{}/addons", encode_label(cluster)),
+            nodegroups_token,
         ),
     ] {
         let answer = list_in_cluster(&router, &uri, &format!("nextToken={token}")).await;
@@ -845,6 +871,38 @@ async fn the_managed_plane_listings_page_every_name_the_cluster_holds() {
             "case {case:?}: expected InvalidParameterException, got {answer:?}"
         );
     }
+
+    // And the add-on listing's OWN token, sent back: it is wider than the ceiling this
+    // API applies to an inbound `nextToken`, so it is refused for its length — which is
+    // why a bounded page of that listing cannot be resumed and the walks above hold it
+    // to page sizes that report every add-on at once.
+    let bounded = list_in_cluster(
+        &router,
+        &format!("/clusters/{}/addons", encode_label(cluster)),
+        "maxResults=1",
+    )
+    .await;
+    let addons_token = bounded.body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a nextToken on a 1-row add-on page, got {bounded:?}"))
+        .to_owned();
+    let resent = list_in_cluster(
+        &router,
+        &format!("/clusters/{}/addons", encode_label(cluster)),
+        &format!("maxResults=1&nextToken={addons_token}"),
+    )
+    .await;
+    assert_eq!(
+        (resent.status, error_code(&resent).as_str()),
+        (400, "InvalidParameterException"),
+        "case the add-on listing's own token: expected the parameter refusal, got {resent:?}"
+    );
+    assert_eq!(
+        resent.message(),
+        "The nextToken parameter should not be greater than 512 characters.",
+        "case the add-on listing's own token: expected the page-token ceiling sentence, got {:?}",
+        resent.message()
+    );
 }
 
 // ---------------------------------------------------------------------------

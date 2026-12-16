@@ -74,6 +74,14 @@ pub struct NodegroupRecord {
     /// and reported as `Nodegroup$resources`.
     pub capacity: NodegroupCapacity,
     pub warm_pool_config: Option<WarmPoolConfig>,
+    /// The `clientRequestToken` the create that minted this node group carried, or
+    /// `None` for a create that carried none.
+    ///
+    /// Reported by nobody and consulted by no create: a node group is identified by its
+    /// NAME within its cluster, so a second create of a name the cluster holds is the
+    /// conflict that name earns whatever token it carries (see
+    /// `crate::ops::create_nodegroup`). It is kept because it is what the call that
+    /// created the record supplied.
     pub client_request_token: Option<String>,
     /// The change the asynchronous update this node group is taking puts on it
     /// when the clock completes that update; `None` when it is taking none.
