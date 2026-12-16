@@ -20,7 +20,15 @@ pub struct UpdateAutomatedReasoningPolicyAnnotationsInput {
     pub last_updated_annotation_set_hash: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#UpdateAutomatedReasoningPolicyAnnotationsResponse")]
+/// `UpdateAutomatedReasoningPolicyAnnotationsResponse`. Its schema and codec come from
+/// [`bedrock_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",
+/// operation="UpdateAutomatedReasoningPolicyAnnotations")`), which the derive does not put
+/// on a member schema — see `types/date_time_wire.rs` for that whole story.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct UpdateAutomatedReasoningPolicyAnnotationsOutput {
     pub policy_arn: String,
@@ -28,4 +36,30 @@ pub struct UpdateAutomatedReasoningPolicyAnnotationsOutput {
     pub annotation_set_hash: String,
     pub updated_at: ::aws_smithy_types::DateTime,
 }
+
+bedrock_schema_and_codec!(
+    UpdateAutomatedReasoningPolicyAnnotationsOutput,
+    UPDATE_AUTOMATED_REASONING_POLICY_ANNOTATIONS_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrock#UpdateAutomatedReasoningPolicyAnnotationsResponse",
+    "com.amazonaws.bedrock",
+    "UpdateAutomatedReasoningPolicyAnnotationsResponse",
+    (M_POLICY_ARN, policy_arn, "policyArn", 0, req, string),
+    (
+        M_BUILD_WORKFLOW_ID,
+        build_workflow_id,
+        "buildWorkflowId",
+        1,
+        req,
+        string
+    ),
+    (
+        M_ANNOTATION_SET_HASH,
+        annotation_set_hash,
+        "annotationSetHash",
+        2,
+        req,
+        string
+    ),
+    (M_UPDATED_AT, updated_at, "updatedAt", 3, req, date_time),
+);
 
