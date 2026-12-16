@@ -87,7 +87,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateRegistration
 
 - **Input:** `RegistrationType` (string, len 1..64, pattern ^[A-Za-z0-9_]+$, required), `Tags` (list<Tag>, len ..200), `ClientToken` (string, len 1..64, pattern ^[!-~]+$, @idempotencyToken)
-- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `RegistrationType` (string, len 1..64, pattern ^[A-Za-z0-9_]+$, required), `RegistrationStatus` (string, one of: AWS_REVIEWING | CLOSED | COMPLETE | CREATED | DELETED | PROVISIONING | REQUIRES_AUTHENTICATION | REQUIRES_UPDATES | REVIEWING | SUBMITTED, required), `CurrentVersionNumber` (long, range 1..100000, required), `AdditionalAttributes` (map<string,string>), `Tags` (list<Tag>, len ..200), `CreatedTimestamp` (timestamp, required)
+- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `RegistrationType` (string, len 1..64, pattern ^[A-Za-z0-9_]+$, required), `RegistrationStatus` (string, one of: ARCHIVED | AWS_REVIEWING | CLOSED | COMPLETE | CREATED | DELETED | PROVISIONING | REQUIRES_AUTHENTICATION | REQUIRES_UPDATES | REVIEWING | SUBMITTED, required), `CurrentVersionNumber` (long, range 1..100000, required), `AdditionalAttributes` (map<string,string>), `Tags` (list<Tag>, len ..200), `CreatedTimestamp` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## CreateRegistrationAssociation
@@ -105,7 +105,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateRegistrationVersion
 
 - **Input:** `RegistrationId` (string, len 1..256, pattern ^[A-Za-z0-9_:/-]+$, required)
-- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required)
+- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | PARTIALLY_APPROVED | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## CreateVerifiedDestinationNumber
@@ -213,7 +213,7 @@ contents — read that shape in the model above when you need its own members.
 ## DeleteRegistration
 
 - **Input:** `RegistrationId` (string, len 1..256, pattern ^[A-Za-z0-9_:/-]+$, required)
-- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `RegistrationType` (string, len 1..64, pattern ^[A-Za-z0-9_]+$, required), `RegistrationStatus` (string, one of: AWS_REVIEWING | CLOSED | COMPLETE | CREATED | DELETED | PROVISIONING | REQUIRES_AUTHENTICATION | REQUIRES_UPDATES | REVIEWING | SUBMITTED, required), `CurrentVersionNumber` (long, range 1..100000, required), `ApprovedVersionNumber` (long, range 1..100000), `LatestDeniedVersionNumber` (long, range 1..100000), `AdditionalAttributes` (map<string,string>), `CreatedTimestamp` (timestamp, required)
+- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `RegistrationType` (string, len 1..64, pattern ^[A-Za-z0-9_]+$, required), `RegistrationStatus` (string, one of: ARCHIVED | AWS_REVIEWING | CLOSED | COMPLETE | CREATED | DELETED | PROVISIONING | REQUIRES_AUTHENTICATION | REQUIRES_UPDATES | REVIEWING | SUBMITTED, required), `CurrentVersionNumber` (long, range 1..100000, required), `ApprovedVersionNumber` (long, range 1..100000), `LatestDeniedVersionNumber` (long, range 1..100000), `AdditionalAttributes` (map<string,string>), `CreatedTimestamp` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## DeleteRegistrationAttachment
@@ -428,7 +428,7 @@ contents — read that shape in the model above when you need its own members.
 ## DiscardRegistrationVersion
 
 - **Input:** `RegistrationId` (string, len 1..256, pattern ^[A-Za-z0-9_:/-]+$, required)
-- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required)
+- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | PARTIALLY_APPROVED | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## GetProtectConfigurationCountryRuleSet
@@ -643,7 +643,7 @@ contents — read that shape in the model above when you need its own members.
 ## SubmitRegistrationVersion
 
 - **Input:** `RegistrationId` (string, len 1..256, pattern ^[A-Za-z0-9_:/-]+$, required), `AwsReview` (boolean, default false, required)
-- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required), `AwsReview` (boolean, default false, required)
+- **Output:** `RegistrationArn` (string, required), `RegistrationId` (string, required), `VersionNumber` (long, range 1..100000, required), `RegistrationVersionStatus` (string, one of: APPROVED | ARCHIVED | AWS_REVIEWING | DENIED | DISCARDED | DRAFT | PARTIALLY_APPROVED | REQUIRES_AUTHENTICATION | REQUIRES_OFFLINE_REVIEW | REVIEWING | REVOKED | SUBMITTED, required), `RegistrationVersionStatusHistory` (RegistrationVersionStatusHistory, required), `AwsReview` (boolean, default false, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## TagResource

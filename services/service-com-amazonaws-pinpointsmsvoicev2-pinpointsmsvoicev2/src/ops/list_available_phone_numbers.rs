@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAvailablePhoneNumbers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAvailablePhoneNumbers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAvailablePhoneNumbers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the numbers of this account's searchable inventory
+//! ([`crate::state::available_numbers`]) that are still available to request, narrowed by
+//! the country, the number type, the capabilities and the `NumberPreference` the request
+//! names, and paged through that one ascending order.
+//!
+//! Every number it reports is one `RequestPhoneNumber` can lease, and a number this account
+//! already holds is reported by neither — so a search, a lease and a release are three
+//! views of the same inventory.
 //!
 //! ## Shape of an operation
 //!
@@ -133,6 +133,19 @@ pub enum ListAvailablePhoneNumbersErrorModeled {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type ListAvailablePhoneNumbersError = crate::scaffolded::Scaffolded<ListAvailablePhoneNumbersErrorModeled>;
 
+/// The prefix every `NextToken` this operation issues carries, and which one it accepts
+/// must carry, so a cursor another paginated read issued is not one of this one's.
+const NEXT_TOKEN_PREFIX: &str = "lapn-";
+
+/// How many numbers one page holds when the request names no `MaxResults`: "if you don't
+/// specify a value, the default is 10", which is also the most `AvailablePhoneNumberList`
+/// can carry.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// The `ResourceType` a `RegistrationId` that names nothing this account holds is reported
+/// under.
+const REGISTRATION_RESOURCE_TYPE: &str = "registration";
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -179,18 +192,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAvailablePhoneNumbers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAvailablePhoneNumbersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAvailablePhoneNumbers"))
+        let _ = ctx;
+
+        // `NumberPreference` narrows the search to the numbers whose digits match the
+        // pattern it names, read by the one helper the lease reads it with.
+        let preference = match crate::state::read_number_preference(
+            input.number_preference.as_deref(),
+        ) {
+            Ok(preference) => preference,
+            Err(rejection) => {
+                return Err(ListAvailablePhoneNumbersErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message),
+                        reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NUMBER_PREFERENCE_FIELD.to_string(),
+                            message: rejection.field_message,
+                        }]),
+                    },
+                )
+                .into());
+            }
+        };
+
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListAvailablePhoneNumbersErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the phone-number store is unavailable".to_string()),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        // A search reports; it never writes. The guard is taken read-only.
+        let state = store.lock();
+
+        // `RegistrationId` names "the registration associated with the request", by id or
+        // by ARN, so one this account holds no registration under names no registration at
+        // all.
+        if let Some(named) = input.registration_id.as_deref() {
+            let id = crate::state::name_from_name_or_arn(named);
+            if !state.registrations.contains_key(id) {
+                return Err(
+                    ListAvailablePhoneNumbersErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::resource_not_found_message(
+                                REGISTRATION_RESOURCE_TYPE,
+                                id,
+                            )),
+                            resource_type: Some(REGISTRATION_RESOURCE_TYPE.to_string()),
+                            resource_id: Some(id.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The inventory holds numbers of ONE country and ONE number type, each supporting
+        // the capabilities that kind of number carries. A search outside that — another
+        // country, another type, or a capability such a number does not support — matches no
+        // number rather than an error: "if no numbers match your search, this operation
+        // returns an empty list rather than an error".
+        let available: Vec<String> = if crate::state::inventory_holds(
+            &input.iso_country_code,
+            &input.number_type,
+            &input.number_capabilities,
+        ) {
+            state.available_phone_numbers(preference)
+        } else {
+            Vec::new()
+        };
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            available.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(ListAvailablePhoneNumbersErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message.to_string()),
+                        reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                            message: rejection.field_message.to_string(),
+                        }]),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // `MaxResults` caps one page, and a request that names none takes the documented
+        // default rather than the whole inventory: `AvailablePhoneNumberList` holds at most
+        // ten numbers.
+        let end = crate::state::page_end(
+            start,
+            Some(input.max_results.unwrap_or(DEFAULT_MAX_RESULTS)),
+            available.len(),
+        );
+        let next_token =
+            (end < available.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(ListAvailablePhoneNumbersOutput {
+            available_phone_numbers: available[start..end].to_vec(),
+            next_token,
+        })
     }
 }

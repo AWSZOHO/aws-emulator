@@ -340,7 +340,7 @@ pub const REGISTRATION_FILTER_NAME_VALUES: &[&str] = &["registration-status", "r
 
 
 /// The values `RegistrationStatus` accepts on the wire.
-pub const REGISTRATION_STATUS_VALUES: &[&str] = &["AWS_REVIEWING", "CLOSED", "COMPLETE", "CREATED", "DELETED", "PROVISIONING", "REQUIRES_AUTHENTICATION", "REQUIRES_UPDATES", "REVIEWING", "SUBMITTED"];
+pub const REGISTRATION_STATUS_VALUES: &[&str] = &["ARCHIVED", "AWS_REVIEWING", "CLOSED", "COMPLETE", "CREATED", "DELETED", "PROVISIONING", "REQUIRES_AUTHENTICATION", "REQUIRES_UPDATES", "REVIEWING", "SUBMITTED"];
 
 
 /// The values `RegistrationTypeFilterName` accepts on the wire.
@@ -352,7 +352,7 @@ pub const REGISTRATION_VERSION_FILTER_NAME_VALUES: &[&str] = &["registration-ver
 
 
 /// The values `RegistrationVersionStatus` accepts on the wire.
-pub const REGISTRATION_VERSION_STATUS_VALUES: &[&str] = &["APPROVED", "ARCHIVED", "AWS_REVIEWING", "DENIED", "DISCARDED", "DRAFT", "REQUIRES_AUTHENTICATION", "REQUIRES_OFFLINE_REVIEW", "REVIEWING", "REVOKED", "SUBMITTED"];
+pub const REGISTRATION_VERSION_STATUS_VALUES: &[&str] = &["APPROVED", "ARCHIVED", "AWS_REVIEWING", "DENIED", "DISCARDED", "DRAFT", "PARTIALLY_APPROVED", "REQUIRES_AUTHENTICATION", "REQUIRES_OFFLINE_REVIEW", "REVIEWING", "REVOKED", "SUBMITTED"];
 
 
 /// The values `RequestableNumberType` accepts on the wire.

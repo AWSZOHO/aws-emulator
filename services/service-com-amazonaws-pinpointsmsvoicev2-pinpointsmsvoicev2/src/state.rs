@@ -31,6 +31,12 @@ pub mod pools;
 pub mod phone_numbers;
 pub use phone_numbers::*;
 
+/// The numbers available to request: the inventory `ListAvailablePhoneNumbers` reports and
+/// `RequestPhoneNumber` leases out of, and the digit pattern a `NumberPreference` selects
+/// one of them with.
+pub mod available_numbers;
+pub use available_numbers::*;
+
 pub use pools::{
     pool_active_at, OriginationIdentity, PoolRecord, KEYWORDS_PER_POOL_REASON,
     MAX_POOLS_PER_ACCOUNT, MESSAGE_TYPE_MISMATCH_REASON, POOLED_NUMBER_REASON, POOL_ACTIVE,

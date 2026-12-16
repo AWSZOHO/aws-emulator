@@ -236,24 +236,46 @@ impl PhoneNumberRecord {
     }
 }
 
+/// What one lease is for: the members of a `RequestPhoneNumber` that decide which number
+/// is leased and what that lease reports.
+///
+/// The kind of number is what its price and its send rates follow from, so the four
+/// members travel together to the one place a lease is minted rather than as a row of
+/// positional arguments.
+#[derive(Debug, Clone)]
+pub struct RequestedNumber {
+    pub iso_country_code: String,
+    pub message_type: String,
+    pub number_capabilities: Vec<String>,
+    pub number_type: String,
+    /// The number taken out of the searchable inventory
+    /// ([`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::available_phone_numbers`]),
+    /// which is what a request naming a `NumberPreference` leases; a request that names
+    /// none is handed a synthetic number instead.
+    pub selected: Option<String>,
+}
+
 impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// Lease one phone number into the store and answer its `PhoneNumberId`.
     ///
     /// The ONE place a lease is minted: the `PhoneNumberId` is drawn through
-    /// [`unused_minted_id`] and the ARN is built from it, while the synthetic E.164
-    /// number comes from the monotonic [`Self::next_sequence`], so no two leases collide on
+    /// [`unused_minted_id`] and the ARN is built from it, so no two leases collide on
     /// either; and every member a fresh lease does not get from its request starts at
     /// the value the model declares as that member's default. A caller-driven lease
     /// overwrites the optional members on the stored record afterwards.
     pub fn lease_phone_number(
         &mut self,
         region: &str,
-        iso_country_code: String,
-        message_type: String,
-        number_capabilities: Vec<String>,
-        number_type: String,
+        requested: RequestedNumber,
         now: SystemTime,
     ) -> String {
+        let RequestedNumber {
+            iso_country_code,
+            message_type,
+            number_capabilities,
+            number_type,
+            selected,
+        } = requested;
         let sequence = self.next_sequence();
         let id = unused_minted_id(PHONE_NUMBER_ID_PREFIX, |candidate| {
             self.phone_numbers.contains_key(candidate)
@@ -265,11 +287,12 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 &format!("phone-number/{id}"),
             ),
             id: id.clone(),
-            // A synthetic number from one reserved range, minted from the monotonic
-            // sequence so no two leases collide. It satisfies `PhoneNumber`
+            // The number the request selected out of the searchable inventory, or a
+            // synthetic number from one reserved range, minted from the monotonic
+            // sequence so no two leases collide. Either satisfies `PhoneNumber`
             // (`^\+?[1-9][0-9]{1,18}$`); the emulator does not claim country-correct
             // numbering, because no numbering plan is available to it.
-            phone_number: format!("+1555{sequence:07}"),
+            phone_number: selected.unwrap_or_else(|| format!("+1555{sequence:07}")),
             // The lease is handed back still coming up, and reaches `ACTIVE` once its
             // `provisioning_span` is up — which for a number this service serves itself is
             // the instant of this request, so the next call to read it reports it active.
@@ -404,10 +427,13 @@ mod tests {
             let mut state = ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default();
             let id = state.lease_phone_number(
                 "us-east-1",
-                "US".to_string(),
-                "TRANSACTIONAL".to_string(),
-                vec!["SMS".to_string()],
-                (*number_type).to_string(),
+                RequestedNumber {
+                    iso_country_code: "US".to_string(),
+                    message_type: "TRANSACTIONAL".to_string(),
+                    number_capabilities: vec!["SMS".to_string()],
+                    number_type: (*number_type).to_string(),
+                    selected: None,
+                },
                 REQUESTED_AT,
             );
             let span = provisioning_span(number_type);

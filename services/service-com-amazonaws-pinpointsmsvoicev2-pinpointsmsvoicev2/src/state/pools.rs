@@ -341,7 +341,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::state::{NUMBER_PROVISIONING_SPAN, SELF_SERVED_NUMBER_TYPES};
+    use crate::state::{RequestedNumber, NUMBER_PROVISIONING_SPAN, SELF_SERVED_NUMBER_TYPES};
 
     /// An instant the identities under test are requested at, so the test drives the clock
     /// instead of waiting for it.
@@ -368,10 +368,13 @@ mod tests {
             let mut state = ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default();
             let number = state.lease_phone_number(
                 "us-east-1",
-                "US".to_string(),
-                "TRANSACTIONAL".to_string(),
-                vec!["SMS".to_string()],
-                (*number_type).to_string(),
+                RequestedNumber {
+                    iso_country_code: "US".to_string(),
+                    message_type: "TRANSACTIONAL".to_string(),
+                    number_capabilities: vec!["SMS".to_string()],
+                    number_type: (*number_type).to_string(),
+                    selected: None,
+                },
                 REQUESTED_AT,
             );
             // The pool is created in the same breath as the lease, which is the shape of

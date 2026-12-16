@@ -14,6 +14,15 @@
 //! after it reports it `ACTIVE` — carrying the lease price its number type and country
 //! are published at ([`crate::state::monthly_leasing_price`]).
 //!
+//! A request that names a `NumberPreference` is leased a number out of the searchable
+//! inventory [`crate::ops::list_available_phone_numbers`] reports
+//! ([`crate::state::available_numbers`]), so the number it is handed really does match the
+//! digit pattern it asked for and no second caller can be handed the same one. A request
+//! for a kind of number that inventory holds — the country, number type and capabilities
+//! [`crate::state::inventory_holds`] names — takes the first available one of it even when
+//! it names no preference, so a search, a lease and a release are three views of the same
+//! inventory; every other kind of number keeps its synthetic number.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -236,27 +245,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx);
 
-        // `NumberPreference` asks the service to pick a number matching a pattern out of
-        // its available inventory. This emulator has no inventory to select from, so it
-        // cannot satisfy such a request; refuse it rather than hand back a number that
-        // does not match what was asked for.
-        if input.number_preference.is_some() {
-            return Err(RequestPhoneNumberErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(
-                        "NumberPreference is not supported: this emulator mints a synthetic \
-                         number and has no number inventory to select from"
-                            .to_string(),
-                    ),
-                    reason: Some("INVALID_PARAMETER".to_string()),
-                    fields: Some(vec![ValidationExceptionField {
-                        name: "NumberPreference".to_string(),
-                        message: "no selectable number inventory exists".to_string(),
-                    }]),
-                },
-            )
-            .into());
-        }
+        // `NumberPreference` asks for a number matching a digit pattern, which is selected
+        // out of the inventory `ListAvailablePhoneNumbers` reports. Reading the member is
+        // the first thing done with it, so a preference no number can be selected by is
+        // refused before anything is leased.
+        let preference = match crate::state::read_number_preference(
+            input.number_preference.as_deref(),
+        ) {
+            Ok(preference) => preference,
+            Err(rejection) => {
+                return Err(RequestPhoneNumberErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message),
+                        reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NUMBER_PREFERENCE_FIELD.to_string(),
+                            message: rejection.field_message,
+                        }]),
+                    },
+                )
+                .into());
+            }
+        };
 
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(RequestPhoneNumberErrorModeled::InternalServerException(
@@ -287,6 +297,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.international_sending_enabled.unwrap_or(false).to_string(),
             input.deletion_protection_enabled.unwrap_or(false).to_string(),
         ];
+        if let Some(preference) = preference {
+            fingerprinted.push(preference.preference_type.to_string());
+            fingerprinted.push(preference.filters.join(","));
+        }
         for tag in input.tags.iter().flatten() {
             fingerprinted.push(format!("{}={}", tag.key, tag.value));
         }
@@ -335,15 +349,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The lease itself is minted by the store (so the id, the ARN and the synthetic
-        // number come from the one monotonic sequence), and this request's optional
-        // members are written onto the stored record afterwards.
+        // Which numbers this request can be leased follows from the kind of number it asks
+        // for: the inventory holds one country and one number type, each supporting the
+        // capabilities that kind of number carries, and the search applies the same rule —
+        // so a lease takes exactly a number a search for the same request would report.
+        let from_inventory = crate::state::inventory_holds(
+            &input.iso_country_code,
+            &input.number_type,
+            &input.number_capabilities,
+        );
+        let available = if from_inventory {
+            state.available_phone_numbers(preference)
+        } else {
+            Vec::new()
+        };
+        let selected = match preference {
+            // A preference says which numbers are acceptable, so when none of the available
+            // ones is — including when the request asks for a kind of number the inventory
+            // holds none of — there is no number to lease and none is minted in its place.
+            Some(preference) => {
+                let Some(number) = available.into_iter().next() else {
+                    let named = preference.filters.join(",");
+                    return Err(
+                        RequestPhoneNumberErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::resource_not_found_message(
+                                    PHONE_NUMBER_RESOURCE,
+                                    &named,
+                                )),
+                                resource_type: Some(PHONE_NUMBER_RESOURCE.to_string()),
+                                resource_id: Some(named),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                Some(number)
+            }
+            // A request that names no preference accepts any number of the kind it asks
+            // for: the first available one of the inventory, and a synthetic number when
+            // the inventory holds none of that kind or has none left.
+            None => available.into_iter().next(),
+        };
+
+        // The lease itself is minted by the store (so the id and the ARN come from the one
+        // monotonic sequence), and this request's optional members are written onto the
+        // stored record afterwards.
         let id = state.lease_phone_number(
             &region,
-            input.iso_country_code,
-            input.message_type,
-            input.number_capabilities,
-            input.number_type,
+            crate::state::RequestedNumber {
+                iso_country_code: input.iso_country_code,
+                message_type: input.message_type,
+                number_capabilities: input.number_capabilities,
+                number_type: input.number_type,
+                selected,
+            },
             now,
         );
         {
@@ -373,6 +433,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(phone_number_output(stored))
     }
 }
+
+/// The `ResourceType` a number this account holds no lease of is reported under, which is
+/// also the one a preference no available number matches names.
+const PHONE_NUMBER_RESOURCE: &str = "phone-number";
 
 /// The response for one stored number, every member read from the record.
 fn phone_number_output(record: &crate::state::PhoneNumberRecord) -> RequestPhoneNumberOutput {
