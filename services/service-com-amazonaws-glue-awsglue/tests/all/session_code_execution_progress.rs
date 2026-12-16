@@ -5,26 +5,29 @@
 //! output carries, and the `Id` space the statements of a session are addressed by.
 //!
 //! RULE: a session and a statement each report their code execution as a SHARE of what there is
-//! to run — all of it once there is none left to wait for, none while there still is — the
-//! `Status` of a statement's output is the status of the EXECUTION that produced it rather than
-//! the state the statement itself rests in, that output's text is what the code WROTE with the
-//! terminator of its last line dropped, and the `Id` a session mints for its first statement is
-//! the one the model documents as that member's default, the sequence counting up from there.
+//! to run — all of it once there is none left to wait for, none while there still is — but a
+//! LISTING of sessions publishes no such share: it serves `Session$Progress` as that member's
+//! own modelled default for every session it pages over. The `Status` of a statement's output is
+//! the status of the EXECUTION that produced it rather than the state the statement itself rests
+//! in, that output's text is what the code WROTE with the terminator of its last line dropped,
+//! and the `Id` a session mints for its first statement is the one the model documents as that
+//! member's default, the sequence counting up from there.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour over state the service really holds.
 //!
-//! The rows differ along what the rule generalises over: the status the session is in and how
-//! many of its statements have finished, what a cell's execution came to, and what shape the
-//! text a cell wrote has. The spans a statement's lifecycle takes are made due THROUGH THE
-//! STORE rather than slept for, so nothing here depends on how fast the host runs.
+//! The rows differ along what the rule generalises over: the status the session is in, how many
+//! of its statements have finished and how far along they are, what a cell's execution came to,
+//! and what shape the text a cell wrote has. The spans a statement's lifecycle takes are made
+//! due THROUGH THE STORE rather than slept for, so nothing here depends on how fast the host
+//! runs.
 
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    ComAmazonawsGlueAwsglueState, StatementEntry, FIRST_STATEMENT_ID,
+    ComAmazonawsGlueAwsglueState, StatementEntry, FIRST_STATEMENT_ID, SESSION_PROGRESS,
     STATEMENT_OUTPUT_STATUS_ERROR, STATEMENT_OUTPUT_STATUS_OK,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -114,6 +117,19 @@ async fn read_session(router: &MultiServiceRouter, id: &str) -> Value {
         .unwrap_or_else(|| panic!("GetSession must answer a Session, got {read}"))
 }
 
+/// The `Session` the `ListSessions` listing reports for `id`: the other reader of the same
+/// record, so a member the two disagree on is a member one of them invented.
+async fn listed_session(router: &MultiServiceRouter, id: &str) -> Value {
+    let listed = ok(router, "ListSessions", &json!({})).await;
+    listed["Sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListSessions must answer a Sessions list, got {listed}"))
+        .iter()
+        .find(|session| session["Id"].as_str() == Some(id))
+        .cloned()
+        .unwrap_or_else(|| panic!("ListSessions must list the session {id:?}, got {listed}"))
+}
+
 /// The `Progress` a read reports, which every reader of a session or a statement reports as a
 /// figure rather than leaving absent: both members carry a documented `default`, so a client
 /// reads the share off the answer instead of inferring it from a missing member.
@@ -132,11 +148,14 @@ fn assert_progress(case: &str, read: &Value, expected: f64) {
     );
 }
 
-/// The progress a session reports is the share of the code it has taken that it has nothing
-/// left to run of, and none of it at all while its runtime has not come up.
+/// The progress the READ of a session reports is the share of the code it has taken that it
+/// has nothing left to run of, and none of it at all while its runtime has not come up —
+/// while the LISTING beside it publishes no share at all: every listed session carries the
+/// modelled default of `Session$Progress`, whatever that session has taken or finished.
 ///
 /// The rows span the two things that share turns on: whether the session's own runtime has come
-/// up, and how many of the statements it has taken have finished.
+/// up, and how many of the statements it has taken have finished. Each row is asserted through
+/// BOTH readers, so the listing cannot pick the read's figure up and the read cannot lose it.
 #[tokio::test]
 async fn a_session_reports_the_share_of_its_code_it_has_nothing_left_to_run() {
     // (case, the session, the status it is held in, how its statements are held, the share)
@@ -245,12 +264,28 @@ async fn a_session_reports_the_share_of_its_code_it_has_nothing_left_to_run() {
             "case {case}: the row's session must be held in {status}, got {read}"
         );
         assert_progress(case, &read, *expected);
+
+        // The listing of the same record publishes the member's modelled default instead of
+        // that share, and everything else it reports is what the read reports.
+        let listed = listed_session(&router, session).await;
+        assert_progress(case, &listed, SESSION_PROGRESS);
+        assert_eq!(
+            listed["Status"].as_str(),
+            read["Status"].as_str(),
+            "case {case}: the listing must report the status the read does, got {listed}"
+        );
+        assert_eq!(
+            listed["Role"].as_str(),
+            read["Role"].as_str(),
+            "case {case}: the listing must report the role the read does, got {listed}"
+        );
     }
 }
 
 /// A statement reports all of its code execution once it has come to rest and none of it
-/// before, its output names the status of the EXECUTION that produced it, and the session it
-/// runs on reports the same share the statement does.
+/// before, its output names the status of the EXECUTION that produced it, the READ of the
+/// session it runs on reports the same share the statement does, and the LISTING of that
+/// session reports the modelled default throughout.
 ///
 /// The rows differ along what the cell's own execution came to.
 #[tokio::test]
@@ -286,6 +321,13 @@ async fn a_statement_reports_its_execution_and_the_status_that_execution_came_to
         let submitted = get(&router, session, id).await;
         assert_progress(case, &submitted, NONE_OF_IT);
         assert_progress(case, &read_session(&router, session).await, NONE_OF_IT);
+        // The listing publishes no share of a session's code execution, before the code has
+        // run as much as after it.
+        assert_progress(
+            case,
+            &listed_session(&router, session).await,
+            SESSION_PROGRESS,
+        );
 
         let settled = statement_at_rest(&router, &engine, session, id).await;
         assert_eq!(
@@ -318,8 +360,14 @@ async fn a_statement_reports_its_execution_and_the_status_that_execution_came_to
             Some(*status),
             "case {case}: the listing must report the status the read does, got {first}"
         );
-        // A session with nothing left to run reports all of its code execution.
+        // A session with nothing left to run reports all of its code execution to the read of
+        // it, and the listing beside that read still reports the member's modelled default.
         assert_progress(case, &read_session(&router, session).await, ALL_OF_IT);
+        assert_progress(
+            case,
+            &listed_session(&router, session).await,
+            SESSION_PROGRESS,
+        );
     }
 }
 

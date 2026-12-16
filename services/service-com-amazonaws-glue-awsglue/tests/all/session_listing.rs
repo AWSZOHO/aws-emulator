@@ -6,7 +6,10 @@
 //! Region it is served in holds, from the same records `CreateSession` wrote and `GetSession`
 //! reads back, narrowed to those carrying every pair a `Tags` filter names, in `Id` order and
 //! one `MaxResults`-sized page at a time with a `NextToken` that resumes the walk; an
-//! endpoint holding no session has an EMPTY listing, not a refusal.
+//! endpoint holding no session has an EMPTY listing, not a refusal. The one member a listed
+//! session does not take from that record is `Session$Progress`, which a listing serves as
+//! that member's own modelled default rather than the code execution figure the single read
+//! publishes.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -21,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::SESSION_SETTLES_AFTER;
+use service_com_amazonaws_glue_awsglue::state::{SESSION_PROGRESS, SESSION_SETTLES_AFTER};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::statements::rewind_session;
@@ -165,14 +168,11 @@ async fn every_stored_session_is_listed_and_paged() {
             "case {case:?}: expected every stored session id in id order, got {listed:?}"
         );
         // An id the listing reports is a session `GetSession` resolves, and the projection
-        // the listing served is the one that read serves: one record, two readers.
+        // the listing served is the one that read serves — one record, two readers — bar the
+        // one member a listing does not publish.
         for (id, session) in listed.iter().zip(projected.iter()) {
             let read = list_one(&router, id).await;
-            assert_eq!(
-                &read, session,
-                "case {case:?}: GetSession({id}) must report the session the listing reported, \
-                 got {read} against {session}"
-            );
+            assert_listing_agrees_with_the_read(case, id, session, &read);
         }
     }
 }
@@ -188,6 +188,31 @@ async fn list_one(router: &MultiServiceRouter, id: &str) -> Value {
         .get("Session")
         .cloned()
         .unwrap_or_else(|| panic!("GetSession must report a Session, got {parsed}"))
+}
+
+/// Assert that the listed session `listed` and the single read `read` of the same record agree
+/// on every member, and that the listing served `Session$Progress` as that member's own
+/// modelled default: the code execution a session has got through is published by the read of
+/// it and not by the page it appears on.
+fn assert_listing_agrees_with_the_read(case: &str, id: &str, listed: &Value, read: &Value) {
+    assert_eq!(
+        listed["Progress"].as_f64(),
+        Some(SESSION_PROGRESS),
+        "case {case:?}: the listing must report the modelled default for Progress, got {listed}"
+    );
+    let compared = |session: &Value| {
+        let mut session = session.clone();
+        if let Some(members) = session.as_object_mut() {
+            members.remove("Progress");
+        }
+        session
+    };
+    assert_eq!(
+        compared(read),
+        compared(listed),
+        "case {case:?}: GetSession({id}) must report the session the listing reported, got {read} \
+         against {listed}"
+    );
 }
 
 /// A `Tags` filter narrows the listing to the sessions carrying EVERY pair it names.
@@ -379,10 +404,7 @@ async fn the_listing_reports_the_status_the_clock_owes_each_session() {
         // The single-session read agrees, and a second listing reports the same record: the
         // status comes from the DUE instant the create recorded, not from who read it.
         let read = list_one(&router, "settling").await;
-        assert_eq!(
-            &read, session,
-            "case {case:?}: GetSession must agree with the listing, got {read} against {session}"
-        );
+        assert_listing_agrees_with_the_read(case, "settling", session, &read);
         let again = list_in(&router, REGION, &json!({})).await;
         assert_eq!(
             again, page,

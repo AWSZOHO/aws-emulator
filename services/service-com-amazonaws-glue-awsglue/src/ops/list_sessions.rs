@@ -10,11 +10,14 @@
 //! time, with a `NextToken` that resumes the walk after the last id of the page. A Region
 //! holding no session has an EMPTY listing rather than a refusal.
 //!
-//! Each listed session is projected through the same
-//! [`crate::state::SessionEntry::to_session`] the single-session read serves, so a client
-//! working from this listing is never less informed than one re-reading each session; and,
-//! as that read does, the listing first materialises the status changes the clock had
-//! already made due on this Region's sessions, which is the only write it makes.
+//! Each listed session is projected through
+//! [`crate::state::SessionEntry::to_listed_session`], which is the record the single-session
+//! read serves with `Session$Progress` at that member's own modelled default: the code
+//! execution a session has got through is published by the READ of that session and not by
+//! the page it appears on. Every other member is the one the read reports, so a client
+//! working from this listing is never less informed about the session itself; and, as that
+//! read does, the listing first materialises the status changes the clock had already made
+//! due on this Region's sessions, which is the only write it makes.
 //!
 //! ## Shape of an operation
 //!
@@ -235,7 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Returns the ID of the session" and "Returns the session object": one page,
         // reported both ways, so the two members agree element for element.
         let ids: Vec<String> = page.iter().map(|session| session.id.clone()).collect();
-        let projected: Vec<Session> = page.iter().map(|session| session.to_session()).collect();
+        // A LISTED session carries the record the single read reports with one member served
+        // as its own modelled default — `Session$Progress`, which a listing does not publish
+        // ([`crate::state::SessionEntry::to_listed_session`]).
+        let projected: Vec<Session> = page
+            .iter()
+            .map(|session| session.to_listed_session())
+            .collect();
         // "The token for the next set of results, or null if there are no more result": it
         // names the last entry of the page, taken from the page itself so there is no index
         // arithmetic to underflow on an empty page.

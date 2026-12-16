@@ -376,6 +376,9 @@ impl SessionEntry {
     /// keeps the share it reached — so a session with nothing outstanding reports all of it:
     /// one whose statements have every one finished, and one that has taken no statement at
     /// all, where there is no code execution left to wait for.
+    ///
+    /// What a LISTING of sessions reports for the member is not this figure but the member's
+    /// modelled default ([`SESSION_PROGRESS`], [`Self::to_listed_session`]).
     pub(super) fn progress(&self) -> f64 {
         if self.status == SESSION_STATUS_PROVISIONING || self.status == SESSION_STATUS_FAILED {
             return CODE_EXECUTION_UNSTARTED;
@@ -446,6 +449,20 @@ impl SessionEntry {
             // create carries no profile member, so no session this store holds has one.
             profile_name: None,
             session_type: Some(self.session_type.clone()),
+        }
+    }
+
+    /// The modelled `Session` a LISTING of sessions reports for this record: everything the
+    /// single read reports ([`Self::to_session`]) except `Session$Progress`, which a listing
+    /// serves as the member's own modelled default ([`SESSION_PROGRESS`]).
+    ///
+    /// The code execution a session has got through is published by the READ of that one
+    /// session and not by the listing beside it, so a client that wants the figure reads the
+    /// session it is interested in rather than taking it off a page.
+    pub fn to_listed_session(&self) -> Session {
+        Session {
+            progress: SESSION_PROGRESS,
+            ..self.to_session()
         }
     }
 
@@ -645,6 +662,16 @@ pub(super) const CODE_EXECUTION_UNSTARTED: f64 = 0.0;
 /// `Statement$Progress` report once there is none of it left to run. See
 /// [`CODE_EXECUTION_UNSTARTED`].
 pub(super) const CODE_EXECUTION_COMPLETE: f64 = 1.0;
+
+/// What a LISTING of sessions reports for `Session$Progress`: "the code execution progress of
+/// the session", a `DoubleValue` member whose modelled `default` is 0
+/// (`smithy_query shape=Session`, member `Progress`).
+///
+/// A listed session carries the member's own default rather than the figure the READ of that
+/// one session publishes ([`SessionEntry::progress`]): the code a session has got through is
+/// reported by the read of it and not by the page it appears on, so a listing serves one
+/// constant whatever each session it pages over has taken or finished.
+pub const SESSION_PROGRESS: f64 = CODE_EXECUTION_UNSTARTED;
 
 /// How many statements one session keeps.
 ///
