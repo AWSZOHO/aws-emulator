@@ -296,11 +296,13 @@ pub fn answer<Eng: Send + Sync + 'static>(
             Some(domain) => guard.domain(domain).map(|stored| stored.user_pool_id.clone())?,
             None => {
                 // The HOST a client that resolved the pool's hosted domain addressed, which
-                // is where AWS carries the domain.
+                // is where AWS carries the domain — the domain itself, or the CloudFront
+                // endpoint this service announces as fronting it
+                // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain_addressed_as`]).
                 let by_host = addressed_domains(req)
                     .into_iter()
                     .flatten()
-                    .find_map(|named| guard.domain(named))
+                    .find_map(|named| guard.domain_addressed_as(named))
                     .map(|stored| stored.user_pool_id.clone());
                 let resolved = by_host.or_else(|| {
                     addressed_pool(&guard, req, &fields, presented.as_deref(), now)

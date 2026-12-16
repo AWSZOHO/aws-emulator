@@ -120,6 +120,12 @@ pub(super) fn random_from_alphabet(alphabet: &[u8], len: usize) -> String {
 pub(super) const ALPHANUMERIC_ALPHABET: &[u8; 62] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+/// The 36 characters a LOWERCASE alphanumeric token is drawn from: the alphabet a
+/// generated DNS label is spelled in, since a host name is resolved without case
+/// and so carries none to lose.
+pub(super) const LOWERCASE_ALPHANUMERIC_ALPHABET: &[u8; 36] =
+    b"abcdefghijklmnopqrstuvwxyz0123456789";
+
 /// What one sign-in's tokens are built from, read from the stored pool, app
 /// client and user under the state lock before any token is minted.
 pub(super) struct TokenInputs {

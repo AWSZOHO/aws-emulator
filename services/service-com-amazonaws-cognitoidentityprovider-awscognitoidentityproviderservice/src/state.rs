@@ -2078,6 +2078,31 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .find_map(|pool| pool.domain_reached_as(name))
     }
 
+    /// The stored user pool domain whose hosted authorization server answers a
+    /// request ADDRESSED to the host `name`, or `None` when no pool in this
+    /// emulator serves that host.
+    ///
+    /// A pool's hosted pages are served on every host this service ANNOUNCES
+    /// them on: the domain itself — the custom domain's fully-qualified name or
+    /// the prefix, resolved by [`Self::domain`] — and the CloudFront endpoint
+    /// that fronts it, "the Amazon CloudFront endpoint that hosts your custom
+    /// domain" (`DomainDescriptionType.CloudFrontDistribution`), which is what a
+    /// client hands a browser or points an alias record at. An announced
+    /// endpoint nothing answered on would dead-end every caller that took it.
+    ///
+    /// This is the lookup the request planes resolve a HOST with, and it is not
+    /// the one a REPORT of a domain resolves ([`Self::domain_reached_as`]): the
+    /// distribution fronting a domain is an address it is served on, not a name
+    /// the domain is configured under, so `DescribeUserPoolDomain` does not
+    /// answer to it.
+    pub fn domain_addressed_as(&self, name: &str) -> Option<&UserPoolDomain> {
+        self.domain(name).or_else(|| {
+            self.user_pools
+                .values()
+                .find_map(|pool| pool.domain_fronted_by(name))
+        })
+    }
+
     /// Store a challenge session and return its token.
     ///
     /// Sessions the clock has already expired are swept first — the expiry was
@@ -3902,15 +3927,35 @@ pub fn user_pool_arn_parts(arn: &str) -> Option<(&str, &str)> {
 /// A fresh CloudFront endpoint: `<distribution>.cloudfront.net`, the form AWS
 /// reports as "The fully-qualified domain name (FQDN) of the Amazon CloudFront
 /// distribution" (`CreateUserPoolDomain.CloudFrontDomain`) and the value a
-/// caller's alias record has to point at. A CloudFront distribution domain is
-/// `d` followed by 13 lowercase alphanumerics.
+/// caller's alias record has to point at.
+///
+/// A CloudFront distribution's domain name is a label of
+/// [`CLOUD_FRONT_LABEL_LENGTH`] lowercase alphanumerics — opened by the `d`
+/// every one of them carries — ahead of the fixed
+/// [`CLOUD_FRONT_DOMAIN_SUFFIX`], so the whole name is a DNS label and the
+/// suffix of the service that serves it, and nothing of the resource it fronts
+/// is readable off it.
 ///
 /// Minted for each distribution this service reports: the one that fronts a
 /// pool's hosted UI assets ([`UserPool::hosted_ui_asset_distribution`]), and the
 /// one a CUSTOM domain provisions of its own.
 fn new_cloud_front_domain() -> String {
-    format!("d{}.cloudfront.net", random_token(13))
+    format!(
+        "d{}{CLOUD_FRONT_DOMAIN_SUFFIX}",
+        random_from_alphabet(
+            LOWERCASE_ALPHANUMERIC_ALPHABET,
+            CLOUD_FRONT_LABEL_LENGTH.saturating_sub(1)
+        )
+    )
 }
+
+/// How many characters the LABEL of a CloudFront distribution's domain name
+/// carries, the `d` it opens with included.
+pub const CLOUD_FRONT_LABEL_LENGTH: usize = 13;
+
+/// The fixed text a CloudFront distribution's domain name ends in, under which
+/// every distribution of the commercial partition is published.
+pub const CLOUD_FRONT_DOMAIN_SUFFIX: &str = ".cloudfront.net";
 
 /// A fresh `JobId` for a user import job: `import-` followed by a fixed-width
 /// token of [`USER_IMPORT_JOB_TOKEN_LEN`] mixed-case alphanumerics, the shape

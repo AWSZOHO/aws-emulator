@@ -2212,6 +2212,21 @@ impl UserPool {
             .find(|stored| stored.domain == domain)
     }
 
+    /// This pool's domain that the CloudFront endpoint `host` fronts
+    /// ([`UserPoolDomain::cloud_front_distribution`]), or `None` when no domain
+    /// of this pool is served on that host.
+    ///
+    /// The endpoint this service ANNOUNCES for a domain is an address that
+    /// domain's hosted pages are served on, which is what lets a client that
+    /// took the announced distribution — to dial the hosted UI, or to point an
+    /// alias record at it — reach the pool whose pages it fronts.
+    pub fn domain_fronted_by(&self, host: &str) -> Option<&UserPoolDomain> {
+        [self.domain.as_ref(), self.custom_domain.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|stored| stored.cloud_front_distribution == host)
+    }
+
     /// Whether this pool has a hosted domain ASSOCIATED with it at all — its
     /// Amazon Cognito prefix domain, its custom one, or both.
     ///
