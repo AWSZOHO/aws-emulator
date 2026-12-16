@@ -44,14 +44,29 @@ fn rule_id_of(rule_arn: &str) -> String {
         .to_string()
 }
 
-/// The four mutations of a rule, each sent exactly the members it models
-/// (`revision` is the optimistic-concurrency token every one of them requires).
+/// The four mutations of a rule: the operations whose ARN member targets the
+/// model's `RuleArn` and which are not `@readonly`, i.e. every operation that
+/// takes `ruleRevision` as its optimistic-concurrency token.
+///
+/// `pub(crate)` because more than one suite asserts a rule over the WHOLE family
+/// — a census of it lives here once, so no suite can under-count it.
+pub(crate) const RULE_MUTATIONS: [&str; 4] = [
+    "UpdateAutomationRule",
+    "DeleteAutomationRule",
+    "TagResource",
+    "UntagResource",
+];
+
+/// A request for one of [`RULE_MUTATIONS`], each sent exactly the members it
+/// models (`revision` is the optimistic-concurrency token every one of them
+/// requires).
 ///
 /// `TagKey`'s form is `@length(min: 1, max: 128)` and
 /// `@pattern ^[\w\s\.\-\:\/\=\+\@]+$`
 /// (`smithy_query(query="shape",shape="TagKey")`), which `owner` satisfies, so
-/// no case is refused before the rule lookup it is about.
-fn mutation_request(operation: &str, rule_arn: &str, revision: i64) -> Value {
+/// no case is refused before the rule lookup it is about. `pub(crate)` for the
+/// same reason as [`RULE_MUTATIONS`]: one spelling of each mutation's request.
+pub(crate) fn mutation_request(operation: &str, rule_arn: &str, revision: i64) -> Value {
     match operation {
         "UpdateAutomationRule" => json!({
             "ruleArn": rule_arn,
@@ -121,14 +136,7 @@ const ABSENT_RULE_IDS: [&str; 5] = [
 /// the ARN of a rule that existed and was deleted.
 #[tokio::test]
 async fn a_mutation_of_an_absent_rule_names_the_arn_it_was_sent() {
-    let operations = [
-        "UpdateAutomationRule",
-        "DeleteAutomationRule",
-        "TagResource",
-        "UntagResource",
-    ];
-
-    for operation in operations {
+    for operation in RULE_MUTATIONS {
         let router = emulator();
 
         // The ARN of a rule that DID exist: created, then deleted through the
@@ -280,12 +288,7 @@ async fn the_wording_splits_only_once_the_rule_is_gone() {
     )
     .await;
 
-    for operation in [
-        "UpdateAutomationRule",
-        "DeleteAutomationRule",
-        "TagResource",
-        "UntagResource",
-    ] {
+    for operation in RULE_MUTATIONS {
         let response = call(
             &router,
             operation,

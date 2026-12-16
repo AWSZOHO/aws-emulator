@@ -11,7 +11,8 @@
 //! The rules under test:
 //!
 //! * a rejected `ruleRevision` reports the rule's CURRENT revision and no
-//!   resource identifier;
+//!   resource identifier, on every operation that takes the revision as an
+//!   optimistic-concurrency token;
 //! * a REPORTING operation's `ResourceNotFoundException` carries one fixed,
 //!   resource-independent message, while a MUTATION of a rule names the ARN it
 //!   was sent — [`crate::not_found_wording`] asserts that split over the whole
@@ -28,6 +29,7 @@ use serde_json::{json, Value};
 use crate::automation_rule_lifecycle::{
     call, call_ok, emulator, error_code, member, minimal_rule, string_member,
 };
+use crate::not_found_wording::{mutation_request, RULE_MUTATIONS};
 
 /// The fixed message a REPORTING operation's `ResourceNotFoundException`
 /// carries.
@@ -102,90 +104,95 @@ fn rule_id_of(rule_arn: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// A `ruleRevision` that is not the rule's current one is refused with a message
-/// stating the CURRENT revision — on both operations that take the revision as
-/// an optimistic-concurrency token, whatever the rejected value is and however
-/// far the rule has moved on. The rejection discloses neither the rule's ARN nor
-/// its id, and leaves the rule as it stood.
+/// stating the CURRENT revision — on EVERY operation that takes the revision as
+/// an optimistic-concurrency token, which is each of the four mutations of a
+/// rule ([`crate::not_found_wording::RULE_MUTATIONS`]) and not only the two that
+/// carry the rule's body — whatever the rejected value is and however far the
+/// rule has moved on. The rejection discloses neither the rule's ARN nor its id,
+/// and leaves the rule as it stood: its revision and its tags both.
 #[tokio::test]
 async fn a_stale_revision_rejection_reports_the_current_revision() {
-    // (case, operation, successful updates before the stale call, revision sent)
-    let cases: [(&str, &str, i64, i64); 8] = [
-        ("update-one-behind", "UpdateAutomationRule", 1, 1),
-        ("update-three-behind", "UpdateAutomationRule", 3, 1),
-        ("update-revision-zero", "UpdateAutomationRule", 0, 0),
-        ("update-revision-past-the-current", "UpdateAutomationRule", 0, 7),
-        ("delete-one-behind", "DeleteAutomationRule", 1, 1),
-        ("delete-two-behind", "DeleteAutomationRule", 2, 2),
-        ("delete-revision-zero", "DeleteAutomationRule", 0, 0),
-        ("delete-revision-past-the-current", "DeleteAutomationRule", 2, 99),
+    // (case, successful updates before the stale call, revision sent) — how far
+    // the rule has moved on and how the rejected value misses: one behind,
+    // several behind, the revision no rule is ever at, and a value past the
+    // current one. Every distance is run against every operation that takes the
+    // token, so none of the four is pinned less than the others.
+    let distances: [(&str, i64, i64); 5] = [
+        ("one-behind", 1, 1),
+        ("two-behind", 2, 2),
+        ("three-behind", 3, 1),
+        ("revision-zero", 0, 0),
+        ("revision-past-the-current", 2, 99),
     ];
 
-    for (case, operation, bumps, sent) in cases {
-        let router = emulator();
-        let created = call_ok(
-            &router,
-            "CreateAutomationRule",
-            &minimal_rule("revision-case"),
-            case,
-        )
-        .await;
-        let rule_arn = string_member(&created, "ruleArn");
-        let mut current = member(&created, "ruleRevision").as_i64().unwrap_or_default();
-        for bump in 0..bumps {
-            let bumped = call_ok(
+    // The tag the rule is created with: `TagResource`'s request below sets the
+    // same key to ANOTHER value and `UntagResource`'s removes it, so each
+    // tagging call would really change the stored list if it were applied, and
+    // the read-back below proves the refusal left it alone.
+    let stored_tags = json!([{"key": "owner", "value": "platform"}]);
+
+    for operation in RULE_MUTATIONS {
+        for (distance, bumps, sent) in distances {
+            let case = format!("{operation}-{distance}");
+            let router = emulator();
+            let mut create = minimal_rule("revision-case");
+            create["tags"] = stored_tags.clone();
+            let created = call_ok(&router, "CreateAutomationRule", &create, &case).await;
+            let rule_arn = string_member(&created, "ruleArn");
+            let mut current = member(&created, "ruleRevision").as_i64().unwrap_or_default();
+            for bump in 0..bumps {
+                let bumped = call_ok(
+                    &router,
+                    "UpdateAutomationRule",
+                    &json!({
+                        "ruleArn": rule_arn,
+                        "ruleRevision": current,
+                        "description": format!("bump {bump}"),
+                    }),
+                    &case,
+                )
+                .await;
+                current = member(&bumped, "ruleRevision").as_i64().unwrap_or_default();
+            }
+
+            // Each operation is sent exactly the members it models, and names
+            // the ARN the way it models it, from the one census of the family.
+            let request = mutation_request(operation, &rule_arn, sent);
+            let response = call(&router, operation, &request).await;
+            assert_error(
+                &response,
+                400,
+                "InvalidParameterValueException",
+                &format!("Rule revision does not match the current revision number {current}"),
+                &case,
+            );
+
+            let message = error_message(&response.1);
+            assert!(
+                !message.contains(&rule_arn) && !message.contains(&rule_id_of(&rule_arn)),
+                "case {case:?}: the rejection must disclose no resource identifier, got {message:?}"
+            );
+
+            // The refused call changed nothing: the rule is still there at the
+            // revision the message named, carrying the tags it was created with.
+            let read_back = call_ok(
                 &router,
-                "UpdateAutomationRule",
-                &json!({
-                    "ruleArn": rule_arn,
-                    "ruleRevision": current,
-                    "description": format!("bump {bump}"),
-                }),
-                case,
+                "GetAutomationRule",
+                &json!({"ruleArn": rule_arn}),
+                &case,
             )
             .await;
-            current = member(&bumped, "ruleRevision").as_i64().unwrap_or_default();
+            assert_eq!(
+                member(&read_back, "ruleRevision").as_i64(),
+                Some(current),
+                "case {case:?}: a refused call leaves the revision alone, got {read_back}"
+            );
+            assert_eq!(
+                member(&read_back, "tags"),
+                &stored_tags,
+                "case {case:?}: a refused call leaves the tags alone, got {read_back}"
+            );
         }
-
-        // `DeleteAutomationRuleRequest` carries no `description`, so each
-        // operation is sent exactly the members it models.
-        let request = if operation == "DeleteAutomationRule" {
-            json!({"ruleArn": rule_arn, "ruleRevision": sent})
-        } else {
-            json!({
-                "ruleArn": rule_arn,
-                "ruleRevision": sent,
-                "description": "must not be applied",
-            })
-        };
-        let response = call(&router, operation, &request).await;
-        assert_error(
-            &response,
-            400,
-            "InvalidParameterValueException",
-            &format!("Rule revision does not match the current revision number {current}"),
-            case,
-        );
-
-        let message = error_message(&response.1);
-        assert!(
-            !message.contains(&rule_arn) && !message.contains(&rule_id_of(&rule_arn)),
-            "case {case:?}: the rejection must disclose no resource identifier, got {message:?}"
-        );
-
-        // The refused call changed nothing: the rule is still there at the
-        // revision the message named.
-        let read_back = call_ok(
-            &router,
-            "GetAutomationRule",
-            &json!({"ruleArn": rule_arn}),
-            case,
-        )
-        .await;
-        assert_eq!(
-            member(&read_back, "ruleRevision").as_i64(),
-            Some(current),
-            "case {case:?}: a refused call leaves the revision alone, got {read_back}"
-        );
     }
 }
 
