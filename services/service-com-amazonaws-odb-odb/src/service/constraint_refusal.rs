@@ -192,6 +192,10 @@ mod tests {
     const ROLE_ARN_QUOTED: &str =
         "arn:(?:aws|aws-cn|aws-us-gov|aws-iso-{0,1}[a-z]{0,1}):iam::[0-9]{12}:role/.+";
 
+    /// The `Arn` `@pattern` of an associable resource, as a refusal quotes it
+    /// (`smithy_query(query="shape", shape="Arn")`: `@length {min:20,max:2048}` beside it).
+    const RESOURCE_ARN_QUOTED: &str = "arn:(?:aws|aws-cn|aws-us-gov|aws-iso-[a-z]?|aws-iso):odb:[a-z0-9-]+:\\d{12}:(?:cloud-vm-cluster|cloud-autonomous-vm-cluster|exadb-vm-cluster)/[a-z0-9-_]+";
+
     /// The `ResourceId` `@pattern` as a refusal quotes it
     /// (`smithy_query(query="shape", shape="ResourceId")`: `^[a-zA-Z0-9_~.-]+$`, length
     /// 6..64).
@@ -1574,6 +1578,223 @@ mod tests {
                 !(status == 400 && message.contains(CONSTRAINT_MARKER.trim_end())),
                 "case {case:?}: expected {operation} to state no constraint clause about a value \
                  at its published bound, got {status} and {body}"
+            );
+        }
+    }
+
+    /// The whole message a refusal over `clauses` states, written out from the fixed text
+    /// and the ONE character the clauses are separated by rather than reached through
+    /// [`stated_message`] — so a renderer that joins them any other way fails the cases
+    /// below instead of moving with them.
+    fn expected_envelope(clauses: &[String]) -> String {
+        format!(
+            "{count} validation error(s) detected: {joined}",
+            count = clauses.len(),
+            joined = clauses.join(",")
+        )
+    }
+
+    /// The clause stated about a value shorter than the `@length` floor `min` the model
+    /// declares on `member`.
+    fn floor_clause(member: &str, min: u32) -> String {
+        format!(
+            "Value at '{member}' failed to satisfy constraint: Member must have length greater \
+             than or equal to {min}"
+        )
+    }
+
+    /// The clause stated about a value longer than the `@length` ceiling `max`.
+    fn ceiling_clause(member: &str, max: u32) -> String {
+        format!(
+            "Value at '{member}' failed to satisfy constraint: Member must have length less than \
+             or equal to {max}"
+        )
+    }
+
+    /// The clause stated about a value outside the `@pattern` on `member`, quoting
+    /// `expression` as a refusal quotes it — without the anchors that make it a whole-value
+    /// match.
+    fn expression_clause(member: &str, expression: &str) -> String {
+        format!(
+            "Value at '{member}' failed to satisfy constraint: Member must satisfy regular \
+             expression pattern: {expression}"
+        )
+    }
+
+    /// RULE, end to end and over the whole identifier surface: when ONE member breaks
+    /// SEVERAL of the requirements the model declares on it, the refusal states one clause
+    /// per requirement and separates the clauses with a bare comma — never a semicolon, and
+    /// never any other punctuation — under the same counted, uninflected preamble a
+    /// single-clause refusal carries, with the submitted value stated in none of them.
+    ///
+    /// Every bound and expression below is the model's, read from it rather than from one
+    /// run (`smithy_query(query="operation",
+    /// operation="AssociateIamRoleToResource,DeleteAutonomousDatabase,DeleteExascaleDbStorageVault,GetCloudExadataInfrastructure,ListCloudAutonomousVmClusters,GetOdbNetwork,GetCloudVmCluster,ListAutonomousDatabaseBackups",
+    /// model_path="services/service-com-amazonaws-odb-odb/smithy-model/com-amazonaws-odb-odb.json")`):
+    /// `ResourceIdOrArn` carries `@length {min:6,max:2048}`, `ResourceId`
+    /// `@length {min:6,max:64}` and `RoleArn` `@length {min:20,max:2048}`, each beside its
+    /// own `@pattern`. Rows span the three shapes an identifier targets, a required member
+    /// and an optional one, a reader, a writer and a listing, both ends of a length bound,
+    /// a zero-length value, operations no report cited, and clause counts of one, two and
+    /// three — so the separator is asserted wherever there is more than one clause and the
+    /// absence of a separator wherever there is one.
+    #[tokio::test]
+    async fn several_clauses_of_one_member_are_separated_by_a_bare_comma() {
+        // One character past the `ResourceId` ceiling, and outside its expression too.
+        let over_ceiling = format!("{} ", "s".repeat(64));
+        // (case, operation, request, the value the request sent, the clauses stated)
+        let rows: Vec<(&str, &str, Value, &str, Vec<String>)> = vec![
+            (
+                "a role ARN under its floor and outside its expression",
+                "AssociateIamRoleToResource",
+                json!({
+                    "iamRoleArn": "arn:aws:iam::1:role",
+                    "awsIntegration": "KmsTde",
+                    "resourceArn": "arn:aws:odb:us-west-2:000000000000:cloud-vm-cluster/vmc-001",
+                }),
+                "arn:aws:iam::1:role",
+                vec![
+                    floor_clause("iamRoleArn", 20),
+                    expression_clause("iamRoleArn", ROLE_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a delete whose identifier is under the floor its expression also refuses",
+                "DeleteAutonomousDatabase",
+                json!({"autonomousDatabaseId": "adb01"}),
+                "adb01",
+                vec![
+                    floor_clause("autonomousDatabaseId", 6),
+                    expression_clause("autonomousDatabaseId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a vault delete whose identifier is one character short",
+                "DeleteExascaleDbStorageVault",
+                json!({"exascaleDbStorageVaultId": "vlt~1"}),
+                "vlt~1",
+                vec![
+                    floor_clause("exascaleDbStorageVaultId", 6),
+                    expression_clause("exascaleDbStorageVaultId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a read whose infrastructure identifier is one character short",
+                "GetCloudExadataInfrastructure",
+                json!({"cloudExadataInfrastructureId": "exa.1"}),
+                "exa.1",
+                vec![
+                    floor_clause("cloudExadataInfrastructureId", 6),
+                    expression_clause("cloudExadataInfrastructureId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a listing whose OPTIONAL parent identifier is one character short",
+                "ListCloudAutonomousVmClusters",
+                json!({"cloudExadataInfrastructureId": "x-y.z"}),
+                "x-y.z",
+                vec![
+                    floor_clause("cloudExadataInfrastructureId", 6),
+                    expression_clause("cloudExadataInfrastructureId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a network read whose identifier is one character short",
+                "GetOdbNetwork",
+                json!({"odbNetworkId": "net-1"}),
+                "net-1",
+                vec![
+                    floor_clause("odbNetworkId", 6),
+                    expression_clause("odbNetworkId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                "a network read whose identifier carries nothing at all",
+                "GetOdbNetwork",
+                json!({"odbNetworkId": ""}),
+                "",
+                vec![
+                    floor_clause("odbNetworkId", 6),
+                    expression_clause("odbNetworkId", RESOURCE_ID_OR_ARN_QUOTED),
+                ],
+            ),
+            (
+                // A shape and an operation no report cited, on the other identifier type.
+                "a cluster read whose identifier is short AND holds a space",
+                "GetCloudVmCluster",
+                json!({"cloudVmClusterId": "vmc 1"}),
+                "vmc 1",
+                vec![
+                    floor_clause("cloudVmClusterId", 6),
+                    expression_clause("cloudVmClusterId", RESOURCE_ID_QUOTED),
+                ],
+            ),
+            (
+                "a listing whose parent identifier is over its ceiling AND holds a space",
+                "ListAutonomousDatabaseBackups",
+                json!({"autonomousDatabaseId": over_ceiling}),
+                over_ceiling.as_str(),
+                vec![
+                    ceiling_clause("autonomousDatabaseId", 64),
+                    expression_clause("autonomousDatabaseId", RESOURCE_ID_QUOTED),
+                ],
+            ),
+            (
+                // Three clauses, two members: the ARN's two behind the resource ARN's one,
+                // in member-path order.
+                "a role association whose target ARN is outside its expression as well",
+                "AssociateIamRoleToResource",
+                json!({
+                    "iamRoleArn": "arn:aws:iam::1:role",
+                    "awsIntegration": "KmsTde",
+                    "resourceArn": "arn:aws:s3:::an-unassociable-bucket",
+                }),
+                "arn:aws:iam::1:role",
+                vec![
+                    floor_clause("iamRoleArn", 20),
+                    expression_clause("iamRoleArn", ROLE_ARN_QUOTED),
+                    expression_clause("resourceArn", RESOURCE_ARN_QUOTED),
+                ],
+            ),
+            (
+                // One clause: long enough for the floor, outside the expression — nothing to
+                // separate, so the message carries no separator at all.
+                "an identifier long enough for the floor but outside its expression",
+                "GetOdbNetwork",
+                json!({"odbNetworkId": "odb:net:1"}),
+                "odb:net:1",
+                vec![expression_clause("odbNetworkId", RESOURCE_ID_OR_ARN_QUOTED)],
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, sent, clauses) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            let expected = expected_envelope(&clauses);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(';'),
+                "case {case:?}: expected the clauses to be separated by a bare comma, got \
+                 {message:?}"
+            );
+            assert!(
+                sent.is_empty() || !message.contains(sent),
+                "case {case:?}: expected the submitted value {sent:?} to be stated in no clause, \
+                 got {message:?}"
             );
         }
     }
