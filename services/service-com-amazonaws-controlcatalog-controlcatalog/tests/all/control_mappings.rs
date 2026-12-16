@@ -462,6 +462,24 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.16"),
         ],
     ),
+    // The retention a Kinesis data stream holds its records for: one framework stating two
+    // of its requirements for the control (`CRI-Profile-v2.2`), a requirement read at the
+    // edition the catalog publishes it under (`PCI-DSS-v3.2.1` 3.1 and
+    // `SSAE-18-SOC-2-Oct-2023` C1.1), and the COMMON_CONTROL row published after the
+    // framework rows.
+    (
+        "CONFIG.KINESIS.DT.1",
+        &[
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.01"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.03"),
+            PublishedRow::Framework("NIST-CSF-v1.1", "PR.IP-6"),
+            PublishedRow::Framework("CIS-v8.0", "3.4"),
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SI-12"),
+            PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "C1.1"),
+            PublishedRow::Framework("PCI-DSS-v3.2.1", "3.1"),
+            PublishedRow::CommonControl,
+        ],
+    ),
 ];
 
 /// A control whose published mapping set the catalog records reports exactly those rows,

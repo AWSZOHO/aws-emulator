@@ -13,6 +13,29 @@ Issue-Commit: 416227b247223a884a35613073be6f81f1f65271
 
 > _Note: this issue was identified against the code base at commit `416227b247223a884a35613073be6f81f1f65271`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: cause 1 is closed — the catalog now PUBLISHES the control that cause names
+> (the AWS Config `KINESIS_STREAM_BACKUP_RETENTION_CHECK` control, designator
+> `CONFIG.KINESIS.DT.1`), under the opaque identifier the catalog assigns its ARN, so the
+> ARN resolves through `GetControl` and `ListControls` and its `Filter.ControlArns` now
+> answers that control's published mapping rows — the compliance-framework requirements
+> this repo's reports record for it and the COMMON_CONTROL row naming the data-retention
+> common control it implements — instead of an empty set. Rows of that set past the ones
+> recorded anywhere in this repo stay ABSENT rather than minted: a framework/item pair the
+> catalog never published for a control is invented audit evidence._
+>
+> _Causes 2 to 10 are NOT closed. Each names a control ARN the catalog's own control table
+> does not publish, and a control's mapping set is published per control: the seeded mapping
+> table is a partition over the controls the catalog publishes, so serving rows under an ARN
+> the catalog reports as nonexistent would report relationships for a control `GetControl`
+> denies. Publishing those nine controls needs their published records (name, description,
+> behaviour, severity, implementation, designator), which no recording quoted in this
+> checkout carries — that gap is
+> `issues/things-that-do-not-work/20261206T113223Z-controlcatalog-getcontrol-serves-an-incomplete-control-catalog-unknown.md`,
+> whose own evidence is what supplied cause 1's record. Once a control's published record is
+> recorded, its mapping set belongs in
+> `services/service-com-amazonaws-controlcatalog-controlcatalog/src/state/published_control_mappings.rs`
+> beside the four sets already there._
+
 ## Operation
 ListControlMappings
 

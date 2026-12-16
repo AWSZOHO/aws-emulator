@@ -3355,6 +3355,12 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     // rule compares the load balancer against and has no default for.
     ("ALB_DESYNC_MODE_CHECK", &[("desyncMode", REQUIRED)]),
     ("CLB_DESYNC_MODE_CHECK", &[("desyncMode", REQUIRED)]),
+    // The shortest data-record retention, in hours, a stream may be configured with, which
+    // the rule defaults, so the caller may supply it.
+    (
+        "KINESIS_STREAM_BACKUP_RETENTION_CHECK",
+        &[("minimumBackupRetentionPeriod", OPTIONAL)],
+    ),
 ];
 
 /// The control parameters a published control supports.

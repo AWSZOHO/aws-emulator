@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The controls the catalog publishes over the AWS Config managed rules that govern how
-//! data is protected — encrypted where it rests, encrypted where it moves, and anchored
-//! by a certificate authority that is kept out of use when it must be.
+//! data is protected — encrypted where it rests, encrypted where it moves, kept for as
+//! long as it has to be kept, and anchored by a certificate authority that is kept out of
+//! use when it must be.
 //!
 //! One concern, one file: these rows are the data-protection half of the catalog's AWS
 //! Config surface, in the same [`super::ControlSeed`] form as every other table of rows
@@ -310,6 +311,31 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implements: "enforce-encryption-in-transit",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
+    // --- how long data is kept ------------------------------------------------
+    ControlSeed {
+        slug: "kinesis-stream-backup-retention-check",
+        name: "Checks if an Amazon Kinesis Data Stream has its data record retention \
+               period set to a specific number of hours",
+        description: "Checks if an Amazon Kinesis Data Stream has its data record \
+                      retention period set to a specific number of hours. The rule is \
+                      NON_COMPLIANT if the property `RetentionPeriodHours` is set to a \
+                      value less than the value specified by the parameter.",
+        behavior: DETECTIVE,
+        severity: MEDIUM,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("KINESIS_STREAM_BACKUP_RETENTION_CHECK"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the first of its detective controls over
+        // Amazon Kinesis, beside `CONFIG.KINESIS.DT.2` over stream encryption above.
+        designators: &["CONFIG.KINESIS.DT.1"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::Kinesis::Stream"],
+        governed_providers: AWS,
+        implements: "data-retention-and-records-management-policies",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
 ];
 
 /// The published catalog record of every control in this file that this catalog records
@@ -379,5 +405,13 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRe
         slug: "sagemaker-notebook-instance-kms-key-configured",
         identifier: "3b7ib9mi87kcw90atgx2nboax",
         release_time: Some(1_564_012_800),
+    },
+    // The identifier the catalog publishes the stream-retention control's ARN under. Its
+    // release instant is a separate published fact this crate does not hold, so the
+    // control is dated from its slug as the table's header says.
+    PublishedCatalogRecord {
+        slug: "kinesis-stream-backup-retention-check",
+        identifier: "45du52gha9l59sznumimptmcj",
+        release_time: None,
     },
 ];

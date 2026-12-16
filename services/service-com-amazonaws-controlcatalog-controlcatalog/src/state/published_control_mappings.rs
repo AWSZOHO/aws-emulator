@@ -61,7 +61,7 @@ use super::published_controls::{
     FrameworkItem, ACSC_ISM_02_MAR_2023, AWS_WAF_V10, CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019,
     CIS_CONTROLS_V7_1, CIS_CONTROLS_V8_0, CMMC_LEVEL_2, CRI_PROFILE_V2_2, FEDRAMP_R4, FEDRAMP_R5,
     ISO_IEC_27001_2013_ANNEX_A, ISO_IEC_27001_2022_ANNEX_A, NIST_CSF_V1_1, NIST_SP_800_53_R5,
-    NIST_SP_800_171_R2, PCI_DSS_V3_2_1, PCI_DSS_V4_0,
+    NIST_SP_800_171_R2, PCI_DSS_V3_2_1, PCI_DSS_V4_0, SSAE_18_SOC_2_OCT_2023,
 };
 
 /// One row of a control's published mapping set.
@@ -197,6 +197,34 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((ISO_IEC_27001_2022_ANNEX_A, "8.15")),
             // [8] "Monitoring activities", the clause after it.
             PublishedMapping::Framework((ISO_IEC_27001_2022_ANNEX_A, "8.16")),
+        ],
+    },
+    // The control over the data-record retention an Amazon Kinesis data stream is
+    // configured with: the catalog publishes it against the data-retention and
+    // records-disposal requirements of the frameworks it cross-walks into, and against the
+    // common control over data retention and records management that its row names.
+    PublishedMappingSet {
+        slug: "kinesis-stream-backup-retention-check",
+        mappings: &[
+            // [0] The first of the two requirements of the CRI Profile's records practice
+            // the catalog cross-walks this control into.
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.PS-04.01")),
+            // The second of them.
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.PS-04.03")),
+            // "Data is destroyed according to policy".
+            PublishedMapping::Framework((NIST_CSF_V1_1, "PR.IP-6")),
+            // "Enforce data retention".
+            PublishedMapping::Framework((CIS_CONTROLS_V8_0, "3.4")),
+            // "Information handling and retention", in the dated CCCS profile.
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "SI-12")),
+            // The confidentiality criterion over the information an entity identifies as
+            // confidential and retains, in the dated edition of SOC 2.
+            PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "C1.1")),
+            // "Keep cardholder data storage to a minimum by implementing data retention
+            // and disposal policies", as the edition that numbers it 3.1 states it.
+            PublishedMapping::Framework((PCI_DSS_V3_2_1, "3.1")),
+            // The common control the control implements.
+            PublishedMapping::CommonControl("data-retention-and-records-management-policies"),
         ],
     },
 ];
