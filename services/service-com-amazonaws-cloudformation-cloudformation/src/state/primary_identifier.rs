@@ -369,6 +369,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
             cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ASSOCIATION_ARN_ATTRIBUTE
         }
+        // A Clean Rooms CONFIGURED TABLE, identified by the uuid that service minted for it
+        // ("Ref returns the ConfiguredTableIdentifier") — the `configuredTableIdentifier` every
+        // call on one takes; its own `Name` is only what the table is called. (The association,
+        // the analysis template and the privacy budget template are identified by the PAIR each
+        // of their schemas declares, which is a composite row of
+        // [`super::template::composite_identity_properties`] and is read above.)
+        crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE => {
+            crate::state::provisioner::cleanrooms_tables::CONFIGURED_TABLE_IDENTIFIER_ATTRIBUTE
+        }
         // A Quick Setup configuration manager, identified by the ARN that service minted for
         // it ("Ref returns the ManagerArn"), which is the `ManagerArn` every call on one
         // takes; the type's own `Name` is only what the manager is called, and two of them

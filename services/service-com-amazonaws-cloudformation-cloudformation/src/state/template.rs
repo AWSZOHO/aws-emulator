@@ -3052,6 +3052,15 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // the `HypervisorArn` that service minted together with a new `Name`, so renaming
             // one is a modification of it rather than a recreation.
             | BACKUP_GATEWAY_HYPERVISOR
+            // A Clean Rooms CONFIGURED TABLE is in that position too: `UpdateConfiguredTable`
+            // takes the `configuredTableIdentifier` that service minted together with a new
+            // `name`, so renaming one is a modification of the table rather than another
+            // table — "a name for the configured table" is what it is CALLED, and the uuid is
+            // what every call on it is addressed by. (The association, the analysis template
+            // and the privacy budget template are NOT: no update of an association or of an
+            // analysis template carries a name at all, and a privacy budget template declares
+            // none.)
+            | crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE
             // The two Billing and Cost Management Dashboards types are in that same position:
             // `UpdateDashboard` takes the `arn` that service minted together with a new
             // required `name`, and `UpdateScheduledReport` takes that `arn` with a new
@@ -3384,6 +3393,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::cleanrooms_estate::CLEANROOMS_MEMBERSHIP,
     crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM,
     crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
+    // The four Clean Rooms COLLABORATION-CONTENT types: the configured table and its
+    // association each publishing the uuid Clean Rooms mints and the ARN built around it, and
+    // the analysis template and the privacy budget template each publishing those beside the
+    // collaboration that service resolved from the membership they belong to.
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE,
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,

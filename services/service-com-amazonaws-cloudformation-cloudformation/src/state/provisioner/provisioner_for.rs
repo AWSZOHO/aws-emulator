@@ -386,6 +386,18 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
             Some(Provisioner::CleanRoomsMlConfiguredModelAlgorithmAssociation)
         }
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE => {
+            Some(Provisioner::CleanRoomsConfiguredTable)
+        }
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION => {
+            Some(Provisioner::CleanRoomsConfiguredTableAssociation)
+        }
+        cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE => {
+            Some(Provisioner::CleanRoomsAnalysisTemplate)
+        }
+        cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE => {
+            Some(Provisioner::CleanRoomsPrivacyBudgetTemplate)
+        }
         CLOUDHSM_CLUSTER => Some(Provisioner::CloudHsmCluster),
         AMPLIFYUIBUILDER_COMPONENT => Some(Provisioner::AmplifyUiBuilderComponent),
         AMPLIFYUIBUILDER_FORM => Some(Provisioner::AmplifyUiBuilderForm),

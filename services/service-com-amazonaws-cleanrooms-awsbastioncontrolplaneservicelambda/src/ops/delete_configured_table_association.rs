@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteConfiguredTableAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteConfiguredTableAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteConfiguredTableAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the configured table association the request addresses under the membership that
+//! holds it, so a later `GetConfiguredTableAssociation` for the same pair reports what a read
+//! of an association nobody created reports.
+//!
+//! An association's analysis rules are sub-resources of ONE association — every one of their
+//! operations addresses them under that association — so they go with it rather than staying
+//! behind under a key nothing resolves, and so do the tags it carried, those being keyed by
+//! the resource's ARN. The alias index entry goes with it too, so the membership can hold a
+//! new association under that alias afterwards.
 //!
 //! ## Shape of an operation
 //!
@@ -148,20 +149,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteConfiguredTableAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteConfiguredTableAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteConfiguredTableAssociation"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                DeleteConfiguredTableAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let mut store = state.lock();
+
+        // The membership the association is addressed under is resolved first, the same way
+        // every other membership-scoped call resolves it: an unknown membership reaches no
+        // association at all.
+        if !store.memberships.contains_key(&input.membership_identifier) {
+            return Err(
+                DeleteConfiguredTableAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as the read is, and resolving either
+        // form of the identifier the member documents. An association a previous call already
+        // removed is not found either, which is what makes a repeat delete report what a read
+        // of the same resource reports.
+        let Some(association) = store
+            .configured_table_association_in(
+                &input.membership_identifier,
+                &input.configured_table_association_identifier,
+            )
+            .cloned()
+        else {
+            return Err(
+                DeleteConfiguredTableAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::configured_table_association_not_found_message(
+                            &input.configured_table_association_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.configured_table_association_identifier,
+                        resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE_ASSOCIATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        store.configured_table_associations.remove(&association.id);
+        store
+            .configured_table_association_order
+            .retain(|id| id != &association.id);
+        // The alias entry goes with the record, so the membership can hold a new association
+        // under this alias afterwards.
+        store
+            .configured_table_association_by_name
+            .remove(&(association.membership_id.clone(), association.name.clone()));
+        // An association's analysis rules are reachable only through it, so they go with it.
+        store
+            .configured_table_association_analysis_rules
+            .retain(|(held, _), _| held != &association.id);
+        // Tags are keyed by the resource's ARN, so they go with the resource rather than
+        // staying reachable through an ARN nothing is stored at.
+        store.tags.remove(&association.arn);
+
+        ::tracing::debug!(
+            membership = %association.membership_id,
+            configured_table_association = %association.id,
+            name = %association.name,
+            "deleted a configured table association"
+        );
+
+        Ok(DeleteConfiguredTableAssociationOutput {})
     }
 }

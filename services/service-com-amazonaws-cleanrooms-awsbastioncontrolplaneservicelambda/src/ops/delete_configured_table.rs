@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteConfiguredTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteConfiguredTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteConfiguredTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the account-level configured table the request addresses, so a later
+//! `GetConfiguredTable` for the same identifier reports what a read of a table nobody
+//! created reports.
+//!
+//! An analysis rule is a sub-resource of ONE configured table — every one of its operations
+//! addresses it under `/configuredTables/{configuredTableIdentifier}` — so a rule the table
+//! holds goes with the table rather than staying behind under a key nothing resolves, and
+//! the tags the table carried go with it the same way, those being keyed by the resource's
+//! ARN.
 //!
 //! ## Shape of an operation
 //!
@@ -143,20 +144,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteConfiguredTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteConfiguredTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteConfiguredTable"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(DeleteConfiguredTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // A table a previous call already removed is not found either, which is what makes a
+        // repeat delete report what a read of the same resource reports.
+        let Some(configured_table) = store
+            .configured_tables
+            .get(&input.configured_table_identifier)
+            .cloned()
+        else {
+            return Err(DeleteConfiguredTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!(
+                        "configured table {} not found",
+                        input.configured_table_identifier
+                    ),
+                    resource_id: input.configured_table_identifier,
+                    resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        store.configured_tables.remove(&configured_table.id);
+        store
+            .configured_table_order
+            .retain(|id| id != &configured_table.id);
+        // The table's analysis rules are reachable only through it, so they go with it.
+        store
+            .configured_table_analysis_rules
+            .retain(|(table, _), _| table != &configured_table.id);
+        // Tags are keyed by the resource's ARN, so they go with the resource rather than
+        // staying reachable through an ARN nothing is stored at.
+        store.tags.remove(&configured_table.arn);
+
+        ::tracing::debug!(
+            configured_table = %configured_table.id,
+            name = %configured_table.name,
+            "deleted a configured table"
+        );
+
+        Ok(DeleteConfiguredTableOutput {})
     }
 }

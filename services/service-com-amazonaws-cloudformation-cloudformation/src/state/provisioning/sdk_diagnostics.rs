@@ -314,6 +314,21 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // HandlerErrorCode: InvalidRequest)`). The two resource types this emulator provisions over
     // this signing name are both that service's ([`crate::state::provisioner::budgets`]).
     ("budgets", "Budgets", SdkDiagnostic::Attempts),
+    // AWS Clean Rooms' SDK names it `CleanRooms` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::CleanRooms::PrivacyBudgetTemplate` declaring a second differential-privacy budget
+    // for a collaboration that already holds one carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cleanrooms__cloudformation.deploy-cfn-cleanrooms-\
+    // second-differential-privacy-budget-template-rejected`, whose reason reads `<the service's
+    // sentence> (Service: CleanRooms, Status Code: 409, Request ID: …) (SDK Attempt Count: …)`
+    // with `HandlerErrorCode: AlreadyExists`, the class that type's provider puts such a refusal
+    // in ([`crate::state::provisioner::Provisioner::handler_error_class`])). Every type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::cleanrooms_estate`] and
+    // [`crate::state::provisioner::cleanrooms_tables`]).
+    ("cleanrooms", "CleanRooms", SdkDiagnostic::Attempts),
     // Clean Rooms ML's SDK names it `CleanRoomsMl` — that model's own `sdkId` (`CleanRoomsML`,
     // `smithy_query(query="service_info")` on that service's model) written with a lower-case
     // final letter, which is the client name its SDK carries. The shape is the ATTEMPT-counting

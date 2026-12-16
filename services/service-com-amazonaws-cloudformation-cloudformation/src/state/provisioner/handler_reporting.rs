@@ -414,6 +414,22 @@ impl Provisioner {
         if matches!(self, Self::LexBot(_)) && code == lex_bots::LEX_CONFLICT {
             return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
         }
+        // The `AWS::CleanRooms::PrivacyBudgetTemplate` provider maps Clean Rooms' own
+        // `ConflictException` onto the plugin's ALREADY-EXISTS class: a membership holds at most
+        // one privacy budget template per budget type, so that is what the service answers it for
+        // here, and a client reading the class sees a template that is already there rather than
+        // a conflict that clears on its own. Recorded behaviour, read from the reason of the
+        // failed resource of a stack declaring a second differential-privacy budget template for
+        // one collaboration (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cleanrooms__cloudformation.deploy-cfn-cleanrooms-second-differential-privacy-budget-\
+        // template-rejected`), and decided — as everywhere here — by the CODE that service
+        // answered rather than by its message. The other types of this family are not named here:
+        // this mapping is this type's provider's own.
+        if matches!(self, Self::CleanRoomsPrivacyBudgetTemplate)
+            && code == cleanrooms_tables::CLEANROOMS_CONFLICT
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::BedrockAgentCore::GatewayRateLimit` provider maps the Amazon Bedrock
         // AgentCore control plane's own validation refusal onto the plugin's ALREADY-EXISTS
         // class: a rate limit of the gateway already scoped by the dimension keys the

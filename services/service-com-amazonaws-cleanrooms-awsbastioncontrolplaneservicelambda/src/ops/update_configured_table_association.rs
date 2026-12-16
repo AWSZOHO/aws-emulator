@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateConfiguredTableAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateConfiguredTableAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateConfiguredTableAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the two members this call carries — the association's `description` and the
+//! `roleArn` the service assumes to reach the table — to the association the request
+//! addresses under its membership, and answers the persisted record.
+//!
+//! A member the request leaves out is left as it stands: the call's own model makes both
+//! optional, so an omitted member asks for no change rather than for an empty value. The
+//! identity, the table the association points at, its alias and its analysis rules are not
+//! members of this call at all, so none of them moves.
 //!
 //! ## Shape of an operation
 //!
@@ -86,6 +86,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::sync::LazyLock;
+
+use ::aws_smithy_schema::serde::ShapeSerializer as _;
+use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
+use ::aws_smithy_schema_server::constraints::{LengthTrait, ValidatingSerializer};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -157,20 +163,184 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateConfiguredTableAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateConfiguredTableAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateConfiguredTableAssociation"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                UpdateConfiguredTableAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The two refusals the role this call carries is judged by, before anything is read or
+        // written — the same pair its sibling create answers, in the same order, because the
+        // member is the same member: the modelled `RoleArn` `@length` the boundary no longer
+        // checks for it (see `skip_validation` in
+        // `super::types::update_configured_table_association_types`), and then the pass-role
+        // decision, which is what Clean Rooms really refuses a role on. A request stating no
+        // role asks for no change to it, so neither applies.
+        if let Some(role_arn) = input.role_arn.as_deref() {
+            if let Some(message) = role_arn_length_refusal(role_arn) {
+                return Err(
+                    UpdateConfiguredTableAssociationErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                            reason: Some(
+                                st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+                            ),
+                            field_list: Some(vec![ValidationExceptionField {
+                                name: ROLE_ARN_MEMBER.to_string(),
+                                message: format!(
+                                    "must be between {} and {} characters long",
+                                    ROLE_ARN_LENGTH.0, ROLE_ARN_LENGTH.1
+                                ),
+                            }]),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // The service assumes this role, so what decides is whether the value names a role
+            // THIS account can pass, not whether its text matches the published syntax.
+            if !st::role_arn_is_passable(role_arn, st::caller_account_id()) {
+                return Err(
+                    UpdateConfiguredTableAssociationErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(st::CROSS_ACCOUNT_PASS_ROLE_MESSAGE.to_string()),
+                            reason: Some(
+                                st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let mut store = state.lock();
+        // The membership the association is addressed under is resolved first, the same way
+        // every other membership-scoped call resolves it.
+        if !store.memberships.contains_key(&input.membership_identifier) {
+            return Err(
+                UpdateConfiguredTableAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as the read is, and resolving either
+        // form of the identifier; the id it answers is the association's OWN, which is what
+        // the write below addresses.
+        let Some(association_id) = store
+            .configured_table_association_in(
+                &input.membership_identifier,
+                &input.configured_table_association_identifier,
+            )
+            .map(|association| association.id.clone())
+        else {
+            return Err(
+                UpdateConfiguredTableAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::configured_table_association_not_found_message(
+                            &input.configured_table_association_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.configured_table_association_identifier,
+                        resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE_ASSOCIATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let Some(association) = store.configured_table_associations.get_mut(&association_id) else {
+            return Err(
+                UpdateConfiguredTableAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "configured table association {association_id} was not persisted"
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        if let Some(description) = input.description {
+            association.description = Some(description);
+        }
+        if let Some(role_arn) = input.role_arn {
+            association.role_arn = role_arn;
+        }
+        association.update_time = st::now();
+
+        // Answer from the store, so the response is the persisted resource rather than a
+        // value computed beside it.
+        Ok(UpdateConfiguredTableAssociationOutput {
+            configured_table_association: association.clone(),
+        })
     }
+}
+
+/// The input member whose constraints this operation enforces itself, exactly as its sibling
+/// create does.
+const ROLE_ARN_MEMBER: &str = "roleArn";
+
+/// The modelled `RoleArn` `@length` bound (min 32, max 512), which the handler keeps enforcing
+/// after `skip_validation` takes it off the generated member schema.
+const ROLE_ARN_LENGTH: (i64, i64) = (32, 512);
+
+/// The constraint traits the service still enforces on a `roleArn`: the modelled `@length` and
+/// nothing else. The `@pattern` is deliberately absent — the pass-role decision in the handler
+/// takes its place.
+static ROLE_ARN_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
+    let mut traits = TraitMap::new();
+    traits.insert(Box::new(LengthTrait::new(
+        Some(ROLE_ARN_LENGTH.0),
+        Some(ROLE_ARN_LENGTH.1),
+    )));
+    traits
+});
+
+/// `roleArn` as a MEMBER schema carrying [`ROLE_ARN_TRAITS`], so the check itself is the
+/// framework's walk rather than this module's and the violation it reports — its kind, its path
+/// and its ceiling on how much of the rejected value is echoed — is the framework's too.
+static ROLE_ARN_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+    Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.cleanrooms#UpdateConfiguredTableAssociationInput$roleArn",
+            "com.amazonaws.cleanrooms",
+            "RoleArn",
+        ),
+        ShapeType::String,
+        ROLE_ARN_MEMBER,
+        0,
+    )
+    .with_traits(&ROLE_ARN_TRAITS)
+});
+
+/// The message refusing `role_arn` for its LENGTH, or `None` when it satisfies the modelled
+/// bound.
+///
+/// Rendered by the same envelope the boundary uses, so a member-value refusal this operation
+/// words itself cannot drift from the boundary's wording for every other member.
+fn role_arn_length_refusal(role_arn: &str) -> Option<String> {
+    let mut validator = ValidatingSerializer::new();
+    // Infallible: the validator accumulates violations instead of failing.
+    let _ = validator.write_string(&ROLE_ARN_SCHEMA, role_arn);
+    ::aws_smithy_schema_server::envelope(&validator.into_violations())
 }

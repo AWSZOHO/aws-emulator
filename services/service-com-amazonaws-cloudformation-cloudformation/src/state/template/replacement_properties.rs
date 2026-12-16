@@ -828,6 +828,28 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "PrivacyConfiguration",
             "Tags",
         ],
+        // The four Clean Rooms COLLABORATION-CONTENT types. What each one's own `Update…` takes
+        // is applied in place ([`crate::state::provisioner::cleanrooms_tables`]), and what it
+        // does not is here rather than reported as applied by nothing: a published analysis is
+        // fixed but for its description, an association keeps the table it points at, and a
+        // privacy budget template's refresh and its budget TYPE are fixed when it is created —
+        // so a declaration restating one of those asks for a resource configured that way,
+        // which CloudFormation gets by replacing the one it has. Each type's `Tags` are here for
+        // the reason a training dataset's are: Clean Rooms does change a resource's tags in
+        // place, through its own `TagResource`/`UntagResource`, but no arm of
+        // [`crate::state::provisioner`] calls them for these types yet. (Each type's own name is
+        // read from [`name_is_create_only`], and the parts of the three membership-scoped
+        // identities are create-only by construction.)
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE => &["Tags"],
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION => {
+            &["ConfiguredTableIdentifier", "Tags"]
+        }
+        cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE => {
+            &["AnalysisParameters", "Format", "Source", "Tags"]
+        }
+        cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE => {
+            &["AutoRefresh", "PrivacyBudgetType", "Tags"]
+        }
         // Everything a CloudHSM cluster is made with is fixed once that service has placed it:
         // the subnets, the mode and the HSM type are all members of `CreateCluster`, and the one
         // call that changes a cluster afterwards (`ModifyCluster`) takes the HSM type alone and

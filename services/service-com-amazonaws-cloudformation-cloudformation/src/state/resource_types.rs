@@ -629,12 +629,19 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
     // AWS Clean Rooms. A collaboration is "the multi-party data share environment" that
     // service's own `CreateCollaboration` makes, and a MEMBERSHIP is one account's
-    // participation in one; `super::provisioner` creates each there. (The other published
+    // participation in one; a CONFIGURED TABLE is a table configured for use in a
+    // collaboration, its ASSOCIATION makes one queryable inside a membership, and an ANALYSIS
+    // TEMPLATE and a PRIVACY BUDGET TEMPLATE are what a membership publishes and budgets its
+    // analyses with. `super::provisioner` creates each in that service. (The other published
     // types of this namespace are not here yet: a catalogued type with no provisioner would
     // deploy as declared-only, and a client that deployed one would read nothing back from
     // the service that is supposed to own it.)
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE,
     crate::state::provisioner::cleanrooms_estate::CLEANROOMS_COLLABORATION,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION,
     crate::state::provisioner::cleanrooms_estate::CLEANROOMS_MEMBERSHIP,
+    crate::state::provisioner::cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE,
     // AWS CloudFormation's own types, including the generic custom resource and the
     // registry's own records.
     CLOUDFORMATION_CUSTOM_RESOURCE,

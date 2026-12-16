@@ -29,6 +29,14 @@ mod enclave_certificate_associations;
 /// The two Amazon IVS Chat rows — the chat room and the logging configuration — carried in a
 /// file of their own for the same reason.
 mod ivschat_resources;
+/// The five Clean Rooms / Clean Rooms ML ESTATE rows — the collaboration, the membership, the
+/// training dataset, the configured model algorithm and its association — carried in a file of
+/// their own for the same reason.
+mod cleanrooms_estate_rows;
+/// The four Clean Rooms COLLABORATION-CONTENT rows — the configured table, its association, the
+/// analysis template and the privacy budget template — carried in a file of their own for the
+/// same reason.
+mod cleanrooms_tables;
 /// The five Amazon IVS real-time (stages) rows, carried in a file of their own for the same
 /// reason.
 mod ivs_realtime;

@@ -2028,6 +2028,20 @@ pub(super) enum Provisioner {
     CleanRoomsMembership,
     CleanRoomsMlConfiguredModelAlgorithm,
     CleanRoomsMlConfiguredModelAlgorithmAssociation,
+    /// `AWS::CleanRooms::ConfiguredTable`, `AWS::CleanRooms::ConfiguredTableAssociation`,
+    /// `AWS::CleanRooms::AnalysisTemplate` and `AWS::CleanRooms::PrivacyBudgetTemplate`: the
+    /// table Clean Rooms' own `CreateConfiguredTable` configures for use in a collaboration, the
+    /// association `CreateConfiguredTableAssociation` makes of one inside a membership, and the
+    /// analysis and privacy budget templates `CreateAnalysisTemplate` and
+    /// `CreatePrivacyBudgetTemplate` make for a membership. Clean Rooms MINTS each resource's
+    /// uuid, so it is read off that create's own answer; a configured table is addressed by that
+    /// uuid alone, while the other three are sub-resources of ONE membership and are addressed
+    /// by the uuid together with it, which is each of those types' primary identifier and this
+    /// resource's physical id ([`cleanrooms_tables`]).
+    CleanRoomsConfiguredTable,
+    CleanRoomsConfiguredTableAssociation,
+    CleanRoomsAnalysisTemplate,
+    CleanRoomsPrivacyBudgetTemplate,
     /// `AWS::CloudHSM::Cluster`: the cluster of hardware security modules CloudHSM's own
     /// `CreateCluster` places in the subnets the declaration states, which `DeleteCluster`
     /// removes by the `ClusterId` that service minted — the id inside the ARN this type's `Ref`
@@ -3255,6 +3269,17 @@ use cleanrooms_estate::{
     delete_configured_model_algorithm, delete_membership, describe_association,
     describe_collaboration, describe_configured_model_algorithm, describe_membership,
 };
+/// The Clean Rooms COLLABORATION-CONTENT arms: the configured table, its association inside a
+/// membership, the analysis template and the privacy budget template a template declares, each
+/// created in Clean Rooms so a client's own read resolves the identity the stack published.
+/// Visible to the rest of this service's state for the same reason the estate's arms are: the
+/// catalogue of declarable types, the naming rules and the return-value catalogue each key an
+/// entry for the types these arms provision.
+///
+/// Reached by PATH rather than by imported names: four of its arms carry the same names as the
+/// estate's own ([`cleanrooms_estate::create_association`] and its siblings), the two families
+/// each having a resource called an association.
+pub(in crate::state) mod cleanrooms_tables;
 /// The Amazon GameLift Servers arms: the custom game build an `AWS::GameLift::Build` declares
 /// and the Realtime script an `AWS::GameLift::Script` declares, each created in the service
 /// that owns it so a client's own `DescribeBuild` and `DescribeScript` resolve the identities

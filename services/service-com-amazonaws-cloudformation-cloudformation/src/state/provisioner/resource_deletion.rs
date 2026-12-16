@@ -1320,6 +1320,22 @@ impl Provisioner {
             Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
                 delete_association(ctx, region, physical_resource_id).await
             }
+            // Each delete addresses its resource by the identity Clean Rooms minted: a
+            // configured table by the uuid that is this resource's physical id, and each of the
+            // three membership-scoped resources by the uuid and the membership that identity
+            // joins.
+            Self::CleanRoomsConfiguredTable => {
+                cleanrooms_tables::delete_configured_table(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsConfiguredTableAssociation => {
+                cleanrooms_tables::delete_association(ctx, region, resource).await
+            }
+            Self::CleanRoomsAnalysisTemplate => {
+                cleanrooms_tables::delete_analysis_template(ctx, region, resource).await
+            }
+            Self::CleanRoomsPrivacyBudgetTemplate => {
+                cleanrooms_tables::delete_privacy_budget_template(ctx, region, resource).await
+            }
             // The delete addresses the cluster by the id CloudHSM minted for it, which is the id
             // inside the ARN that is this resource's physical id.
             Self::CloudHsmCluster => {

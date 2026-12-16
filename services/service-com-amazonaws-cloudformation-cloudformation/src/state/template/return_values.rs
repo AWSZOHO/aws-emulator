@@ -43,6 +43,10 @@ pub(super) use crate::state::provisioner::lake_formation_permissions;
 // ([`crate::state::provisioner::cleanrooms_estate`]), so this catalogue and the provisioner
 // cannot disagree about what identifies one.
 pub(in crate::state) use crate::state::provisioner::cleanrooms_estate;
+// The type names, published attributes and ARN paths of the four Clean Rooms
+// collaboration-content types, which live beside the arms that provision them
+// ([`crate::state::provisioner::cleanrooms_tables`]) for the same reason the estate's do.
+pub(in crate::state) use crate::state::provisioner::cleanrooms_tables;
 pub(super) use crate::state::provisioner::lake_formation_permissions::{
     LAKEFORMATION_PERMISSIONS, LAKEFORMATION_PRINCIPAL_PERMISSIONS,
 };
@@ -835,6 +839,22 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         }
         cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
             cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ASSOCIATION_ATTRIBUTES
+        }
+        // A Clean Rooms configured table publishes the ARN that service built around the uuid it
+        // minted beside that uuid itself, and its ASSOCIATION the same pair. An ANALYSIS
+        // TEMPLATE and a PRIVACY BUDGET TEMPLATE publish those two beside the collaboration
+        // Clean Rooms resolved from the membership they belong to, as its ARN and as its uuid.
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE => {
+            cleanrooms_tables::CONFIGURED_TABLE_ATTRIBUTES
+        }
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION => {
+            cleanrooms_tables::CONFIGURED_TABLE_ASSOCIATION_ATTRIBUTES
+        }
+        cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE => {
+            cleanrooms_tables::ANALYSIS_TEMPLATE_ATTRIBUTES
+        }
+        cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE => {
+            cleanrooms_tables::PRIVACY_BUDGET_TEMPLATE_ATTRIBUTES
         }
         // A Quick Setup configuration manager publishes the ARN that service minted for it,
         // which is the one return value these naming rules compute a stand-in for before it
@@ -2085,6 +2105,17 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM
         || resource_type
             == cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION
+        // The four CLEAN ROOMS collaboration-content types are four more, for the same reason:
+        // no create of a configured table, of an association, of an analysis template or of a
+        // privacy budget template takes an identifier — a template declares the table's columns
+        // and reference, the association's alias and role, the analysis itself, or the budget's
+        // parameters — and each answers a record carrying the `id` Clean Rooms minted, a uuid
+        // that no name CloudFormation decides is and the handle every call on the resource
+        // takes. So for all four the identity in force is the one that service answered.
+        || resource_type == cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE
+        || resource_type == cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION
+        || resource_type == cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE
+        || resource_type == cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE
         // A QUICK SETUP configuration manager is one more: `CreateConfigurationManager` takes
         // no identifier for the manager — the declaration states its name, its description and
         // the definitions it deploys — and answers the `ManagerArn` that service minted, whose
@@ -2738,6 +2769,29 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
             crate::state::provisioning::ec2_transit_gateway_routing::BINDING_IDENTITY
         }
         GLUE_TABLE_OPTIMIZER => &["CatalogId", "DatabaseName", "TableName", "Type"],
+        // The three CLEAN ROOMS resources of a MEMBERSHIP: a configured table association, an
+        // analysis template and a privacy budget template. Each is a sub-resource of ONE
+        // membership — every call of that service on one binds the `membershipIdentifier` as a
+        // URI label beside the resource's own uuid — so the uuid on its own names no resource of
+        // the type, and what a client names an existing one by is the pair, in the order each
+        // type's own schema declares it. The AmplifyUIBuilder case above: Clean Rooms MINTS that
+        // uuid, which the declaration cannot carry, so this row says what a client names one by
+        // while the identity in force is built from what the create answered
+        // ([`crate::state::provisioner::cleanrooms_tables::membership_scoped_identity`]). A
+        // CONFIGURED TABLE is not one of them: it is an account-level resource its own uuid
+        // identifies.
+        cleanrooms_tables::CLEANROOMS_CONFIGURED_TABLE_ASSOCIATION => &[
+            cleanrooms_tables::CONFIGURED_TABLE_ASSOCIATION_IDENTIFIER_ATTRIBUTE,
+            cleanrooms_tables::MEMBERSHIP_IDENTIFIER_PROPERTY,
+        ],
+        cleanrooms_tables::CLEANROOMS_ANALYSIS_TEMPLATE => &[
+            cleanrooms_tables::ANALYSIS_TEMPLATE_IDENTIFIER_ATTRIBUTE,
+            cleanrooms_tables::MEMBERSHIP_IDENTIFIER_PROPERTY,
+        ],
+        cleanrooms_tables::CLEANROOMS_PRIVACY_BUDGET_TEMPLATE => &[
+            cleanrooms_tables::PRIVACY_BUDGET_TEMPLATE_IDENTIFIER_ATTRIBUTE,
+            cleanrooms_tables::MEMBERSHIP_IDENTIFIER_PROPERTY,
+        ],
         // The two INLINE policy types, each identified by the ONE resource whose policy it is:
         // an `AWS::SQS::QueueInlinePolicy` by the `Queue` it belongs to, which is that queue's
         // url, and an `AWS::SNS::TopicInlinePolicy` by the `TopicArn` of its topic. Neither is

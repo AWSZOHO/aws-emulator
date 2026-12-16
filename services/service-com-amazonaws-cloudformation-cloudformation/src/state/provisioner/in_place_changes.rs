@@ -537,6 +537,32 @@ impl Provisioner {
             Self::BedrockDataSource => {
                 update_bedrock_data_source(ctx, region, resource, declared).await
             }
+            // Each of the four Clean Rooms collaboration-content types has an `Update…` of its
+            // own that applies a changed declaration to the resource the stack already has,
+            // under the identity Clean Rooms minted for it; for a configured table and for an
+            // association the arm reconciles the inline analysis rules beside it, each rule
+            // being a call of its own on the resource. Boxed, so the future of one arm does not
+            // sit on the stack frame this one `match` shares with every other.
+            Self::CleanRoomsConfiguredTable => Box::pin(
+                cleanrooms_tables::update_configured_table(ctx, region, resource, declared),
+            )
+            .await
+            .map(Some),
+            Self::CleanRoomsConfiguredTableAssociation => Box::pin(
+                cleanrooms_tables::update_association(ctx, region, resource, declared),
+            )
+            .await
+            .map(Some),
+            Self::CleanRoomsAnalysisTemplate => Box::pin(
+                cleanrooms_tables::update_analysis_template(ctx, region, resource, declared),
+            )
+            .await
+            .map(Some),
+            Self::CleanRoomsPrivacyBudgetTemplate => Box::pin(
+                cleanrooms_tables::update_privacy_budget_template(ctx, region, resource, declared),
+            )
+            .await
+            .map(Some),
             // `UpdateFlow` takes the flow's whole declared configuration by the identity
             // Amazon Bedrock Agent minted for it, the flow's name and its definition
             // included, so a changed declaration is applied to that flow rather than

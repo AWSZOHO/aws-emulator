@@ -1291,6 +1291,23 @@ impl Provisioner {
             Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
                 describe_association(ctx, region, physical_resource_id).await
             }
+            // Clean Rooms' own read of each collaboration-content resource, by the identity it
+            // minted: a configured table by the uuid that is this resource's physical id, and
+            // each of the three membership-scoped resources by the uuid and the membership that
+            // identity joins.
+            Self::CleanRoomsConfiguredTable => {
+                cleanrooms_tables::describe_configured_table(ctx, region, physical_resource_id)
+                    .await
+            }
+            Self::CleanRoomsConfiguredTableAssociation => {
+                cleanrooms_tables::describe_association(ctx, region, resource).await
+            }
+            Self::CleanRoomsAnalysisTemplate => {
+                cleanrooms_tables::describe_analysis_template(ctx, region, resource).await
+            }
+            Self::CleanRoomsPrivacyBudgetTemplate => {
+                cleanrooms_tables::describe_privacy_budget_template(ctx, region, resource).await
+            }
             // CloudHSM's own description of the cluster, by the id inside the ARN that is this
             // resource's physical id.
             Self::CloudHsmCluster => {

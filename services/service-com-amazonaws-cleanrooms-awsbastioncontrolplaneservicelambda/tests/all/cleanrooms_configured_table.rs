@@ -537,3 +537,105 @@ async fn get_configured_table_of_an_unheld_identifier_is_not_found() {
         created["configuredTable"], read["configuredTable"]
     );
 }
+
+impl Emulator {
+    async fn delete_configured_table(&self, id: &str) -> (u16, Value) {
+        self.call("DELETE", &format!("/configuredTables/{id}"), None)
+            .await
+    }
+}
+
+/// RULE: a delete removes the configured table and everything reachable only through it — its
+/// analysis rule and its tags — so a later read of the table or of its rule reports what a read
+/// of a resource nobody created reports, and a repeat delete reports the same not-found the read
+/// does. A table the store does not hold is that same not-found, naming the kind it looked for.
+#[tokio::test]
+async fn deleting_a_configured_table_takes_its_analysis_rule_and_tags_with_it() {
+    let emulator = Emulator::new();
+    let mut body = create_body(
+        "deleted_table",
+        "GLUE",
+        "DIRECT_QUERY",
+        Some("a table a delete removes"),
+        3,
+    );
+    body["tags"] = json!({ "team": "data" });
+    let (status, created) = emulator.create_configured_table(body).await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateConfiguredTable 200, got {status} with {created}"
+    );
+    let table_id = created["configuredTable"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: no configuredTable.id in {created}"))
+        .to_string();
+    let table_arn = created["configuredTable"]["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: no configuredTable.arn in {created}"))
+        .to_string();
+
+    // `AnalysisRuleList`: joinColumns (len 1..) and listColumns are required.
+    let (status, rule) = emulator
+        .create_analysis_rule(
+            &table_id,
+            "LIST",
+            json!({
+                "v1": {
+                    "list": {
+                        "joinColumns": [COLUMN_NAMES[0]],
+                        "listColumns": COLUMN_NAMES[1..].to_vec(),
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateConfiguredTableAnalysisRule 200, got {status} with {rule}"
+    );
+
+    let (status, body) = emulator.delete_configured_table(&table_id).await;
+    assert_eq!(
+        status, 204,
+        "expected DeleteConfiguredTable 204, got {status} with {body}"
+    );
+
+    let (status, body) = emulator.get_configured_table(&table_id).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (404, "ResourceNotFoundException".to_string()),
+        "expected the removed table to read as not found, got {status} with {body}"
+    );
+    let (status, body) = emulator.get_analysis_rule(&table_id, "LIST").await;
+    assert_eq!(
+        status, 404,
+        "expected the rule of the removed table to read as not found, got {status} with {body}"
+    );
+    let (status, body) = emulator.delete_configured_table(&table_id).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (404, "ResourceNotFoundException".to_string()),
+        "expected a repeat delete to report the same not-found, got {status} with {body}"
+    );
+    assert_eq!(
+        body["resourceType"].as_str(),
+        Some("CONFIGURED_TABLE"),
+        "expected the refusal to name the kind it looked for, got {body}"
+    );
+
+    let store = emulator.store();
+    let store = store.lock();
+    assert!(
+        store.configured_tables.is_empty()
+            && store.configured_table_order.is_empty()
+            && store.configured_table_analysis_rules.is_empty(),
+        "expected nothing of the table to be left, got {} table(s) and {} rule(s)",
+        store.configured_tables.len(),
+        store.configured_table_analysis_rules.len()
+    );
+    assert!(
+        !store.tags.contains_key(&table_arn),
+        "expected the table's tags to go with it, got {:?}",
+        store.tags.get(&table_arn)
+    );
+}

@@ -37,6 +37,7 @@ use super::cleanrooms_collaboration_lifecycle::{
     minimal_collaboration, Emulator, REGION,
 };
 use super::cleanrooms_configured_table::create_body;
+use super::configured_table_association_analysis_rules::association_policy;
 use super::configured_table_association_identifier_forms::association_arn;
 
 /// The message AWS reports when the `roleArn` is not a role the caller can pass to the
@@ -800,4 +801,411 @@ async fn an_identifier_the_store_does_not_hold_is_not_found() {
         "ResourceNotFoundException",
         "case absent association: expected ResourceNotFoundException, got {body}"
     );
+}
+
+impl Emulator {
+    async fn update_table_association(
+        &self,
+        membership_id: &str,
+        id: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        self.call(
+            "PATCH",
+            &format!("/memberships/{membership_id}/configuredTableAssociations/{id}"),
+            Some(body),
+        )
+        .await
+    }
+
+    async fn delete_table_association(&self, membership_id: &str, id: &str) -> (u16, Value) {
+        self.call(
+            "DELETE",
+            &format!("/memberships/{membership_id}/configuredTableAssociations/{id}"),
+            None,
+        )
+        .await
+    }
+}
+
+/// One association of the caller's own membership, created with a description, a role and a
+/// tag: `(membership id, association id, association arn)`.
+async fn an_association(emulator: &Emulator, name: &str) -> (String, String, String) {
+    let (membership_id, table_id) = membership_and_table(emulator, name).await;
+    let (status, created) = emulator
+        .create_table_association(
+            &membership_id,
+            json!({
+                "name": "sales",
+                "description": "as created",
+                "configuredTableIdentifier": table_id,
+                "roleArn": role_arn(account_id(), "clean-rooms-table-role"),
+                "tags": { "team": "data" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup {name:?}: expected CreateConfiguredTableAssociation 200, got {status} with {created}"
+    );
+    let association = &created["configuredTableAssociation"];
+    (
+        membership_id,
+        association["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup {name:?}: no id in {created}"))
+            .to_string(),
+        association["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup {name:?}: no arn in {created}"))
+            .to_string(),
+    )
+}
+
+/// RULE: `UpdateConfiguredTableAssociation` applies the members it CARRIES and leaves every
+/// other value of the association as it stands — the identity, the alias, the configured table
+/// it points at and its creation instant included — and a later read reports exactly that.
+///
+/// The rows differ along which of the two optional members the request carries.
+#[tokio::test]
+async fn an_update_applies_the_members_it_carries_and_leaves_the_rest() {
+    let rows: &[(&str, Option<&str>, bool)] = &[
+        ("the description alone", Some("as updated"), false),
+        ("the role alone", None, true),
+        ("both members", Some("as updated"), true),
+        ("neither member", None, false),
+    ];
+    for (row, (case, description, with_role)) in rows.iter().enumerate() {
+        let emulator = Emulator::new();
+        let (membership_id, association_id, association_arn) =
+            an_association(&emulator, &format!("update{row}")).await;
+        let (status, before) = emulator
+            .get_table_association(&membership_id, &association_id)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the created association to be readable, got {status} with \
+             {before}"
+        );
+        let before = before["configuredTableAssociation"].clone();
+
+        let updated_role = role_arn(account_id(), "clean-rooms-updated-role");
+        let mut request = json!({});
+        if let Some(description) = description {
+            request["description"] = json!(description);
+        }
+        if *with_role {
+            request["roleArn"] = json!(updated_role);
+        }
+        let (status, answered) = emulator
+            .update_table_association(&membership_id, &association_id, request)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateConfiguredTableAssociation 200, got {status} with \
+             {answered}"
+        );
+
+        // The answer and a later read agree, and each carries what the request asked for.
+        let (status, after) = emulator
+            .get_table_association(&membership_id, &association_id)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the updated association to be readable, got {status} with \
+             {after}"
+        );
+        let after = after["configuredTableAssociation"].clone();
+        assert_eq!(
+            answered["configuredTableAssociation"], after,
+            "case {case:?}: expected the update's answer to be the persisted record, got \
+             {answered}"
+        );
+        assert_eq!(
+            after["description"].as_str(),
+            Some(description.unwrap_or("as created")),
+            "case {case:?}: expected the description the request asked for, got {after}"
+        );
+        assert_eq!(
+            after["roleArn"].as_str(),
+            Some(if *with_role {
+                updated_role.as_str()
+            } else {
+                before["roleArn"].as_str().expect("the created role")
+            }),
+            "case {case:?}: expected the role the request asked for, got {after}"
+        );
+        // Nothing the call does not carry moves: the identity, the alias, the table and the
+        // membership it is under, and the instant it was created at.
+        for member in [
+            "id",
+            "arn",
+            "name",
+            "configuredTableId",
+            "configuredTableArn",
+            "membershipId",
+            "membershipArn",
+            "createTime",
+        ] {
+            assert_eq!(
+                after[member], before[member],
+                "case {case:?}: expected {member} to be left as it stands, got {after}"
+            );
+        }
+        // The alias index still names this association, and its tags are still its own.
+        let store = emulator.store();
+        let store = store.lock();
+        assert_eq!(
+            store
+                .configured_table_association_named(&membership_id, "sales")
+                .map(|held| held.id.clone()),
+            Some(association_id.clone()),
+            "case {case:?}: expected the alias to go on naming the association it was created \
+             under"
+        );
+        assert_eq!(
+            store.tags.get(&association_arn).and_then(|tags| tags.get("team")),
+            Some(&"data".to_string()),
+            "case {case:?}: expected the association's tags to survive the update, got {:?}",
+            store.tags.get(&association_arn)
+        );
+    }
+}
+
+/// RULE: the `roleArn` an UPDATE carries is judged exactly as the CREATE's is — a value outside
+/// the modelled `@length` bound is the 400 that bound declares, and one that does not name a
+/// role of the caller's own account is the authorization failure (403), whatever its text looks
+/// like. Neither is reported as applied.
+#[tokio::test]
+async fn an_update_judges_its_role_the_way_the_create_does() {
+    let emulator = Emulator::new();
+    let (membership_id, association_id, _) = an_association(&emulator, "updaterole").await;
+    let created_role = role_arn(account_id(), "clean-rooms-table-role");
+
+    // A value shorter than the modelled minimum is a fault in the member's value.
+    let short = "arn:aws:iam::1:role/r";
+    assert!(
+        short.len() < ROLE_ARN_MIN_LEN,
+        "case \"shorter than the bound\": the row must be under {ROLE_ARN_MIN_LEN} characters"
+    );
+    let (status, body) = emulator
+        .update_table_association(
+            &membership_id,
+            &association_id,
+            json!({ "roleArn": short }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (400, "ValidationException".to_string()),
+        "case \"shorter than the bound\": expected the boundary's 400, got {status} with {body}"
+    );
+
+    // One longer than the modelled maximum is the same fault.
+    let long = role_arn(account_id(), &"r".repeat(ROLE_ARN_MAX_LEN));
+    assert!(
+        long.len() > ROLE_ARN_MAX_LEN,
+        "case \"longer than the bound\": the row must be over {ROLE_ARN_MAX_LEN} characters"
+    );
+    let (status, body) = emulator
+        .update_table_association(&membership_id, &association_id, json!({ "roleArn": long }))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (400, "ValidationException".to_string()),
+        "case \"longer than the bound\": expected the boundary's 400, got {status} with {body}"
+    );
+
+    // And every shape of value that names no role of this account is the 403.
+    for case in unpassable_roles() {
+        let label = case.label;
+        let (status, body) = emulator
+            .update_table_association(
+                &membership_id,
+                &association_id,
+                json!({ "roleArn": case.role_arn }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (403, "AccessDeniedException".to_string()),
+            "case {label:?}: expected the pass-role refusal, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            PASS_ROLE_DENIED,
+            "case {label:?}: expected {PASS_ROLE_DENIED:?}, got {body}"
+        );
+    }
+
+    // None of those refusals changed the stored role.
+    let (status, after) = emulator
+        .get_table_association(&membership_id, &association_id)
+        .await;
+    assert_eq!(
+        (
+            status,
+            after["configuredTableAssociation"]["roleArn"].as_str()
+        ),
+        (200, Some(created_role.as_str())),
+        "expected the refused updates to leave the created role as it stands, got {after}"
+    );
+}
+
+/// RULE: a delete removes the association and everything reachable only through it — its
+/// analysis rules, its tags and the alias entry that named it — so a later read of the
+/// association or of one of its rules reports what a read of a resource nobody created
+/// reports, the membership can hold a new association under the alias it released, and a
+/// repeat delete reports the same not-found the read does.
+#[tokio::test]
+async fn deleting_an_association_takes_its_rules_tags_and_alias_with_it() {
+    let emulator = Emulator::new();
+    let (membership_id, association_id, association_arn) =
+        an_association(&emulator, "deleteassoc").await;
+    let (status, rule) = emulator
+        .create_association_analysis_rule(
+            &membership_id,
+            &association_id,
+            "LIST",
+            association_policy("LIST", Some(&[account_id()]), None),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateConfiguredTableAssociationAnalysisRule 200, got {status} with \
+         {rule}"
+    );
+    let configured_table_id = {
+        let store = emulator.store();
+        let store = store.lock();
+        store
+            .configured_table_associations
+            .get(&association_id)
+            .map(|held| held.configured_table_id.clone())
+            .expect("the created association")
+    };
+
+    let (status, body) = emulator
+        .delete_table_association(&membership_id, &association_id)
+        .await;
+    assert_eq!(
+        status, 204,
+        "expected DeleteConfiguredTableAssociation 204, got {status} with {body}"
+    );
+
+    // The association is gone, and so is the rule that hung off it.
+    let (status, body) = emulator
+        .get_table_association(&membership_id, &association_id)
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (404, "ResourceNotFoundException".to_string()),
+        "expected the removed association to read as not found, got {status} with {body}"
+    );
+    let (status, body) = emulator
+        .get_association_analysis_rule(&membership_id, &association_id, "LIST")
+        .await;
+    assert_eq!(
+        status, 404,
+        "expected the rule of the removed association to read as not found, got {status} with \
+         {body}"
+    );
+    // A repeat delete reports what the read reports.
+    let (status, body) = emulator
+        .delete_table_association(&membership_id, &association_id)
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (404, "ResourceNotFoundException".to_string()),
+        "expected a repeat delete to report the same not-found, got {status} with {body}"
+    );
+
+    // Nothing of it is left in the store, and the alias it held is free again.
+    {
+        let store = emulator.store();
+        let store = store.lock();
+        assert!(
+            store.configured_table_associations.is_empty()
+                && store.configured_table_association_order.is_empty()
+                && store.configured_table_association_by_name.is_empty()
+                && store.configured_table_association_analysis_rules.is_empty(),
+            "expected nothing of the association to be left, got {} association(s) and {} rule(s)",
+            store.configured_table_associations.len(),
+            store.configured_table_association_analysis_rules.len()
+        );
+        assert!(
+            !store.tags.contains_key(&association_arn),
+            "expected the association's tags to go with it, got {:?}",
+            store.tags.get(&association_arn)
+        );
+    }
+    let (status, recreated) = emulator
+        .create_table_association(
+            &membership_id,
+            json!({
+                "name": "sales",
+                "configuredTableIdentifier": configured_table_id,
+                "roleArn": role_arn(account_id(), "clean-rooms-table-role"),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the released alias to be available again, got {status} with {recreated}"
+    );
+    assert_ne!(
+        recreated["configuredTableAssociation"]["id"].as_str(),
+        Some(association_id.as_str()),
+        "expected a NEW association rather than the removed one, got {recreated}"
+    );
+}
+
+/// RULE: an association is a sub-resource of ONE membership, so a delete or an update
+/// addressed under a membership the store does not hold, or under one that holds no such
+/// association, reaches nothing — and each reports the kind it looked for.
+#[tokio::test]
+async fn a_delete_or_update_of_something_the_store_does_not_hold_is_not_found() {
+    let emulator = Emulator::new();
+    let (membership_id, association_id, _) = an_association(&emulator, "missingassoc").await;
+    let role = role_arn(account_id(), "clean-rooms-table-role");
+
+    for (case, membership, id, expected_kind) in [
+        (
+            "a membership the store does not hold",
+            ABSENT_UUID,
+            association_id.as_str(),
+            "MEMBERSHIP",
+        ),
+        (
+            "a membership that holds no such association",
+            membership_id.as_str(),
+            ABSENT_UUID,
+            "CONFIGURED_TABLE_ASSOCIATION",
+        ),
+    ] {
+        let (status, body) = emulator.delete_table_association(membership, id).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {case:?}: expected the delete to report not found, got {status} with {body}"
+        );
+        assert_eq!(
+            body["resourceType"].as_str(),
+            Some(expected_kind),
+            "case {case:?}: expected the delete's refusal to name {expected_kind}, got {body}"
+        );
+        let (status, body) = emulator
+            .update_table_association(membership, id, json!({ "roleArn": role }))
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {case:?}: expected the update to report not found, got {status} with {body}"
+        );
+        assert_eq!(
+            body["resourceType"].as_str(),
+            Some(expected_kind),
+            "case {case:?}: expected the update's refusal to name {expected_kind}, got {body}"
+        );
+    }
 }

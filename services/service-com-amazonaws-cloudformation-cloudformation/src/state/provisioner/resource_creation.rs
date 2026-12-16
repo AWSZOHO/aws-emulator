@@ -1657,6 +1657,23 @@ impl Provisioner {
             Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
                 create_association(ctx, region, resource, propagated).await
             }
+            // Each of the four Clean Rooms collaboration-content types publishes `Tags` too,
+            // which its own create takes as that call's tag MAP.
+            Self::CleanRoomsConfiguredTable => {
+                cleanrooms_tables::create_configured_table(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsConfiguredTableAssociation => {
+                cleanrooms_tables::create_association(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsAnalysisTemplate => {
+                cleanrooms_tables::create_analysis_template(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsPrivacyBudgetTemplate => {
+                cleanrooms_tables::create_privacy_budget_template(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
             // `AWS::CloudHSM::Cluster` publishes `Tags`, which `CreateCluster` takes as its own
             // `TagList` of pairs, so a cluster a stack creates carries the tags CloudFormation
             // gives it beside the ones the declaration asks for.
