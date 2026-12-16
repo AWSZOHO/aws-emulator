@@ -1793,13 +1793,14 @@ pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
 /// the cluster before it is ready. Stored as a due instant — nothing sleeps.
 pub const CLUSTER_PHASE_SPAN: Duration = Duration::from_secs(3);
 
-/// How long a step occupies one of its cluster's concurrency slots: the span between the
-/// `Status.Timeline.StartDateTime` and the `EndDateTime` of a step this service ran the
-/// lifecycle of.
+/// The least a step occupies one of its cluster's concurrency slots for: the span between the
+/// `Status.Timeline.StartDateTime` and the `EndDateTime` of a step whose own work states no
+/// time of its own.
 ///
-/// CHOSEN, not documented: a real step takes as long as the application it submits does.
-/// Long enough that a client polling `DescribeStep` observes the step `RUNNING` before it
-/// ends, which is the phase the runner exists to make observable.
+/// CHOSEN, not documented: a real step takes as long as the application it submits does, which
+/// is what a step whose work DOES state a time takes here ([`StepRecord::run_span`]). Long
+/// enough that a client polling `DescribeStep` observes the step `RUNNING` before it ends,
+/// which is the phase the runner exists to make observable.
 pub const STEP_RUN_SPAN: Duration = Duration::from_secs(2);
 
 /// `FailureDetails$Reason` — and `StepStateChangeReason$Message` — of a step whose
@@ -3540,7 +3541,9 @@ impl ClusterRecord {
     /// each step's creation instant, the instant the cluster became ready and its
     /// `StepConcurrencyLevel` — and never of when somebody looked: a step's start is the
     /// first instant at which one of the cluster's concurrency slots was free and the step
-    /// had been submitted, and its end is one [`STEP_RUN_SPAN`] later. Both instants are
+    /// had been submitted, and its end is its own run span later
+    /// ([`StepRecord::run_span`]: the time the work it submitted stated it took, and never
+    /// less than [`STEP_RUN_SPAN`]). Both instants are
     /// stored once they are reached ([`StepRecord::start_date_time`],
     /// [`StepRecord::end_date_time`]), so a later read re-derives the same timeline.
     ///
@@ -3613,11 +3616,13 @@ impl ClusterRecord {
                 .start_date_time
                 .unwrap_or_else(|| freed.max(step.creation_date_time));
             // A step that was stopped gives its slot back when the stop comes due; one
-            // running to completion holds it for its whole span.
+            // running to completion holds it for its whole span — the span the work it
+            // submitted takes ([`StepRecord::run_span`]), which is the time that work stated
+            // for itself where it states one.
             let end = step
                 .end_date_time
                 .or(step.stop_due_at)
-                .unwrap_or(start + STEP_RUN_SPAN);
+                .unwrap_or(start + step.run_span());
             step.run_between(start, end, now);
             free_at[slot] = step.end_date_time.or(step.stop_due_at);
             if applies_failure_actions && stopped_at.is_none() && step.stops_the_queue() {

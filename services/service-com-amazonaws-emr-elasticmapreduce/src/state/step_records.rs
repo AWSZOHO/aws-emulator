@@ -82,6 +82,17 @@ pub struct StepRecord {
     /// classes above — those answer for themselves. What it answers is the status it exits
     /// with, performed when the step's run ends ([`command_outcome`]).
     pub command: Option<StepCommand>,
+    /// How long the work this step ran STATED its own execution took, once that work has
+    /// answered ([`CommandAnswer::took`]), and `None` for a step whose work has answered
+    /// nothing or states no time at all.
+    ///
+    /// A step is RUNNING for as long as the work it submitted takes, so this is what its
+    /// execution LASTS ([`Self::run_span`]): a command line that waits states the time it
+    /// waited — no thread waits for it, the session that performs the line has no clock of
+    /// its own to spend — and the step that submitted it is what honours that time. Bounded
+    /// by the session's own ceiling on what one program may state
+    /// (`posix_shell_session::Bounds::sleep_seconds`), so a step's run is never unbounded.
+    pub stated_run: Option<Duration>,
     /// The state this step was last PUBLISHED in, so a transition reaches the account's
     /// event bus exactly once however it was materialised ([`step_events`]). `None` while
     /// nothing of this step has been published.
@@ -211,6 +222,7 @@ impl StepRecord {
             submission,
             submission_admitted: false,
             command,
+            stated_run: None,
             published_state: None,
             abandoned_runs: 0,
             delivered_log_uri: None,
@@ -262,6 +274,23 @@ impl StepRecord {
             && self.outcome.is_none()
             && !self.is_terminal()
             && self.stop_due_at.is_none()
+    }
+
+    /// How long this step's EXECUTION lasts: the time the work it submitted stated it took,
+    /// and never less than the span its cluster's runner gives every step
+    /// ([`STEP_RUN_SPAN`]).
+    ///
+    /// A step is RUNNING for as long as the work it submitted takes — "Amazon EMR executes
+    /// each step in the order listed" (`AddJobFlowSteps` doc), and `DescribeStep` is how a
+    /// client watches that execution — so a command line that waits holds its step, and its
+    /// cluster, exactly as long as it stated ([`Self::stated_run`]): the cluster reports
+    /// `RUNNING` while such a step runs and is still able to cancel it, "you can cancel steps
+    /// that are in a `PENDING` or `RUNNING` state" (`CancelSteps` doc). Work that states no
+    /// time of its own keeps the runner's own span, which is what makes the `RUNNING` phase
+    /// observable at all.
+    #[must_use]
+    pub fn run_span(&self) -> Duration {
+        self.stated_run.unwrap_or(Duration::ZERO).max(STEP_RUN_SPAN)
     }
 
     /// Whether this step is still owed the PERFORMANCE of the metastore change its statement

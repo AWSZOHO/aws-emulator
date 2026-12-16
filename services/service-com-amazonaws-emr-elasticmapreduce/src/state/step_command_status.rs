@@ -265,12 +265,20 @@ impl ::std::fmt::Debug for StepNode {
     }
 }
 
-/// What ONE command of a step came to: the state its step ends in, and what the node's local
-/// disk holds once the command has run — which is what the next program of that node reads.
+/// What ONE command of a step came to: the state its step ends in, what the node's local
+/// disk holds once the command has run — which is what the next program of that node reads —
+/// and how long the command stated it took.
 #[derive(Debug, Clone)]
 pub struct CommandAnswer {
     pub outcome: StepOutcome,
     pub disk: Vec<(String, String)>,
+    /// The time the command line stated its own execution took
+    /// ([`::service_common::posix_shell_session::ShellSession::slept`]), which is what the
+    /// step's execution LASTS ([`StepRecord::run_span`]): the session performs a command in
+    /// process and has no clock of its own to spend, so a command line that waits states the
+    /// time it waited and the step that submitted it is what honours it. Zero for a command
+    /// line that states none.
+    pub took: Duration,
 }
 
 /// What this command ANSWERED, or `None` when the session answered for nothing of it.
@@ -321,6 +329,7 @@ pub fn command_outcome(
                 log: Some(log),
             },
             disk: answered.disk,
+            took: answered.took,
         });
     }
     let failure = driver
@@ -336,6 +345,7 @@ pub fn command_outcome(
             log: Some(log),
         },
         disk: answered.disk,
+        took: answered.took,
     })
 }
 
@@ -351,13 +361,15 @@ fn console_text(lines: &[String]) -> String {
 }
 
 /// What the session answered for one command: the status it exited with, the two console
-/// streams it wrote, and the files it left on the node's local disk.
+/// streams it wrote, the files it left on the node's local disk, and the time the command
+/// stated it took.
 #[derive(Debug, Clone)]
 struct PerformedCommand {
     status: i32,
     output: Vec<String>,
     errors: Vec<String>,
     disk: Vec<(String, String)>,
+    took: Duration,
 }
 
 /// What the session answered for `command`, or `None` when it answered for nothing of it.
@@ -430,5 +442,9 @@ fn performed_command(
         // What the command left on that disk, which is what the next program of the node finds
         // there.
         disk: kept_node_disk(&session),
+        // And how long the command line STATED its execution took: no thread waited for it —
+        // the session has no clock of its own to spend — so the step that submitted the
+        // command is what honours that time ([`StepRecord::run_span`]).
+        took: session.slept(),
     })
 }

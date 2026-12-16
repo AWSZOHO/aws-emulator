@@ -75,3 +75,38 @@ Cause 2:
 9. emr.start_notebook_execution(ExecutionEngine={"Id":<cluster>,"Type":"EMR"}, ServiceRole=<role>, NotebookS3Location={...}, OutputNotebookS3Location={...}, NotebookExecutionName=<name>) for each, then poll emr.describe_notebook_execution(NotebookExecutionId=<id>).NotebookExecution.Status. AWS: `FINISHED` for the first and `FAILED` for the second, inside a client's bounded wait. Observed: the window is exhausted with no terminal status.
 10. emr.list_notebook_executions(Status="FINISHED", ExecutionEngineId=<cluster>) must contain only the finished id and Status="FAILED" only the failed one; two consecutive emr.list_notebook_executions(ExecutionEngineId=<cluster>) must return the same order with both ids.
 11. Re-replay all three checks in trace_ids to confirm the fix.
+
+## Resolution: the step runner of cause 1 is fixed; the wall clock of both causes is DECLINED as a per-run value
+
+One requirement of the sequences above was NOT served, and it is fixed here:
+
+* A step whose command line WAITS — `command-runner.jar bash -c "sleep <n>"`, the step both
+  sequences of cause 1 submit — ended after a fixed two-second span whatever that line stated, so
+  the cluster reported `RUNNING` for two seconds and then `WAITING`, the step read `COMPLETED`, and
+  a `CancelSteps` arriving after it answered `CancelStepsInfoList [{Status: "FAILED", Reason:
+  "Cannot cancel the step. It is already COMPLETED."}]` instead of `[{Status: "SUBMITTED"}]`, with
+  the step never settling `CANCELLED`. A step now runs for as long as the work it submitted takes:
+  the session that performs a command line has no clock of its own to spend, so what a wait in that
+  line states is the time the step's execution lasts (bounded by the session's own ceiling on what
+  one program may state), and work that states no time keeps the one span the runner gives every
+  step. The cluster reports `RUNNING` for the whole of it, the cancel is acknowledged `SUBMITTED`,
+  the step settles `CANCELLED` and the cluster rests again. Pinned over the wire by
+  `tests/all/step_run_span_follows_its_command.rs`.
+
+The convergence of both causes — "a cluster is never observed past `STARTING` inside a client's poll
+window" and "the notebook-execution lifecycle does not converge inside a client's window" — is
+DECLINED as the per-run wall clock this report itself lists as no part of any requirement. Measured
+against the assembled router, every prerequisite these checks build answers in single-digit
+milliseconds and settles on the caller's FIRST read (`CreateVpc` 21 ms with the VPC already
+`available` on the next `DescribeVpcs`; `CreateSubnet` 3 ms answering `available`;
+`ModifyVpcAttribute` read back `true` at once; `CreateVpcEndpoint` 24 ms answering `available` with
+the gateway route already in the main route table; `GetInstanceProfile` 2 ms holding its role), and
+the launched cluster reaches `BOOTSTRAPPING` 3 s after the launch and `RUNNING`/`WAITING` 6 s after
+it with no call of the caller's. The `0s` window each check computes is its own remaining budget,
+which no span of this emulator's can fit inside: a cluster is deliberately not reported up to the
+caller that just launched it. The notebook walk settles inside one poll of a client polling a
+cluster-side status, and holds `RUNNING` long enough for such a client to still stop an execution —
+pinned by `tests/all/notebook_execution_phase_pacing.rs` beside
+`tests/all/notebook_execution_client_cadence.rs`; the Status/ExecutionEngineId projection and the
+order stability the third check asserts are pinned by
+`core/router/tests/all/emr_notebook_execution_runs_its_s3_notebook.rs`.

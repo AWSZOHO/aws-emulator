@@ -9,8 +9,10 @@
 //! [`super::step_command_transfers`]'s and [`super::step_catalog_cli`]'s. This module is only
 //! about when that answer is given
 //! and what one call may spend giving it: a step's command is owed an answer from the instant
-//! its execution SPAN has passed ([`STEP_RUN_SPAN`]) — the work it does is the step's own
-//! execution, so nothing of it is owed while the step is still RUNNING — and the answer is
+//! the span its cluster's runner gives every step has passed ([`STEP_RUN_SPAN`]) — the answer
+//! carries the time the line stated for ITSELF, which is what the step's execution then lasts
+//! ([`StepRecord::run_span`]), so it cannot be waited for past that span without never being
+//! known at all — and the answer is
 //! given by the next operation that reports that step or its cluster, with no store guard held
 //! — exactly as a submitted Spark
 //! application's run is ([`super::spark_step_run`]).
@@ -72,20 +74,27 @@ struct StepCommandPlan {
 }
 
 impl StepRecord {
-    /// Whether the work this step's command does is DUE at `now`: the step's execution span
-    /// has passed ([`STEP_RUN_SPAN`], the span its cluster's runner gives it from the instant
-    /// it started).
+    /// Whether the work this step's command does is DUE at `now`: the span its cluster's
+    /// runner gives every step ([`STEP_RUN_SPAN`]) has passed since it started.
     ///
-    /// A step that is still RUNNING has not done its work yet, so its command's effects are
-    /// not owed: what a command writes is owed at the instant the step's execution ENDS, and
-    /// an operation that reports the step before then may not make an effect visible that the
-    /// clock has not made due. That is also what makes a cancellation reach the work: "you can
+    /// That span, and not the step's own END, is when the command is performed, because the
+    /// time a command line STATES for itself is knowable only once that line has been
+    /// performed ([`CommandAnswer::took`]): a step whose line waits therefore has its command
+    /// answered for at this instant and then goes on reporting `RUNNING` for the time that
+    /// answer stated ([`StepRecord::run_span`]). What a command writes is owed from here on,
+    /// and an operation that reports the step BEFORE this instant may not make an effect
+    /// visible that the clock has not made due.
+    ///
+    /// That is also what makes a cancellation reach the work: "you can
     /// cancel steps that are in a `PENDING` or `RUNNING` state" (`CancelSteps` doc) and
     /// `StepCancellationOption` cancels one "to choose to cancel RUNNING steps"
     /// (`CancelSteps$StepCancellationOption` doc) by stopping the process it is running — so a
-    /// cancel the service accepts while the step is still RUNNING settles the step without the
+    /// cancel the service accepts before this instant settles the step without the
     /// command ever being performed ([`StepRecord::awaits_command`] answers `false` for a step
-    /// that is stopping), and the work the command had not yet done does not happen.
+    /// that is stopping), and nothing the command would have written happens. A cancel that
+    /// arrives after it settles the step `CANCELLED` all the same, with what the command
+    /// already wrote left where it was written: the line was performed, and nothing of this
+    /// emulator's is left half-applied.
     ///
     /// A step whose execution never started is owed nothing: there is no process on the node
     /// yet, which is why a pending step's cancel leaves nothing behind either.
@@ -407,8 +416,9 @@ struct CommandRecord {
 
 impl CommandRecord {
     /// Record what the command came to: what it left on the node's local disk is the node's
-    /// from now on — the command really wrote it, whoever reports the step next — and the
-    /// status it exited with is the step's answer.
+    /// from now on — the command really wrote it, whoever reports the step next — the status
+    /// it exited with is the step's answer, and the time the command stated it took is how
+    /// long the step's execution LASTS ([`StepRecord::run_span`]).
     ///
     /// Only a step that STILL awaits an answer takes this one: while the command was being
     /// performed the caller may have cancelled the step or its cluster, and neither is
@@ -421,6 +431,7 @@ impl CommandRecord {
         cluster.keep_node_disk(&self.node_key, answer.disk);
         if let Some(step) = cluster.step_mut(&self.step_id) {
             if step.awaits_command() {
+                step.stated_run = Some(answer.took);
                 step.outcome = Some(answer.outcome);
             }
         }
@@ -464,6 +475,9 @@ async fn performed_command(
                 CommandAnswer {
                     outcome: not_executed(),
                     disk,
+                    // Nothing ran, so nothing stated a time: the step keeps the one span its
+                    // cluster's runner gives it.
+                    took: Duration::ZERO,
                 }
             });
         recorded.record(answer);
