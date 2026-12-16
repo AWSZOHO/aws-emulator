@@ -216,6 +216,13 @@ aws-sdk-lambda = { version = "1", default-features = false }
 # that write is Amazon SQS's own `SendMessage`, made over the same in-process callback. (A
 # topic destination is the `aws-sdk-sns` client already taken below.)
 aws-sdk-sqs = { version = "1", default-features = false }
+# The cluster an Amazon MSK event source names, asked of the service that owns clusters
+# before a mapping onto it is wired up (`state::event_source_cluster_probe`): Lambda reads a
+# cluster's bootstrap brokers off the cluster itself, so a cluster that service does not hold
+# is a source nothing could connect to. The question is put as that service's own
+# `DescribeClusterV2` over the in-process callback, so an emulator serving no cluster service
+# answers nothing and refuses nothing. Only the generated client is needed.
+aws-sdk-kafka = { version = "1", default-features = false }
 # The id of the invocation request such a record reports, read off the answer the SDK client
 # above got back: the request id is response METADATA rather than a modelled member, and this
 # is the trait the SDKs expose it through.

@@ -16,9 +16,8 @@
 //! than being refused the call.
 //!
 //! The rows differ along what the rule generalises over: how many callers invoke at once
-//! (fewer than the runs the envelope holds at once, exactly that many, and more than that),
-//! whether their handlers hold that memory while the others arrive, and how much memory the
-//! function asks for.
+//! (one, as many as this suite fires together, and more than that), whether their handlers
+//! hold that memory while the others arrive, and how much memory the function asks for.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -238,9 +237,8 @@ async fn simultaneously(
     answers.into_iter().map(|(_, answer)| answer).collect()
 }
 
-/// How many runs of a function at the smallest `MemorySize` the substrate holds at once, as
-/// this suite drives it: the runs the envelope holds, never more than this suite's own
-/// ceiling.
+/// How many runs this suite drives at once: the runs the substrate holds at once, never more
+/// than this suite's own ceiling.
 fn runs_at_once() -> u32 {
     MAX_CONCURRENT_RUNS.min(BURST_CEILING)
 }
@@ -255,16 +253,8 @@ async fn every_simultaneous_caller_within_the_concurrency_limits_is_served() {
     let at_once = runs_at_once();
     let cases: &[(&str, u32, f64)] = &[
         ("one caller on its own", 1, 0.0),
-        (
-            "as many callers as the runs the envelope holds at once",
-            at_once,
-            HELD_SECONDS,
-        ),
-        (
-            "more callers than the envelope holds runs",
-            at_once + 3,
-            HELD_SECONDS,
-        ),
+        ("as many callers as this suite fires at once", at_once, HELD_SECONDS),
+        ("more callers than that", at_once + 3, HELD_SECONDS),
     ];
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
@@ -307,8 +297,8 @@ async fn every_simultaneous_caller_within_the_concurrency_limits_is_served() {
 ///
 /// The rows differ in how many callers arrive at once and in how much memory the function
 /// asks for: a burst of a function at the smallest `MemorySize` the model allows, and one of
-/// a function at the largest per-run heap the substrate gives a run, where the same burst
-/// fits in the envelope a quarter at a time and so has to wait for it.
+/// a function at the largest per-run heap the substrate gives a run, which holds four times as
+/// much of the envelope per run and is still in flight together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_invocation_of_a_simultaneous_burst_is_run_and_answered() {
     let _stream = one_invocation_stream_at_a_time().await;
@@ -443,14 +433,21 @@ fn a_run_holds_the_memory_its_function_asks_for() {
              {MAX_CONCURRENT_RUN_MEMORY_MB} MB, got {claimed}"
         );
     }
-    // The run threads are bounded by that same envelope: the smallest claim there is, is what
-    // decides how many runs fit in it at once.
+    // The runs in flight are bounded by a COUNT and not by a reading of the memory they were
+    // configured for: the envelope holds that many runs of the LARGEST claim there is, so it
+    // holds that many runs of any claim at all.
     let smallest = run_memory_claim_mb(i32::MIN);
     assert_eq!(
-        MAX_CONCURRENT_RUNS * smallest,
+        MAX_CONCURRENT_RUNS * ceiling,
         MAX_CONCURRENT_RUN_MEMORY_MB,
+        "case the runs the envelope holds: {MAX_CONCURRENT_RUNS} runs of the largest claim \
+         ({ceiling} MB) must be exactly the {MAX_CONCURRENT_RUN_MEMORY_MB} MB envelope, got {}",
+        MAX_CONCURRENT_RUNS * ceiling
+    );
+    assert!(
+        MAX_CONCURRENT_RUNS * smallest <= MAX_CONCURRENT_RUN_MEMORY_MB,
         "case the runs the envelope holds: {MAX_CONCURRENT_RUNS} runs of the smallest claim \
-         ({smallest} MB) must be exactly the {MAX_CONCURRENT_RUN_MEMORY_MB} MB envelope, got {}",
+         ({smallest} MB) must fit the {MAX_CONCURRENT_RUN_MEMORY_MB} MB envelope, got {}",
         MAX_CONCURRENT_RUNS * smallest
     );
     assert!(

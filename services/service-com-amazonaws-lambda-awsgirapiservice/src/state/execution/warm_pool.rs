@@ -111,13 +111,18 @@ pub(super) const IDLE_LIFETIME: Duration = Duration::from_secs(60);
 /// newly returned one — so what the pool holds does not grow with the number of function
 /// versions a client invokes.
 ///
-/// It is a figure of its own rather than the count of runs the memory envelope admits at once
-/// ([`super::MAX_CONCURRENT_RUNS`]): what is STANDING is held in anticipation of an invocation
-/// nobody has made, so how much of this host that may take follows from what it can afford to
-/// hold IDLE and not from how many handlers it serves at one instant. It is well above the
-/// function versions one client invokes in a steady burst, so such a client is served by warm
-/// environments throughout.
-const MAX_IDLE_ENVIRONMENTS: usize = 16;
+/// It may not be BELOW the runs this process serves at once ([`super::MAX_CONCURRENT_RUNS`]),
+/// which is what it is stated at: the invocations in flight together are each served in an
+/// environment of their own, so a burst at that concurrency returns that many environments to
+/// this pool at once, and a pool that could not hold them would retire the ones it had no room
+/// for — leaving the client's NEXT burst to build environments again for invocations whose
+/// environment this process had just finished with, which is the reuse AWS documents
+/// ("Lambda maintains the execution environment for some time in anticipation of another
+/// invocation") and the module exists for. What the memory those environments hold is bounded
+/// by is [`MAX_STANDING_BYTES`], which is the figure that matters when the functions are
+/// large: the count says how many may stand, the bytes say how much of this host they may hold
+/// between them, and the longest-idle are retired until both fit.
+const MAX_IDLE_ENVIRONMENTS: usize = super::MAX_CONCURRENT_RUNS as usize;
 
 /// How much memory the idle environments of this process hold between them, at most.
 ///

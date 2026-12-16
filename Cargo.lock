@@ -18764,6 +18764,7 @@ dependencies = [
  "aws-sdk-ec2",
  "aws-sdk-eventbridge",
  "aws-sdk-iam",
+ "aws-sdk-kafka",
  "aws-sdk-kinesis",
  "aws-sdk-kms",
  "aws-sdk-lambda",

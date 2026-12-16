@@ -440,48 +440,26 @@ pub mod environment_resolver;
 /// flight hold at most this between them — so what the engines hold does not grow with the
 /// number of callers, however many invocations arrive.
 ///
-/// It is stated as a COUNT OF THE LARGEST RUNS ([`CONCURRENT_RUNS_OF_THE_LARGEST_HEAP`])
-/// because the concurrency a client asks for is a count: "concurrency is the number of
-/// in-flight requests your function is handling at the same time", and
-/// `PutFunctionConcurrency` reserves "the number of simultaneous executions" for a function,
-/// whatever each of those executions is configured for. A function's `MemorySize` is "the
-/// amount of memory available to the function at runtime" — the ceiling ONE run may grow to,
-/// which this module enforces per run — and not capacity taken from the invocations beside
-/// it, so a fan-out of a function configured for the most memory a run is given must still
-/// have every one of a handful of simultaneous invocations really running at once. An
-/// envelope of a few of those runs would serialise them instead, and a caller that needs its
-/// invocations in flight together — a barrier, a latch, a fan-out that samples its own
-/// concurrency — would never see more than that few.
-pub const MAX_CONCURRENT_RUN_MEMORY_MB: u32 =
-    CONCURRENT_RUNS_OF_THE_LARGEST_HEAP * PER_RUN_MEMORY_CEILING_MB;
-
-/// How many runs of the LARGEST per-run heap the envelope above holds at once, which is the
-/// concurrency this process serves whatever the functions are configured for — and four times
-/// as many runs of the smallest `MemorySize` the model allows ([`MAX_CONCURRENT_RUNS`]).
+/// It is the SHARE OF THE HOST this emulator may claim for the handlers it has in flight,
+/// stated here as one figure rather than derived from anything a caller sends, and it is what
+/// the concurrency of the substrate follows from ([`MAX_CONCURRENT_RUNS`], this envelope over
+/// the per-run ceiling). Sixteen GiB of CLAIMS, not of allocation: a run holds the `MemorySize`
+/// its own function asked for whether or not its handler ever allocates it, and each run is
+/// stopped at that figure of its own ([`run_budget`]), so this bounds how much the engines may
+/// be ALLOWED to take between them.
 ///
-/// A HOST bound, not an API one: no emulator runs the thousand simultaneous executions an
-/// account's limit allows, and an invocation that finds the envelope full WAITS for a share
-/// rather than being refused ([`PERMIT_WAIT`]). What it has to be is the fan-out a client
-/// RESERVES for one function when it needs those invocations in flight together — a
-/// reservation made to bound a downstream, or to drive a barrier, is tens of simultaneous
-/// executions and not thousands — so that the memory a function is configured for never
-/// decides that number. It is stated at twenty of them and no higher: this is the count of
-/// handlers this process may run at once, each still stopped at its own configured memory
-/// ([`run_budget`]), so what the figure decides is how many engines are live and not how much
-/// any one of them may take.
-///
-/// What this process may therefore hold of the host, as the figure leaves it, each product
-/// stated where it is bounded: twenty run threads and their stacks ([`RUN_STACK_BYTES`], so
-/// 320 MB), twenty callers' archives inflated at once ([`MAX_CONCURRENT_MOUNT_READS`] ×
-/// [`package::ReadBudget`]), the idle environments the pool keeps ([`warm_pool`], stated on
-/// their own and unchanged by this figure), and the engine memory of twenty runs, each of
-/// which is STOPPED at the memory its own function asked for. Only the last of those grows
-/// with the figure, and it grows as the same arithmetic AWS applies to the same reservation:
-/// twenty simultaneous executions of a function configured for 512 MB are twenty environments
-/// of 512 MB there too. A run that really allocates that much is a handler the developer
-/// wrote and configured for it; a caller that cannot make the emulator run more than twenty
-/// handlers cannot reach past it however many invocations it sends.
-const CONCURRENT_RUNS_OF_THE_LARGEST_HEAP: u32 = 20;
+/// It is stated at a figure that holds a client's fan-out of the LARGEST runs, because a
+/// function's `MemorySize` is "the amount of memory available to the function at runtime" — the
+/// ceiling ONE run may grow to — and not capacity taken from the invocations beside it, while
+/// "concurrency is the number of in-flight requests your function is handling at the same
+/// time" and `PutFunctionConcurrency` reserves "the number of simultaneous executions" for a
+/// function whatever each of them is configured for. An envelope that held only a few of those
+/// runs would SERIALISE such a fan-out, and a caller that needs its invocations in flight
+/// together (a barrier, a latch, a fan-out that samples its own concurrency, one that counts
+/// the execution environments it was served by) would never see more than that few at a time,
+/// because the invocations that waited are served by the environments the runs ahead of them
+/// released.
+pub const MAX_CONCURRENT_RUN_MEMORY_MB: u32 = 16 * 1024;
 
 /// The per-run ceiling [`MAX_RUN_MEMORY_BYTES`] states, in those same MB.
 const PER_RUN_MEMORY_CEILING_MB: u32 = (MAX_RUN_MEMORY_BYTES / BYTES_PER_MB) as u32;
@@ -502,18 +480,40 @@ pub const PERMIT_WAIT: Duration = ENVIRONMENT_BUILD_SPAN
     .saturating_add(HOST_WAIT_CEILING)
     .saturating_add(ABANDON_GRACE);
 
-/// How many handlers run at once, at most, as the memory envelope ALONE bounds them: every
-/// function has at least the smallest `MemorySize` the model allows ([`MIN_MEMORY_SIZE_MB`]),
-/// so no more runs than this fit in the envelope however small the functions are.
+/// How many handlers this process runs AT ONCE, whatever the functions are configured for: the
+/// memory envelope above over the per-run ceiling, so the figure follows from the share of the
+/// host this emulator claims and from nothing a caller sends.
 ///
-/// It is not the number of runs this process really holds at once, which is the SMALLER of
-/// this and the mount pool ([`MAX_CONCURRENT_MOUNT_READS`]): a run takes a mount permit before
-/// it takes memory and holds it for its whole life ([`run_invocation`]), so that pool is what
-/// bounds the run THREADS and the stacks they hold ([`RUN_STACK_BYTES`]) — twenty of them,
-/// whatever the functions are configured for. What this figure bounds is the queue in front of
-/// the envelope: a burst of invocations of the smallest functions waits on memory rather than
-/// being refused for it.
-pub const MAX_CONCURRENT_RUNS: u32 = MAX_CONCURRENT_RUN_MEMORY_MB / (MIN_MEMORY_SIZE_MB as u32);
+/// It is the one figure the concurrency of this substrate is stated at, and every pool a run has
+/// to pass is held to it — the archives inflated at once ([`MAX_CONCURRENT_MOUNT_READS`]), the
+/// run threads and their stacks ([`RUN_STACK_BYTES`]) and the environments kept for the next
+/// invocation ([`warm_pool`]) — because a pool stated BELOW it would decide the concurrency
+/// instead of the envelope: a fan-out would be admitted a pool's worth at a time, the rest of it
+/// waiting, and an invocation that waited is served by the execution environment a run ahead of
+/// it released. A caller that counts the environments its simultaneous invocations were served
+/// in, or that needs them in flight together at all, would then see a pool's worth rather than
+/// its own fan-out.
+///
+/// A HOST bound, not an API one: no emulator runs the thousand simultaneous executions an
+/// account's limit allows ([`crate::state::CONCURRENT_EXECUTIONS_LIMIT`]), and an invocation
+/// that finds a pool full WAITS for a place in it rather than being refused ([`PERMIT_WAIT`]) —
+/// so what the figure decides is how many engines are live at one instant, not what the API
+/// admits. What it has to be is well above the fan-out a client drives when it needs those
+/// invocations in flight together: a reservation made to bound a downstream, or to drive a
+/// barrier, is tens of simultaneous executions and not thousands.
+///
+/// What this process may therefore hold of the host, each product stated where it is bounded:
+/// this many run threads and their stacks ([`RUN_STACK_BYTES`], so 512 MB), this many callers'
+/// archives inflated at once ([`MAX_CONCURRENT_MOUNT_READS`] × [`package::ReadBudget`], reached
+/// only by that many callers each shipping a package that expands to the published unzipped
+/// limit), this many idle environments — bounded on their own by the bytes they hold between
+/// them and by the span they are kept for ([`warm_pool`]) — and the engine memory of the runs in
+/// flight, which is the envelope above and each run of which is STOPPED at the memory its own
+/// function asked for ([`run_budget`]). The last of those is the same arithmetic AWS applies to
+/// the same fan-out: simultaneous executions of a function configured for 512 MB are
+/// environments of 512 MB there too, and a run that really allocates that much is a handler the
+/// developer wrote and configured for it.
+pub const MAX_CONCURRENT_RUNS: u32 = MAX_CONCURRENT_RUN_MEMORY_MB / PER_RUN_MEMORY_CEILING_MB;
 
 /// How many invocations may hold their mounts INFLATED at once.
 ///
@@ -525,18 +525,19 @@ pub const MAX_CONCURRENT_RUNS: u32 = MAX_CONCURRENT_RUN_MEMORY_MB / (MIN_MEMORY_
 /// EXPANDED bytes are live, which is the whole run, so a queue of invocations waiting for
 /// memory cannot hold expanded archives nothing accounts for.
 ///
-/// It is a pool of its own, with a figure stated here rather than taken from the runs the
-/// envelope admits of the SMALLEST function ([`MAX_CONCURRENT_RUNS`]), because it bounds
-/// DIFFERENT bytes: a caller's archive expanded in memory is not the engine memory a handler
-/// runs in. What it may not be is SMALLER than the runs this process serves at once, since the
-/// permit is held for the whole run — a smaller pool here would decide the concurrency instead
-/// of the envelope — so it is the same count as the runs of the largest heap
-/// ([`CONCURRENT_RUNS_OF_THE_LARGEST_HEAP`]), and the product it bounds is that many
-/// invocations × [`package::ReadBudget`]'s own byte ceiling. An invocation past it waits for a
-/// permit exactly as one waiting for run memory does, and an invocation whose package this
-/// emulator cannot read is answered as that without ever waiting for memory it would never
-/// use.
-const MAX_CONCURRENT_MOUNT_READS: usize = CONCURRENT_RUNS_OF_THE_LARGEST_HEAP as usize;
+/// It bounds DIFFERENT bytes from the run envelope — a caller's archive expanded in memory is
+/// not the engine memory a handler runs in — but it may not be SMALLER than the runs this
+/// process serves at once, since the permit is held for the whole run: a smaller pool here
+/// would decide the concurrency instead of the envelope, admitting a fan-out a pool's worth at
+/// a time and leaving the rest of it to be served by the environments the runs ahead released.
+/// So it is stated AT that count ([`MAX_CONCURRENT_RUNS`]), and the product it bounds is that
+/// many invocations × [`package::ReadBudget`]'s own byte ceiling — reached only by that many
+/// callers each shipping a package that really expands to the published unzipped limit, since
+/// what a permit holds is the expansion of one caller's own archive and nothing is reserved for
+/// an archive that is smaller than the budget. An invocation past it waits for a permit exactly
+/// as one waiting for run memory does, and an invocation whose package this emulator cannot
+/// read is answered as that without ever waiting for memory it would never use.
+const MAX_CONCURRENT_MOUNT_READS: usize = MAX_CONCURRENT_RUNS as usize;
 
 /// See [`MAX_CONCURRENT_MOUNT_READS`].
 #[must_use]
@@ -548,10 +549,9 @@ pub fn max_concurrent_mount_reads() -> usize {
 /// holds while it runs: the memory its engine is really given ([`run_heap_bytes`]), in MB, and
 /// never more than the whole envelope.
 ///
-/// So a function asking for the smallest memory the model allows leaves room for
-/// [`MAX_CONCURRENT_RUNS`] runs beside it, and one asking for the per-run ceiling for
-/// [`CONCURRENT_RUNS_OF_THE_LARGEST_HEAP`] of them: the concurrency the substrate serves is
-/// what the memory in flight allows, and it never falls below that count.
+/// So every function, whatever it asks for, leaves room for [`MAX_CONCURRENT_RUNS`] runs beside
+/// it: the concurrency the substrate serves is a count of runs and never a reading of the
+/// memory they were configured for.
 #[must_use]
 pub fn run_memory_claim_mb(memory_size: i32) -> u32 {
     let bytes = u64::try_from(run_heap_bytes(memory_size)).unwrap_or(u64::MAX);

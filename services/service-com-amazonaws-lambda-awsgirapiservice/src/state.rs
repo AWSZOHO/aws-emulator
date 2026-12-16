@@ -2839,6 +2839,13 @@ pub use document_db_source_secret::{
 pub mod event_source_queue_probe;
 pub use event_source_queue_probe::absent_queue_event_source_refusal;
 
+/// Whether the Amazon MSK CLUSTER such a mapping would consume is one the service that owns
+/// clusters answers for lives in [`event_source_cluster_probe`], beside the queue probe and
+/// for the same reason: it is asked of that service rather than read out of a store — see the
+/// module's own header.
+pub mod event_source_cluster_probe;
+pub use event_source_cluster_probe::{absent_cluster_event_source_refusal, absent_cluster_message};
+
 /// WHICH stream of WHICH table a DynamoDB `EventSourceArn` names lives in
 /// [`event_source_stream_resolution`], beside the readings above: it is the one reading of that
 /// value's two halves, which the member's own reading of what names an event source at all is

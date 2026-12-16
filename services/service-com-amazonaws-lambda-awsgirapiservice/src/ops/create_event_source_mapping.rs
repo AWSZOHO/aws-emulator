@@ -38,7 +38,11 @@
 //! consumed by connecting to the endpoints of the named broker, so a value naming a broker
 //! the service that owns brokers does not hold is refused with the modelled
 //! `ResourceNotFoundException` — the absence of the resource the request named, settled
-//! before the conflict below (see [`crate::state::absent_event_source_message`]). A QUEUE's
+//! before the conflict below (see [`crate::state::absent_event_source_message`]). An Amazon
+//! MSK CLUSTER is held to existing in the same way and for the same reason, except that its
+//! existence is ASKED of the service that owns clusters, which is how Lambda itself finds the
+//! bootstrap brokers it would consume through (see
+//! [`crate::state::absent_cluster_event_source_refusal`]). A QUEUE's
 //! own existence is settled by the service that owns queues as well, but by READING it: this
 //! create asks that service about the queue the ARN names and refuses with the failure it
 //! answers, reported as the read it came from, so a mapping is never wired to a queue nothing
@@ -1032,6 +1036,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ResourceNotFoundException {
                         r#type: None,
                         message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // An Amazon MSK CLUSTER has to exist for the same reason, and its existence is what
+        // the service that owns clusters answers a DESCRIBE of it with: Lambda reads a
+        // cluster's bootstrap brokers off the cluster before it can reach a broker at all, so
+        // this create asks that service and refuses a cluster it does not hold with the
+        // modelled not-found (see [`crate::state::absent_cluster_event_source_refusal`],
+        // including the answers that show nothing and refuse nothing). It is settled AFTER
+        // what the execution role may read on that source, because that grant is judged over
+        // the documents in force and needs no lookup of the cluster at all.
+        if let Some(message) =
+            crate::state::absent_cluster_event_source_refusal(ctx, event_source_arn.as_deref())
+                .await
+        {
+            return Err(
+                CreateEventSourceMappingErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        r#type: None,
+                        message: Some(message),
                     },
                 )
                 .into(),

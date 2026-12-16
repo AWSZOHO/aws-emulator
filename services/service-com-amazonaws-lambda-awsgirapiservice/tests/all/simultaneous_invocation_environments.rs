@@ -9,9 +9,16 @@
 //! invocations that are IN FLIGHT TOGETHER are each served in an environment of their own:
 //! N invocations overlapping within the function's and the account's concurrency limits are
 //! served by N distinct environments, each with its own interpreter state and its own log
-//! stream, and none of them waits for another's environment.
+//! stream, and none of them waits for another's environment. Those N are then MAINTAINED, so
+//! the next burst of N is served in them rather than in environments of its own.
 //!
-//! The rows differ along what the rule generalises over: how many invocations overlap.
+//! The rows differ along what the rule generalises over: how many invocations overlap —
+//! including a burst LARGER than the count the pools in front of a run used to be stated at
+//! ([`BURST_PAST_A_POOL_OF_ITS_OWN`]), which is the shape of defect this row exists for: a pool
+//! smaller than the runs the memory envelope admits would admit the burst a pool's worth at a
+//! time and leave the rest of it to be served by the environments the runs ahead released, so
+//! the burst would report fewer environments than it had callers — and whether the burst is the
+//! FIRST one or the one after it, which the environments of the first are kept for.
 //!
 //! The suite RUNS handlers, so it takes the target's one invocation stream
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
@@ -51,6 +58,15 @@ const SLACK: Duration = Duration::from_millis(150);
 /// The `Timeout` the function carries, in seconds: far above what its handler does, so what a
 /// row asserts is the environments and never a run its own deadline ended.
 const FUNCTION_TIMEOUT_SECONDS: u32 = 30;
+
+/// A burst LARGER than the count the pools a run has to pass used to be stated at (twenty), and
+/// well under the runs this process serves at once (`state::execution::MAX_CONCURRENT_RUNS`,
+/// the memory envelope over the per-run heap ceiling).
+///
+/// It is the row that says the concurrency is decided by that ONE figure and not by a pool
+/// stated below it: every caller of a burst this size is in flight together, so each is served
+/// in an environment of its own, exactly as the smaller rows are.
+const BURST_PAST_A_POOL_OF_ITS_OWN: u32 = 24;
 
 /// How long each handler of a burst holds its environment, in seconds: long enough that every
 /// caller of the row is really in flight while the others arrive, and short because the runs
@@ -197,7 +213,7 @@ async fn simultaneous_invocations_are_each_served_in_their_own_environment() {
     let name = "burst-environments";
     create_function(&router, name, REPORTS_ENVIRONMENT).await;
 
-    for count in [2_u32, 3, 6] {
+    for count in [2_u32, 3, 6, BURST_PAST_A_POOL_OF_ITS_OWN] {
         let case = format!("{count} simultaneous invocations");
         let answers = simultaneously(&router, name, count).await;
         let mut environments: BTreeSet<String> = BTreeSet::new();
@@ -239,4 +255,66 @@ async fn simultaneous_invocations_are_each_served_in_their_own_environment() {
              {streams:?}"
         );
     }
+}
+
+/// The environments a burst created are KEPT for the burst that follows it: a second burst of
+/// the same size, once the first has been answered, is served in the very environments the
+/// first one left behind and builds none of its own.
+///
+/// It is the other half of the rule, and it is driven at a burst LARGER than the count the
+/// pools a run has to pass used to be stated at ([`BURST_PAST_A_POOL_OF_ITS_OWN`]) for the
+/// reason that row exists: a pool that could keep fewer environments than one burst creates
+/// would retire the ones it had no room for, and the next burst would build environments again
+/// for invocations whose environment this process had just finished with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_environments_a_burst_created_serve_the_burst_after_it() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "burst-environment-reuse";
+    create_function(&router, name, REPORTS_ENVIRONMENT).await;
+
+    let count = BURST_PAST_A_POOL_OF_ITS_OWN;
+    let case = format!("{count} simultaneous invocations, twice over");
+    let environments_of = |answers: &[Answer]| -> BTreeSet<String> {
+        answers
+            .iter()
+            .map(|answered| answered.member("environment"))
+            .collect()
+    };
+    let first = simultaneously(&router, name, count).await;
+    for (caller, answered) in first.iter().enumerate() {
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case}: caller {caller} of the first burst must be served, got {} {}",
+            answered.status,
+            answered.text()
+        );
+    }
+    let cold = environments_of(&first);
+    assert_eq!(
+        cold.len(),
+        count as usize,
+        "case {case}: the first burst must be served by {count} distinct environments, got \
+         {cold:?}"
+    );
+
+    let second = simultaneously(&router, name, count).await;
+    for (caller, answered) in second.iter().enumerate() {
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case}: caller {caller} of the second burst must be served, got {} {}",
+            answered.status,
+            answered.text()
+        );
+    }
+    let warm = environments_of(&second);
+    assert!(
+        warm.is_subset(&cold),
+        "case {case}: the second burst must be served in the environments the first left \
+         behind, got {:?} outside {cold:?}",
+        warm.difference(&cold).collect::<Vec<_>>()
+    );
 }

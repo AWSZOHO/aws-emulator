@@ -52,7 +52,9 @@
 //! OWNS brokers, over the shared engine, exactly as a queue's own configuration is read out
 //! of the queue service's store ([`super::queue_visibility_timeout_seconds`]): a broker
 //! exists here exactly when that service reports it, so a mapping is never wired to a source
-//! nothing could connect to.
+//! nothing could connect to. The same question about an Amazon MSK CLUSTER is put to the
+//! service that owns clusters as a call ([`super::event_source_cluster_probe`]), which is how
+//! Lambda itself finds a cluster's brokers.
 //!
 //! A READ of the request and of those stores: every answer here decides, and changes nothing.
 
@@ -411,7 +413,10 @@ pub fn filter_criteria_refusal(criteria: Option<&FilterCriteria>) -> Option<&'st
 /// which it reads off the broker itself, so a mapping onto a broker that does not exist is a
 /// source that could never be reached: the condition is the ABSENCE of the resource the
 /// request named, which is what the modelled `ResourceNotFoundException` states, rather than
-/// a bad parameter or a conflict with another mapping.
+/// a bad parameter or a conflict with another mapping. The same holds of an Amazon MSK
+/// CLUSTER, whose bootstrap brokers Lambda reads off the cluster; that one is asked of the
+/// service that owns clusters instead of read out of its store
+/// ([`super::event_source_cluster_probe`]).
 ///
 /// The broker is looked for in the store of the service that OWNS brokers, reached through
 /// the shared engine (the same way a queue's own configuration is read out of the queue
@@ -832,7 +837,9 @@ mod tests {
     /// resource type inside that vendor, and whether the value is an ARN at all. (That a
     /// broker the store DOES hold is not reported absent is asserted end to end, through
     /// Amazon MQ's own `CreateBroker`, in
-    /// `tests/all/event_source_mapping_request_rules.rs`.)
+    /// `tests/all/event_source_mapping_request_rules.rs`. The same question about an Amazon
+    /// MSK CLUSTER is a call on the service that owns clusters, so it is pinned end to end in
+    /// `tests/all/msk_event_source_mapping_absent_cluster.rs` instead.)
     #[test]
     fn only_a_broker_no_broker_store_holds_is_reported_absent() {
         let engine = ::engine::InMemoryEngine::new();
@@ -851,6 +858,12 @@ mod tests {
             (
                 "an mq configuration rather than a broker",
                 "arn:aws:mq:eu-west-1:000000000000:configuration:orders:c-1",
+                None,
+            ),
+            (
+                "a cluster, which is not a broker",
+                "arn:aws:kafka:eu-west-1:000000000000:cluster/orders/\
+                 11111111-2222-3333-4444-555555555555-1",
                 None,
             ),
             (
