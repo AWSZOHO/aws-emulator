@@ -62,16 +62,33 @@ pub fn referenced_resource_not_found_message(resource_arn: &str, action: &str) -
 /// What the service says when the ID namespace association a request addresses is not one
 /// the collaboration in its path holds.
 ///
-/// The two variable parts are the identifiers the REQUEST carried: an association belongs to
-/// exactly one collaboration, so the refusal names the pair that resolved to nothing —
-/// worded like the other association-scoped miss of this service
-/// ([`configured_table_association_not_found_message`]), which names the same kind of miss.
+/// The one sentence AWS states a missing ID namespace association in, with the scope the
+/// lookup was taken in being the COLLABORATION the request named: an association belongs to
+/// exactly one collaboration, so the refusal names the pair that resolved to nothing. The
+/// two variable parts are the identifiers the REQUEST carried, verbatim.
 pub fn id_namespace_association_not_found_in_collaboration_message(
     association_id: &str,
     collaboration_id: &str,
 ) -> String {
+    id_namespace_association_missing_message(association_id, "collaboration", collaboration_id)
+}
+
+/// The one sentence this service states a missing ID namespace association in: the resource
+/// class and the identifier that resolved to nothing, the scope the lookup was taken in
+/// (`scope` names the kind, `scope_id` the identifier the request carried for it), and the
+/// remediation sentence that closes it.
+///
+/// Shared by every lookup of this resource class, so a membership-scoped and a
+/// collaboration-scoped miss differ only in the scope they name rather than being worded two
+/// ways.
+fn id_namespace_association_missing_message(
+    association_id: &str,
+    scope: &str,
+    scope_id: &str,
+) -> String {
     format!(
-        "ID namespace association {association_id} not found in collaboration {collaboration_id}"
+        "The ID namespace association: {association_id} does not exist for {scope}: \
+         {scope_id}. Confirm the ID namespace association exists and try again."
     )
 }
 
@@ -127,10 +144,7 @@ pub fn id_namespace_association_not_found_message(
     association_id: &str,
     membership_id: &str,
 ) -> String {
-    format!(
-        "The ID namespace association: {association_id} does not exist for membership: \
-         {membership_id}. Confirm the ID namespace association exists and try again."
-    )
+    id_namespace_association_missing_message(association_id, "membership", membership_id)
 }
 
 impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
@@ -308,13 +322,8 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .map(|held| held.association.id.clone())
             .collect();
         for id in ids {
-            if let Some(held) = self.id_namespace_associations.remove(&id) {
-                self.tags.remove(&held.association.arn);
-            }
-            self.id_namespace_association_order.retain(|held| held != &id);
+            self.remove_id_namespace_association(membership_id, &id);
         }
-        self.id_namespace_association_by_name
-            .retain(|(membership, _), _| membership != membership_id);
     }
 }
 
@@ -2143,6 +2152,17 @@ mod tests {
         )
     }
 
+    /// The same sentence with the scope a COLLABORATION-scoped lookup was taken in: an
+    /// association belongs to one collaboration, so the refusal names the collaboration the
+    /// request addressed it through. Written out here rather than read from the module under
+    /// test, because what it pins is the wording.
+    fn expected_collaboration_miss(association_id: &str, collaboration_id: &str) -> String {
+        format!(
+            "The ID namespace association: {association_id} does not exist for collaboration: \
+             {collaboration_id}. Confirm the ID namespace association exists and try again."
+        )
+    }
+
     /// RULE: a delete removes the association from the membership that holds it, so every
     /// later read of that resource reports it absent: the membership-scoped read answers
     /// HTTP 404 `ResourceNotFoundException` naming the association id and the membership
@@ -2305,6 +2325,107 @@ mod tests {
         assert_eq!(
             status, 200,
             "the deleted association's name must be free again, got {status}: {recreated}"
+        );
+    }
+
+    /// RULE: the COLLABORATION-scoped views of an ID namespace association report an
+    /// association the collaboration does not hold — one a delete removed, and one no create
+    /// ever minted — as a resource that does not exist: HTTP 404
+    /// `ResourceNotFoundException`, in the sentence AWS states a missing ID namespace
+    /// association in with the COLLABORATION as the scope it was not found in, and the
+    /// listing of that collaboration serves it no more.
+    ///
+    /// The rows span what the rule generalises over: which association of the collaboration
+    /// the request names (one that was removed, one that never existed), with the
+    /// associations the request did not name left in place.
+    #[tokio::test]
+    async fn the_collaboration_scoped_views_report_an_association_it_does_not_hold_as_absent() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "collaboration-misses").await;
+        let arn = id_namespace(&emulator, "people-collaboration", "SOURCE", None).await;
+        let (removed_id, _) = seed(&emulator, &membership_id, "removed-link", &arn).await;
+        let (kept_id, _) = seed(&emulator, &membership_id, "kept-link", &arn).await;
+
+        let (status, answered) = emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/memberships/{membership_id}/idnamespaceassociations/{removed_id}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 204,
+            "DeleteIdNamespaceAssociation must answer 204, got {status}: {answered}"
+        );
+
+        let rows: [(&str, &str); 2] = [
+            ("the association a delete removed", removed_id.as_str()),
+            (
+                "an id the collaboration never held",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+        ];
+
+        for (label, association_id) in rows {
+            let (status, answered) = emulator
+                .cleanrooms(
+                    "GET",
+                    &format!(
+                        "/collaborations/{collaboration_id}/idnamespaceassociations/\
+                         {association_id}"
+                    ),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected HTTP 404, got {status}: {answered}"
+            );
+            let code = error_code(&answered);
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {code:?}"
+            );
+            let stated = error_message(&answered);
+            let expected = expected_collaboration_miss(association_id, &collaboration_id);
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+            let reported_type = at(&answered, "/resourceType");
+            assert_eq!(
+                reported_type,
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+                "case {label:?}: expected resourceType {:?}, got {reported_type:?}",
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION
+            );
+        }
+
+        // The collaboration lists exactly the association the delete did not name.
+        let served: Vec<String> = listed(&emulator, &collaboration_id)
+            .await
+            .iter()
+            .map(|summary| at(summary, "/id").to_string())
+            .collect();
+        assert_eq!(
+            served,
+            vec![kept_id.clone()],
+            "expected the collaboration to list only {kept_id:?}, got {served:?}"
+        );
+
+        // And the association it did not name is still served by its collaboration-scoped
+        // read, so the refusals above are about the resource and not about the view.
+        let (status, kept) = emulator
+            .cleanrooms(
+                "GET",
+                &format!("/collaborations/{collaboration_id}/idnamespaceassociations/{kept_id}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "the association the delete did not name must still be served, got {status}: {kept}"
         );
     }
 }
