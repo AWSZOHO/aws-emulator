@@ -21,9 +21,11 @@
 //! prune_endpoint_planes`]). How many addresses one store can hold open is bounded by the
 //! resources a caller may create: a web function carries at most
 //! [`super::MAX_ENDPOINTS_PER_FUNCTION`] endpoints, each with one address, and the store
-//! holds at most [`super::MAX_WEB_FUNCTIONS`] web functions. An address the host will not
-//! lend a socket for is not opened, and the create answers a modelled server error rather
-//! than storing an endpoint that announces a domain nothing serves.
+//! holds at most [`super::MAX_WEB_FUNCTIONS`] web functions per Region and at most
+//! [`super::MAX_STORED_WEB_FUNCTIONS`] across every Region together, so the addresses one
+//! store can hold open are capped by a number no request input enters. An address the host
+//! will not lend a socket for is not opened, and the create answers a modelled server error
+//! rather than storing an endpoint that announces a domain nothing serves.
 //!
 //! The socket, the bind interface and the TLS are the CORE's: the listener is opened
 //! through `engine.listeners()`, so this plane binds the interface the operator chose

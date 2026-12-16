@@ -179,29 +179,56 @@ fn refuse_if_taken(
     )
 }
 
-/// Refuse a create that would take the store past the web functions it holds for the
-/// account.
+/// Refuse a create that would take `region` past the web functions the account may hold
+/// there.
+///
+/// A web function quota is the account's in ONE Region — "The quotas that apply to web
+/// functions in your account in the current AWS Region" (source:
+/// `smithy_query(query="shape", shape="AccountQuotas")`) — and the usage held against it
+/// is counted the same way ("The number of web functions in your account in the current
+/// AWS Region", `AccountUsage$functionCount`). So the functions counted here are the ones
+/// of the Region this create acts in — the Region the new record would belong to
+/// ([`crate::state::ComAmazonawsLambdawebLambdawebState::functions_in_region`], the view
+/// the account's reported usage is taken over) — rather than the whole store, which holds
+/// every Region's functions together: a Region that is full stops its own creates and no
+/// other Region's.
+/// The STORE-WIDE ceiling is checked beside it, because the Region a call acts in is read
+/// off that request's own credential scope
+/// (`crate::state::request_region`): a per-Region bound alone would leave the size of the
+/// stored set — and the number of endpoint listeners held open under the functions in it —
+/// a caller's to choose, Region after Region, so the records of every Region together are
+/// bounded too ([`crate::state::MAX_STORED_WEB_FUNCTIONS`]).
 fn refuse_if_at_the_quota(
     state: &crate::state::ComAmazonawsLambdawebLambdawebState,
+    region: &str,
 ) -> Result<(), CreateWebFunctionError> {
-    if state.functions.len() < crate::state::MAX_WEB_FUNCTIONS {
-        return Ok(());
+    if state.functions_in_region(region).count() >= crate::state::MAX_WEB_FUNCTIONS {
+        return Err(quota_exceeded(format!(
+            "The request would exceed the maximum number of web functions ({}) for this account",
+            crate::state::MAX_WEB_FUNCTIONS
+        )));
     }
-    Err(
-        CreateWebFunctionErrorModeled::ServiceQuotaExceededException(
-            ServiceQuotaExceededException {
-                message: format!(
-                    "The request would exceed the maximum number of web functions ({}) for this account",
-                    crate::state::MAX_WEB_FUNCTIONS
-                ),
-                resource_id: None,
-                resource_type: None,
-                service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
-                quota_code: None,
-            },
-        )
-        .into(),
-    )
+    if state.functions.len() >= crate::state::MAX_STORED_WEB_FUNCTIONS {
+        return Err(quota_exceeded(format!(
+            "The request would exceed the maximum number of web functions ({}) stored for this \
+             account across all Regions",
+            crate::state::MAX_STORED_WEB_FUNCTIONS
+        )));
+    }
+    Ok(())
+}
+
+/// The modelled quota refusal, carrying the sentence that names the bound the request would
+/// have passed.
+fn quota_exceeded(message: String) -> CreateWebFunctionError {
+    CreateWebFunctionErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+        resource_id: None,
+        resource_type: None,
+        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+        quota_code: None,
+    })
+    .into()
 }
 
 /// The `CreateWebFunction` operation.
@@ -345,7 +372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut state = state.lock();
             state.materialise_due_transitions(::std::time::SystemTime::now());
             refuse_if_taken(&state, &key)?;
-            refuse_if_at_the_quota(&state)?;
+            refuse_if_at_the_quota(&state, &region)?;
         }
 
         // What the initial revision's BUILD reads, established with no store guard held:
@@ -434,7 +461,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialise_due_transitions(now);
 
         refuse_if_taken(&store, &key)?;
-        refuse_if_at_the_quota(&store)?;
+        refuse_if_at_the_quota(&store, &region)?;
 
         // The ARN names the region the call was signed for and the emulator's
         // canonical account, never anything the request body supplied.

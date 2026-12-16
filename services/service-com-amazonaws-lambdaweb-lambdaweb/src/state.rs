@@ -97,14 +97,40 @@ pub const ARN_NAMESPACE: &str = "lambda";
 /// still observes the transient `Pending` state the real service reports.
 pub const PROVISIONING_DELAY: Duration = Duration::from_millis(500);
 
-/// The most web functions this emulator stores for the account before
+/// The most web functions this emulator stores for the account IN ONE REGION before
 /// `CreateWebFunction` answers its modelled `ServiceQuotaExceededException`.
 ///
 /// The quota EXISTS per the model (`ServiceQuotaExceededException`: "the maximum
 /// number of web functions in your account"), but its value is not published, so
 /// this bound is CHOSEN: far above any plausible client's function count, while
 /// keeping the store a caller can grow bounded.
+///
+/// It bounds ONE Region's share of the store
+/// ([`ComAmazonawsLambdawebLambdawebState::functions_in_region`]), because
+/// every quota of this API is the account's in one Region ("The quotas that apply to web
+/// functions in your account in the current AWS Region", `AccountQuotas`) and so is the
+/// usage reported against it ([`ComAmazonawsLambdawebLambdawebState::account_usage`]).
 pub const MAX_WEB_FUNCTIONS: usize = 500;
+
+/// How many Regions' worth of [`MAX_WEB_FUNCTIONS`] this emulator keeps in the store at
+/// once — the factor [`MAX_STORED_WEB_FUNCTIONS`] turns the per-Region quota into an
+/// absolute ceiling with.
+///
+/// CHOSEN: well above the Regions any one client works in at once, so it binds only a
+/// caller opening Region after Region rather than one using them.
+pub const MAX_FUNCTION_REGIONS: usize = 10;
+
+/// The most web functions this emulator keeps in the store ACROSS EVERY REGION, whatever
+/// Region each create was signed for.
+///
+/// [`MAX_WEB_FUNCTIONS`] bounds ONE Region's share, and the Region a call acts in is read
+/// off that request's own credential scope ([`request_region`]), so the per-Region quota
+/// alone would leave the store's size a caller's to choose. This ceiling is the absolute
+/// one: it caps the stored set — and with it the endpoint listeners held open under the
+/// functions in it — at a number that does not depend on request input. A store this far
+/// from the per-Region quota is one a caller has opened Region after Region, so the
+/// ceiling binds nothing a client working in Regions reaches.
+pub const MAX_STORED_WEB_FUNCTIONS: usize = MAX_WEB_FUNCTIONS * MAX_FUNCTION_REGIONS;
 
 /// The most revisions this emulator stores per web function before a create
 /// answers its modelled `ServiceQuotaExceededException` ("the maximum number of
