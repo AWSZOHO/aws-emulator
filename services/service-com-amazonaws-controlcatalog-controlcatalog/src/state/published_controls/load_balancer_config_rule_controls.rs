@@ -2,8 +2,8 @@
 
 //! The controls the catalog publishes over the AWS Config managed rules that govern a
 //! workload's LOAD BALANCERS: which network a load balancer answers on, the TLS policy it
-//! terminates a connection with, and how it treats an ambiguous request before passing it
-//! to the application behind it.
+//! terminates a connection with, how it treats an ambiguous request before passing it
+//! to the application behind it, and whether the listeners it answers on are inventoried.
 //!
 //! One concern, one file: these rows are the load-balancer part of the catalog's AWS
 //! Config surface, in the same [`super::ControlSeed`] form as every other table of rows
@@ -86,21 +86,20 @@ pub(super) const PUBLISHED_LOAD_BALANCER_CONTROLS: &[ControlSeed] = &[
     // --- the TLS a load balancer terminates a connection with ----------------
     ControlSeed {
         slug: "elb-acm-certificate-required",
-        name: "Checks if the Classic Load Balancers use SSL certificates provided by AWS \
-               Certificate Manager",
-        description: "Checks if the Classic Load Balancers use SSL certificates provided \
-                      by AWS Certificate Manager. To use this rule, use an SSL or HTTPS \
-                      listener with your Classic Load Balancer. This rule is only \
-                      applicable to Classic Load Balancers. This rule does not check \
-                      Application Load Balancers and Network Load Balancers.",
+        name: "This rule checks whether the Elastic Load Balancer(s) uses SSL \
+               certificates provided by AWS Certificate Manager",
+        description: "This rule checks whether the Elastic Load Balancer(s) uses SSL \
+                      certificates provided by AWS Certificate Manager. You must use an \
+                      SSL or HTTPS listener with your Elastic Load Balancer to use this \
+                      rule.",
         behavior: DETECTIVE,
-        // The severity the catalog publishes for the same check on the other load
-        // balancer generation (`elbv2-acm-certificate-required`).
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ELB_ACM_CERTIFICATE_REQUIRED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the tenth of its detective controls over
+        // Elastic Load Balancing.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.10"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -208,6 +207,33 @@ pub(super) const PUBLISHED_LOAD_BALANCER_CONTROLS: &[ControlSeed] = &[
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
+    // --- whether a load balancer's listeners are inventoried -----------------
+    ControlSeed {
+        slug: "alb-listener-tagged",
+        name: "Checks if Application Load Balancer listeners have tags",
+        description: "Checks if Application Load Balancer listeners have tags. \
+                      Optionally, you can specify tag keys. The rule is NON_COMPLIANT if \
+                      there are no tags or if the specified tag keys are not present. The \
+                      rule does not check for tags starting with 'aws:'.",
+        behavior: DETECTIVE,
+        severity: LOW,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("ALB_LISTENER_TAGGED"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the fourth of its detective controls over
+        // Elastic Load Balancing.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.4"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        // Parameterised by the implementing rule; see `super::CONFIG_RULE_PARAMETERS`.
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::Listener"],
+        governed_providers: AWS,
+        // Tagging a listener is what makes it findable in an account's inventory, which is
+        // the common control every other control over resource tagging implements.
+        implements: "maintain-an-asset-inventory",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
 ];
 
 /// The published catalog record of every control in this file that this catalog records
@@ -223,5 +249,15 @@ pub(super) const PUBLISHED_LOAD_BALANCER_CATALOG_RECORDS: &[PublishedCatalogReco
         slug: "alb-internal-scheme-check",
         identifier: "5b7z25mxeg9slqbc518xu5sv0",
         release_time: Some(1_731_283_200),
+    },
+    PublishedCatalogRecord {
+        slug: "elb-acm-certificate-required",
+        identifier: "1e98pqwnhavm1drjqn1sc8mnr",
+        release_time: Some(1_515_110_400),
+    },
+    PublishedCatalogRecord {
+        slug: "alb-listener-tagged",
+        identifier: "7w3d6udxnacn9hdgrhxu770i",
+        release_time: Some(1_741_132_800),
     },
 ];

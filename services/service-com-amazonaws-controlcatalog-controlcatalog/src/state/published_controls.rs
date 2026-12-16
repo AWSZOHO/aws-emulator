@@ -3231,6 +3231,10 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     ),
     // The web ACLs a load balancer may be associated with.
     ("ALB_WAF_ENABLED", &[("wafWebAclIds", OPTIONAL)]),
+    // The tag keys a listener has to carry, which the rule defaults to any tag at all, so
+    // the caller may supply them — as on every other rule of the tagging family (see
+    // `ACMPCA_CERTIFICATE_AUTHORITY_TAGGED` above).
+    ("ALB_LISTENER_TAGGED", &[("tags", OPTIONAL)]),
     // The bucket a distribution's access logs have to be delivered to.
     (
         "CLOUDFRONT_ACCESSLOGS_ENABLED",

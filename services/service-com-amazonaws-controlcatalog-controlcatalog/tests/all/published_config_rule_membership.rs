@@ -156,19 +156,21 @@ const PUBLISHED_LOAD_BALANCER_FAMILY: &[FamilyMember] = &[
         identifier: Some("7laz29268m0wkplaj7z2fxxl"),
         release_time: Some(1_594_166_400),
     },
+    // The member the catalog publishes as the tenth of its detective controls over Elastic
+    // Load Balancing, under the published record the recorded page showed.
+    FamilyMember {
+        rule: "ELB_ACM_CERTIFICATE_REQUIRED",
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.10"],
+        severity: "MEDIUM",
+        governed_resources: &["AWS::ElasticLoadBalancing::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+        identifier: Some("1e98pqwnhavm1drjqn1sc8mnr"),
+        release_time: Some(1_515_110_400),
+    },
     // The members the catalog publishes whose `CONFIG.…` designator and published record
     // this crate does not record: the control is published either way, so it is in the
     // catalog either way, and what this crate does not hold is left ABSENT rather than
     // invented.
-    FamilyMember {
-        rule: "ELB_ACM_CERTIFICATE_REQUIRED",
-        designators: &[],
-        severity: "MEDIUM",
-        governed_resources: &["AWS::ElasticLoadBalancing::LoadBalancer"],
-        parameter_requirement_summary: "NONE",
-        identifier: None,
-        release_time: None,
-    },
     FamilyMember {
         rule: "ELB_PREDEFINED_SECURITY_POLICY_SSL_CHECK",
         designators: &[],
