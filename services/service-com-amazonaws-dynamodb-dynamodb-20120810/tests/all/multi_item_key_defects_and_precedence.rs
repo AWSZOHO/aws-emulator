@@ -968,16 +968,17 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
 
     // Each row: the case, the operation, the request members beside `TableName`, and the
     // whole message the refusal states. The rows span the operation, the member the
-    // defect sits in and the defect itself. (Whether a legacy clause carries the
-    // `<N> validation error(s) detected: ` envelope is the existing rule for the write that
-    // carried the condition, which this suite reads back rather than changes.)
+    // defect sits in and the defect itself. (How a legacy clause is stated — on its own,
+    // outside the `<N> validation error(s) detected: ` envelope the request VALIDATOR's
+    // findings are counted in — is the existing rule for the write that carried the
+    // condition, which this suite reads back rather than changes.)
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an Expected comparison with no value to compare",
             "PutItem",
             json!({"Item": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"ComparisonOperator": "EQ"}}}),
-            "1 validation error detected: One or more parameter values were invalid: Value or \
+            "One or more parameter values were invalid: Value or \
              AttributeValueList must be used with ComparisonOperator: EQ for Attribute: a",
         ),
         (
@@ -985,7 +986,7 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             "UpdateItem",
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"Exists": true}}}),
-            "1 validation error detected: One or more parameter values were invalid: Value \
+            "One or more parameter values were invalid: Value \
              must be provided when Exists is true for Attribute: a",
         ),
         (
@@ -994,7 +995,7 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"ComparisonOperator": "BETWEEN",
                                       "AttributeValueList": [{"N": "1"}]}}}),
-            "1 validation error detected: One or more parameter values were invalid: Invalid \
+            "One or more parameter values were invalid: Invalid \
              number of argument(s) for the BETWEEN ComparisonOperator",
         ),
         (

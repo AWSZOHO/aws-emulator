@@ -93,28 +93,25 @@ impl<'a> ReadFilter<'a> {
                 // request: settled once here rather than per item, so the work the
                 // filter does per row is bounded by this service's own constants.
                 crate::state::check_conditional_operator_companion(
-                    legacy_member,
                     conditional_operator,
                     conditions.len(),
                 )?;
                 // Every value the filter compares against is held to the documented
                 // value rules, before anything is read against them.
-                crate::state::check_legacy_condition_values(
-                    legacy_member,
-                    conditions.iter().flat_map(|(name, condition)| {
+                crate::state::check_legacy_condition_values(conditions.iter().flat_map(
+                    |(name, condition)| {
                         crate::state::legacy_operands(condition)
                             .iter()
                             .map(move |value| (name.as_str(), value))
-                    }),
-                )?;
-                check_legacy_conditions(legacy_member, conditions, conditional_operator)?;
+                    },
+                ))?;
+                check_legacy_conditions(conditions, conditional_operator)?;
                 // Each entry's operand LIST is held to the rules that bind it as a whole
                 // — one `AttributeValue` type across its members, and a `BETWEEN` range
                 // the way round the comparator reads it — which are facts of the request
                 // like the rules above.
                 for condition in conditions.values() {
                     crate::state::check_legacy_operand_list(
-                        legacy_member,
                         condition.comparison_operator.as_str(),
                         crate::state::legacy_operands(condition),
                     )?;
@@ -133,11 +130,7 @@ impl<'a> ReadFilter<'a> {
                 // The member combines the entries of the legacy filter map, so a
                 // request that sends it with no map states how to combine nothing:
                 // the one sentence every surface carrying the member states.
-                crate::state::check_conditional_operator_companion(
-                    legacy_member,
-                    conditional_operator,
-                    0,
-                )?;
+                crate::state::check_conditional_operator_companion(conditional_operator, 0)?;
                 Ok(Self::Unfiltered)
             }
         }
@@ -149,17 +142,11 @@ impl<'a> ReadFilter<'a> {
             Self::Unfiltered => Ok(true),
             Self::Expression(condition) => condition.evaluate(Some(seen)),
             Self::Legacy {
-                member,
                 conditions,
                 conditional_operator,
                 membership,
-            } => legacy_conditions_match(
-                member,
-                conditions,
-                *conditional_operator,
-                membership,
-                seen,
-            ),
+                ..
+            } => legacy_conditions_match(conditions, *conditional_operator, membership, seen),
         }
     }
 

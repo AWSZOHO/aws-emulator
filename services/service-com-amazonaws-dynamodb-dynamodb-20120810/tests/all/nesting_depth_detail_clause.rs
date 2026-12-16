@@ -150,7 +150,10 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Item": {"pk": {"S": "deep"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
+            // A value a legacy condition map compares against earns the sentence on its
+            // own: the envelope counts what the request VALIDATOR found about the members
+            // the model constrains, which this entry is not.
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "the operand a legacy Expected entry of a delete compares against",
@@ -159,7 +162,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
+            expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
             case: "the item of a batched write's PutRequest",

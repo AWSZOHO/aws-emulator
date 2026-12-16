@@ -11,27 +11,23 @@ use super::*;
 /// No rule here depends on a stored item, so a legacy condition breaking one is refused as
 /// the invalid parameter value it is BEFORE anything is read, rather than evaluated into a
 /// condition that can hold for nothing. All three hold for every member a legacy condition
-/// arrives in — `Expected`, the legacy filters, `KeyConditions` — and `member` decides only
-/// whether the sentence is stated inside the validation envelope
-/// ([`envelopes_legacy_refusals`]).
+/// arrives in — `Expected`, the legacy filters, `KeyConditions` — and every one of them is
+/// stated in the one form ([`legacy_parameter_refusal`]).
 ///
 /// An entry naming NO comparison carries no operands of one, which is a defect of the
 /// entry itself ([`attribute_value_list_without_comparator`]) rather than of its list, so
 /// every caller here has a comparison to hold the list to.
 pub fn check_legacy_operand_list(
-    member: &str,
     operator: &str,
     operands: &[AttributeValue],
 ) -> Result<(), RequestError> {
-    let enveloped = envelopes_legacy_refusals(member);
-    let refusal = |clause: &str| {
-        expression_refusal(enveloped, format!("{INVALID_PARAMETER_CLAUSE}: {clause}"))
-    };
-    check_legacy_operand_types_match(member, operands)?;
+    let refusal =
+        |clause: &str| legacy_parameter_refusal(format!("{INVALID_PARAMETER_CLAUSE}: {clause}"));
+    check_legacy_operand_types_match(operands)?;
     // The operand types this comparison compares at all, which is a rule of the operator
     // over each member of the list.
     if let Err(clause) = check_legacy_operand_types(operator, operands) {
-        return Err(expression_refusal(enveloped, clause));
+        return Err(legacy_parameter_refusal(clause));
     }
     if operator == BETWEEN_OPERATOR {
         if let [low, high] = operands {
@@ -51,22 +47,17 @@ pub fn check_legacy_operand_list(
 /// names — whether that comparison takes operands of the type the list carries, and, on a
 /// KEY condition, whether an index can be read through it at all: a list whose members are
 /// not one type is not the operands of any comparison, so changing the comparison is not
-/// what fixes the request. `member` decides only whether the sentence is stated inside the
-/// validation envelope ([`envelopes_legacy_refusals`]).
-pub fn check_legacy_operand_types_match(
-    member: &str,
-    operands: &[AttributeValue],
-) -> Result<(), RequestError> {
+/// what fixes the request.
+pub fn check_legacy_operand_types_match(operands: &[AttributeValue]) -> Result<(), RequestError> {
     if let Some((first, rest)) = operands.split_first() {
         let one_type = attribute_value_type(first);
         if rest
             .iter()
             .any(|operand| attribute_value_type(operand) != one_type)
         {
-            return Err(expression_refusal(
-                envelopes_legacy_refusals(member),
-                format!("{INVALID_PARAMETER_CLAUSE}: {MIXED_OPERAND_TYPES_CLAUSE}"),
-            ));
+            return Err(legacy_parameter_refusal(format!(
+                "{INVALID_PARAMETER_CLAUSE}: {MIXED_OPERAND_TYPES_CLAUSE}"
+            )));
         }
     }
     Ok(())
@@ -80,16 +71,13 @@ pub fn check_legacy_operand_types_match(
 /// `ExpectedAttributeValue` doc): the list is the operands of a comparison, so an entry
 /// stating one without naming a comparison states values nothing is compared against. AWS
 /// names the attribute whose entry carried it, like every other refusal about one entry of
-/// this map, and states it where every other refusal about the COMPARISON an entry names is
-/// stated ([`envelopes_legacy_refusals`]).
+/// this map, and states it in the form every refusal about such an entry is stated in
+/// ([`legacy_parameter_refusal`]).
 pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestError {
-    expression_refusal(
-        envelopes_legacy_refusals(EXPECTED_MEMBER),
-        format!(
-            "{INVALID_PARAMETER_CLAUSE}: AttributeValueList can only be used with a \
-             ComparisonOperator for Attribute: {name}"
-        ),
-    )
+    legacy_parameter_refusal(format!(
+        "{INVALID_PARAMETER_CLAUSE}: AttributeValueList can only be used with a \
+         ComparisonOperator for Attribute: {name}"
+    ))
 }
 
 /// Hold every VALUE one legacy condition map compares against to the documented value
@@ -102,21 +90,13 @@ pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestErro
 /// `Value` or `AttributeValueList`, and a `ScanFilter`/`QueryFilter` entry's
 /// `AttributeValueList`, are values a request carries like any other.
 ///
-/// `member` is the map they arrived in, which decides only whether the clause is stated
-/// inside the validation envelope ([`envelopes_legacy_refusals`]).
+/// The clause is stated in the form every refusal about a legacy condition entry is stated
+/// in ([`legacy_parameter_refusal`]), whichever member the map arrived in.
 pub fn check_legacy_condition_values<'v>(
-    member: &str,
     values: impl Iterator<Item = (&'v str, &'v AttributeValue)>,
 ) -> Result<(), RequestError> {
-    let enveloped = envelopes_legacy_refusals(member);
     for (name, value) in values {
-        check_attribute_value(name, value).map_err(|error| {
-            if enveloped {
-                error
-            } else {
-                without_envelope(error)
-            }
-        })?;
+        check_attribute_value(name, value).map_err(without_envelope)?;
     }
     Ok(())
 }
@@ -136,16 +116,13 @@ pub fn check_expected_condition_values(
     let Some(expected) = expected else {
         return Ok(());
     };
-    check_legacy_condition_values(
-        EXPECTED_MEMBER,
-        expected.iter().flat_map(|(name, condition)| {
-            condition
-                .value
-                .iter()
-                .chain(condition.attribute_value_list.iter().flatten())
-                .map(move |value| (name.as_str(), value))
-        }),
-    )
+    check_legacy_condition_values(expected.iter().flat_map(|(name, condition)| {
+        condition
+            .value
+            .iter()
+            .chain(condition.attribute_value_list.iter().flatten())
+            .map(move |value| (name.as_str(), value))
+    }))
 }
 
 /// Whether the condition a conditional write states is satisfied by the stored item.
@@ -155,9 +132,9 @@ pub fn check_expected_condition_values(
 /// combined by `ConditionalOperator` — and they are incompatible with each other
 /// ("Use ConditionExpression instead"; a request may not use both).
 ///
-/// How a refusal about one entry of that map is stated follows the MEMBER the condition was
-/// stated through, so every write that carries the map states the clause one of its entries
-/// earns the same way ([`envelopes_legacy_refusals`]).
+/// How a refusal about one entry of that map is stated follows the form every refusal
+/// about a legacy condition entry is stated in, so every write that carries the map states
+/// the clause one of its entries earns the same way ([`legacy_parameter_refusal`]).
 pub fn write_condition_satisfied(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
@@ -219,11 +196,7 @@ pub fn check_write_condition(
         (None, Some(expected)) => {
             // The member combines the entries of `Expected`, so the map it was sent with
             // has to hold two or more of them.
-            check_conditional_operator_companion(
-                EXPECTED_MEMBER,
-                conditional_operator,
-                expected.len(),
-            )?;
+            check_conditional_operator_companion(conditional_operator, expected.len())?;
             // Every value the map compares against is held to the documented value rules,
             // before the stored item is read against any of them.
             check_expected_condition_values(Some(expected))?;
@@ -235,7 +208,7 @@ pub fn check_write_condition(
             }
             Ok(())
         }
-        (None, None) => check_conditional_operator_companion(EXPECTED_MEMBER, conditional_operator, 0),
+        (None, None) => check_conditional_operator_companion(conditional_operator, 0),
     }
 }
 
@@ -287,27 +260,20 @@ pub(super) fn expected_satisfied(
 /// Every refusal about one entry of this map — the COMPARISON it names (that it has operands
 /// at all, how many it takes and of which types) and the EXPECTATION it states (`Value` beside
 /// `Exists`, the two members an entry expects an attribute to exist and to hold something
-/// through) alike — is stated inside the `<N> validation error(s) detected: ` envelope on every
-/// write that carries this map, because that envelope follows the MEMBER the request stated its
-/// condition through and not the operation that carried it
-/// ([`envelopes_legacy_refusals`]). The sentences themselves are the same on every write.
+/// through) alike — is stated as its own sentence, OUTSIDE the
+/// `<N> validation error(s) detected: ` envelope, on every write that carries this map: the
+/// form follows what the refusal IS rather than the operation that carried it
+/// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
 ) -> Result<bool, RequestError> {
-    let enveloped = envelopes_legacy_refusals(EXPECTED_MEMBER);
     // Every refusal about this entry is stated the way every other refusal about this map is,
     // whichever check below notices: the ones the helpers of the legacy comparison raise
-    // follow the same rule as the ones stated here ([`envelopes_legacy_refusals`]).
-    let as_stated = move |error: RequestError| {
-        if enveloped {
-            error
-        } else {
-            without_envelope(error)
-        }
-    };
-    let shape_refusal = |clause: String| expression_refusal(enveloped, clause);
+    // follow the same rule as the ones stated here ([`legacy_parameter_refusal`]).
+    let as_stated = without_envelope;
+    let shape_refusal = legacy_parameter_refusal;
     let comparison = condition.comparison_operator.as_deref();
     let operands = condition
         .attribute_value_list
@@ -359,14 +325,13 @@ pub(super) fn expected_entry_satisfied(
         // entry arrived in), and a request breaking both earns the count. The comparison
         // below settles the count again for every item it reads, which is where a reader
         // that never ran this pass gets it.
-        check_legacy_comparison(EXPECTED_MEMBER, operator, operands).map_err(as_stated)?;
-        check_legacy_operand_list(EXPECTED_MEMBER, operator, operands).map_err(as_stated)?;
-        return legacy_comparison_matches(EXPECTED_MEMBER, operator, held, operands)
-            .map_err(as_stated);
+        check_legacy_comparison(operator, operands).map_err(as_stated)?;
+        check_legacy_operand_list(operator, operands).map_err(as_stated)?;
+        return legacy_comparison_matches(operator, held, operands).map_err(as_stated);
     }
     // What the entry EXPECTS, read off the two members an expectation is stated through. These
     // refusals follow the same member as every other refusal about this map, so they are stated
-    // in the same form ([`envelopes_legacy_refusals`]).
+    // in the same form ([`legacy_parameter_refusal`]).
     let expectation_refusal = shape_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
@@ -398,16 +363,12 @@ pub(super) fn expected_entry_satisfied(
 
 /// Whether one legacy `ComparisonOperator` holds between the stored attribute and the
 /// request's `AttributeValueList`, as the `ComparisonOperator` doc defines each one.
-///
-/// `member` is the map the entry arrived in, for the reason
-/// [`check_legacy_comparison`] takes one.
 pub fn legacy_comparison_matches(
-    member: &str,
     operator: &str,
     held: Option<&AttributeValue>,
     operands: &[AttributeValue],
 ) -> Result<bool, RequestError> {
-    check_legacy_comparison(member, operator, operands)?;
+    check_legacy_comparison(operator, operands)?;
     Ok(match operator {
         // "NOT_NULL : the attribute exists"; "NULL : the attribute does not exist".
         "NOT_NULL" => held.is_some(),
@@ -487,23 +448,17 @@ pub(super) fn takes_operands(operator: &str) -> bool {
 ///
 /// The operand count is part of each operator's definition in the `ComparisonOperator`
 /// doc, so a request that gives the wrong number of them is refused rather than guessed
-/// at. `member` is the legacy condition map the entry arrived in, which decides only whether
-/// the sentence is stated inside the validation envelope ([`envelopes_legacy_refusals`]), as
-/// it does for every other refusal about one entry of such a map.
+/// at. The clause is stated in the form every refusal about one entry of such a map is
+/// stated in ([`legacy_parameter_refusal`]).
 pub fn check_legacy_comparison(
-    member: &str,
     operator: &str,
     operands: &[AttributeValue],
 ) -> Result<(), RequestError> {
-    let enveloped = envelopes_legacy_refusals(member);
     let Some(required) = required_operands(operator) else {
-        return Err(expression_refusal(
-            enveloped,
-            format!(
-                "ComparisonOperator must be one of EQ, NE, IN, LE, LT, GE, GT, BETWEEN, \
-                 NOT_NULL, NULL, CONTAINS, NOT_CONTAINS or BEGINS_WITH, got {operator}"
-            ),
-        ));
+        return Err(legacy_parameter_refusal(format!(
+            "ComparisonOperator must be one of EQ, NE, IN, LE, LT, GE, GT, BETWEEN, \
+             NOT_NULL, NULL, CONTAINS, NOT_CONTAINS or BEGINS_WITH, got {operator}"
+        )));
     };
     let count_ok = if required == usize::MAX {
         !operands.is_empty()
@@ -511,10 +466,7 @@ pub fn check_legacy_comparison(
         operands.len() == required
     };
     if !count_ok {
-        return Err(expression_refusal(
-            enveloped,
-            invalid_argument_count(operator),
-        ));
+        return Err(legacy_parameter_refusal(invalid_argument_count(operator)));
     }
     // The one operator whose operand count the request chooses. The documented 100-value
     // ceiling belongs to the EXPRESSION spelling of this comparison ([`MAX_IN_OPERANDS`]);
@@ -524,10 +476,7 @@ pub fn check_legacy_comparison(
     // against anything, so the work one entry costs per item read is a function of that
     // constant rather than of the request body.
     if required == usize::MAX && operands.len() > MAX_COLLECTION_MEMBERS {
-        return Err(expression_refusal(
-            enveloped,
-            invalid_argument_count(operator),
-        ));
+        return Err(legacy_parameter_refusal(invalid_argument_count(operator)));
     }
     // Whether each operand is of a type the operator compares is a rule of the LIST this
     // entry carried, stated behind the member that carried it
@@ -624,7 +573,6 @@ pub(super) fn invalid_argument_count(operator: &str) -> String {
 /// Settled ONCE, before anything is read, so the work the evaluator below does per item
 /// is a function of this service's constants rather than of the request body.
 pub fn check_legacy_conditions(
-    member: &str,
     conditions: &HashMap<String, Condition>,
     conditional_operator: Option<&str>,
 ) -> Result<(), RequestError> {
@@ -647,11 +595,7 @@ pub fn check_legacy_conditions(
         }
     }
     for condition in conditions.values() {
-        check_legacy_comparison(
-            member,
-            &condition.comparison_operator,
-            legacy_operands(condition),
-        )?;
+        check_legacy_comparison(&condition.comparison_operator, legacy_operands(condition))?;
     }
     conditional_operator_any(conditional_operator)?;
     Ok(())
@@ -760,7 +704,6 @@ pub(super) fn membership_key(value: &AttributeValue) -> String {
 /// is settled before any item is read ([`check_legacy_conditions`]), so stopping early
 /// cannot hide a refusal the request had coming.
 pub fn legacy_conditions_match(
-    member: &str,
     conditions: &HashMap<String, Condition>,
     conditional_operator: Option<&str>,
     membership: &LegacyMembership,
@@ -775,7 +718,6 @@ pub fn legacy_conditions_match(
             continue;
         }
         let holds = legacy_comparison_matches(
-            member,
             &condition.comparison_operator,
             item.get(name),
             legacy_operands(condition),

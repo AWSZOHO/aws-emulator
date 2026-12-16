@@ -26,7 +26,9 @@
 //! names the member path and the rejected value; the three single-item writes count it in that
 //! envelope, and the single-item DELETE is the one write whose clause names the member path
 //! and the rejected value where the other two state the requirement alone.
-//! The operand-count sentence a write earns about the map beside it carries the envelope.
+//! The operand-count sentence a write earns about the map beside it stands on its own: what
+//! one legacy condition map earns is this service's own refusal of a parameter rather than a
+//! finding of the request validator that envelope counts.
 //! Everything is driven over the wire, so nothing is asserted that a client could not
 //! observe.
 
@@ -486,7 +488,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "Item": {"pk": {"S": "k4"}, "sk": {"S": "s4"}},
                 "ConditionalOperator": "AND",
             }),
-            Some(format!("{ENVELOPE}{WITHOUT_MAP}")),
+            Some(WITHOUT_MAP.to_string()),
         ),
         (
             "a PutItem whose Expected is an empty map",
@@ -497,7 +499,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "ConditionalOperator": "OR",
                 "Expected": {},
             }),
-            Some(format!("{ENVELOPE}{WITHOUT_MAP}")),
+            Some(WITHOUT_MAP.to_string()),
         ),
         (
             "a PutItem whose Expected holds one entry",
@@ -508,7 +510,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "ConditionalOperator": "AND",
                 "Expected": expected_entries(&["a"]),
             }),
-            Some(format!("{ENVELOPE}{NEEDS_TWO}")),
+            Some(NEEDS_TWO.to_string()),
         ),
         (
             "a PutItem whose Expected holds two entries",
@@ -529,7 +531,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "Key": {"pk": {"S": "k9"}, "sk": {"S": "s9"}},
                 "ConditionalOperator": "OR",
             }),
-            Some(format!("{ENVELOPE}{WITHOUT_MAP}")),
+            Some(WITHOUT_MAP.to_string()),
         ),
         (
             "a DeleteItem whose Expected holds one entry",
@@ -540,7 +542,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "ConditionalOperator": "AND",
                 "Expected": expected_entries(&["a"]),
             }),
-            Some(format!("{ENVELOPE}{NEEDS_TWO}")),
+            Some(NEEDS_TWO.to_string()),
         ),
         (
             "a DeleteItem whose Expected holds two entries",
@@ -562,7 +564,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "AttributeUpdates": {"c": {"Action": "PUT", "Value": {"S": "z"}}},
                 "ConditionalOperator": "AND",
             }),
-            Some(format!("{ENVELOPE}{WITHOUT_MAP}")),
+            Some(WITHOUT_MAP.to_string()),
         ),
         (
             "an UpdateItem whose Expected holds one entry",
@@ -574,7 +576,7 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
                 "ConditionalOperator": "OR",
                 "Expected": expected_entries(&["a"]),
             }),
-            Some(format!("{ENVELOPE}{NEEDS_TWO}")),
+            Some(NEEDS_TWO.to_string()),
         ),
         (
             "an UpdateItem whose Expected holds two entries",
@@ -629,10 +631,9 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
     // stores is. The rows vary the surface (both readers' filter maps and a write's
     // `Expected`), the member the value sits in (`AttributeValueList` or `Value`), the
     // rule it breaks (the documented nesting depth, and the numeric domain) and the depth
-    // itself. WHETHER the clause carries the `1 validation error detected: ` envelope follows
-    // the MEMBER the condition arrived in: a read's filter states it alone, and the member a
-    // write states its condition through carries it on every such write (see
-    // [`crate::legacy_expected_shape_envelope`], which owns that rule).
+    // itself. The clause is stated the same way wherever the condition arrived — on its own,
+    // outside the `1 validation error detected: ` envelope the request VALIDATOR's findings
+    // are counted in (see [`crate::legacy_expected_shape_envelope`], which owns that rule).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a ScanFilter operand nested 40 levels",
@@ -682,7 +683,7 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
                     "a": {"ComparisonOperator": "EQ", "AttributeValueList": [nested_value(40)]},
                 },
             }),
-            format!("{ENVELOPE}{nesting}"),
+            nesting.to_string(),
         ),
         (
             "an Expected Value nested 40 levels",
@@ -692,7 +693,7 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": nested_value(40)}},
             }),
-            format!("{ENVELOPE}{nesting}"),
+            nesting.to_string(),
         ),
         (
             "an Expected Value whose number is outside the documented range",
@@ -703,10 +704,9 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
                 "AttributeUpdates": {"c": {"Action": "PUT", "Value": {"S": "z"}}},
                 "Expected": {"a": {"Value": {"N": "1e-140"}}},
             }),
-            format!(
-                "{ENVELOPE}Number underflow. Attempting to store a number with magnitude smaller \
-                 than supported range"
-            ),
+            "Number underflow. Attempting to store a number with magnitude smaller \
+             than supported range"
+                .to_string(),
         ),
     ];
 

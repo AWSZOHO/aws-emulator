@@ -825,9 +825,7 @@ async fn a_legacy_expected_entry_compares_the_value_it_carries() {
                    "Expected": {"text": entry}}),
         )
         .await;
-        let expected = format!(
-            "1 validation error detected: One or more parameter values were invalid: {clause}"
-        );
+        let expected = format!("One or more parameter values were invalid: {clause}");
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the message {expected:?}, got {stated:?}"

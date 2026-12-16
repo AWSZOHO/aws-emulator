@@ -143,7 +143,10 @@ async fn a_text_that_denotes_no_number_is_named_by_the_sentence_that_refuses_it(
                 json!({"TableName": TABLE,
                        "Item": {"pk": {"S": "a"}, "sk": {"N": "1"}},
                        "Expected": {"v": {"Value": {"N": text}}}}),
-                enveloped.clone(),
+                // A value a legacy condition map compares against earns the clause on its
+                // own, whichever write carried the map: the envelope counts what the
+                // request VALIDATOR found about the members the model constrains.
+                clause.clone(),
             ),
             (
                 "an update's substituted value",

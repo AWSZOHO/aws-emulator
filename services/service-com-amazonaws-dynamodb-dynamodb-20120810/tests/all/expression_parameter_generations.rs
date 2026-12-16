@@ -567,14 +567,21 @@ const DEEP_VALUE_MESSAGE: &str = "1 validation error detected: Nesting Levels ha
                                   supported limits: Attributes in the item have nested levels \
                                   beyond supported limit";
 
-/// The clause an empty string set earns, whichever member carried it.
-///
-/// Both sentences above are what a DELETE states about its own legacy `Expected` map too: the
-/// envelope follows the MEMBER the condition was stated through, so every write that carries
-/// that map states the clause inside it ([`crate::legacy_expected_shape_envelope`] owns that
-/// rule).
+/// The same clause as a legacy condition map earns it: on its own, because what one entry of
+/// such a map earns is this service's own refusal of the parameter values it carried rather
+/// than a finding of the request validator the count envelope reports
+/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
+const LEGACY_DEEP_VALUE_MESSAGE: &str = "Nesting Levels have exceeded supported limits: \
+                                         Attributes in the item have nested levels beyond \
+                                         supported limit";
+
+/// The clause an empty string set earns through an expression member.
 const EMPTY_SET_MESSAGE: &str = "1 validation error detected: One or more parameter values were \
                                  invalid: An string set  may not be empty";
+
+/// The same clause as a legacy condition map earns it, for the reason above.
+const LEGACY_EMPTY_SET_MESSAGE: &str =
+    "One or more parameter values were invalid: An string set  may not be empty";
 
 /// An attribute value nesting `levels` containers deep, each level a one-element list.
 fn nested(levels: usize) -> Value {
@@ -605,7 +612,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Item": {"pk": {"S": "k9"}, "sk": {"S": "s9"}},
                 "Expected": {"a": {"Value": deep.clone()}},
             }),
-            DEEP_VALUE_MESSAGE,
+            LEGACY_DEEP_VALUE_MESSAGE,
         ),
         (
             "a PutItem whose Expected entry lists an over-deep operand",
@@ -616,7 +623,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Expected": {"a": {"ComparisonOperator": "EQ",
                                    "AttributeValueList": [deep.clone()]}},
             }),
-            DEEP_VALUE_MESSAGE,
+            LEGACY_DEEP_VALUE_MESSAGE,
         ),
         (
             "a PutItem binding an over-deep value through its expression",
@@ -638,7 +645,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "AttributeUpdates": {"c": {"Action": "PUT", "Value": {"S": "z"}}},
                 "Expected": {"a": {"Value": deep.clone()}},
             }),
-            DEEP_VALUE_MESSAGE,
+            LEGACY_DEEP_VALUE_MESSAGE,
         ),
         (
             "a DeleteItem whose Expected entry compares against an over-deep value",
@@ -648,7 +655,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": deep.clone()}},
             }),
-            DEEP_VALUE_MESSAGE,
+            LEGACY_DEEP_VALUE_MESSAGE,
         ),
         (
             "a DeleteItem whose Expected entry compares against an empty set",
@@ -658,7 +665,7 @@ async fn a_value_the_legacy_generation_carries_is_held_to_the_same_rules() {
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Value": empty_set.clone()}},
             }),
-            EMPTY_SET_MESSAGE,
+            LEGACY_EMPTY_SET_MESSAGE,
         ),
         (
             "a DeleteItem binding an empty set through its expression",

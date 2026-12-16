@@ -154,14 +154,10 @@ impl Harness {
 
     /// Create `name` with [`RETENTION_HOURS`] of retention and wait until the
     /// control plane reports it `ACTIVE`, the one status an archived-media read
-    /// serves, and until the second-truncated clock the rows place their bounds
-    /// with has passed the stream's own `CreationTime` — a stream retains nothing
-    /// from before it existed, so a window written as "ending at the clock" is
-    /// one the retention period admits only once that truncated second is at or
-    /// after the creation instant.
+    /// serves.
     ///
-    /// Waits for the CONDITION, not for a span: it looks again until both hold,
-    /// under a deadline far longer than either needs.
+    /// Waits for the CONDITION, not for a span: it looks again until it holds,
+    /// under a deadline far longer than it needs.
     async fn active_stream(&self, name: &str) -> String {
         let (status, _, body) = self
             .call(
@@ -184,7 +180,6 @@ impl Harness {
 
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let mut last = String::new();
-        let mut created = f64::MAX;
         while std::time::Instant::now() < deadline {
             let (status, _, body) = self
                 .call("/describeStream", serde_json::json!({ "StreamName": name }))
@@ -197,20 +192,12 @@ impl Harness {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            created = body["StreamInfo"]["CreationTime"]
-                .as_f64()
-                .unwrap_or(f64::MAX);
-            #[allow(clippy::cast_precision_loss)]
-            let truncated_now = now_secs() as f64;
-            if last == "ACTIVE" && truncated_now >= created {
+            if last == "ACTIVE" {
                 return arn;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!(
-            "case create {name:?}: expected Status ACTIVE and a creation instant the truncated \
-             clock has passed before the deadline, got {last:?} created at {created}"
-        );
+        panic!("case create {name:?}: expected Status ACTIVE before the deadline, got {last:?}");
     }
 
     /// Put one fragment per instant in `at_secs` into `stream`'s archive, with one
@@ -295,8 +282,8 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
 
     // (case, the window's start and end in seconds from the clock, whether the
     // end lies before the oldest instant this stream's retention period reaches
-    // — the oldest media its archive still holds, since the stream itself was
-    // created moments ago)
+    // — the oldest media its archive still holds, which reaches further back
+    // than the hour of retention the stream carries)
     let rows: &[(&str, i64, i64, bool)] = &[
         (
             "a day wide, a hundred days before the archive",

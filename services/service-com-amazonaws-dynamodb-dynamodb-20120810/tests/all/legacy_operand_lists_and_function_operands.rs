@@ -31,11 +31,11 @@
 //! over — the member the condition arrived in (`Expected`, `ScanFilter`, `QueryFilter`,
 //! `KeyConditions`), the operation carrying it (all three single-item writes and both table
 //! walks), the comparison (`IN`, `BETWEEN`, `EQ`), the operand types (`S`, `N`, `B`, `SS`)
-//! and the list's length — and every row states the whole message it must earn, since
-//! whether a refusal carries the `<N> validation error(s) detected: ` envelope follows the
-//! MEMBER the condition arrived in: the member a write states its condition through carries the
-//! clause inside it on every such write, and a read's filter states it on its own
-//! ([`crate::legacy_expected_shape_envelope`] owns that rule).
+//! and the list's length — and every row states the whole message it must earn, which is the
+//! clause ALONE whichever member the condition arrived in: the
+//! `<N> validation error(s) detected: ` envelope counts what the request VALIDATOR found about
+//! the members the model constrains, and a legacy condition entry breaks no modelled
+//! constraint ([`crate::legacy_expected_shape_envelope`] owns that rule).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -47,9 +47,8 @@ use crate::table_items::create_active_table;
 /// a key condition on.
 const TABLE: &str = "LegacyOperandLists";
 
-/// The envelope a refusal about the condition of a write that carries a PAYLOAD beside it
-/// carries, and a refusal about a delete's condition or about a member a READ narrows its
-/// result with does not.
+/// The envelope a refusal about an EXPRESSION member a write states its intent through
+/// carries, which a refusal about a legacy condition map does not.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The message a conditional write's refusal carries, which is what a control row asserts
@@ -155,7 +154,6 @@ async fn a_legacy_attribute_value_list_holds_one_attribute_value_type() {
     let router = seeded().await;
     // The sentence is fixed: it names neither the attribute, the operator nor the types.
     let clause = format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type");
-    let enveloped = format!("{ENVELOPE}{clause}");
 
     refused(
         &router,
@@ -165,21 +163,21 @@ async fn a_legacy_attribute_value_list_holds_one_attribute_value_type() {
                 operation: "UpdateItem",
                 request: json!({"Key": key(), "AttributeUpdates": legacy_update(),
                                 "Expected": {"s": entry("IN", json!([{"S": "beta"}, {"N": "3"}]))}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "a put's Expected IN with the two types the other way round",
                 operation: "PutItem",
                 request: json!({"Item": key(),
                                 "Expected": {"s": entry("IN", json!([{"N": "3"}, {"S": "beta"}]))}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "a delete's Expected BETWEEN whose bounds are of two types",
                 operation: "DeleteItem",
                 request: json!({"Key": key(),
                                 "Expected": {"n": entry("BETWEEN", json!([{"N": "1"}, {"S": "9"}]))}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "an update's Expected IN whose THIRD member differs",
@@ -189,7 +187,7 @@ async fn a_legacy_attribute_value_list_holds_one_attribute_value_type() {
                                     "IN",
                                     json!([{"S": "beta"}, {"S": "gamma"}, binary(&[0x01])]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "a put's Expected IN mixing a string and a string SET",
@@ -199,10 +197,10 @@ async fn a_legacy_attribute_value_list_holds_one_attribute_value_type() {
                                     "IN",
                                     json!([{"S": "red"}, {"SS": ["red"]}]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
-            // The members a READ narrows its result with state the same sentence on their
-            // own, which is this service's existing envelope split.
+            // The members a READ narrows its result with state the very same sentence, which
+            // is the one form every refusal about a legacy condition takes.
             Row {
                 case: "a scan's ScanFilter IN mixing a number and a string",
                 operation: "Scan",
@@ -273,7 +271,6 @@ async fn a_legacy_between_range_runs_from_its_lower_bound_up() {
         "{INVALID}: The BETWEEN condition was provided a range where the lower bound is \
          greater than the upper bound"
     );
-    let enveloped = format!("{ENVELOPE}{clause}");
 
     refused(
         &router,
@@ -286,7 +283,7 @@ async fn a_legacy_between_range_runs_from_its_lower_bound_up() {
                                     "BETWEEN",
                                     json!([{"N": "5"}, {"N": "1"}]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "an update's Expected ranging from a later string to an earlier one",
@@ -296,7 +293,7 @@ async fn a_legacy_between_range_runs_from_its_lower_bound_up() {
                                     "BETWEEN",
                                     json!([{"S": "c"}, {"S": "b"}]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "a put's Expected ranging over binary bytes the wrong way round",
@@ -306,7 +303,7 @@ async fn a_legacy_between_range_runs_from_its_lower_bound_up() {
                                     "BETWEEN",
                                     json!([binary(&[0x80]), binary(&[0x01])]),
                                 )}}),
-                expected: enveloped.clone(),
+                expected: clause.clone(),
             },
             Row {
                 case: "a scan's ScanFilter ranging the wrong way round",
@@ -413,21 +410,21 @@ async fn a_legacy_comparison_takes_only_the_operand_types_it_compares() {
                 operation: "PutItem",
                 request: json!({"Item": key(),
                                 "Expected": {"tags": entry("GT", json!([{"SS": ["red"]}]))}}),
-                expected: format!("{ENVELOPE}{}", sentence("GT", "SS")),
+                expected: sentence("GT", "SS"),
             },
             Row {
                 case: "a delete's Expected ordering comparison against a boolean",
                 operation: "DeleteItem",
                 request: json!({"Key": key(),
                                 "Expected": {"n": entry("LT", json!([{"BOOL": true}]))}}),
-                expected: format!("{ENVELOPE}{}", sentence("LT", "BOOL")),
+                expected: sentence("LT", "BOOL"),
             },
             Row {
                 case: "an update's Expected subsequence test against a number set",
                 operation: "UpdateItem",
                 request: json!({"Key": key(), "AttributeUpdates": legacy_update(),
                                 "Expected": {"tags": entry("CONTAINS", json!([{"NS": ["1"]}]))}}),
-                expected: format!("{ENVELOPE}{}", sentence("CONTAINS", "NS")),
+                expected: sentence("CONTAINS", "NS"),
             },
             Row {
                 // "BEGINS_WITH ... can contain only one AttributeValue of type String or
@@ -518,8 +515,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
     let router = seeded().await;
     // AWS names the attribute whose entry carried the list; the rest of the sentence is
     // fixed. The rows vary the operation, the attribute and what else the entry states.
-    // The clause is stated inside the `<N> validation error(s) detected: ` envelope by every
-    // write that carries the legacy `Expected` map, and on its own by a read's filter
+    // The clause stands on its own, whichever write carried the legacy `Expected` map
     // ([`crate::legacy_expected_shape_envelope`] owns that rule).
     let sentence = |attribute: &str| {
         format!(
@@ -536,7 +532,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
                 operation: "PutItem",
                 request: json!({"Item": key(),
                                 "Expected": {"s": {"AttributeValueList": [{"S": "beta"}]}}}),
-                expected: format!("{ENVELOPE}{}", sentence("s")),
+                expected: sentence("s"),
             },
             Row {
                 case: "a delete stating two values and no comparison",
@@ -544,7 +540,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
                 request: json!({"Key": key(),
                                 "Expected": {"n": {"AttributeValueList": [{"N": "1"},
                                                                           {"N": "2"}]}}}),
-                expected: format!("{ENVELOPE}{}", sentence("n")),
+                expected: sentence("n"),
             },
             Row {
                 case: "an update stating values beside an existence expectation",
@@ -552,7 +548,7 @@ async fn an_expected_entry_s_value_list_names_the_comparison_it_is_the_operands_
                 request: json!({"Key": key(), "AttributeUpdates": legacy_update(),
                                 "Expected": {"peer": {"Exists": false,
                                                       "AttributeValueList": [{"S": "beta"}]}}}),
-                expected: format!("{ENVELOPE}{}", sentence("peer")),
+                expected: sentence("peer"),
             },
         ],
     )

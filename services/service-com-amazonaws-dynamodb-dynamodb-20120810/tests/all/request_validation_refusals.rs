@@ -1382,8 +1382,9 @@ async fn an_expected_entry_states_what_it_expects() {
 
     // Each row: the case, the entry, and the clause the service states — `None` where
     // the entry states a condition the service can decide. Every clause about this map is
-    // stated inside the `<N> validation error(s) detected: ` envelope, which follows the
-    // MEMBER the condition was stated through.
+    // stated as its own sentence: the `<N> validation error(s) detected: ` envelope counts
+    // the request validator's findings about the members the model constrains, which an
+    // unreadable entry of this map is not.
     let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "an entry stating neither Value nor Exists",
@@ -1440,7 +1441,7 @@ async fn an_expected_entry_states_what_it_expects() {
         let stated = refusal(&router, case, "UpdateItem", request).await;
         assert_eq!(
             stated,
-            format!("1 validation error detected: One or more parameter values were invalid: {clause}"),
+            format!("One or more parameter values were invalid: {clause}"),
             "case {case:?}: expected the clause as recorded, got {stated:?}"
         );
     }

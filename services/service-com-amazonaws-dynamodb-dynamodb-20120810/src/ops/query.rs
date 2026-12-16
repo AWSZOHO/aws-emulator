@@ -444,7 +444,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolves the map ([`crate::state::ReadFilter::resolve`]) and reaches the same
         // verdict; neither call is dead, the one here only fixes WHEN it is reached.
         crate::state::check_conditional_operator_companion(
-            "QueryFilter",
             input.conditional_operator.as_deref(),
             input.query_filter.as_ref().map_or(0, std::collections::HashMap::len),
         )
@@ -1900,18 +1899,14 @@ fn legacy_comparison(
     condition: &Condition,
 ) -> Result<Comparison, crate::state::RequestError> {
     let operands = condition.attribute_value_list.clone().unwrap_or_default();
-    crate::state::check_legacy_comparison(
-        KEY_CONDITIONS_MEMBER,
-        &condition.comparison_operator,
-        &operands,
-    )?;
+    crate::state::check_legacy_comparison(&condition.comparison_operator, &operands)?;
     // The operand LIST is held to the one rule that is the list's alone — its members share
     // one `AttributeValue` type — BEFORE the comparison it was given is held to anything,
     // this member's shorter set of comparisons included: a list that is not of one type is
     // the operands of no comparison, so a caller told to change the operator would be told
     // to fix what is not wrong
     // ([`crate::state::check_legacy_operand_types_match`]).
-    crate::state::check_legacy_operand_types_match(KEY_CONDITIONS_MEMBER, &operands)?;
+    crate::state::check_legacy_operand_types_match(&operands)?;
     let operator = match condition.comparison_operator.as_str() {
         "EQ" => Operator::Equal,
         "LT" => Operator::LessThan,
@@ -1939,11 +1934,7 @@ fn legacy_comparison(
     // ([`crate::state::check_legacy_operand_list`]; the type-homogeneity rule above is the
     // half of it that holds before the comparison is read at all, and asking it twice is
     // the same answer).
-    crate::state::check_legacy_operand_list(
-        KEY_CONDITIONS_MEMBER,
-        condition.comparison_operator.as_str(),
-        &operands,
-    )?;
+    crate::state::check_legacy_operand_list(condition.comparison_operator.as_str(), &operands)?;
     Ok(Comparison {
         attribute: attribute.to_string(),
         operator,
@@ -2167,11 +2158,6 @@ fn tokenize(
 
 /// The input member a key condition travels in, which is what its refusals name.
 const KEY_CONDITION_MEMBER: &str = "KeyConditionExpression";
-
-/// The LEGACY member a key condition travels in, which a refusal about one of its entries
-/// names — and which states its refusals on their own, like every other member a READ
-/// narrows its result with.
-const KEY_CONDITIONS_MEMBER: &str = "KeyConditions";
 
 /// One key-condition token as the expression wrote it, which is what a syntax-error
 /// refusal quotes.

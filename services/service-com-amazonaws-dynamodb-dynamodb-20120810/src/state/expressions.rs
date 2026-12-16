@@ -4489,8 +4489,7 @@ pub fn expression_conflict_between(legacy: &[&str], expression: &[&str]) -> Requ
 
 /// Whether a refusal naming these two sides is stated inside the
 /// `<N> validation error(s) detected: ` envelope: it is exactly when either side names a
-/// member a WRITE states its intent through ([`ENVELOPED_EXPRESSION_MEMBERS`],
-/// [`ENVELOPED_LEGACY_MEMBERS`]).
+/// member a WRITE states its intent through ([`states_write_intent`]).
 ///
 /// The same split [`envelopes_expression_refusals`] answers for a refusal about one
 /// expression member's content, read over a refusal that is about TWO members at once: a
@@ -4512,7 +4511,7 @@ fn conflict_is_enveloped(legacy: &[&str], expression: &[&str]) -> bool {
 /// ([`check_expression_parameter_mix`]), so the `UpdateExpression` beside it already
 /// answers for the pair.
 fn states_write_intent(member: &str) -> bool {
-    ENVELOPED_EXPRESSION_MEMBERS.contains(&member) || ENVELOPED_LEGACY_MEMBERS.contains(&member)
+    ENVELOPED_EXPRESSION_MEMBERS.contains(&member) || member == EXPECTED_MEMBER
 }
 
 /// One EXPRESSION member of a request, as a caller states it: its name and whether the
@@ -4659,38 +4658,16 @@ pub const CONDITIONAL_OPERATOR_NEEDS_TWO_ELEMENTS_MESSAGE: &str =
 /// refusals name.
 pub const EXPECTED_MEMBER: &str = "Expected";
 
-/// The legacy condition members a WRITE states its intent through, whose refusals carry
-/// the `<N> validation error(s) detected: ` envelope — the members a READ narrows its
-/// result with do not, which is the same split [`envelopes_expression_refusals`] states
-/// for the two generations' expression members.
-const ENVELOPED_LEGACY_MEMBERS: [&str; 1] = [EXPECTED_MEMBER];
-
-/// Whether a refusal about one entry of the legacy condition map `member` — the members an
-/// expectation is stated through, the operands of the comparison it names, or the values it
-/// compares against — is stated inside the `<N> validation error(s) detected: ` envelope.
-///
-/// The ONE place that question is answered for the legacy condition maps, so every refusal
-/// an entry of one earns follows the MEMBER the request stated its condition through and
-/// not the operation that carried it or the check that happened to notice: the map a WRITE
-/// guards its payload with is validated inside the envelope on every write that carries it,
-/// and the maps a READ narrows its result with are stated on their own
-/// ([`ENVELOPED_LEGACY_MEMBERS`]) — the same split [`envelopes_expression_refusals`] states
-/// for the two generations' expression members.
-fn envelopes_legacy_refusals(member: &str) -> bool {
-    ENVELOPED_LEGACY_MEMBERS.contains(&member)
-}
-
 /// Whether a `ConditionalOperator` request fits the map it was sent to combine: the
 /// member combines the ENTRIES of that map, so it needs two or more of them, and the
 /// sentence a request that does not provide them earns is selected on the count the
 /// request carried — none, or exactly one.
 ///
-/// `companion_member` is the map the calling surface would have combined (`ScanFilter`,
-/// `QueryFilter`, `Expected`), which decides only whether the sentence is stated inside
-/// the validation envelope ([`ENVELOPED_LEGACY_MEMBERS`]); the sentence itself names
-/// both kinds of map, as AWS states it, and carries nothing of the request.
+/// The sentence names both kinds of map the member can combine, as AWS states it, and
+/// carries nothing of the request — nor of the map the calling surface would have combined
+/// (`ScanFilter`, `QueryFilter`, `Expected`), and nor the count envelope
+/// ([`legacy_parameter_refusal`]).
 pub fn check_conditional_operator_companion(
-    companion_member: &str,
     conditional_operator: Option<&str>,
     elements: usize,
 ) -> Result<(), RequestError> {
@@ -4702,10 +4679,28 @@ pub fn check_conditional_operator_companion(
         1 => CONDITIONAL_OPERATOR_NEEDS_TWO_ELEMENTS_MESSAGE,
         _ => return Ok(()),
     };
-    Err(expression_refusal(
-        ENVELOPED_LEGACY_MEMBERS.contains(&companion_member),
-        clause.to_string(),
-    ))
+    Err(legacy_parameter_refusal(clause.to_string()))
+}
+
+/// State one refusal about a legacy condition map — one entry's members, the comparison it
+/// names, the operands it names it over, the values it compares against, or the
+/// `ConditionalOperator` combining its entries.
+///
+/// The ONE place the FORM of such a refusal is decided, so every refusal an entry of one
+/// earns is stated alike whichever member carried the map (`Expected`, `ScanFilter`,
+/// `QueryFilter`, `KeyConditions`), whichever operation carried it and whichever check
+/// happened to notice: the clause stands on its own, OUTSIDE the
+/// `<N> validation error(s) detected: ` envelope. That envelope counts what the request
+/// VALIDATOR found about the members the model constrains ([`validation_message`]), and a
+/// legacy condition entry whose members cannot be read as a condition breaks no modelled
+/// constraint — it is this service's own refusal of the parameter VALUES it carried.
+///
+/// Stated through [`expression_refusal`], the renderer the expression members' refusals go
+/// through as well, so the enveloped and the un-enveloped form stay one piece of code: what
+/// this helper fixes is the ANSWER for the legacy condition maps, not a second way of
+/// writing a clause.
+pub fn legacy_parameter_refusal(clause: String) -> RequestError {
+    expression_refusal(false, clause)
 }
 
 /// The clause a legacy `AttributeValueList` whose members are not all of one

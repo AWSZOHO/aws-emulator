@@ -3,13 +3,14 @@
 //! How `DeleteItem` states a refusal about the legacy `Expected` map it guards the delete
 //! with, driven end to end.
 //!
-//! The rule under test: a refusal about one `Expected` entry is stated inside the
-//! `<N> validation error(s) detected: ` envelope on every write that carries that map — both
-//! families of clause, the COMPARISON an entry names (that it has operands at all, how many it
-//! takes and of which types) and the EXPECTATION it states (`Value` beside `Exists`) — because
-//! the envelope follows the MEMBER the condition was stated through and not the operation that
-//! carried it. The delete carries the addressed key alone beside its condition and states the
-//! clause exactly as the writes that hand over a payload do.
+//! The rule under test: a refusal about one `Expected` entry is stated as its own sentence —
+//! both families of clause, the COMPARISON an entry names (that it has operands at all, how
+//! many it takes and of which types) and the EXPECTATION it states (`Value` beside `Exists`)
+//! alike — with NO `<N> validation error(s) detected: ` envelope in front of it: that envelope
+//! counts what the request validator found about the members the model constrains, and an
+//! `Expected` entry whose members cannot be read as a condition breaks no modelled constraint.
+//! The delete carries the addressed key alone beside its condition and states the clause
+//! exactly as the writes that hand over a payload do.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
@@ -17,10 +18,9 @@
 //!   comparison it named — so the two forms are read side by side in one emulator;
 //! * every clause of each family, each keyed by its own attribute name, so a clause that
 //!   hard-codes one name or states the wrong form on one branch fails;
-//! * and the CONTROLS: the same operand list inside a READ's legacy filter is stated on its
-//!   own, since that member is not one a write states its condition through, while the write
-//!   that carries a payload beside its condition states it exactly as this delete does, and an
-//!   entry this service can read states a condition that is evaluated rather than refused.
+//! * and the CONTROLS: the same operand list inside a READ's legacy filter is stated the same
+//!   way, as is the write that hands over a payload beside its condition, and an entry this
+//!   service can read states a condition that is evaluated rather than refused.
 //!
 //! Nothing here is written back: the addressed item is read after every row to show the
 //! refused delete removed nothing.
@@ -34,11 +34,9 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "DeleteExpectedEnvelope";
 
-/// The envelope AWS states a request-validation clause inside, which every write that carries
-/// the legacy `Expected` map puts in front of the clause one of its entries earns.
-const ENVELOPE: &str = "1 validation error detected: ";
-
-/// The clause every refusal of a parameter value opens with.
+/// The clause every refusal of a parameter value opens with. Nothing precedes it: the
+/// `<N> validation error(s) detected: ` envelope reports the request validator's findings
+/// about the members the model constrains, which a legacy condition entry is not.
 const INVALID: &str = "One or more parameter values were invalid";
 
 /// The one seeded item's key, which every row addresses.
@@ -77,10 +75,10 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated inside the
-/// request-validation envelope, the expectation family and the comparison family alike.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated as its own
+/// sentence, the expectation family and the comparison family alike.
 #[tokio::test]
-async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope() {
+async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
     let router = seeded().await;
     let before = stored(&router).await;
 
@@ -151,7 +149,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
     ];
 
     for (case, attribute, entry, clause) in rows {
-        let expected = format!("{ENVELOPE}{clause}");
+        let expected = clause;
         let stated = crate::probe::refusal(
             &router,
             case,
@@ -173,11 +171,12 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
     );
 }
 
-/// The CONTROL on the rule: the member a READ narrows its result with is not one a write states
-/// its condition through, so the same operand list earns the clause on its own there — while
-/// both writes that carry the legacy `Expected` map state it inside the envelope.
+/// The CONTROL on the rule: the clause does not depend on the member the condition arrived
+/// in nor on the operation that carried it — the same operand list earns the same sentence
+/// inside a READ's legacy filter and inside every write that carries the legacy `Expected`
+/// map.
 #[tokio::test]
-async fn a_read_states_the_clause_on_its_own_and_every_expected_bearing_write_envelopes_it() {
+async fn a_read_and_every_expected_bearing_write_state_the_one_clause_alike() {
     let router = seeded().await;
     let mixed = json!({"ComparisonOperator": "IN",
                        "AttributeValueList": [{"S": "beta"}, {"N": "3"}]});
@@ -195,9 +194,9 @@ async fn a_read_states_the_clause_on_its_own_and_every_expected_bearing_write_en
         "case a read's legacy filter: expected the clause on its own, got {on_the_read:?}"
     );
 
-    // And the same list inside each write that carries the `Expected` map carries the envelope,
-    // in the very same emulator: one list, two forms of the same sentence, chosen by the member
-    // the condition was stated through.
+    // And the same list inside each write that carries the `Expected` map earns the very same
+    // sentence, in the very same emulator: one list, one form, whichever member the condition
+    // was stated through.
     for (case, operation, request) in [
         (
             "a delete whose Expected map carries the same operands",
@@ -212,10 +211,9 @@ async fn a_read_states_the_clause_on_its_own_and_every_expected_bearing_write_en
         ),
     ] {
         let stated = crate::probe::refusal(&router, case, operation, request).await;
-        let expected = format!("{ENVELOPE}{clause}");
         assert_eq!(
-            stated, expected,
-            "case {case:?}: expected the clause inside the envelope, got {stated:?}"
+            stated, clause,
+            "case {case:?}: expected the clause on its own, got {stated:?}"
         );
     }
 }

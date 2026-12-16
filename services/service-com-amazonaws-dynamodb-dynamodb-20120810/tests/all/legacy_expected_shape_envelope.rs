@@ -10,9 +10,10 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE and the
-//! form it is stated in are the same on every write that carries the map: the clause sits inside
-//! the `<N> validation error(s) detected: ` envelope, because that envelope follows the MEMBER
-//! the condition was stated through and not the operation that carried it.
+//! form it is stated in are the same on every write that carries the map: the clause stands on
+//! its own, with no `<N> validation error(s) detected: ` envelope in front of it, because that
+//! envelope counts what the request validator found about the members the model constrains and
+//! an unreadable `Expected` entry breaks no modelled constraint.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -40,10 +41,8 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "LegacyExpectedShape";
 
-/// The envelope AWS states a request-validation clause inside.
-const ENVELOPE: &str = "1 validation error detected: ";
-
-/// The clause every refusal of a parameter value opens with.
+/// The clause every refusal of a parameter value opens with, which is the whole message: no
+/// count envelope precedes it.
 const INVALID: &str = "One or more parameter values were invalid";
 
 /// The one seeded item's key, which every row addresses.
@@ -95,15 +94,6 @@ impl Write {
         }
     }
 
-    /// What this write puts in front of a clause about its `Expected` map: the
-    /// request-validation envelope, on every write that carries the map — the envelope follows
-    /// the member the condition was stated through, so no write states that clause bare.
-    fn envelope(self) -> &'static str {
-        match self {
-            Self::Put | Self::Update | Self::Delete => ENVELOPE,
-        }
-    }
-
     /// The whole request this write sends with `expected` as its condition: the item it
     /// stores, the legacy update it applies, or the key alone — `Expected` and the expression
     /// members cannot be used in one request, so the update states its write the legacy way.
@@ -135,8 +125,8 @@ enum Family {
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — and every one of them is stated inside the
-/// request-validation envelope, whichever write carried the map.
+/// entry was keyed by as the one variable part — and every one of them stands on its own,
+/// whichever write carried the map.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
@@ -213,7 +203,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = format!("{}{clause}", write.envelope());
+            let expected = clause.clone();
             let stated = crate::probe::refusal(
                 &router,
                 &case,

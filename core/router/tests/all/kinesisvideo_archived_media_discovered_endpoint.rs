@@ -513,8 +513,8 @@ async fn the_discovered_archived_media_origin_serves_its_plane_to_a_stock_client
         ),
         (
             // A clip range read on server timestamps must end inside the
-            // stream's retention period, and this stream — created moments ago
-            // — retains nothing from the year this window sits in.
+            // stream's retention period, and this stream retains one hour —
+            // nothing from the year this window sits in.
             "GetClip over a window before the stream's retention period",
             "/getClip",
             clip_window(RETAINED, 1_761_000_000, 1_761_000_600),

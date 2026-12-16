@@ -204,10 +204,10 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
                    "Expected": {"guard": {"Value": value}}}),
             // Every write that carries the legacy `Expected` map states a clause about one
-            // of its entries inside the request-validation envelope
+            // of its entries as its own sentence
             // ([`crate::legacy_expected_shape_envelope`] owns that rule).
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                "{INVALID}: Value must be provided when Exists is null for Attribute: \
                  guard"
             ),
         ),
@@ -217,7 +217,7 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             json!({"TableName": TABLE, "Item": stored_item(),
                    "Expected": {"guard": {"Exists": true, "Value": value}}}),
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                "{INVALID}: Value must be provided when Exists is true for Attribute: \
                  guard"
             ),
         ),

@@ -38,9 +38,6 @@ const INDEX: &str = "ByGsk";
 /// whether they carry the filtered attributes at all.
 const SPARSE: &str = "LegacySparseRows";
 
-/// The envelope a WRITE's refusal carries, and a read's does not.
-const ENVELOPE: &str = "1 validation error detected: ";
-
 /// An emulator holding [`TABLE`] with its index, and one item in it.
 async fn seeded() -> MultiServiceRouter {
     let router = emulator();
@@ -397,12 +394,10 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true}},
             }),
             // The clause is about the EXPECTATION the entry states — `Value` beside `Exists`
-            // — and this write hands over the payload its condition guards, so the clause
-            // carries the validation envelope.
-            format!(
-                "{ENVELOPE}One or more parameter values were invalid: Value must be provided \
-                 when Exists is true for Attribute: a"
-            ),
+            // — and every such clause stands on its own, whichever write carried the map.
+            "One or more parameter values were invalid: Value must be provided \
+             when Exists is true for Attribute: a"
+                .to_string(),
         ),
         (
             "a delete stating one half of an Expected entry twice",
@@ -413,13 +408,11 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true, "ComparisonOperator": "NOT_NULL"}},
             }),
             // This one is about the COMPARISON the entry named beside its existence test, and
-            // the envelope follows the MEMBER the condition was stated through, so the delete
-            // states this family inside the envelope exactly as the put above does
+            // the delete states this family exactly as the put above does
             // ([`crate::legacy_expected_shape_envelope`] owns that rule).
-            format!(
-                "{ENVELOPE}One or more parameter values were invalid: Exists and \
-                 ComparisonOperator cannot be used together for Attribute: a"
-            ),
+            "One or more parameter values were invalid: Exists and \
+             ComparisonOperator cannot be used together for Attribute: a"
+                .to_string(),
         ),
     ];
 
