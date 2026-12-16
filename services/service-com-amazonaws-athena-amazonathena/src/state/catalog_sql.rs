@@ -68,6 +68,8 @@ pub mod query_output;
 pub mod statement;
 /// What the catalog REPORTS about one table: its columns, its properties and its DDL.
 pub mod table_metadata;
+/// The rows of an inline table written as one expression each, rather than parenthesised.
+pub mod values_rows;
 
 use ::std::collections::{HashMap, HashSet};
 use ::std::time::{Duration, Instant, SystemTime};

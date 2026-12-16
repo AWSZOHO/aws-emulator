@@ -452,9 +452,14 @@ async fn a_calculation_runs_its_code_and_saves_the_output_the_read_names() {
              {status} with {body:?}"
         );
 
-        // The two objects sit under the folder the read names, which is the session's working
-        // directory with the session and the calculation under it.
-        let folder = found["Result"]["ResultS3Uri"].as_str().unwrap_or_default();
+        // The two objects sit under the calculation's own folder, which is the session's
+        // working directory with the session and the calculation under it — the folder the
+        // results folder the read names is in.
+        let results_folder = found["Result"]["ResultS3Uri"].as_str().unwrap_or_default();
+        let folder = results_folder
+            .rsplit_once('/')
+            .map(|(above, _)| above)
+            .unwrap_or_default();
         assert!(
             stdout_uri.starts_with(folder) && folder.contains(&session) && folder.contains(&id),
             "case {case:?}: the folder must be the one the output was saved under, got \

@@ -939,7 +939,21 @@ pub fn execution_of(parsed: Option<&[SqlStatement]>) -> Option<Execution> {
 /// Hive DDL its `CREATE EXTERNAL TABLE` belongs to — and a statement of either is read
 /// by the dialect of the parser that implements it, in that order, so a statement is
 /// understood whichever of the two it is written in.
+///
+/// A statement NEITHER of them reads as written is read once more with the rows of an inline
+/// table written as those parsers write them ([`super::values_rows`]): Athena's own grammar
+/// takes a row written as one expression, and a statement carrying one is a statement of this
+/// language however this crate's parsers spell its rows.
 pub fn parse_statements(sql: &str) -> Option<Vec<SqlStatement>> {
+    parse_as_written(sql).or_else(|| {
+        let rows = super::values_rows::parenthesised(sql)?;
+        parse_as_written(&rows)
+    })
+}
+
+/// The statements `sql` parses as, read exactly as it was submitted; see
+/// [`parse_statements`], which is what a caller reading a SUBMITTED statement uses.
+pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // The TOKENS are counted first, on a flat pass, so the bound on the tree's depth is
     // established before anything recursive runs over it.
     if token_count(sql)? > MAX_STATEMENT_TOKENS {
@@ -1008,7 +1022,7 @@ pub fn identifier_position(sql: &str, name: &str) -> Option<Position> {
 /// Lexing is a FLAT pass — the tokenizer recurses over nothing — which is what makes this
 /// usable as the bound in front of the parse (see [`MAX_STATEMENT_TOKENS`]). Whitespace
 /// and comments carry no node of the tree, so they are not counted.
-fn token_count(sql: &str) -> Option<usize> {
+pub(super) fn token_count(sql: &str) -> Option<usize> {
     use ::sqlparser::tokenizer::{Token, Tokenizer};
     let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize().ok()?;
     Some(

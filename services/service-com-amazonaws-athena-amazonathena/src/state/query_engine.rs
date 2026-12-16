@@ -907,6 +907,12 @@ pub fn run_over(
     // (see [`projection`]) and the width an arithmetic expression over one is computed at
     // (see [`checked_arithmetic`]).
     let source_types = source_column_types(objects);
+    // An inline table whose ROWS are written as one expression each — a production this
+    // dialect has none of — names the same rows in the production it has, BEFORE anything
+    // below reads the statement; one whose rows are written as this dialect writes them is run
+    // exactly as submitted.
+    let rows = super::catalog_sql::values_rows::parenthesised(sql);
+    let sql = rows.as_deref().unwrap_or(sql);
     // The SYNTAX FORMS this dialect has no production for — the current instant written as a
     // keyword, a time span, a zone conversion and a position — are named as the calls of
     // Athena's own readings for them, BEFORE the date/time literals standing in them are read;

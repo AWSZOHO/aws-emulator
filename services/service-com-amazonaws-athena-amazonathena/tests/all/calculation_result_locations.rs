@@ -24,8 +24,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, SessionRecord, CALCULATION_OUTPUT_CONTENT_TYPE, CALCULATION_STATE_COMPLETED,
-    CALCULATION_STATE_FAILED, PYSPARK_ENGINE_VERSION, SESSION_STATE_IDLE,
+    self, SessionRecord, CALCULATION_PROGRESS, CALCULATION_RESULT_CONTENT_TYPE,
+    CALCULATION_STATE_COMPLETED, CALCULATION_STATE_FAILED, PYSPARK_ENGINE_VERSION,
+    SESSION_STATE_IDLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -232,13 +233,18 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
         let id = given_calculation(&router, case, &session, code).await;
         let found = settled_in(&router, case, &id, wanted).await;
 
-        // The three locations are all reported, and they are the folder of THIS calculation
-        // under the session's working directory.
+        // The three locations are all reported: the two streams sit in the folder of THIS
+        // calculation under the session's working directory, and the results folder is their
+        // sibling in it.
         let result = &found["Result"];
-        let folder = result["ResultS3Uri"]
+        let results_folder = result["ResultS3Uri"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: expected a ResultS3Uri, got {found:?}"))
             .to_string();
+        let folder = results_folder
+            .rsplit_once('/')
+            .map(|(above, _)| above.to_string())
+            .unwrap_or_default();
         assert!(
             folder.starts_with(OUTPUT_LOCATION) && folder.contains(&session) && folder.contains(&id),
             "case {case:?}: the folder must be this calculation's under the session's working \
@@ -246,8 +252,9 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
         );
         assert_eq!(
             result["ResultType"].as_str(),
-            Some(CALCULATION_OUTPUT_CONTENT_TYPE),
-            "case {case:?}: expected the data format the output was saved as, got {found:?}"
+            Some(CALCULATION_RESULT_CONTENT_TYPE),
+            "case {case:?}: expected the data format a calculation result is saved in, got \
+             {found:?}"
         );
         let stdout_uri = result["StdOutS3Uri"]
             .as_str()
@@ -259,7 +266,7 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
             .to_string();
         assert!(
             stdout_uri.starts_with(&folder) && stderr_uri.starts_with(&folder),
-            "case {case:?}: both streams must be saved under the folder the read names, got \
+            "case {case:?}: both streams must be saved under the calculation's folder, got \
              {stdout_uri:?} and {stderr_uri:?}"
         );
         assert_ne!(
@@ -294,6 +301,12 @@ async fn a_terminal_calculation_reports_the_locations_its_run_wrote() {
                 .is_some_and(|millis| millis >= 0),
             "case {case:?}: a calculation whose run reported must report the time it took, got \
              {found:?}"
+        );
+        assert_eq!(
+            found["Statistics"]["Progress"].as_str(),
+            Some(CALCULATION_PROGRESS),
+            "case {case:?}: a calculation whose statistics are available must report its \
+             progress, got {found:?}"
         );
     }
 }

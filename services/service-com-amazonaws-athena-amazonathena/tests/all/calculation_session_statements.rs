@@ -274,8 +274,10 @@ async fn a_statement_the_catalog_refuses_fails_the_calculation_with_that_failure
         let id = given_calculation(&router, &session_id, code).await;
         let found = settled_in(&router, case, &id, CALCULATION_STATE_FAILED).await;
         // A run that raised still wrote its two streams, so the read NAMES them: the error
-        // stream is where the failure it raised is readable at all.
-        let expected_stderr = format!("{OUTPUT_LOCATION}{session_id}/{id}/stderr");
+        // stream is where the failure it raised is readable at all. The objects are saved
+        // under the session's working directory, in the folder that directory holds this
+        // session's calculations in.
+        let expected_stderr = format!("{OUTPUT_LOCATION}session/{session_id}/{id}/stderr");
         assert_eq!(
             found["Result"]["StdErrorS3Uri"].as_str(),
             Some(expected_stderr.as_str()),
@@ -286,12 +288,7 @@ async fn a_statement_the_catalog_refuses_fails_the_calculation_with_that_failure
         // carries the class a client branches on and what the engine said: read off the object
         // the run saved under the folder of this calculation, which is the session's working
         // directory with the session and the calculation under it.
-        let stderr = body_of(
-            &router,
-            case,
-            &format!("{OUTPUT_LOCATION}{session_id}/{id}/stderr"),
-        )
-        .await;
+        let stderr = body_of(&router, case, &expected_stderr).await;
         assert!(
             stderr.contains(ANALYSIS_FAILURE_CLASS),
             "case {case:?}: the cell must raise the class the engine named \

@@ -293,20 +293,22 @@ async fn listed_calculations(router: &MultiServiceRouter, session_id: &str) -> V
         .collect()
 }
 
-/// The keys held under the folder a completed read names, and the output that folder's `stdout`
-/// object carries.
+/// The keys held under the folder a completed read names its output in, and the output that
+/// folder's `stdout` object carries.
 async fn saved_output(router: &MultiServiceRouter, case: &str, found: &Value) -> (Vec<String>, String) {
-    let folder = found["Result"]["ResultS3Uri"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a ResultS3Uri, got {found:?}"))
-        .to_string();
-    let (bucket, prefix) = parse_location(case, &folder);
-    let keys = listed_keys(router, &bucket, &prefix).await;
-
     let stdout_uri = found["Result"]["StdOutS3Uri"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a StdOutS3Uri, got {found:?}"))
         .to_string();
+    // The calculation's own folder, which is the one the two streams are saved in: the folder
+    // the read names its RESULTS in is their sibling inside it.
+    let folder = stdout_uri
+        .rsplit_once('/')
+        .map(|(above, _)| above.to_string())
+        .unwrap_or_default();
+    let (bucket, prefix) = parse_location(case, &folder);
+    let keys = listed_keys(router, &bucket, &prefix).await;
+
     let (bucket, key) = parse_location(case, &stdout_uri);
     let (status, body) = object(router, &bucket, &key).await;
     assert_eq!(

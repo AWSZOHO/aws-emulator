@@ -182,8 +182,9 @@ pub struct CalculationOutcome {
     /// (`CalculationResult$StdErrorS3Uri`); `None` for the same reason.
     pub stderr_uri: Option<String>,
     /// "The Amazon S3 location of the folder for the calculation results"
-    /// (`CalculationResult$ResultS3Uri`), which is the folder the two objects above were
-    /// written under; `None` for the same reason.
+    /// (`CalculationResult$ResultS3Uri`), which is the results folder beside the two objects
+    /// above, in the same calculation folder ([`calculation_output_folder`]); `None` for the
+    /// same reason.
     pub result_uri: Option<String>,
 }
 
@@ -311,11 +312,11 @@ impl CalculationRecord {
     /// populated from. A calculation that is still created or running reports none, and so does
     /// one whose run reported nothing: nothing claims a result for work that produced none.
     ///
-    /// What it carries is the objects the run really wrote — the two streams, the folder they
-    /// are under, and the data format they are in: "the data format of the calculation result"
-    /// is the media type the result was saved as, which for the output of a calculation is the
-    /// text those objects hold ([`CALCULATION_OUTPUT_CONTENT_TYPE`]), and the modelled
-    /// `CalculationResultType` is a media type (its pattern is `^\w+\/[-+.\w]+$`).
+    /// What it carries is the objects the run really wrote — the two streams, the folder the
+    /// results are saved in beside them, and the data format they are in: "the data format of
+    /// the calculation result" is the media type Athena saves a calculation's result under
+    /// ([`CALCULATION_RESULT_CONTENT_TYPE`]), and the modelled `CalculationResultType` is a
+    /// media type (its pattern is `^\w+\/[-+.\w]+$`).
     pub fn to_result(&self, now: SystemTime) -> Option<CalculationResult> {
         if !self.is_terminal_at(now) {
             return None;
@@ -328,7 +329,7 @@ impl CalculationRecord {
             result_type: outcome
                 .result_uri
                 .as_ref()
-                .map(|_| CALCULATION_OUTPUT_CONTENT_TYPE.to_string()),
+                .map(|_| CALCULATION_RESULT_CONTENT_TYPE.to_string()),
         })
     }
 
@@ -340,8 +341,8 @@ impl CalculationRecord {
     /// they carry is the HOST's own measurement of that run: "the data processing unit
     /// execution time in milliseconds for the calculation" is the time the one executor a
     /// session runs on spent on it ([`ExecutorRecord`]), which is the time the engine spent
-    /// evaluating the code block. `Progress` is not reported: AWS publishes no vocabulary for
-    /// the member, and a run that is over has no progress left to state.
+    /// evaluating the code block, beside the progress the calculation reports
+    /// ([`CALCULATION_PROGRESS`]).
     pub fn to_statistics(&self, now: SystemTime) -> Option<CalculationStatistics> {
         if !self.is_terminal_at(now) {
             return None;
@@ -349,7 +350,7 @@ impl CalculationRecord {
         let outcome = self.outcome.as_ref()?;
         Some(CalculationStatistics {
             dpu_execution_in_millis: i64::try_from(outcome.run_time.as_millis()).ok(),
-            progress: None,
+            progress: Some(CALCULATION_PROGRESS.to_string()),
         })
     }
 
@@ -657,13 +658,43 @@ const STDOUT_OBJECT: &str = "stdout";
 /// [`STDOUT_OBJECT`].
 const STDERR_OBJECT: &str = "stderr";
 
-/// The media type the two output objects of a calculation are saved under, which is also the
-/// "data format of the calculation result" a read reports
-/// ([`CalculationRecord::to_result`]): what a calculation wrote to a stream is text.
+/// The media type the two output objects of a calculation are saved under: what a
+/// calculation wrote to a stream is text.
 pub const CALCULATION_OUTPUT_CONTENT_TYPE: &str = "text/plain";
 
+/// The name of the folder one calculation's RESULTS are saved under, which is the folder
+/// `CalculationResult$ResultS3Uri` names ("the Amazon S3 location of the folder for the
+/// calculation results"). A sibling of the two output objects, under the same calculation
+/// folder; see [`STDOUT_OBJECT`].
+const RESULTS_FOLDER: &str = "results";
+
+/// The path segment Athena saves a SESSION's calculations under, between the working
+/// directory the session writes under and the session's own id.
+///
+/// Recorded behaviour: the objects a calculation's run wrote are saved under
+/// `<working directory>/session/<session id>/<calculation execution id>/`, so the folder a
+/// read of the calculation names ([`calculation_output_folder`]) carries this segment.
+const SESSION_FOLDER: &str = "session";
+
+/// "The data format of the calculation result" (`CalculationResult$ResultType`), which is
+/// the media type Athena saves a calculation's result under — its own result envelope, a
+/// media type inside the modelled `CalculationResultType` pattern (`^\w+\/[-+.\w]+$`) — and
+/// not the media type of the two output streams beside it
+/// ([`CALCULATION_OUTPUT_CONTENT_TYPE`]).
+pub const CALCULATION_RESULT_CONTENT_TYPE: &str = "application/vnd.aws.athena.v1+json";
+
+/// "The progress of the calculation" (`CalculationStatistics$Progress`), which Athena states
+/// as a decimal fraction of the calculation's execution.
+///
+/// Recorded behaviour: a calculation reports the zero fraction in every state its statistics
+/// are available in — Athena reports the progress its Spark runtime has published for the
+/// calculation's stages, and a calculation whose code block is run as ONE unit of work
+/// publishes none, so a read of it reports that same fraction whether it is still running or
+/// already over. Inside the modelled `Progress` length (1..1024).
+pub const CALCULATION_PROGRESS: &str = "0.0";
+
 /// The folder one calculation's output objects are saved under: the session's working
-/// directory, the session, and the calculation itself.
+/// directory, the session segment, the session, and the calculation itself.
 ///
 /// The ONE place that folder is formed, as [`result_object_uri`] is the one place a query's
 /// result object key is formed — so the folder a run WRITES under and the folder a read of
@@ -678,7 +709,9 @@ pub fn calculation_output_folder(
     // The working directory names a directory, whether or not it was written with the
     // trailing separator, so what goes under it is joined by exactly one.
     let directory = working_directory?.trim_end_matches('/');
-    Some(format!("{directory}/{session_id}/{calculation_execution_id}"))
+    Some(format!(
+        "{directory}/{SESSION_FOLDER}/{session_id}/{calculation_execution_id}"
+    ))
 }
 
 /// What a finished RUN of the calculation `calculation_execution_id` leaves: the objects to
@@ -721,7 +754,7 @@ pub fn calculation_result_objects(
     let outcome = CalculationOutcome {
         stdout_uri: Some(format!("{folder}/{STDOUT_OBJECT}")),
         stderr_uri: Some(format!("{folder}/{STDERR_OBJECT}")),
-        result_uri: Some(folder),
+        result_uri: Some(format!("{folder}/{RESULTS_FOLDER}")),
         ..outcome
     };
     (objects, outcome)
