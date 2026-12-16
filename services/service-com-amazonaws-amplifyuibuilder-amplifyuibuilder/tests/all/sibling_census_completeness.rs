@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The sibling censuses of `src/state.rs`, against the family that file actually defines.
+//! The sibling censuses of `src/state.rs`, against the families that file actually defines.
 //!
 //! The RULE under test: where a doc comment over one member of a per-kind family states
 //! that member's COUNTERPARTS — or states that the convention a field follows is the one
@@ -9,11 +9,19 @@
 //! short by a member is what lets a later edit change some copies of one rule and leave
 //! the rest behind, because the doc says the rest do not exist.
 //!
-//! The rows span what the rule generalises over: every per-kind family of this store is
-//! derived from the file (the miss classifiers, the name lookups and the mutable lookups,
-//! each found by the shape of its method names), and every record field that documents the
-//! tag-set convention is found by the member the doc cites, so a kind added to the store
-//! later is covered without a new row — and so is a family that gains or loses a member.
+//! The rows span what the rule generalises over: EVERY per-kind family of this store is
+//! derived from the file — its public methods are grouped by the shape their names share
+//! around one of the store's record kinds, so the removes are read alongside the miss
+//! classifiers, the name lookups and the mutable lookups without any of them being written
+//! out here — and every record field that documents the tag-set convention is found by the
+//! member the doc cites. So a kind added to the store later is covered without a new row,
+//! and so is a family that gains or loses a member, or a family the store gains outright.
+//! The one thing prose alone can say is stated here: WHICH families carry the census at all,
+//! and whether on every member or on one, so dropping a census is caught as well as
+//! shortening one.
+//!
+//! The reading itself is checked against a source that does state a short census, so a pass
+//! means the censuses are complete rather than that nothing was read.
 //!
 //! The last case closes the loop on the wire: the kinds the census names are driven end to
 //! end over HTTP, and every one of them answers the same two refusal classes for an
@@ -50,41 +58,56 @@ const CONVENTION_MARKER: &str = "exactly as";
 const TAGS_FIELD: &str = "pub tags: HashMap<String, String>,";
 const TAGS_DOC_MARKER: &str = "$tags` is reported";
 
-/// One per-kind family of the store: the shape of its method names, with the kind in the
-/// middle.
+/// One per-kind family of the store: the shape its method names share — what precedes the
+/// kind in them and what follows it — and the members the file defines under that shape, one
+/// per record kind.
+#[derive(Debug)]
 struct Family {
-    about: &'static str,
-    prefix: &'static str,
-    suffix: &'static str,
-    /// Whether the file states the census on EVERY member of the family (the classifiers
-    /// and the name lookups each carry it, so a member that dropped it would leave its
-    /// reader no way to the siblings) or on one of them (the mutable lookups).
-    documented_by_every_member: bool,
+    prefix: String,
+    suffix: String,
+    members: Vec<Member>,
 }
 
-/// The families whose members this store factors one rule out of. Each is found by the
-/// shape of its method names, so the members are derived from the file. The FIRST of them,
-/// the miss classifiers, is also what [`record_kinds`] reads the store's record kinds out
-/// of, because every record kind addressed by the identifier triple has one.
-const FAMILIES: [Family; 3] = [
-    Family {
-        about: "the miss classifiers",
-        prefix: "classify_",
-        suffix: "_miss",
-        documented_by_every_member: true,
-    },
-    Family {
-        about: "the name lookups",
-        prefix: "",
-        suffix: "_named",
-        documented_by_every_member: true,
-    },
-    Family {
-        about: "the mutable lookups",
-        prefix: "",
-        suffix: "_mut",
-        documented_by_every_member: false,
-    },
+impl Family {
+    /// How a failure names the family: the shape its members' names share.
+    fn about(&self) -> String {
+        format!("`{}<kind>{}`", self.prefix, self.suffix)
+    }
+
+    /// Whether this is the family whose names have `shape`.
+    fn has_shape(&self, shape: Shape) -> bool {
+        self.prefix == shape.0 && self.suffix == shape.1
+    }
+}
+
+/// The shape a family's method names share, as a row below spells it: what precedes the kind
+/// and what follows it.
+type Shape = (&'static str, &'static str);
+
+/// The shape of the miss classifiers' names. [`record_kinds`] reads the store's record kinds
+/// out of this family, because every record kind addressed by the identifier triple has one,
+/// and the wire case below drives exactly those kinds.
+const CLASSIFIERS: Shape = ("classify_", "_miss");
+
+/// How many members of a family carry the statement of the family's shared rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatedBy {
+    /// Every member states its counterparts, so a reader of any one member is led to the
+    /// rest; a member that dropped the statement would leave its reader no way to them.
+    EveryMember,
+    /// One member states the rule and stands for the family.
+    SomeMember,
+}
+
+/// The families whose shared rule this store's prose states, by the shape of their method
+/// names. Every family the file defines has its censuses held to naming the whole family —
+/// the families and their members are derived from the file, not listed here — and these
+/// rows add the half prose alone can state: that the census is there at all.
+const STATED_FAMILIES: [(Shape, StatedBy); 4] = [
+    (CLASSIFIERS, StatedBy::EveryMember),
+    (("", "_named"), StatedBy::EveryMember),
+    (("remove_", ""), StatedBy::EveryMember),
+    (("", "_mut"), StatedBy::SomeMember),
 ];
 
 /// One documented item of a source file: the doc lines above it joined into one sentence
@@ -160,10 +183,9 @@ struct Member {
 /// identifier triple. A method whose name happens to fit a family's shape but names no such
 /// kind is no member of the family, so the families below are read against this set.
 fn record_kinds(items: &[Documented]) -> Vec<String> {
-    let classifiers = &FAMILIES[0];
     let mut kinds: Vec<String> = Vec::new();
     for item in items {
-        if let Some(kind) = kind_in(classifiers, &item.signature) {
+        if let Some(kind) = kind_in(CLASSIFIERS, &item.signature) {
             kinds.push(kind.to_string());
         }
     }
@@ -175,26 +197,73 @@ fn record_kinds(items: &[Documented]) -> Vec<String> {
     kinds
 }
 
-/// The kind a signature line's public method serves within one family, or `None` when the
-/// line opens no method of that family.
-fn kind_in<'a>(family: &Family, signature: &'a str) -> Option<&'a str> {
+/// The kind a signature line's public method serves within the family whose names have
+/// `shape`, or `None` when the line opens no method of that family.
+fn kind_in(shape: Shape, signature: &str) -> Option<&str> {
     let method = public_method_name(signature)?;
-    if !method.starts_with(family.prefix) || !method.ends_with(family.suffix) {
+    if !method.starts_with(shape.0) || !method.ends_with(shape.1) {
         return None;
     }
-    let kind = &method[family.prefix.len()..method.len() - family.suffix.len()];
+    let kind = &method[shape.0.len()..method.len() - shape.1.len()];
     if kind.is_empty() || kind.starts_with('_') || kind.ends_with('_') {
         return None;
     }
     Some(kind)
 }
 
-/// The members of one family, derived from the file's public methods: one per record kind
-/// the family is written for.
-fn members_of(family: &Family, items: &[Documented], kinds: &[String]) -> Vec<Member> {
+/// The shape a method's name has around `kind`: what precedes the kind and what follows it,
+/// or `None` when the name does not name that kind. The kind opens the name or follows an
+/// underscore, so a kind is not found inside a longer word.
+fn shape_around<'a>(method: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
+    method.match_indices(kind).find_map(|(start, found)| {
+        let before = &method[..start];
+        (before.is_empty() || before.ends_with('_'))
+            .then(|| (before, &method[start + found.len()..]))
+    })
+}
+
+/// Every per-kind family the file defines: its public methods grouped by the shape their
+/// names share around one of the store's record kinds, keeping the shapes at least two kinds
+/// answer. Derived from the file, so a family the store gains — and a family that gains or
+/// loses a member — is read without a row being written for it.
+fn families(items: &[Documented], kinds: &[String]) -> Vec<Family> {
+    let mut families: Vec<Family> = Vec::new();
+    for item in items {
+        let Some(method) = public_method_name(&item.signature) else {
+            continue;
+        };
+        for kind in kinds {
+            let Some((prefix, suffix)) = shape_around(method, kind) else {
+                continue;
+            };
+            let member = Member {
+                kind: kind.clone(),
+                method: method.to_string(),
+                doc: item.doc.clone(),
+            };
+            match families
+                .iter_mut()
+                .find(|family| family.prefix == prefix && family.suffix == suffix)
+            {
+                Some(family) => family.members.push(member),
+                None => families.push(Family {
+                    prefix: prefix.to_string(),
+                    suffix: suffix.to_string(),
+                    members: vec![member],
+                }),
+            }
+        }
+    }
+    families.retain(|family| family.members.len() >= 2);
+    families
+}
+
+/// The members of the family whose names have `shape`, derived from the file's public
+/// methods: one per record kind the family is written for.
+fn members_of(shape: Shape, items: &[Documented], kinds: &[String]) -> Vec<Member> {
     let mut members: Vec<Member> = Vec::new();
     for item in items {
-        let Some(kind) = kind_in(family, &item.signature) else {
+        let Some(kind) = kind_in(shape, &item.signature) else {
             continue;
         };
         if !kinds.iter().any(|record| record == kind) {
@@ -210,7 +279,50 @@ fn members_of(family: &Family, items: &[Documented], kinds: &[String]) -> Vec<Me
     members
 }
 
-/// Every doc that states a member's counterparts names every other member of its family.
+/// One census of a source that is short of a member: the family it stands in, the member
+/// whose doc states the census, and the member of that family the statement does not name.
+#[derive(Debug, PartialEq, Eq)]
+struct ShortCensus {
+    family: String,
+    member: String,
+    unnamed: String,
+}
+
+/// Every census of `source` that is short of a member: for each per-kind family the source
+/// defines, each member whose doc states its counterparts without naming one of its
+/// siblings. The cases below read their findings from here, so the reading that holds this
+/// store's docs up is the same one held to finding a census that IS short.
+fn short_censuses(source: &str) -> Vec<ShortCensus> {
+    let items = documented_items(source);
+    let kinds = record_kinds(&items);
+    let mut short: Vec<ShortCensus> = Vec::new();
+    for family in families(&items, &kinds) {
+        for member in &family.members {
+            // Either spelling of the word states a census: one counterpart or several.
+            if !member.doc.contains(COUNTERPART_MARKER) {
+                continue;
+            }
+            for other in &family.members {
+                if other.kind == member.kind {
+                    continue;
+                }
+                if !member.doc.contains(&format!("[`Self::{}`]", other.method)) {
+                    short.push(ShortCensus {
+                        family: family.about(),
+                        member: member.method.clone(),
+                        unnamed: other.method.clone(),
+                    });
+                }
+            }
+        }
+    }
+    short
+}
+
+/// Every doc that states a member's counterparts names every other member of its family, and
+/// every family whose shared rule this store states carries that statement — on every member
+/// or on one, as its row says. The families and their members are derived from the file, so
+/// a family whose censuses are short is caught whether or not anyone wrote a row for it.
 #[test]
 fn every_stated_counterpart_census_names_the_whole_family() {
     let items = documented_items(STATE_SOURCE);
@@ -222,65 +334,179 @@ fn every_stated_counterpart_census_names_the_whole_family() {
     );
 
     let kinds = record_kinds(&items);
-    for family in &FAMILIES {
-        let members = members_of(family, &items, &kinds);
-        assert!(
-            members.len() >= 2,
-            "case {:?}: expected a family of at least two per-kind methods matching \
-             `{}<kind>{}`, got {members:?}",
-            family.about,
-            family.prefix,
-            family.suffix
-        );
+    let derived = families(&items, &kinds);
+    assert!(
+        derived.len() >= STATED_FAMILIES.len(),
+        "{STATE_PATH}: expected at least the {} documented families to be derived from the \
+         file, got {:?}",
+        STATED_FAMILIES.len(),
+        derived
+            .iter()
+            .map(Family::about)
+            .collect::<Vec<String>>()
+    );
 
-        let mut stating = 0usize;
-        for member in &members {
-            let case = format!("{}: {}", family.about, member.method);
-            // Either spelling of the word states a census: one counterpart or several.
-            if !member.doc.contains(COUNTERPART_MARKER) {
-                assert!(
-                    !family.documented_by_every_member,
-                    "case {case:?}: every member of this family states its counterparts, \
-                     so a reader of one is led to the rest; its doc states none: {:?}",
-                    member.doc
-                );
-                continue;
-            }
-            stating += 1;
+    let short = short_censuses(STATE_SOURCE);
+    assert!(
+        short.is_empty(),
+        "{STATE_PATH}: a doc that states its counterparts names every other member of its \
+         family, so a later edit cannot change some copies of one rule and leave the rest \
+         behind; these censuses are short: {short:?}"
+    );
 
-            for other in &members {
-                if other.kind == member.kind {
-                    continue;
-                }
-                let link = format!("[`Self::{}`]", other.method);
-                assert!(
-                    member.doc.contains(&link),
-                    "case {case:?}: a doc that states its counterparts names every other \
-                     member of the family ({:?}), so {link} must appear; got {:?}",
-                    members
+    for (shape, stated_by) in STATED_FAMILIES {
+        let family = derived
+            .iter()
+            .find(|family| family.has_shape(shape))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the file must define this family for the row to check \
+                     anything, got {:?}",
+                    format!("`{}<kind>{}`", shape.0, shape.1),
+                    derived
                         .iter()
-                        .map(|member| member.method.as_str())
-                        .collect::<Vec<&str>>(),
-                    member.doc
-                );
-            }
-        }
-
-        assert!(
-            stating >= 1,
-            "case {:?}: the family's shared rule must be stated on at least one member, \
-             got none of {members:?}",
-            family.about
-        );
-        if family.documented_by_every_member {
-            assert_eq!(
+                        .map(Family::about)
+                        .collect::<Vec<String>>()
+                )
+            });
+        let case = family.about();
+        let stating = family
+            .members
+            .iter()
+            .filter(|member| member.doc.contains(COUNTERPART_MARKER))
+            .count();
+        match stated_by {
+            StatedBy::EveryMember => assert_eq!(
                 stating,
-                members.len(),
-                "case {:?}: every member must state its counterparts, got {stating} of {}",
-                family.about,
-                members.len()
-            );
+                family.members.len(),
+                "case {case:?}: every member of this family states its counterparts, so a \
+                 reader of one is led to the rest; got {stating} of {} in {:?}",
+                family.members.len(),
+                family.members
+            ),
+            StatedBy::SomeMember => assert!(
+                stating >= 1,
+                "case {case:?}: the family's shared rule must be stated on at least one \
+                 member, got none of {:?}",
+                family.members
+            ),
         }
+    }
+}
+
+/// A store source in the shape the reading above looks at: one miss classifier per kind,
+/// naming every other kind's classifier, and one remove per kind, whose census names the
+/// removes `census` gives for that kind — so a row can state a census that is complete, one
+/// short of a sibling, or one that predates a kind the store gained.
+fn synthetic_store(kinds: &[&str], census: impl Fn(&str) -> Vec<String>) -> String {
+    let mut source = String::from("impl Store {\n");
+    for kind in kinds {
+        let others: Vec<String> = kinds
+            .iter()
+            .filter(|other| *other != kind)
+            .map(|other| format!("[`Self::classify_{other}_miss`]"))
+            .collect();
+        source.push_str(&format!(
+            "    /// The counterparts are {}.\n    pub fn classify_{kind}_miss(&self) {{}}\n\n",
+            others.join(" and ")
+        ));
+    }
+    for kind in kinds {
+        let named: Vec<String> = census(kind)
+            .iter()
+            .map(|other| format!("[`Self::remove_{other}`]"))
+            .collect();
+        source.push_str(&format!(
+            "    /// Remove it, as its counterparts {} do.\n    pub fn remove_{kind}(&mut self) \
+             {{}}\n\n",
+            named.join(" and ")
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
+/// One row of the reading's own case: the case, the census each kind's remove states in that
+/// row, and the short censuses — member and the sibling it leaves unnamed — the reading must
+/// report for it.
+type CensusRow<'a> = (
+    &'a str,
+    &'a dyn Fn(&str) -> Vec<String>,
+    &'a [(&'a str, &'a str)],
+);
+
+/// The reading the case above passes is one that FINDS a short census: a family whose
+/// members name every sibling is reported clean, and one whose census is short — by a
+/// sibling, or by the member a store that gained a kind added — is reported, by member and
+/// by the sibling the doc leaves out. Without this row the case above would pass over a
+/// store whose docs state nothing at all.
+#[test]
+fn a_census_short_of_a_member_is_found_by_the_same_reading() {
+    let kinds = ["apple", "pear", "plum"];
+    let others = |kind: &str| -> Vec<String> {
+        kinds
+            .iter()
+            .filter(|other| **other != kind)
+            .map(|other| (*other).to_string())
+            .collect()
+    };
+
+    let rows: [CensusRow; 4] = [
+        (
+            "every remove names both of its siblings",
+            &|kind: &str| others(kind),
+            &[],
+        ),
+        (
+            "one remove names only one of its two siblings",
+            &|kind: &str| match kind {
+                "apple" => vec!["pear".to_string()],
+                other => others(other),
+            },
+            &[("remove_apple", "remove_plum")],
+        ),
+        (
+            "the store gained a kind the older censuses do not name",
+            &|kind: &str| {
+                others(kind)
+                    .into_iter()
+                    .filter(|other| other != "plum")
+                    .collect()
+            },
+            &[
+                ("remove_apple", "remove_plum"),
+                ("remove_pear", "remove_plum"),
+            ],
+        ),
+        (
+            "a census that names no sibling at all",
+            &|_: &str| Vec::new(),
+            &[
+                ("remove_apple", "remove_pear"),
+                ("remove_apple", "remove_plum"),
+                ("remove_pear", "remove_apple"),
+                ("remove_pear", "remove_plum"),
+                ("remove_plum", "remove_apple"),
+                ("remove_plum", "remove_pear"),
+            ],
+        ),
+    ];
+
+    for (case, census, expected) in rows {
+        let source = synthetic_store(&kinds, census);
+        let found: Vec<(String, String)> = short_censuses(&source)
+            .into_iter()
+            .map(|short| (short.member, short.unnamed))
+            .collect();
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(member, unnamed)| ((*member).to_string(), (*unnamed).to_string()))
+            .collect();
+        assert_eq!(
+            found, expected,
+            "case {case:?}: expected the reading to report {expected:?}, got {found:?} for \
+             the source {source:?}"
+        );
     }
 }
 
@@ -363,8 +589,7 @@ fn collection_of(kind: &str) -> String {
 /// The kinds the miss-classifier census names, as the request harness addresses them.
 fn censused_kinds() -> Vec<(String, Kind)> {
     let items = documented_items(STATE_SOURCE);
-    let family = &FAMILIES[0];
-    let members = members_of(family, &items, &record_kinds(&items));
+    let members = members_of(CLASSIFIERS, &items, &record_kinds(&items));
     let kinds: Vec<(String, Kind)> = members
         .iter()
         .map(|member| {
