@@ -86,13 +86,18 @@ fn bounded_deployment_router() -> MultiServiceRouter {
 }
 
 /// One statement, as IAM's own grammar writes it.
-fn statement(effect: &str, action: &str, resource: &str) -> Value {
+///
+/// `pub(crate)` because it is the ONE statement writer of the suites about a ceiling:
+/// `bootstrapped_role_boundary_bounds_a_deploy.rs` writes the ceiling it declares on a
+/// stack-installed role with it rather than spelling that grammar again.
+pub(crate) fn statement(effect: &str, action: &str, resource: &str) -> Value {
     json!({"Effect": effect, "Action": action, "Resource": resource})
 }
 
 /// The same statement with its action element written as the `NotAction` the grammar also
-/// admits: it is about every action EXCEPT the ones `not_action` names.
-fn excluding(effect: &str, not_action: &str, resource: &str) -> Value {
+/// admits: it is about every action EXCEPT the ones `not_action` names. Shared for the reason
+/// [`statement`] is.
+pub(crate) fn excluding(effect: &str, not_action: &str, resource: &str) -> Value {
     json!({"Effect": effect, "NotAction": not_action, "Resource": resource})
 }
 
@@ -127,7 +132,14 @@ async fn unbounded_role(router: &MultiServiceRouter, name: &str) -> String {
 /// Create the managed policy `statements` describes and answer the ARN IAM persisted for it: a
 /// permissions boundary is attached as a managed policy ("the ARN of the managed policy that is
 /// used to set the permissions boundary").
-async fn managed_policy(router: &MultiServiceRouter, name: &str, statements: Value) -> String {
+///
+/// `pub(crate)` for the reason [`statement`] is: the sibling suite's ceiling is a managed policy
+/// of the same account, created through this one call.
+pub(crate) async fn managed_policy(
+    router: &MultiServiceRouter,
+    name: &str,
+    statements: Value,
+) -> String {
     let document = json!({"Version": "2012-10-17", "Statement": statements}).to_string();
     let (http_status, created) = iam(
         router,
@@ -168,8 +180,12 @@ async fn bound_by(router: &MultiServiceRouter, role_name: &str, boundary_arn: &s
 }
 
 /// The `PermissionsBoundary.PermissionsBoundaryArn` IAM reports for the role, or `None` when it
-/// reports none.
-async fn reported_boundary(router: &MultiServiceRouter, role_name: &str) -> Option<String> {
+/// reports none. Shared for the reason [`statement`] is: the sibling suite reads the ceiling a
+/// stack-installed role carries through this same read.
+pub(crate) async fn reported_boundary(
+    router: &MultiServiceRouter,
+    role_name: &str,
+) -> Option<String> {
     let (http_status, body) = iam(router, "GetRole", &[("RoleName", role_name)]).await;
     assert_eq!(
         http_status, 200,
