@@ -24,9 +24,15 @@
 //! AgentCore models document as the evaluators the service itself ships — the names
 //! `EvaluatorId`'s first pattern alternative is for, of which the models' own examples name
 //! `Helpfulness` and `Correctness` — with the level each evaluates at and a one-sentence
-//! description per entry, in the form the recorded catalog words one. The level and the
-//! wording of a description are this emulator's statement of that family, not a modelled
-//! requirement.
+//! description per entry, in the form the recorded catalog words one.
+//!
+//! A DESCRIPTION IS THE SERVICE'S OWN TEXT, not a paraphrase of it: the catalog is
+//! service-owned reference data that no account's request changes, so an entry whose
+//! published wording the behavioural recordings disclose carries that wording verbatim —
+//! every such entry is marked below with the recording it is read off. An entry whose
+//! published wording no recording discloses carries a one-sentence description in the same
+//! form, which is this emulator's statement of that entry, as is the level each entry
+//! evaluates at.
 //!
 //! IN WHAT ORDER. The catalog is a published SEQUENCE: the service declares the order its
 //! entries are reported in, and the listing reports and resumes through that order rather
@@ -95,20 +101,23 @@ const BUILTIN_EVALUATORS: [BuiltinEvaluator; 10] = [
     BuiltinEvaluator {
         name: "Correctness",
         level: EVALUATOR_LEVEL_TRACE,
+        // The published text of this entry, as the recorded catalog words it.
         description: "Response Quality Metric. Evaluates whether the information in the agent's \
                       response is factually accurate",
     },
     BuiltinEvaluator {
         name: "Faithfulness",
         level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response is \
-                      supported by the context the agent was given",
+        // The published text of this entry, as the recorded catalog words it.
+        description: "Response Quality Metric. Evaluates whether information in the response \
+                      is supported by provided context/sources",
     },
     BuiltinEvaluator {
         name: "Helpfulness",
         level: EVALUATOR_LEVEL_TRACE,
-        description: "Response Quality Metric. Evaluates whether the agent's response helps the \
-                      user with what they asked for",
+        // The published text of this entry, as the recorded catalog words it.
+        description: "Response Quality Metric. Evaluates from user's perspective how useful \
+                      and valuable the agent's response is",
     },
     BuiltinEvaluator {
         name: "ResponseRelevance",

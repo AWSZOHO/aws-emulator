@@ -307,7 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // finished creating or updating yet: a gateway serves a change of its own
         // configuration only from a status it has settled in — the same precondition
         // the deletion of the gateway waits on.
-        if let Some(refusal) = crate::state::refusal_for_gateway_change(Self::NAME, record, now) {
+        if let Some(refusal) = crate::state::refusal_for_gateway_write(Self::NAME, record, now) {
             return Err(UpdateGatewayErrorModeled::ValidationException(refusal).into());
         }
 

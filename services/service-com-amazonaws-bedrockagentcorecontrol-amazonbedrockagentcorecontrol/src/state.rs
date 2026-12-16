@@ -328,17 +328,16 @@ pub fn status_in_prose(status: &str) -> String {
 /// and the gateway's current status, the latter spelled as prose
 /// ([`status_in_prose`]) rather than as the wire's enum token.
 ///
-/// This wording belongs to the operations that CHANGE the gateway and its own
-/// configuration. An operation on the gateway's TARGETS is refused in a
-/// different sentence, which is [`gateway_target_status_conflict`]'s.
+/// This wording belongs to the operations on the GATEWAY itself — a change of
+/// its own configuration and its deletion alike. An operation on the gateway's
+/// TARGETS is refused in a different sentence, which is
+/// [`gateway_target_status_conflict`]'s.
 ///
-/// A gateway reaches a settled status on the clock, so a change of its own
-/// configuration is refused while it is still `CREATING` or `UPDATING`, or on
-/// its way out in `DELETING`: nothing is wrong with the request's members, so
-/// `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and there is no
-/// `fieldList`. The gateway's own DELETION is never refused this way — it is the
-/// terminal transition of the lifecycle and supersedes one still owed. Which
-/// status serves which call is [`gateway_lifecycle`]'s.
+/// A gateway reaches a settled status on the clock, so an operation on it is
+/// refused while it is still `CREATING` or `UPDATING`: nothing is wrong with the
+/// request's members, so `reason` is [`VALIDATION_REASON_RESOURCE_CONFLICT`] and
+/// there is no `fieldList`. Which status serves which call is
+/// [`gateway_lifecycle`]'s.
 pub fn gateway_status_conflict(operation: &str, status: &str) -> ValidationException {
     ValidationException {
         message: format!(
@@ -4194,9 +4193,11 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 /// of the emulator's clock span, long enough that a client doing other work
 /// still finds the gateway coming up and short enough to stay a transition that
 /// client reaches by POLLING the resource rather than a wait it has to sleep
-/// out. No status gate of this service decides the GATEWAY's own deletion, so
-/// that one deletion does not turn on how much of this span has run. Each other
-/// resource family of this service chooses its own
+/// out. The GATEWAY's own deletion is one of the calls this span decides: it is
+/// refused while the gateway is still coming up
+/// ([`refusal_for_gateway_write`]), so a caller that races a delete against its
+/// own create meets that refusal and retries once the gateway has settled. Each
+/// other resource family of this service chooses its own
 /// ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
 /// [`REGISTRY_SETTLE_DELAY`]).
 ///

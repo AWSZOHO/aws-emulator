@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The precondition a change of a GATEWAY's own CONFIGURATION puts on the status
-//! that gateway reports: which `GatewayStatus` values a gateway has SETTLED in,
-//! and the refusal a change that arrives while a transition is still owed answers.
+//! The precondition an operation on a GATEWAY ITSELF puts on the status that
+//! gateway reports: which `GatewayStatus` values a gateway has SETTLED in, and
+//! the refusal a call that arrives while a transition is still owed answers.
 //!
 //! One concern, kept beside the gateway record it reads rather than in any one
-//! `ops/` file, so no two operations that change a gateway's configuration can put
-//! different preconditions on the same status.
+//! `ops/` file, so no two operations on a gateway can put different
+//! preconditions on the same status.
 //!
-//! The DELETION of the gateway is not one of those calls: it is the terminal
-//! transition of the lifecycle, so it supersedes a transition still owed rather
-//! than waiting for it and is served from every status
-//! ([`crate::ops::delete_gateway`]).
+//! Both operations that act on the gateway as a whole share it: a change of the
+//! gateway's own CONFIGURATION ([`crate::ops::update_gateway`]) and the
+//! gateway's DELETION ([`crate::ops::delete_gateway`]). A gateway that has not
+//! come to rest is still being provisioned or changed, and the service refuses
+//! to act on it until it has — the caller waits the transition out and retries.
 //!
 //! Re-exported from [`crate::state`], so a handler names `crate::state::…` for
 //! these exactly as it does for the record they are about.
@@ -32,36 +33,38 @@ use super::{gateway_status_conflict, GatewayRecord, STATUS_FAILED, STATUS_READY}
 pub const STATUS_UPDATE_UNSUCCESSFUL: &str = "UPDATE_UNSUCCESSFUL";
 
 /// Whether a gateway reporting `status` has SETTLED: the clock owes it no
-/// transition out of that status, so the gateway is in a state that can take a
-/// change to its own configuration.
+/// transition out of that status, so the gateway is in a state that can take an
+/// operation on itself.
 ///
 /// `GatewayStatus` is `CREATING | UPDATING | UPDATE_UNSUCCESSFUL | DELETING |
 /// READY | FAILED` ([`crate::ops::types::GATEWAY_STATUS_VALUES`], from
 /// `smithy_query shape=GatewayStatus`). Three of those six are where a gateway
 /// comes to REST: `READY` for one that provisioned, and `FAILED` and
 /// [`STATUS_UPDATE_UNSUCCESSFUL`] for one that did not — a gateway in either of
-/// those is going nowhere on its own, so a change asked of it is answered rather
+/// those is going nowhere on its own, so a call asked of it is answered rather
 /// than deferred. The other three are transitions in flight: `CREATING` and `UPDATING`
 /// are owed a settled status, and `DELETING` is owed the record's removal.
 pub fn is_settled_gateway_status(status: &str) -> bool {
     status == STATUS_READY || status == STATUS_FAILED || status == STATUS_UPDATE_UNSUCCESSFUL
 }
 
-/// The modelled refusal a change of `gateway`'s own CONFIGURATION owes at `now`,
-/// or `None` when the gateway is in a status that serves it.
+/// The modelled refusal an operation on `gateway` ITSELF — a change of its
+/// configuration, or its deletion — owes at `now`, or `None` when the gateway is
+/// in a status that serves it.
 ///
-/// A gateway takes a configuration change only from a status it has settled in
+/// A gateway takes an operation on itself only from a status it has settled in
 /// ([`is_settled_gateway_status`]): while the clock still owes it a transition —
-/// into a settled status after a create or an update, or into nothing at all once
-/// its deletion is accepted — the change is refused with the status the caller has
-/// to wait out, in the one sentence this service refuses a gateway write on status
-/// in ([`gateway_status_conflict`]), and nothing is written.
+/// into a settled status after a create or an update — the call is refused with
+/// the status the caller has to wait out, in the one sentence this service
+/// refuses a gateway write on status in ([`gateway_status_conflict`]), and
+/// nothing is written. The caller retries once the gateway has come to rest.
 ///
-/// Only a change of the CONFIGURATION waits this way, because the configuration
-/// has to be applied to a gateway that is not mid-transition. The gateway's own
-/// deletion asks for no later status of it at all, so it is served from every
-/// status the gateway reports.
-pub fn refusal_for_gateway_change(
+/// The one call this does NOT refuse is the repeat of a DELETION already
+/// accepted: `DeleteGateway` is `@idempotent`, so a repeat reports the same
+/// gateway rather than being refused for the `DELETING` its own first call left
+/// behind — which is why that handler answers an accepted deletion before it
+/// consults this precondition.
+pub fn refusal_for_gateway_write(
     operation: &str,
     gateway: &GatewayRecord,
     now: SystemTime,
@@ -69,4 +72,3 @@ pub fn refusal_for_gateway_change(
     let status = gateway.status_at(now);
     (!is_settled_gateway_status(status)).then(|| gateway_status_conflict(operation, status))
 }
-

@@ -22,9 +22,9 @@
 //!   client waits out by POLLING the resource rather than an open-ended one.
 //!
 //! A change of the gateway's own CONFIGURATION is keyed on the status that due instant
-//! implies, so while the window lasts it is refused and the gateway is left to finish. The
-//! gateway's own DELETION is not: it is the terminal transition of the lifecycle, so it is
-//! served from every status the gateway reports, pinned over the whole of `GatewayStatus` in
+//! implies, so while the window lasts it is refused and the gateway is left to finish. So is
+//! the gateway's own DELETION, which is served only from a status the gateway has settled in
+//! and is pinned over the whole of `GatewayStatus` in
 //! `tests/all/gateway_delete_is_served_from_every_status.rs`.
 //!
 //! The tests below pin all three halves of that rule: the status a stored due instant
@@ -260,7 +260,7 @@ fn removal_now(engine: &Arc<engine::InMemoryEngine>, id: &str) {
 
 /// How this service words the refusal of an operation on a gateway whose status cannot serve
 /// it: the asking operation and the status it found, spelled as prose.
-fn status_conflict(operation: &str, status_in_prose: &str) -> String {
+pub(crate) fn status_conflict(operation: &str, status_in_prose: &str) -> String {
     format!(
         "{operation} operation can't be performed on gateway when it is in {status_in_prose} \
          state. Retry the request when the gateway is in a valid state."
