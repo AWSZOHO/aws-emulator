@@ -3,14 +3,17 @@
 //! What a session credential this emulator minted ANSWERS once the role behind it is gone, on
 //! an emulator that VERIFIES request signatures.
 //!
-//! The rule under test: **deleting a role invalidates the still-unexpired session credentials
-//! minted from it, so every request one of them signs is refused at CREDENTIAL RESOLUTION —
-//! `sts:GetCallerIdentity` included — with the unknown-credential class and the fixed sentence
-//! AWS's front door gives a credential that resolves to nothing, and never as a signature
-//! failure.** The role is the principal such a credential speaks for, so once the account holds
-//! it no longer the credential speaks for nobody and there is no identity for
-//! `GetCallerIdentity` to report, even though "no permissions are required to perform this
-//! operation" (this service's model): what ends is the principal, not the permission. A
+//! The rule under test: **a session credential reports the identity RECORDED ON IT for as long
+//! as it has not expired, so `sts:GetCallerIdentity` signed with an assumed-role session is
+//! served the same assumed-role identity before and after the role it was assumed from is
+//! deleted — while a call that has to be judged on that role's policies is refused at
+//! credential resolution, and never as a signature failure.** An assumed-role session's
+//! identity is the SESSION's own — the assumed-role ARN it was minted under and
+//! `<RoleId>:<session name>` — so nothing of the account's records is read to report it and
+//! nothing the account later does to the role takes it away; "no permissions are required to
+//! perform this operation" (this service's model), so no live lookup of the role stands between
+//! the credential and its answer. Deleting a role revokes FUTURE assumption of it and the
+//! policies a call is judged on, not the identity a credential already issued speaks for. A
 //! signature failure is reserved for a request whose computed signature genuinely differs from
 //! the one presented, which is why it must never be the answer to a request signed correctly
 //! with a credential the emulator itself vended: that code tells an operator their signer,
@@ -18,21 +21,22 @@
 //!
 //! The two sides of the boundary, for the same credential:
 //!
-//! * WHILE the role stands, `sts:GetCallerIdentity` reports the identity the session carries —
-//!   the assumed-role ARN `arn:aws:sts::<account>:assumed-role/<role name>/<session name>`, with
-//!   the role named WITHOUT the path it is held under ("the ARN of the temporary security
-//!   credentials that are returned from the AssumeRole action", `AssumedRoleUser$Arn`), and the
-//!   `UserId` `<RoleId>:<session name>` built from the id IAM issued for the role — and IAM
-//!   serves the calls the role's documents allow; and
-//! * ONCE it is deleted, both services refuse the credential with their unknown-credential code
+//! * `sts:GetCallerIdentity` reports the identity the session carries — the assumed-role ARN
+//!   `arn:aws:sts::<account>:assumed-role/<role name>/<session name>`, with the role named
+//!   WITHOUT the path it is held under ("the ARN of the temporary security credentials that are
+//!   returned from the AssumeRole action", `AssumedRoleUser$Arn`), and the `UserId`
+//!   `<RoleId>:<session name>` built from the id IAM issued for the role — BOTH while the role
+//!   stands and once it is deleted; and
+//! * the IAM call that must resolve the principal whose policies judge it is served while the
+//!   role stands and refused once it is deleted, with that service's unknown-credential code
 //!   (`InvalidClientTokenId`, HTTP 403) — the class a client's credential-refresh path keys on
-//!   — each in the sentence of the stage the request failed at.
+//!   — in the sentence of the stage the request failed at.
 //!
 //! The rows differ along what the rule generalises over: the SHAPE of the session (a session
 //! of a role at the default path, of a role under a nested path, and a CHAINED session — the
 //! session of a role assumed from another session), and the STAGE the call is made at (while
 //! the role is still there, and after it has been deleted). Each row's identity is read back
-//! before the delete, so what the refusal after it withdraws is a principal that did resolve.
+//! before the delete too, so the identity served after it is the one that already resolved.
 //!
 //! Both services on one shared engine, and every call SIGNED through the shared in-process
 //! signer: IAM holds the roles and their documents, STS mints each session, and the
@@ -45,7 +49,7 @@ use std::sync::Arc;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 use service_common::authentication_refusal::{
-    INVALID_SECURITY_TOKEN_MESSAGE, SIGNATURE_MISMATCH_MESSAGE, UNRESOLVED_CREDENTIAL_MESSAGE,
+    INVALID_SECURITY_TOKEN_MESSAGE, SIGNATURE_MISMATCH_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -168,29 +172,6 @@ async fn served_identity(
     )
 }
 
-/// `GetCallerIdentity` signed with `signer`, asserted REFUSED as an unknown credential: the
-/// class and the sentence AWS's credential-resolution stage gives a key id that resolves to
-/// nothing, and never a signature failure.
-async fn refused_identity(
-    router: &MultiServiceRouter,
-    signer: &Signer,
-    case: &str,
-    stage: &str,
-) -> (String, String) {
-    let (status, body) = sts_call(router, signer, "GetCallerIdentity", &[]).await;
-    let code = element(&body, "Code").unwrap_or_default();
-    assert_ne!(
-        code, SIGNATURE_MISMATCH_CODE,
-        "case {case:?} ({stage}): a credential this emulator minted must never be answered \
-         as a signature failure, got {body}"
-    );
-    assert_eq!(
-        status, 403,
-        "case {case:?} ({stage}): GetCallerIdentity must be refused, got {status}: {body}"
-    );
-    (code, element(&body, "Message").unwrap_or_default())
-}
-
 /// One row: how the session is minted, and the identity `GetCallerIdentity` must report for
 /// it either side of the delete.
 struct Row {
@@ -204,12 +185,12 @@ struct Row {
     session_name: &'static str,
 }
 
-/// RULE: deleting a role invalidates the session credentials minted from it, so every request
-/// one of them signs is refused at credential resolution — `sts:GetCallerIdentity` as much as
-/// an IAM call that needs the role's policies — with the unknown-credential class and never as
-/// a signature mismatch.
+/// RULE: a session credential reports the identity recorded on it until it expires, so
+/// `sts:GetCallerIdentity` answers the same assumed-role identity after the role is deleted as
+/// before it, while an IAM call that needs the role's policies is refused at credential
+/// resolution — and never as a signature mismatch.
 #[tokio::test]
-async fn a_session_whose_role_is_deleted_is_refused_and_never_as_a_signature_failure() {
+async fn a_session_whose_role_is_deleted_still_reports_its_own_identity() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(true);
@@ -278,10 +259,14 @@ async fn a_session_whose_role_is_deleted_is_refused_and_never_as_a_signature_fai
 
         // The positive control: while the role is there, the session reports its identity
         // and IAM serves the call its policies allow.
+        let expected_identity = (
+            expected_arn.clone(),
+            expected_user_id.clone(),
+            account_id.clone(),
+        );
         let identity = served_identity(&router, &session, case, "the role still exists").await;
         assert_eq!(
-            identity,
-            (expected_arn, expected_user_id, account_id.clone()),
+            identity, expected_identity,
             "case {case:?}: the session must report the identity it was minted for"
         );
         let (status, body) = iam_call(&router, &session, LIST_USERS, &[]).await;
@@ -317,15 +302,13 @@ async fn a_session_whose_role_is_deleted_is_refused_and_never_as_a_signature_fai
             "case {case:?}: DeleteRole must succeed, got {status}: {body}"
         );
 
-        // The identity is gone with the role, so the operation that reports it refuses the
-        // credential: the session speaks for a principal the account no longer holds. The
-        // sentence is the one the stage that resolves a KEY ID carries, which is what this
-        // service answers such a request with.
-        let refusal = refused_identity(&router, &session, case, "the role is deleted").await;
+        // The identity the credential carries is its own record, so the operation that reports
+        // it — and requires no permission — answers exactly as it did before the delete.
+        let identity = served_identity(&router, &session, case, "the role is deleted").await;
         assert_eq!(
-            (refusal.0.as_str(), refusal.1.as_str()),
-            (UNKNOWN_CREDENTIAL_CODE, UNRESOLVED_CREDENTIAL_MESSAGE),
-            "case {case:?}: expected the unknown-credential refusal, got {refusal:?}"
+            identity, expected_identity,
+            "case {case:?}: the issued session must still report the identity it was minted \
+             for after the role was deleted"
         );
 
         // And the call that DOES need a principal is refused at credential resolution, in

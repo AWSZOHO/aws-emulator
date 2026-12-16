@@ -1501,14 +1501,15 @@ async fn get_caller_identity_reports_the_iam_user_whose_key_signed_the_request()
     );
 }
 
-/// A role deleted from IAM can no longer be assumed, and the sessions it already minted stop
-/// resolving with it: resolution reads IAM as it stands NOW.
+/// A role deleted from IAM can no longer be assumed, while the sessions it already minted keep
+/// reporting the identity recorded on them: a mint reads IAM as it stands NOW, and an identity a
+/// credential already carries is read off that credential.
 #[tokio::test]
 async fn a_role_removed_from_iam_can_no_longer_be_assumed() {
     let (router, engine) = emulator();
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
-    let (role_arn, _role_id) = seed_role(
+    let (role_arn, role_id) = seed_role(
         &engine,
         "AROASEEDEDLIFECYCLE01",
         "ephemeral",
@@ -1539,15 +1540,21 @@ async fn a_role_removed_from_iam_can_no_longer_be_assumed() {
          {status} {body}"
     );
 
-    // The session minted before the delete speaks for the role, so once the account holds the
-    // role no longer the credential resolves to no identity at all and the operation that
-    // reports one refuses it.
+    // The session minted before the delete carries its own identity, so the operation that
+    // reports one answers it unchanged: what the delete revoked is the FUTURE assumption above.
     let (status, body) = call(&router, &minted, "GetCallerIdentity", &[]).await;
+    assert_eq!(status, 200, "case 'after the delete': {body}");
     assert_eq!(
-        (status, element(&body, "Code").as_deref()),
-        (403, Some("InvalidClientTokenId")),
-        "case 'after the delete': a session of a role the account no longer holds must be \
-         refused as an unknown credential, got {status} {body}"
+        (
+            member("after the delete", &body, "Arn"),
+            member("after the delete", &body, "UserId"),
+        ),
+        (
+            format!("arn:aws:sts::{account}:assumed-role/ephemeral/before"),
+            format!("{role_id}:before"),
+        ),
+        "case 'after the delete': the issued session must still report its own identity, got \
+         {body}"
     );
 }
 

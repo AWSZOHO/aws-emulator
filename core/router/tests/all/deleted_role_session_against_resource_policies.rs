@@ -7,10 +7,12 @@
 //! role's unique id ("the stable and unique string identifying the role", `Role$RoleId`). So
 //! once the account no longer holds that role —
 //!
-//! * every still-unexpired credential minted from it resolves to NO principal, and each
-//!   service it is presented to refuses the request at CREDENTIAL RESOLUTION, the identity
-//!   service included: HTTP 403 with its unknown-credential class and the fixed sentence that
-//!   stage carries, before any policy is read and never as an authorization denial; and
+//! * every still-unexpired credential minted from it resolves to NO principal for a call that
+//!   must be AUTHORIZED, and each such service refuses the request at CREDENTIAL RESOLUTION:
+//!   HTTP 403 with its unknown-credential class and the fixed sentence that stage carries,
+//!   before any policy is read and never as an authorization denial — while the identity service
+//!   still reports the identity the credential itself carries, because `sts:GetCallerIdentity`
+//!   reads that identity off the session and needs no permission; and
 //! * a stored resource policy whose `Principal` named that role, or a session of it, names the
 //!   entity that is gone: "when you save a policy that contains a principal, AWS transforms the
 //!   principal's ARN into the principal's underlying unique ID", and "if you delete the
@@ -19,9 +21,9 @@
 //!   role and `AROA…:<session name>` for the session — and the statement grants nobody.
 //!
 //! A role created again under the same name is a DIFFERENT principal carrying a new unique id,
-//! so neither half comes back: the old session stays refused, and a session of the recreated
-//! role is authorized only by its own grants, not by a statement written for the role that was
-//! deleted.
+//! so neither half comes back: the old session stays refused where it must be authorized, still
+//! reports the FIRST role's identity, and a session of the recreated role is authorized only by
+//! its own grants, not by a statement written for the role that was deleted.
 //!
 //! Only a cross-service suite can pin it: IAM holds the role and the inline grant, STS mints
 //! the session and records which role it was minted from, and Amazon SQS is the endpoint the
@@ -384,30 +386,28 @@ async fn reported_policy(router: &MultiServiceRouter, case: &str, url: &str) -> 
         .to_string()
 }
 
-/// Every probe the credential under test makes, asserted REFUSED as an unknown credential: the
-/// identity service's own report of the caller, a send to each queue, and an attribute read.
+/// Every probe the credential under test makes once its role is gone: the identity service's own
+/// report of the caller, asserted SERVED with the identity the session carries, and a send and an
+/// attribute read on each queue, asserted REFUSED as an unknown credential.
 ///
-/// Each endpoint answers in its own vocabulary — the identity service's awsQuery `<Code>`, and
-/// Amazon SQS's JSON class with the legacy query code beside it — and none of them may answer an
+/// Each endpoint answers in its own vocabulary — the identity service's awsQuery document, and
+/// Amazon SQS's JSON class with the legacy query code beside it — and no refusal may be an
 /// authorization denial: a credential that resolves to no principal is refused before any policy
-/// is read.
+/// is read. The identity report is the one call that still answers: what it reports is the
+/// session's own record, which the delete does not touch.
 async fn every_probe_is_refused(
     router: &MultiServiceRouter,
     access_key_id: &str,
     stage: &str,
+    session_arn: &str,
     queues: &[(&str, &str)],
 ) {
     let (status, body) = sts(router, access_key_id, "Action=GetCallerIdentity".to_string()).await;
-    let answered = (
-        status,
-        opt_element(&body, "Code").unwrap_or_default(),
-        opt_element(&body, "Message").unwrap_or_default(),
-    );
     assert_eq!(
-        (answered.0, answered.1.as_str(), answered.2.as_str()),
-        (403, UNKNOWN_CREDENTIAL.0, UNKNOWN_CREDENTIAL.1),
-        "case {stage:?}: GetCallerIdentity must be refused as an unknown credential, got \
-         {answered:?}"
+        (status, opt_element(&body, "Arn").unwrap_or_default()),
+        (200, session_arn.to_string()),
+        "case {stage:?}: GetCallerIdentity must still report the session's own identity, got \
+         {status}: {body}"
     );
 
     for (label, url) in queues {
@@ -449,9 +449,10 @@ async fn every_probe_is_refused(
 }
 
 /// RULE: deleting a role takes away the principal its outstanding sessions speak for, so every
-/// service refuses the old credential at credential resolution, and a role created again under
-/// the same name does not resurrect it — a session of the recreated role is authorized only by
-/// its own grants, never by a statement written for the role that was deleted.
+/// service that must authorize a call refuses the old credential at credential resolution while
+/// the identity service still reports what that credential carries, and a role created again
+/// under the same name does not resurrect it — a session of the recreated role is authorized only
+/// by its own grants, never by a statement written for the role that was deleted.
 #[tokio::test]
 async fn a_session_of_a_deleted_role_is_refused_and_is_not_resurrected_by_a_recreated_role() {
     let router = build_router();
@@ -517,7 +518,7 @@ async fn a_session_of_a_deleted_role_is_refused_and_is_not_resurrected_by_a_recr
         ("the session-named queue", session_queue.as_str()),
         ("the role-named queue", role_queue.as_str()),
     ];
-    every_probe_is_refused(&router, &old, "the role deleted", &queues).await;
+    every_probe_is_refused(&router, &old, "the role deleted", &session_arn, &queues).await;
 
     // The stored statements name the entity that is gone, each in the spelling the binding gave
     // it: the role's bare unique id, and that id with the session's own name after it.
@@ -552,7 +553,7 @@ async fn a_session_of_a_deleted_role_is_refused_and_is_not_resurrected_by_a_recr
         "case 'the recreated role': a role created again must carry a new RoleId, got \
          {second_id:?}"
     );
-    every_probe_is_refused(&router, &old, "the role recreated", &queues).await;
+    every_probe_is_refused(&router, &old, "the role recreated", &session_arn, &queues).await;
 
     // And a session of the RECREATED role is authorized by its own grants alone: the queue whose
     // statement named the old role grants it nothing, while the read its inline policy allows is

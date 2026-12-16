@@ -542,15 +542,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         }
     }
 
-    /// Whether `req` presents a session credential whose PRINCIPAL is gone, so it resolves to
-    /// no identity of this account at all
+    /// Whether `req` presents a session credential whose reported IDENTITY is gone, so it
+    /// resolves to no identity of this account at all
     /// ([`crate::state::credential_identity_is_withdrawn`] is the rule).
     ///
-    /// Both kinds of session are in that position: one of a role the account has deleted, or
-    /// holds under another unique id because the role was created again, and one standing on an
-    /// IAM user the account has taken away. Neither has an identity left for this service to
-    /// report, which is why the refusal is taken before any operation runs rather than being
-    /// answered as an authorization denial.
+    /// ONE kind of session is in that position: one standing on an IAM user the account has
+    /// taken away, whose `Arn` and `UserId` ARE that user's own records. It has no identity
+    /// left for this service to report, which is why the refusal is taken before any operation
+    /// runs rather than being answered as an authorization denial. A session of a ROLE is not:
+    /// its identity is the session's own record, so it keeps resolving until it expires however
+    /// the account's roles change afterwards.
     ///
     /// Asked only of a request that both names an operation this service's protocol can route
     /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
