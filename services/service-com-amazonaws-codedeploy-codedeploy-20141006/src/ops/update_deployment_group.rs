@@ -681,6 +681,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // And each ENTRY of the Classic Load Balancer list this update would
+            // store: the same reading `CreateDeploymentGroup` applies, so a group may
+            // not be moved onto an entry that names no load balancer either. Only the
+            // specification the REQUEST names is read — the one the stored group
+            // keeps was read when it was set.
+            if let Some(message) = crate::state::load_balancer_gate::elb_info_name_refusal(
+                input.load_balancer_info.as_ref(),
+            ) {
+                return Err(
+                    UpdateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
+                        InvalidLoadBalancerInfoException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                );
+            }
             // And the target group PAIR it carries: the move an Amazon ECS
             // deployment makes is one pair of two target groups reached over one
             // production listener, beside an optional test listener of its own, so

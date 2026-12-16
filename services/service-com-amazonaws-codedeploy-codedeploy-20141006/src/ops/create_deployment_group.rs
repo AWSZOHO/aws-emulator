@@ -633,6 +633,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
+            // And each ENTRY of the Classic Load Balancer list: an entry carries the
+            // NAME of the load balancer traffic is routed through, so one that
+            // carries none names no load balancer and is refused rather than stored
+            // ([`crate::state::load_balancer_gate`]).
+            if let Some(message) = crate::state::load_balancer_gate::elb_info_name_refusal(
+                input.load_balancer_info.as_ref(),
+            ) {
+                return Err(
+                    CreateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
+                        InvalidLoadBalancerInfoException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                );
+            }
             // And the target group PAIR it carries: the move an Amazon ECS
             // deployment makes is one pair of two target groups reached over one
             // production listener, beside an optional test listener of its own, so

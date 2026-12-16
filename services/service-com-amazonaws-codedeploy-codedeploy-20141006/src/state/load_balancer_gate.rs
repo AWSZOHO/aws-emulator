@@ -63,6 +63,20 @@
 //! and what one pair has to hold are answered, with the two errors the model binds
 //! for them and the sentences AWS states them in, by
 //! [`super::target_group_pair_gate`].
+//!
+//! # The fourth question this module answers
+//!
+//! A load balancer a group DOES name is named entry by entry, and an entry carries
+//! exactly one thing: `elbInfoList` holds "the load balancers to use for load
+//! balancing in a deployment" when "you're using Classic Load Balancers"
+//! (`smithy_query(query="shape",shape="LoadBalancerInfo")`) and each of its entries
+//! "the name of the Classic Load Balancer" traffic is routed through
+//! (`smithy_query(query="shape",shape="ELBInfo")`). So an entry that carries no name
+//! names no load balancer, and a group may not be written with one: it is refused
+//! with the same `InvalidLoadBalancerInfoException` ("an invalid load balancer name,
+//! or no load balancer name, was specified") rather than stored
+//! ([`elb_info_name_refusal`]), so every Classic Load Balancer a group this service
+//! holds names, it names by name.
 
 use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2;
 
@@ -117,6 +131,12 @@ fn routes_traffic_behind_a_load_balancer(deployment_style: Option<&DeploymentSty
         .is_some_and(|option| option.trim() == DEPLOYMENT_OPTION_WITH_TRAFFIC_CONTROL)
 }
 
+/// Whether a load balancer is named by a VALUE that is a name at all: a member that
+/// is absent, empty or whitespace names nothing, exactly as omitting the entry does.
+fn is_a_name(name: Option<&String>) -> bool {
+    name.is_some_and(|name| !name.trim().is_empty())
+}
+
 /// Whether `load_balancer_info` names a load balancer AT ALL.
 ///
 /// The three member lists are the three forms one can be named in — Classic Load
@@ -126,7 +146,9 @@ fn routes_traffic_behind_a_load_balancer(deployment_style: Option<&DeploymentSty
 /// (`smithy_query(query="shape",shape="LoadBalancerInfo")`) — so a configuration
 /// whose every list is absent or empty names none, exactly as omitting the member
 /// does. Whether an entry names a load balancer the account HOLDS is another
-/// question, and not this one.
+/// question, and not this one; that an entry carries a name at all is
+/// [`elb_info_name_refusal`]'s, which refuses one that does not before any group is
+/// stored with it.
 fn names_a_load_balancer(load_balancer_info: &LoadBalancerInfo) -> bool {
     let named = load_balancer_info
         .elb_info_list
@@ -241,6 +263,60 @@ pub fn load_balancer_list_size_refusal(
         })
 }
 
+/// `InvalidLoadBalancerInfoException` (HTTP 400): the sentence a deployment group
+/// whose `elbInfoList` carries an entry naming no Classic Load Balancer is refused
+/// with.
+///
+/// Recorded behaviour, and entirely fixed text: the member the nameless entry sits in
+/// and the traffic option the sentence recites are CONSTANTS of the way AWS words
+/// this refusal, not values echoed from the request, and what is missing is a name,
+/// so there is nothing of the request or of this account's state to interpolate.
+///
+/// The traffic option the sentence recites is NOT a condition the refusal is judged
+/// on, which is why [`elb_info_name_refusal`] does not read `deploymentStyle`: the
+/// recorded refusal was answered for a group whose materialised style routes no
+/// traffic behind a load balancer (established by replaying that update with the
+/// refusal keyed on the option alone, which left it served), so reading the option
+/// would answer the recorded call with a success. What is read is the entry, and the
+/// sentence is how AWS words that entry being nameless. If a recording ever shows
+/// such an entry ACCEPTED, this const and the gate below are the two places to
+/// revise.
+pub const ELB_INFO_NAME_REQUIRED: &str = "The specification for load balancing in the \
+     deployment group is invalid. The deploymentOption value is set to WITH_TRAFFIC_CONTROL, \
+     but no load balancer name has been specified in elbInfoList.";
+
+/// The refusal a deployment group earns for an `elbInfoList` ENTRY that carries no
+/// Classic Load Balancer name, or `None` when every entry the list carries names one.
+///
+/// `load_balancer_info` is the specification the group would be stored with. An entry
+/// of `elbInfoList` carries exactly one thing — "the name of the Classic Load
+/// Balancer" traffic is routed through
+/// (`smithy_query(query="shape",shape="ELBInfo")`) — so an entry without it names no
+/// load balancer, and a specification is read entry by entry rather than by how many
+/// entries it holds: one nameless entry is enough, whatever else the list names. A
+/// value that is blank is no more a name than an absent one, since whitespace names
+/// no resource, while whether a name that IS one names a load balancer this account
+/// HOLDS is another question, and not this one ([`load_balancer_refusal`] asks what a
+/// group's compute platform needs; this asks only whether a name was given).
+///
+/// A list with no entry at all, and a specification carrying no list, say nothing
+/// about any load balancer and are left to the question of what the group's platform
+/// and style REQUIRE.
+///
+/// Call it from every operation that writes a deployment group, BEFORE anything is
+/// stored, so a refused group keeps the `loadBalancerInfo` it already held.
+#[must_use]
+pub fn elb_info_name_refusal(
+    load_balancer_info: Option<&LoadBalancerInfo>,
+) -> Option<&'static str> {
+    let nameless = load_balancer_info?
+        .elb_info_list
+        .iter()
+        .flatten()
+        .any(|elb| !is_a_name(elb.name.as_ref()));
+    nameless.then_some(ELB_INFO_NAME_REQUIRED)
+}
+
 /// THIS service's sentence for a target group name longer than a target group name
 /// can be, which is what a `loadBalancerInfo` carrying one is refused with.
 ///
@@ -335,7 +411,10 @@ pub fn target_group_name_refusal(load_balancer_info: Option<&LoadBalancerInfo>) 
 
 #[cfg(test)]
 mod tests {
-    use super::{load_balancer_refusal, ECS_LOAD_BALANCER_INFO_REQUIRED};
+    use super::{
+        elb_info_name_refusal, load_balancer_refusal, ECS_LOAD_BALANCER_INFO_REQUIRED,
+        ELB_INFO_NAME_REQUIRED,
+    };
     use crate::ops::types::{
         DeploymentStyle, ELBInfo, LoadBalancerInfo, TargetGroupInfo, TargetGroupPairInfo,
     };
@@ -490,6 +569,110 @@ mod tests {
                 load_balancer_info.as_ref(),
             );
             let expected = refused.then_some(ECS_LOAD_BALANCER_INFO_REQUIRED);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: an `elbInfoList` entry that carries no Classic Load Balancer name names
+    /// no load balancer, so a deployment group may not be written with one; a list
+    /// whose every entry carries a name, a list with no entry, and a specification
+    /// that names its load balancer in one of the other two forms are left alone.
+    ///
+    /// Rows differ along the form the missing name takes (an absent member, the empty
+    /// string, whitespace), where in the list the nameless entry sits, how many
+    /// entries the list carries, and which of the three forms the specification uses.
+    #[test]
+    fn an_elb_info_entry_that_carries_no_name_is_refused() {
+        /// An `elbInfoList` of the names given, `None` standing for an entry whose
+        /// member is absent.
+        fn elbs(names: &[Option<&str>]) -> LoadBalancerInfo {
+            LoadBalancerInfo {
+                elb_info_list: Some(
+                    names
+                        .iter()
+                        .map(|name| ELBInfo {
+                            name: name.map(str::to_string),
+                        })
+                        .collect(),
+                ),
+                ..LoadBalancerInfo::default()
+            }
+        }
+
+        // (case, the specification the group would be stored with, whether it is
+        // refused)
+        let rows: Vec<(&str, Option<LoadBalancerInfo>, bool)> = vec![
+            ("one entry whose name member is absent", Some(elbs(&[None])), true),
+            (
+                "one entry whose name is the empty string",
+                Some(elbs(&[Some("")])),
+                true,
+            ),
+            (
+                "one entry whose name is whitespace",
+                Some(elbs(&[Some("   ")])),
+                true,
+            ),
+            (
+                "a list of nameless entries",
+                Some(elbs(&[None, Some(""), Some(" ")])),
+                true,
+            ),
+            (
+                "a nameless entry behind two named ones",
+                Some(elbs(&[Some("classic-a"), Some("classic-b"), None])),
+                true,
+            ),
+            (
+                "a nameless entry ahead of a named one",
+                Some(elbs(&[None, Some("classic-a")])),
+                true,
+            ),
+            (
+                // A nameless entry beside the other forms is still a nameless entry.
+                "a nameless entry beside a named target group",
+                Some(LoadBalancerInfo {
+                    elb_info_list: Some(vec![ELBInfo { name: None }]),
+                    target_group_info_list: target_group().target_group_info_list,
+                    ..LoadBalancerInfo::default()
+                }),
+                true,
+            ),
+            ("one named Classic Load Balancer", Some(classic()), false),
+            (
+                "several named Classic Load Balancers",
+                Some(elbs(&[Some("classic-a"), Some("classic-b")])),
+                false,
+            ),
+            (
+                "an elbInfoList with no entry to read",
+                Some(elbs(&[])),
+                false,
+            ),
+            (
+                "a named target group instead of a Classic Load Balancer",
+                Some(target_group()),
+                false,
+            ),
+            (
+                "the target group pair an Amazon ECS deployment moves traffic between",
+                Some(pair()),
+                false,
+            ),
+            (
+                "a specification whose every list is absent",
+                Some(LoadBalancerInfo::default()),
+                false,
+            ),
+            ("no loadBalancerInfo at all", None, false),
+        ];
+
+        for (case, load_balancer_info, refused) in rows {
+            let answered = elb_info_name_refusal(load_balancer_info.as_ref());
+            let expected = refused.then_some(ELB_INFO_NAME_REQUIRED);
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"
