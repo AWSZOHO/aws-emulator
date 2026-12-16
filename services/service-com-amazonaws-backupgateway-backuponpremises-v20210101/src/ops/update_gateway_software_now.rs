@@ -9,7 +9,10 @@
 //! of the clock (`crate::state::StoredGateway::software_version_as_of`).
 //!
 //! The trigger reaches the appliance, so it also moves the record's `LastSeenTime` to the
-//! instant of the call (`crate::state::StoredGateway::mark_seen`).
+//! instant of the call (`crate::state::StoredGateway::mark_seen`), which is the one member
+//! a trigger with nothing left to install still moves: a second trigger of one install
+//! neither restarts nor delays it, and one on an appliance already running the newest
+//! version leaves that version where it stands.
 //!
 //! ## Shape of an operation
 //!

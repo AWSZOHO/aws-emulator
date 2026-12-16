@@ -2308,7 +2308,7 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     ///
     /// The intervals REPLACE whatever that gateway carried: the request states the whole
     /// schedule the gateway is to have, so setting the same schedule again leaves the
-    /// record exactly as one call left it, no interval of an earlier call survives a later
+    /// stored schedule exactly as one call left it, no interval of an earlier call survives a later
     /// one, and an empty list is a schedule of no intervals — the state a gateway that has
     /// never had one is in, which is "no bandwidth rate limiting in effect". The stored
     /// ORDER is the order the request listed them in, which is the order a read reports.
@@ -2357,10 +2357,12 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// the record first, so the version an appliance runs only ever moves forward.
     ///
     /// An appliance already running the newest version has nothing to install, and one
-    /// already installing it is installing it: in both cases the trigger leaves the record
-    /// exactly as the call before it left it, so the same request twice is one update and
-    /// a second call neither restarts nor delays the install the first one started.
-    /// Nothing else on the record is touched — an update is not an association, a window,
+    /// already installing it is installing it: in both cases the trigger leaves the
+    /// version the appliance runs and the install in flight exactly as the call before it
+    /// left them, so the same request twice is one update and a second call neither
+    /// restarts nor delays the install the first one started. Only
+    /// [`StoredGateway::last_seen_time`] moves on such a trigger, for the reason above;
+    /// nothing else on the record is touched — an update is not an association, a window,
     /// a schedule or a tagging call.
     pub fn update_gateway_software_now(
         &mut self,
@@ -2392,7 +2394,7 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// the request states the window the gateway is to have, so a day the request does not
     /// carry is not on the record afterwards either (a monthly window does not keep the
     /// `DayOfWeek` a weekly one left behind), and setting the same window again leaves the
-    /// record exactly as one call left it. Nothing else on the record is touched but the
+    /// stored window exactly as one call left it. Nothing else on the record is touched but the
     /// gateway's [`StoredGateway::last_seen_time`] — setting the window neither moves the
     /// gateway's association nor touches its schedule or tags, and the window is the
     /// APPLIANCE's own (it is when the appliance applies its updates), so the gateway is

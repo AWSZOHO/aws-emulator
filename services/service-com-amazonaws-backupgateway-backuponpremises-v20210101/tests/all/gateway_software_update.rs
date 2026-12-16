@@ -742,3 +742,182 @@ async fn a_request_outside_the_modelled_constraints_is_refused() {
         );
     }
 }
+
+/// One row of the repeated-trigger table: the trigger a case makes with nothing left to
+/// start, described by where in the install's span it lands and what else the record
+/// carries.
+#[derive(Debug, Clone, Copy)]
+struct RepeatRow {
+    case: &'static str,
+    /// Triggers made BEFORE the one under test, all while the install they started is
+    /// still in flight.
+    triggers_before: usize,
+    /// How far back the stored instant the install falls due at is moved before the trigger
+    /// under test — which point of the install's span that trigger lands on. `None` leaves
+    /// the install in flight, so the trigger finds an install already running.
+    rewind: Option<Duration>,
+    /// Whether the gateway carries every member this API can set, rather than nothing
+    /// beyond its activation.
+    rich: bool,
+}
+
+/// A trigger that finds nothing to START is still a call the appliance ANSWERED: it leaves
+/// the version the appliance runs and the install in flight exactly as the call before it
+/// left them, and moves `LastSeenTime` to the instant of the call — the one member such a
+/// trigger does move.
+///
+/// The table spans the points of the install's span a trigger with nothing to start can
+/// land on — an install still in flight (reached by a second and by a third trigger), one
+/// the clock has just made due, one due well in the past — and both a gateway carrying
+/// nothing beyond its activation and one carrying every member this API can set.
+#[tokio::test]
+async fn a_trigger_with_nothing_to_start_moves_last_seen_time_and_nothing_else() {
+    let rows = [
+        RepeatRow {
+            case: "a second trigger while the install is in flight",
+            triggers_before: 1,
+            rewind: None,
+            rich: false,
+        },
+        RepeatRow {
+            case: "a third trigger while the install is in flight",
+            triggers_before: 2,
+            rewind: None,
+            rich: false,
+        },
+        RepeatRow {
+            case: "a second trigger on a gateway carrying every member this API can set, \
+                   while the install is in flight",
+            triggers_before: 1,
+            rewind: None,
+            rich: true,
+        },
+        RepeatRow {
+            case: "a trigger once the install has just fallen due",
+            triggers_before: 1,
+            rewind: Some(GATEWAY_SOFTWARE_UPDATE_INSTALLS_AFTER),
+            rich: false,
+        },
+        RepeatRow {
+            case: "a trigger on an appliance that has been running the newest version for \
+                   a while",
+            triggers_before: 1,
+            rewind: Some(PAST_THE_INSTALL),
+            rich: false,
+        },
+        RepeatRow {
+            case: "a trigger on a gateway carrying every member this API can set, running \
+                   the newest version",
+            triggers_before: 1,
+            rewind: Some(PAST_THE_INSTALL),
+            rich: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        // One engine per row, so no row can see what another wrote.
+        let engine = build_engine();
+        let router = build_router(&engine);
+        let fixture = if row.rich {
+            *fixture_rows()
+                .last()
+                .expect("the fixture table must have rows")
+        } else {
+            Fixture::bare(row.case)
+        };
+        let arn = set_up(&router, &fixture, 100 + index).await;
+
+        for count in 1..=row.triggers_before {
+            let earlier = trigger(&router, &arn).await;
+            assert_eq!(
+                earlier.status,
+                200,
+                "case {:?}: trigger {count} must answer 200, got {} {:?}",
+                row.case,
+                earlier.status,
+                earlier.body
+            );
+        }
+        if let Some(by) = row.rewind {
+            rewind_install(&engine, &arn, by);
+        }
+
+        let due_before = pending_install(&engine, &arn).map(|install| install.1);
+        let (read_status, before) = gateway_object(&router, &arn).await;
+        assert_eq!(
+            read_status, 200,
+            "case {:?}: GetGateway must answer 200, got {read_status} {before:?}",
+            row.case
+        );
+        let (before_rest, before_seen) = split_last_seen(&before);
+
+        let requested_at = SystemTime::now();
+        let again = trigger(&router, &arn).await;
+        let answered_at = SystemTime::now();
+        assert_eq!(
+            (again.status, again.str_at("/GatewayArn")),
+            (200, Some(arn.as_str())),
+            "case {:?}: the trigger must answer 200 with the record's own ARN, got {} {:?}",
+            row.case,
+            again.status,
+            again.body
+        );
+
+        let (status, after) = gateway_object(&router, &arn).await;
+        let (after_rest, after_seen) = split_last_seen(&after);
+        assert_eq!(
+            (status, &after_rest),
+            (200, &before_rest),
+            "case {:?}: a trigger with nothing to start must leave the reported gateway \
+             unchanged but for LastSeenTime, got {status} {after:?} against {before:?}",
+            row.case
+        );
+        assert!(
+            after_seen > before_seen
+                && after_seen >= epoch_secs(requested_at) - INSTANT_TOLERANCE_SECS
+                && after_seen <= epoch_secs(answered_at) + INSTANT_TOLERANCE_SECS,
+            "case {:?}: the appliance answered this trigger as much as the one before it, \
+             so LastSeenTime must move into the window of the call, got {after_seen} for a \
+             record last seen at {before_seen} and a trigger between {} and {}",
+            row.case,
+            epoch_secs(requested_at),
+            epoch_secs(answered_at)
+        );
+
+        // The install itself: one still in flight keeps the instant it falls due at, and
+        // one the clock has already made due is folded onto the record, leaving nothing in
+        // flight on an appliance that now runs the newest version.
+        let (expected_install, expected_version) = if row.rewind.is_none() {
+            (due_before, GATEWAY_SOFTWARE_VERSION)
+        } else {
+            (None, GATEWAY_UPDATED_SOFTWARE_VERSION)
+        };
+        assert_eq!(
+            pending_install(&engine, &arn).map(|install| install.1),
+            expected_install,
+            "case {:?}: the trigger must neither restart nor delay the install the first \
+             one started",
+            row.case
+        );
+        assert_eq!(
+            reported_version(&router, &arn).await,
+            expected_version,
+            "case {:?}: the trigger must leave the version a read reports where the clock \
+             put it",
+            row.case
+        );
+        assert_eq!(
+            stored_version(&engine, &arn),
+            expected_version,
+            "case {:?}: the version the record carries must be the one a read reports, an \
+             install the clock made due having been folded onto it",
+            row.case
+        );
+        assert_eq!(
+            gateway_count(&engine),
+            1,
+            "case {:?}: a trigger must not add or drop a record",
+            row.case
+        );
+    }
+}
