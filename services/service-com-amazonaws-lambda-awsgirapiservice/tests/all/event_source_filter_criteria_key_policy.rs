@@ -83,7 +83,7 @@ const REFUSAL_STATUS: u16 = 400;
 /// The KMS action a key policy has to allow this service for an encrypted mapping's criteria to
 /// be read back: the criteria are reported in plaintext "if you have kms:Decrypt permissions for
 /// the correct KMS key" (`EventSourceMappingConfiguration$FilterCriteria`).
-const DECRYPT_ACTION: &str = "kms:Decrypt";
+pub(crate) const DECRYPT_ACTION: &str = "kms:Decrypt";
 
 /// The criteria every row below seals under its key: one filter carrying one pattern, so the
 /// mapping really has something to encrypt.
@@ -106,7 +106,12 @@ fn account_root_statement() -> Value {
 }
 
 /// A key policy document carrying `statements` beside [`account_root_statement`].
-fn key_policy(statements: Vec<Value>) -> Value {
+///
+/// `pub(crate)`, with the statement builder, the two principal spellings and the key creator below
+/// it: a suite over what Lambda does with an ENCRYPTED
+/// mapping writes the key's policy through this one builder rather than a copy of its own
+/// (`crate::event_source_mapping_criteria_encryption_visibility` is the other caller).
+pub(crate) fn key_policy(statements: Vec<Value>) -> Value {
     let mut all = vec![account_root_statement()];
     all.extend(statements);
     json!({ "Version": "2012-10-17", "Statement": all })
@@ -114,7 +119,7 @@ fn key_policy(statements: Vec<Value>) -> Value {
 
 /// One statement over a SERVICE principal: `effect` for `actions` by `principal`, under
 /// `condition` when one is given.
-fn service_statement(
+pub(crate) fn service_statement(
     sid: &str,
     effect: &str,
     principal: &str,
@@ -135,18 +140,22 @@ fn service_statement(
 }
 
 /// The two spellings AWS publishes this service's principal in, both of which name it.
-fn regionless_principal() -> String {
+pub(crate) fn regionless_principal() -> String {
     "lambda.amazonaws.com".to_string()
 }
 /// See [`regionless_principal`].
-fn regional_principal() -> String {
+pub(crate) fn regional_principal() -> String {
     format!("lambda.{REGION}.amazonaws.com")
 }
 
 /// A key this account holds, created through KMS's OWN `CreateKey` under the policy `policy`
 /// states — `None` for the policy KMS writes for a key created without one, which names the
 /// account root alone — answered by the ARN that service minted for it.
-async fn given_key(router: &MultiServiceRouter, case: &str, policy: Option<Value>) -> String {
+pub(crate) async fn given_key(
+    router: &MultiServiceRouter,
+    case: &str,
+    policy: Option<Value>,
+) -> String {
     let mut body = json!({ "Description": format!("filter criteria key for {case}") });
     if let Some(policy) = policy {
         body["Policy"] = Value::String(policy.to_string());
