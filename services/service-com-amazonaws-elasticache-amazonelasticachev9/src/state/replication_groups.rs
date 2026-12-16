@@ -711,9 +711,10 @@ impl NodeGroupRecord {
 /// answers at the address. The role's name inside the VPC answers the same router for the client
 /// that resolved it there ([`vpc_cache_node_names`]).
 ///
-/// `None` for a group in no VPC of the account — its role endpoints carry the address of the
-/// member holding the role — for a cluster mode ENABLED group, which is reached through its own
-/// `ConfigurationEndpoint`, and for a role whose holder this emulator serves no socket for.
+/// `None` for a group in no VPC of the account — no endpoint of the role's own is served for
+/// one, so its role endpoints carry the address of the member holding the role — for a cluster
+/// mode ENABLED group, which is reached through its own `ConfigurationEndpoint`, and for a role
+/// whose holder this emulator serves no socket for.
 fn in_vpc_role_endpoint(
     group: &ReplicationGroupRecord,
     member: &NodeGroupMemberRecord,

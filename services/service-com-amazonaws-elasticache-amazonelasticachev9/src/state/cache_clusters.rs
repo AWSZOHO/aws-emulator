@@ -362,7 +362,8 @@ impl CacheClusterRecord {
         client_download_landing_page(&self.announced_base)
     }
 
-    /// The endpoint address of one node of this cluster.
+    /// The endpoint address of one node of this cluster: a host THIS EMULATOR
+    /// answers a connection to that node at.
     ///
     /// `Endpoint` is "the information required for client programs to connect to
     /// a cache node", so a node's `Address` is a host a connection to THAT node
