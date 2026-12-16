@@ -199,8 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The Region this request is made in: the "service region" every target it
-        // adds has to name, and the Region the missing-scope ARN is rendered in.
+        // The Region this request is made in: only what the missing-scope ARN is
+        // rendered in. It is NOT what the Region rule below is decided against —
+        // that is the Region the addressed scope itself lives in, which is the
+        // record's own (`state::Scope::region`) and not the credential scope of
+        // whoever happens to be calling.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
@@ -218,13 +221,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Network Flow Monitor generates metrics for the Region it runs in, so a
-        // target this request would ADD has to name the Region the request is made
-        // in — the same rule `CreateScope` holds the list it stores to, decided in
-        // the one place that states it (`state::cross_region_targets`). Every
-        // refusal below happens BEFORE anything is written, so the scope a refused
-        // update names is left exactly as it was.
-        if let Some(refusal) = crate::state::cross_region_targets(&to_add, &region) {
+        // Network Flow Monitor generates metrics for the Region a scope lives in,
+        // so a target this request would ADD has to name THAT Region: the one the
+        // record carries, which is the Region its create was made in and the
+        // Region its `scopeArn` names. A scope is a per-account/Region resource,
+        // so the rule belongs to the record rather than to the caller — a scope
+        // addressed from another credential scope is held to its own Region, and
+        // one record can never collect pairs for a Region it does not live in. It
+        // is the same rule `CreateScope` holds the list it stores to, decided in
+        // the one place that states it (`state::cross_region_targets`); there the
+        // record being minted lives in the Region the request is made in, so the
+        // request's Region IS the new record's. Every refusal below happens BEFORE
+        // anything is written, so the scope a refused update names is left exactly
+        // as it was.
+        if let Some(refusal) = crate::state::cross_region_targets(&to_add, &scope.region) {
             return Err(UpdateScopeErrorModeled::ValidationException(refusal).into());
         }
 

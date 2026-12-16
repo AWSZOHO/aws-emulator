@@ -899,11 +899,16 @@ pub fn too_many_targets(named: usize) -> String {
 /// modelled 400 such a request is refused with — or `None` when every target in
 /// `targets` names `region`.
 ///
-/// Network Flow Monitor generates metrics for the Region it runs in, so a target
-/// a request would store or add has to name the Region the request is made in.
-/// Both write paths of a scope's `targets` decide it here — `CreateScope` on the
-/// list it would store, `UpdateScope` on the list it would add — so one
-/// Region/account pair is admissible through both of them or through neither.
+/// Network Flow Monitor generates metrics for the Region a scope lives in, so a
+/// target a request would store or add has to name the Region of the SCOPE it is
+/// written into — never the Region of the caller's own credential scope, which a
+/// scope already stored says nothing about. Both write paths of a scope's
+/// `targets` decide it here, each passing the Region of the record the write lands
+/// in: `CreateScope` the Region its request is made in, because that is the Region
+/// the record it mints lives in ([`Scope::region`]), and `UpdateScope` the Region
+/// the addressed record carries. So one Region/account pair is admissible through
+/// both of them or through neither, and every pair one scope holds names that
+/// scope's Region whichever Region a caller edited it from.
 ///
 /// The message is a constant for the condition: which entry of the list named
 /// another Region is the caller's own input, and the rule is the same for every

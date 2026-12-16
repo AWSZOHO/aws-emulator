@@ -12,8 +12,9 @@
 //! the Region the request is made in is refused with the modelled
 //! `ServiceQuotaExceededException`. The `targets` it would store are held to the
 //! same two rules `UpdateScope` holds the list it would leave behind to — at most
-//! [`crate::state::MAX_SCOPE_TARGETS`] of them, each naming the Region the request
-//! is made in ([`crate::state::cross_region_targets`]) — so this operation mints
+//! [`crate::state::MAX_SCOPE_TARGETS`] of them, each naming the Region the scope
+//! being written lives in, which for this create is the Region the request is made
+//! in ([`crate::state::cross_region_targets`]) — so this operation mints
 //! no scope that `UpdateScope` would refuse to edit.
 //!
 //! ## Shape of an operation

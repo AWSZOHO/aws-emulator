@@ -13,9 +13,11 @@
 //!   a deletion of what the scope does not hold is a no-op, and nothing else about
 //!   the record moves. (An ADD of a pair the scope already holds is refused
 //!   instead — `scope_quota.rs`.)
-//! * RULE B (a target an update adds belongs to the Region the request is made in):
+//! * RULE B (a target an update adds belongs to the Region the SCOPE lives in):
 //!   `resourcesToAdd` naming any other Region is the modelled `ValidationException`
-//!   (400), and the scope is left as it was.
+//!   (400), and the scope is left as it was. (That the Region is read off the
+//!   record and not off the caller's credential scope is
+//!   `scope_region_of_record.rs`.)
 //! * RULE C (a scope keeps its owner and at least one target): a `resourcesToDelete`
 //!   that would drop the owner account's target, or every target, is the modelled
 //!   `ValidationException` (400).
@@ -332,9 +334,9 @@ async fn update_scope_edits_the_targets_and_get_scope_reflects_it() {
 
 #[tokio::test]
 async fn update_scope_refuses_a_target_from_another_region() {
-    // RULE B is about the Region the REQUEST is made in, not about a constant: the
-    // same target is accepted under one credential scope and refused under
-    // another.
+    // RULE B is about a Region, not about a constant: each row's scope is created
+    // in the Region the row signs for, so the same target is accepted under one
+    // credential scope and refused under another.
     for signed in ["us-west-2", "eu-central-1", "ap-northeast-1"] {
         let emulator = Emulator::new_in(signed);
         let held = OTHER_ACCOUNTS[0];
