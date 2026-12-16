@@ -1350,6 +1350,160 @@ async fn search_applies_the_documented_metadata_filter_operators() {
     }
 }
 
+/// The registry whose record carries the custom-metadata keys the field-name rows read.
+const METADATA_KEY_REGISTRY: &str = "metakeyreg01";
+/// The one discoverable record of that registry.
+const METADATA_KEY_RECORD: &str = "mkr000000001";
+
+/// One reading of a `customMetadata.{key}` filter field name serves both halves of a
+/// filter: the key a name carries is what follows the `customMetadata.` prefix, so the
+/// prefix with nothing after it carries no key and names no field. Whether a filter MAY
+/// name a field and which stored value that field resolves to are therefore one answer —
+/// no name is admitted whose value nothing resolves, and none is refused whose value a
+/// record carries.
+///
+/// The rows vary over what follows the prefix: a key the metadata carries, a key carrying
+/// the separator the prefix ends with, a key it does not carry, a boolean-valued key, the
+/// empty key and a name carrying no prefix at all. The record they are evaluated against
+/// carries an entry under the EMPTY key as well, so the row naming no key is one the value
+/// lookup would otherwise resolve a stored value for.
+#[tokio::test]
+async fn a_metadata_filter_reads_a_custom_metadata_field_name_the_same_way_in_both_halves() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    seed_record(
+        &engine,
+        METADATA_KEY_REGISTRY,
+        Seeded::new(
+            METADATA_KEY_RECORD,
+            "metadata-key-record",
+            "MCP",
+            "1.0.0",
+            "APPROVED",
+            DateTime::from_secs(CREATED_AT_SECS),
+        )
+        .with_custom_metadata(document_object(&[
+            ("environment", Document::String("production".to_string())),
+            // A key carrying the separator the prefix ends with: the key is everything
+            // after the prefix, so such a key is named whole.
+            ("team.name", Document::String("payments".to_string())),
+            ("requiresApproval", Document::Bool(false)),
+            // An entry under the EMPTY key, which no field name names: a document is keyed
+            // by the attributes the owning registry declares and none of them is the empty
+            // string, so this value is reachable through no filter.
+            ("", Document::String("named-by-no-filter".to_string())),
+        ])),
+    );
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+
+    // (case, the field name the filter carries, its operator object, the records it
+    // selects — `None` where the name names no field, which is a 400 ValidationException)
+    let cases: [(&str, &str, Value, Option<Vec<&str>>); 9] = [
+        (
+            "a key the metadata carries",
+            "customMetadata.environment",
+            json!({ "$eq": "production" }),
+            Some(vec![METADATA_KEY_RECORD]),
+        ),
+        (
+            "a key the metadata carries, holding another value",
+            "customMetadata.environment",
+            json!({ "$eq": "staging" }),
+            Some(vec![]),
+        ),
+        (
+            "a key carrying the separator the prefix ends with",
+            "customMetadata.team.name",
+            json!({ "$eq": "payments" }),
+            Some(vec![METADATA_KEY_RECORD]),
+        ),
+        (
+            "a key holding a native JSON boolean",
+            "customMetadata.requiresApproval",
+            json!({ "$eq": false }),
+            Some(vec![METADATA_KEY_RECORD]),
+        ),
+        (
+            "a key the metadata does not carry, under $eq",
+            "customMetadata.absent",
+            json!({ "$eq": "production" }),
+            Some(vec![]),
+        ),
+        (
+            "a key the metadata does not carry, under $ne",
+            "customMetadata.absent",
+            json!({ "$ne": "production" }),
+            Some(vec![METADATA_KEY_RECORD]),
+        ),
+        (
+            "the prefix with no key, under $eq",
+            "customMetadata.",
+            json!({ "$eq": "named-by-no-filter" }),
+            None,
+        ),
+        (
+            "the prefix with no key, under $ne",
+            "customMetadata.",
+            json!({ "$ne": "named-by-no-filter" }),
+            None,
+        ),
+        (
+            "a name carrying no prefix",
+            "customMetadata",
+            json!({ "$eq": "production" }),
+            None,
+        ),
+    ];
+    for (case, field, operators, expected) in cases {
+        let mut filters = serde_json::Map::new();
+        filters.insert(field.to_string(), operators);
+        let (status, body) = post(
+            &router,
+            "/discoverable-records-search",
+            &json!({
+                "searchQuery": "",
+                "registryIds": [METADATA_KEY_REGISTRY],
+                "maxResults": 10,
+                "filters": Value::Object(filters),
+            }),
+        )
+        .await;
+        match expected {
+            Some(expected) => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200, got {status}: {body}"
+                );
+                let found = record_ids(case, &body);
+                let expected: Vec<String> =
+                    expected.iter().map(|id| (*id).to_string()).collect();
+                assert_eq!(
+                    found, expected,
+                    "case {case:?}: expected {expected:?}, got {found:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected 400 ValidationException, got {status}: {body}"
+                );
+                assert!(
+                    body["__type"]
+                        .as_str()
+                        .is_some_and(|code| code.contains("ValidationException")),
+                    "case {case:?}: expected a ValidationException, got {body}"
+                );
+                let message = body["message"].as_str().unwrap_or_default();
+                assert!(
+                    message.contains(field),
+                    "case {case:?}: expected the refusal to name {field:?}, got {body}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn input_outside_a_constraint_or_the_documented_grammar_is_refused_with_400() {
     let router = seeded_router();

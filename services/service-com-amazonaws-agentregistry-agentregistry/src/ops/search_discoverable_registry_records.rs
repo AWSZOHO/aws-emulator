@@ -540,6 +540,22 @@ fn outside_term_bounds(count: usize) -> bool {
 /// The `customMetadata.{key}` form the `filters` member's own doc documents.
 const CUSTOM_METADATA_PREFIX: &str = "customMetadata.";
 
+/// The custom-metadata key the filter field name `field` names, or `None` when it names
+/// none: the one reading of the `customMetadata.{key}` form that both the admissibility
+/// check ([`validate_field_name`]) and the value lookup ([`field_value`]) go through, the
+/// way [`record_field_value`] is the one reading of the record-field half.
+///
+/// The form is the prefix followed by a key, so a name carrying the prefix and nothing
+/// after it names no metadata key: a record's custom metadata is keyed by the attributes
+/// the owning registry's schema declares, and no attribute is named by the empty string.
+/// Deciding that HERE is what keeps "a filter may name this field" and "this is the value
+/// it compares against" one answer rather than two that can drift.
+fn custom_metadata_key(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(CUSTOM_METADATA_PREFIX)
+        .filter(|key| !key.is_empty())
+}
+
 /// How the value of ONE filterable record field is read off a record: the accessor half
 /// of [`FILTERABLE_RECORD_FIELDS`]. A field the record carries nothing for reads as `None`.
 type RecordFieldValue = fn(&RegistryRecord) -> Option<&str>;
@@ -926,10 +942,7 @@ fn branches<'a>(operator: &str, value: &'a Document) -> Result<&'a Vec<Document>
 
 /// Whether `field` is one a metadata filter may name.
 fn validate_field_name(field: &str) -> Result<(), String> {
-    let custom_metadata_key = field
-        .strip_prefix(CUSTOM_METADATA_PREFIX)
-        .is_some_and(|key| !key.is_empty());
-    if custom_metadata_key || record_field_value(field).is_some() {
+    if custom_metadata_key(field).is_some() || record_field_value(field).is_some() {
         return Ok(());
     }
     Err(format!(
@@ -942,11 +955,12 @@ fn validate_field_name(field: &str) -> Result<(), String> {
 /// a record field it holds nothing for, or a custom-metadata key its metadata does not
 /// carry.
 ///
-/// A record field is read through the same table that decides a filter may name it
-/// ([`FILTERABLE_RECORD_FIELDS`]), so the names this resolves a value for are exactly the
-/// names [`validate_field_name`] admits — which the walk applies before this is reached.
+/// Each half of a field name is read through the same place that decides a filter may name
+/// it — a record field through [`FILTERABLE_RECORD_FIELDS`], a custom-metadata key through
+/// [`custom_metadata_key`] — so the names this resolves a value for are exactly the names
+/// [`validate_field_name`] admits, which the walk applies before this is reached.
 fn field_value(record: &RegistryRecord, field: &str) -> Option<FilterValue> {
-    if let Some(key) = field.strip_prefix(CUSTOM_METADATA_PREFIX) {
+    if let Some(key) = custom_metadata_key(field) {
         let Some(Document::Object(metadata)) = record.custom_metadata.as_ref() else {
             return None;
         };
