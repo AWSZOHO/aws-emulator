@@ -65,9 +65,12 @@ const LOG_PREFIX: &str = "edge";
 
 /// The three attributes that turn access logging on and say where it goes, from
 /// `LoadBalancerAttribute$Key`'s own catalog.
-const ENABLED_ATTRIBUTE: &str = "access_logs.s3.enabled";
-const BUCKET_ATTRIBUTE: &str = "access_logs.s3.bucket";
-const PREFIX_ATTRIBUTE: &str = "access_logs.s3.prefix";
+///
+/// `pub(crate)` so every suite of this crate that turns access logging on writes the SAME three
+/// keys, and two of them cannot name the destination by two different spellings.
+pub(crate) const ENABLED_ATTRIBUTE: &str = "access_logs.s3.enabled";
+pub(crate) const BUCKET_ATTRIBUTE: &str = "access_logs.s3.bucket";
+pub(crate) const PREFIX_ATTRIBUTE: &str = "access_logs.s3.prefix";
 
 /// What an access-log file's name ends with: the log, gzipped — which is what tells a record
 /// apart from the file the delivery verified the destination with.
@@ -78,7 +81,10 @@ const LOG_FILE_SUFFIX: &str = ".log.gz";
 const BAD_GATEWAY: u16 = 502;
 
 /// What a record's field carries where it does not apply.
-const ABSENT: &str = "-";
+///
+/// `pub(crate)` beside the field positions below: one reading of the absent marker for the whole
+/// crate.
+pub(crate) const ABSENT: &str = "-";
 
 /// How long a row waits for work the clock owes — a report on the side channel, a record in
 /// the bucket — and how long between two looks. Generous on purpose: everything waited for
@@ -252,13 +258,16 @@ pub(crate) fn fields(line: &str) -> Vec<String> {
 /// entry type, the load balancer's resource id, the status the client was answered with, the
 /// status the target answered, the request line, the target group, the actions performed and
 /// the error reason.
-const TYPE_FIELD: usize = 0;
-const ELB_FIELD: usize = 2;
-const ELB_STATUS_FIELD: usize = 8;
-const TARGET_STATUS_FIELD: usize = 9;
-const REQUEST_FIELD: usize = 12;
-const TARGET_GROUP_FIELD: usize = 16;
-const ACTIONS_FIELD: usize = 22;
+/// They are `pub(crate)` beside [`fields`] itself: every suite of this crate that reads a
+/// record's fields indexes them from this one listing, so two of them cannot disagree about
+/// where a field is.
+pub(crate) const TYPE_FIELD: usize = 0;
+pub(crate) const ELB_FIELD: usize = 2;
+pub(crate) const ELB_STATUS_FIELD: usize = 8;
+pub(crate) const TARGET_STATUS_FIELD: usize = 9;
+pub(crate) const REQUEST_FIELD: usize = 12;
+pub(crate) const TARGET_GROUP_FIELD: usize = 16;
+pub(crate) const ACTIONS_FIELD: usize = 22;
 const ERROR_REASON_FIELD: usize = 24;
 
 /// One row: the state of the grant when the request is made, the path the client asks for,

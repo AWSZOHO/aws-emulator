@@ -1476,7 +1476,14 @@ pub(crate) fn forward_to(target_group_arn: &str) -> Vec<(String, String)> {
 }
 
 /// The `DNSName` a later read reports for the load balancer `arn` names.
-async fn described_dns_name(router: &MultiServiceRouter, case: &str, arn: &str) -> String {
+///
+/// `pub(crate)` so every suite of this crate that holds the create and a later read to publishing
+/// ONE value reads that value the same way, rather than keeping a second copy of this read.
+pub(crate) async fn described_dns_name(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+) -> String {
     let mut form = action("DescribeLoadBalancers");
     form.push(p("LoadBalancerArns.member.1", arn));
     let reply = call(router, &form).await;
