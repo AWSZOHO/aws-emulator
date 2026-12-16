@@ -51,6 +51,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state as control_plane;
 use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as archive;
+use ::service_common::page_tokens::PageTokenKey;
 
 /// The content type a Kinesis video stream reports when nothing else is known about
 /// its media: Kinesis Video Streams stores producer fragments as Matroska, and
@@ -77,9 +78,9 @@ pub struct Fragment {
 ///
 /// The position is the log's own ([`MediaStream::dropped`] plus an index), so a mutation of
 /// the log moves it; what the token states is kept beside it rather than the token's text,
-/// because the text IS that value and the log's id ([`MintedCursor::text`]) — so a cursor
-/// costs two numbers and an id, and the text a client presents cannot drift from the cursor
-/// the log holds.
+/// because the text IS that value, the log's id and the stamp over them
+/// ([`MintedCursor::text`]) — so a cursor costs two numbers and an id, and the text a client
+/// presents cannot drift from the cursor the log holds.
 #[derive(Debug, Clone, Copy)]
 struct HeldCursor {
     /// The absolute position (see [`MediaStream::dropped`]) of the first fragment the cursor
@@ -163,12 +164,24 @@ pub struct MediaStream {
     /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::record_continuation`]).
     ///
     /// Minted from `1` upwards and never reused, so a token's text names the cursor it was
-    /// minted for whatever the positions in this log have done since — and an id below it is
-    /// how a live log recognises a cursor of its OWN, whether or not it still holds that
-    /// cursor ([`Self::minted_cursor_of_this_log`]): the token states its own mint instant, so
-    /// a cursor whose window has closed is told from one whose fragment has gone
+    /// minted for whatever the positions in this log have done since. What recognises a
+    /// cursor of this log's OWN, whether or not it still holds that cursor
+    /// ([`Self::minted_cursor_of_this_log`]), is the STAMP the token carries over every field
+    /// it states ([`Self::token_key`]): the token also states its own mint instant, so a
+    /// cursor whose window has closed is told from one whose fragment has gone
     /// ([`Self::minted_cursor_has_expired`], [`Self::minted_cursor_is_gone`]).
     next_cursor_id: u64,
+    /// The key this log stamps the continuation tokens it mints under: the workspace's one
+    /// way of telling a continuation token a service ISSUED from one a caller built, whose
+    /// secret is drawn from the system's randomness when the log is created and never
+    /// reported ([`::service_common::page_tokens::PageTokenKey`]).
+    ///
+    /// Per LOG, because a token names a cursor of one log: the stamp authenticates the log's
+    /// own id, the cursor id and the mint instant together, so recognising a token is
+    /// verifying it here — which is what tells the texts this log really handed out from a
+    /// value a client composed, including one naming a cursor id this log has minted while
+    /// stating any other mint instant.
+    token_key: PageTokenKey,
     /// When this log was last written, as a sequence number this store hands out: higher
     /// is more recent. It is what picks the log to drop when the store is holding as many
     /// as it may ([`MAX_STORED_STREAM_LOGS`]).
@@ -269,7 +282,7 @@ impl MediaStream {
             .rev()
             .find(|held| held.position == position && held.minted.is_live_at(now))
         {
-            return held.minted.text(self.id);
+            return held.minted.text(self.id, &self.token_key);
         }
         let cursor_id = self.next_cursor_id;
         self.next_cursor_id = cursor_id.saturating_add(1);
@@ -278,7 +291,13 @@ impl MediaStream {
         // number grows.
         self.make_room_for_a_cursor(now);
         self.cursors.insert(cursor_id, HeldCursor { position, minted });
-        minted.text(self.id)
+        self.token_text(minted)
+    }
+
+    /// The text a client holds for `cursor` of this log: this log's id, what the cursor
+    /// states about itself and the stamp this log takes over them.
+    fn token_text(&self, cursor: MintedCursor) -> String {
+        cursor.text(self.id, &self.token_key)
     }
 
     /// Make room for one more cursor on this log: while it holds as many as
@@ -350,14 +369,21 @@ impl MediaStream {
             .is_some_and(|cursor| !cursor.is_live_at(now))
     }
 
-    /// What `token` says about itself, when it is a cursor id THIS log has handed out.
+    /// What `token` says about itself, when it is one THIS log really handed out.
     ///
-    /// A token is minted from the log's own id and a cursor id that log never reuses
-    /// ([`Self::cursor_at`]), so a live log can tell a cursor of its own from text that was
-    /// never minted here — including text shaped like one of its tokens naming an id it has
-    /// not handed out, which names nothing.
+    /// A token is minted from the log's own id, a cursor id that log never reuses
+    /// ([`Self::cursor_at`]) and the instant it was handed out at, and it carries a stamp
+    /// over all three taken under this log's own key ([`Self::token_key`]) — so a live
+    /// log tells a cursor of its own from text that was never minted here, including text
+    /// shaped like one of its tokens that names an id it has not handed out or states any
+    /// other mint instant for one it has, which names nothing.
+    ///
+    /// It holds for a cursor this log no longer has any record of, because the stamp is
+    /// recomputed from the text rather than looked up: that is what lets a cursor whose media
+    /// has gone ([`Self::minted_cursor_is_gone`]) and one whose window has closed
+    /// ([`Self::minted_cursor_has_expired`]) still be recognised as this log's own.
     fn minted_cursor_of_this_log(&self, token: &str) -> Option<MintedCursor> {
-        minted_cursor(token, self.id)
+        minted_cursor(token, self.id, &self.token_key)
             .filter(|cursor| (1..self.next_cursor_id).contains(&cursor.cursor_id))
     }
 }
@@ -636,6 +662,7 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
                 dropped: 0,
                 cursors: BTreeMap::new(),
                 next_cursor_id: 1,
+                token_key: PageTokenKey::new(),
                 written_at,
             });
         log.written_at = written_at;
@@ -982,9 +1009,10 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// ([`MediaStream::insert_fragment`]).
     ///
     /// A stream this store holds no log for has no chunk to hand a token out with, so
-    /// nothing is recorded for it and the text answered carries a cursor id no log mints:
-    /// presenting it is the undecodable token it is. Unreachable from a read, which mints
-    /// one token per chunk it emits and so always has a log.
+    /// nothing is recorded for it and the text answered carries a cursor id no log mints,
+    /// stamped under a key no log holds: presenting it is the undecodable token it is.
+    /// Unreachable from a read, which mints one token per chunk it emits and so always has a
+    /// log.
     pub fn record_continuation(
         &mut self,
         stream_arn: &str,
@@ -993,7 +1021,7 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         now: SystemTime,
     ) -> String {
         self.streams.get_mut(stream_arn).map_or_else(
-            || continuation_token_text(stream_id, 0, now),
+            || continuation_token_text(stream_id, 0, now, &PageTokenKey::new()),
             |stream| stream.cursor_at(next_fragment_index, now),
         )
     }
@@ -1039,11 +1067,10 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         by: Duration,
     ) -> Option<String> {
         let stream = self.streams.get_mut(stream_arn)?;
-        let id = stream.id;
         let cursor = stream.held_cursor(token)?.minted;
         let aged = cursor.aged_by(by);
         stream.cursors.get_mut(&cursor.cursor_id)?.minted = aged;
-        Some(aged.text(id))
+        Some(stream.token_text(aged))
     }
 
     /// The INDEX a previously minted token resumes at in the log of the stream
@@ -1446,6 +1473,7 @@ mod tests {
             dropped: 0,
             cursors: BTreeMap::new(),
             next_cursor_id: 1,
+            token_key: PageTokenKey::new(),
             written_at: 1,
         }
     }
