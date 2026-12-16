@@ -48,6 +48,14 @@ pub struct AssetSourceUrlContent {
     pub url: String,
 }
 
+// `Asset` and the `AssetIdentity` its attribution members target are NOT declared here:
+// AWS reports two members (`creator`, `editor`) the model snapshot this module is rendered
+// from declares none of, and the derive admits only members the model it is given declares.
+// Both are declared instead in `types/wire_schema.rs` and `types/attribution_wire.rs`,
+// from the overlay model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and
+// `types/mod.rs` re-exports them, so every module rendered against the snapshot resolves
+// them exactly as it resolves a shape declared here.
+
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
@@ -651,6 +659,21 @@ pub struct PatternFilter {
     pub patterns: Vec<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#NotificationPolicy")]
+#[derive(Debug, Clone, Default)]
+pub struct NotificationPolicy {
+    pub delivery: Option<String>,
+    pub filter: Option<NotificationFilter>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#NotificationFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct NotificationFilter {
+    pub priorities: Option<Vec<String>>,
+    pub source_association_ids: Option<Vec<String>>,
+    pub excluded_triage_outcomes: Option<Vec<String>>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#Association")]
 #[derive(Debug, Clone)]
 pub struct Association {
@@ -662,6 +685,7 @@ pub struct Association {
     pub service_id: String,
     pub configuration: ServiceConfiguration,
     pub capabilities: Option<std::collections::HashMap<String, CapabilityConfiguration>>,
+    pub notification_policy: Option<NotificationPolicy>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#GenericWebhook")]
@@ -908,6 +932,18 @@ pub const MONITOR_ACCOUNT_TYPE_VALUES: &[&str] = &["monitor"];
 
 /// The values `NewRelicRegion` accepts on the wire.
 pub const NEW_RELIC_REGION_VALUES: &[&str] = &["EU", "JP", "US"];
+
+
+/// The values `NotificationDeliveryStatus` accepts on the wire.
+pub const NOTIFICATION_DELIVERY_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `NotificationFilterPriority` accepts on the wire.
+pub const NOTIFICATION_FILTER_PRIORITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "LOW", "MEDIUM", "MINIMAL"];
+
+
+/// The values `NotificationFilterTriageOutcome` accepts on the wire.
+pub const NOTIFICATION_FILTER_TRIAGE_OUTCOME_VALUES: &[&str] = &["LINKED", "SKIPPED"];
 
 
 /// The values `OrderType` accepts on the wire.

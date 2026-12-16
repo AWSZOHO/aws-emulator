@@ -401,7 +401,7 @@ contents — read that shape in the model above when you need its own members.
 ## AssociateService
 
 - **Route:** `POST /v1/agentspaces/{agentSpaceId}/associations -> 201`
-- **Input:** `agentSpaceId` (string, pattern ^[a-zA-Z0-9-]{1,64}$, @httpLabel, required), `serviceId` (string, len 1..255, pattern ^[a-zA-Z0-9_-]+$, required), `configuration` (ServiceConfiguration, required), `capabilities` (map<CapabilityType,CapabilityConfiguration>)
+- **Input:** `agentSpaceId` (string, pattern ^[a-zA-Z0-9-]{1,64}$, @httpLabel, required), `serviceId` (string, len 1..255, pattern ^[a-zA-Z0-9_-]+$, required), `configuration` (ServiceConfiguration, required), `capabilities` (map<CapabilityType,CapabilityConfiguration>), `notificationPolicy` (NotificationPolicy)
 - **Output:** `association` (Association, required), `webhook` (GenericWebhook)
 - **Errors:** `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ValidationException (HTTP 400)`
 
@@ -416,7 +416,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateAssociation
 
 - **Route:** `PATCH /v1/agentspaces/{agentSpaceId}/associations/{associationId} -> 200`
-- **Input:** `agentSpaceId` (string, pattern ^[a-zA-Z0-9-]{1,64}$, @httpLabel, required), `associationId` (string, len 1..255, pattern ^[a-zA-Z0-9-]+$, @httpLabel, required), `configuration` (ServiceConfiguration, required), `capabilities` (map<CapabilityType,CapabilityConfiguration>)
+- **Input:** `agentSpaceId` (string, pattern ^[a-zA-Z0-9-]{1,64}$, @httpLabel, required), `associationId` (string, len 1..255, pattern ^[a-zA-Z0-9-]+$, @httpLabel, required), `configuration` (ServiceConfiguration, required), `capabilities` (map<CapabilityType,CapabilityConfiguration>), `notificationPolicy` (NotificationPolicy)
 - **Output:** `association` (Association, required), `webhook` (GenericWebhook)
 - **Errors:** `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ValidationException (HTTP 400)`
 

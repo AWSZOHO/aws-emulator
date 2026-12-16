@@ -41,6 +41,11 @@ without a declaration.
 `tests/all/asset_attribution_overlay.rs` pins the overlay against the snapshot — what it
 restates must still BE what the snapshot declares, and the only members it may add are
 those two — beside `tests/all/asset_wire_projection.rs`, which pins the attribution on the
-wire across every change that can be made to an asset. If the snapshot is ever refreshed
+wire across every change that can be made to an asset, and
+`tests/all/type_declarations_against_the_model.rs`, which pins every type module of the
+crate against the model it names: one declaration per shape, from a model that declares it,
+with the overlay's declarations in modules no refresh rewrites. A refresh that renders
+`Asset` into the generated `src/ops/types/shared_types.rs` beside the declaration here is
+what that last suite fails on. If the snapshot is ever refreshed
 with these members, the local declarations should give way to it: declare both shapes
 where the snapshot's own shapes live and delete this overlay.

@@ -18,6 +18,7 @@ pub struct AssociateServiceInput {
     pub service_id: String,
     pub configuration: ServiceConfiguration,
     pub capabilities: Option<std::collections::HashMap<String, CapabilityConfiguration>>,
+    pub notification_policy: Option<NotificationPolicy>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.devopsagent#AssociateServiceOutput")]
