@@ -49,7 +49,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::distribution_lifecycle::{
     call, emulator, is_version_token, Answer, Node, API_VERSION, HOST,
 };
-use crate::response_headers_policy_lifecycle::{assert_absent, escape, is_policy_id, text};
+use crate::response_headers_policy_lifecycle::{
+    assert_absent, escape, is_policy_id, policy_name_from, text,
+};
 
 // ---------------------------------------------------------------------------
 // Calling the cache policy surface
@@ -789,7 +791,7 @@ async fn ttls_out_of_order_or_negative_are_refused() {
     ];
 
     for (case, min_ttl, default_ttl, max_ttl, refused) in rows {
-        let name = format!("ttl-{}", case.replace(' ', "-"));
+        let name = policy_name_from(&format!("ttl-{case}"));
         let policy = Policy {
             case,
             name: name.clone(),
@@ -896,7 +898,7 @@ async fn a_comment_past_the_documented_bound_is_refused() {
     ];
 
     for (case, comment, refused) in rows {
-        let name = format!("comment-{}", case.replace(' ', "-"));
+        let name = policy_name_from(&format!("comment-{case}"));
         let policy = Policy {
             case,
             name: name.clone(),
@@ -1134,7 +1136,7 @@ async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
     ];
 
     for (case, headers, cookies, query_strings) in rows {
-        let name = format!("mismatch-{}", case.replace(' ', "-"));
+        let name = policy_name_from(&format!("mismatch-{case}"));
         let body = format!(
             "<CachePolicyConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
              <Name>{name}</Name><MinTTL>1</MinTTL>\

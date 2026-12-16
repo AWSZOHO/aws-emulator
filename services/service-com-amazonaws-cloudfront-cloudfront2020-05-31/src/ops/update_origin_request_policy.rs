@@ -35,6 +35,10 @@
 //!   `TooManyHeadersInOriginRequestPolicy`, `TooManyCookiesInOriginRequestPolicy` or
 //!   `TooManyQueryStringsInOriginRequestPolicy` (HTTP 400), the SAME bounds the create path
 //!   applies, since the lists are stored whole;
+//! * a `Name` carrying a character CloudFront does not admit in a policy name —
+//!   `InvalidArgument` (HTTP 400) naming the parameter, the SAME judgement the create path
+//!   makes, so a rename cannot store a name a create would have refused
+//!   ([`crate::state::is_policy_name`]);
 //! * a `Name` ANOTHER policy already holds — `OriginRequestPolicyConfig$Name` is "A unique
 //!   name to identify the origin request policy", so renaming a policy onto a name that is
 //!   taken is `OriginRequestPolicyAlreadyExists` (HTTP 409); the name this policy already
@@ -42,10 +46,9 @@
 //!
 //! Those are exactly the configuration constraints
 //! [`crate::ops::create_origin_request_policy`] refuses a payload with, so an update stores
-//! nothing the create would have refused and refuses nothing it accepts. `InvalidArgument`
-//! is unreachable for that reason: an `OriginRequestPolicyConfig` carries no member this
-//! service validates beyond those. `AccessDenied` is unreachable here, as it is
-//! from every other operation in this service: the emulator authorizes no caller.
+//! nothing the create would have refused and refuses nothing it accepts. `AccessDenied` is
+//! unreachable here, as it is from every other operation in this service: the emulator
+//! authorizes no caller.
 //!
 //! ## Shape of an operation
 //!
@@ -322,6 +325,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }
             }
+            .into());
+        }
+
+        // A policy name is written in the characters CloudFront admits in one, and the name
+        // travels with the configuration for the whole life of the policy, so a name outside
+        // that set is refused here exactly as the create path refuses it — before the stored
+        // name, its version token or its last-modified instant move.
+        if !crate::state::is_policy_name(&config.name) {
+            return Err(UpdateOriginRequestPolicyErrorModeled::InvalidArgument(
+                crate::state::policy_name_illegal_characters(),
+            )
             .into());
         }
 

@@ -20,7 +20,9 @@
 //! [`crate::state::HEADERS_A_RESPONSE_HEADERS_POLICY_CANNOT_REMOVE`]), on more response
 //! headers of the policy's own than CloudFront's published quota per policy
 //! (`TooManyCustomHeadersInResponseHeadersPolicy`,
-//! [`crate::state::MAX_CUSTOM_HEADERS_IN_RESPONSE_HEADERS_POLICY`]) and on a `Name` another
+//! [`crate::state::MAX_CUSTOM_HEADERS_IN_RESPONSE_HEADERS_POLICY`]), on a `Name` carrying a
+//! character CloudFront does not admit in a policy name (`InvalidArgument` naming the
+//! parameter, [`crate::state::is_policy_name`]) and on a `Name` another
 //! policy of the account already holds (`ResponseHeadersPolicyAlreadyExists`) — the same
 //! refusals the create of this record answers, over the same configuration, so an update
 //! cannot store a configuration a create would have refused. Each of them leaves the stored
@@ -313,6 +315,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // A policy name is written in the characters CloudFront admits in one, and the name
+        // travels with the configuration for the whole life of the policy, so a name outside
+        // that set is refused here exactly as the create path refuses it — before the stored
+        // name, its version token or its last-modified instant move.
+        if !crate::state::is_policy_name(&config.name) {
+            return Err(UpdateResponseHeadersPolicyErrorModeled::InvalidArgument(
+                crate::state::policy_name_illegal_characters(),
+            )
+            .into());
         }
 
         // "The name must be unique for response headers policies in this Amazon Web Services

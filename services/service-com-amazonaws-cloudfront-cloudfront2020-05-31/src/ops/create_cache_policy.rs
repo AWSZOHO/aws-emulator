@@ -6,7 +6,7 @@
 //! submitted configuration whole, and reports the record it stored, so a later read
 //! answers from that record rather than from the request being served.
 //!
-//! Four refusals are checked BEFORE anything is minted:
+//! The refusals, each one checked BEFORE anything is minted:
 //!
 //! * a list wrapper whose `Quantity` disagrees with the length of its `Items` —
 //!   `InconsistentQuantities`, the same rule every CloudFront list wrapper obeys
@@ -20,6 +20,10 @@
 //!   CloudFront's published per-policy quota allows ([`crate::state::MAX_HEADERS_IN_POLICY`])
 //!   — `TooManyHeadersInCachePolicy`, `TooManyCookiesInCachePolicy` or
 //!   `TooManyQueryStringsInCachePolicy`, each naming the list it refused;
+//! * a `Name` carrying a character CloudFront does not admit in a policy name —
+//!   `InvalidArgument` naming the parameter: the name travels with the policy for its whole
+//!   life, so one outside that set is refused before any policy is minted under it
+//!   ([`crate::state::is_policy_name`]);
 //! * a `Name` another policy already holds — `CachePolicyConfig$Name` is "A unique name to
 //!   identify the cache policy", so the second create under a name is
 //!   `CachePolicyAlreadyExists` rather than a second policy;
@@ -240,6 +244,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // list before anything is minted.
         if let Some(list) = crate::state::cache_policy_list_over_quota(&config) {
             return Err(cache_policy_list_refusal(list).into());
+        }
+
+        // A policy name is written in the characters CloudFront admits in one, and the name
+        // travels with the policy for its whole life, so a name outside that set names no
+        // policy at all and is refused before anything is minted.
+        if !crate::state::is_policy_name(&config.name) {
+            return Err(CreateCachePolicyErrorModeled::InvalidArgument(
+                crate::state::policy_name_illegal_characters(),
+            )
+            .into());
         }
 
         // "A unique name to identify the cache policy": a name identifies ONE policy, so a

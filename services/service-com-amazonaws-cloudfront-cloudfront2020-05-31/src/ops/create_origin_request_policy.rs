@@ -6,7 +6,7 @@
 //! the submitted configuration whole, and reports the record it stored, so a later read
 //! answers from that record rather than from the request being served.
 //!
-//! Three refusals are checked BEFORE anything is minted:
+//! The refusals, each one checked BEFORE anything is minted:
 //!
 //! * a list wrapper whose `Quantity` disagrees with the length of its `Items` —
 //!   `InconsistentQuantities`, the same rule every CloudFront list wrapper obeys
@@ -15,23 +15,22 @@
 //!   published per-policy quota allows ([`crate::state::MAX_HEADERS_IN_POLICY`]) —
 //!   `TooManyHeadersInOriginRequestPolicy`, `TooManyCookiesInOriginRequestPolicy` or
 //!   `TooManyQueryStringsInOriginRequestPolicy`, each naming the list it refused;
+//! * a `Name` carrying a character CloudFront does not admit in a policy name —
+//!   `InvalidArgument` naming the parameter: the name travels with the policy for its whole
+//!   life, so one outside that set is refused before any policy is minted under it
+//!   ([`crate::state::is_policy_name`]);
 //! * a `Name` another policy already holds — `OriginRequestPolicyConfig$Name` is "A unique
 //!   name to identify the origin request policy", so the second create under a name is
 //!   `OriginRequestPolicyAlreadyExists` rather than a second policy;
 //! * more policies than this emulator holds
 //!   ([`crate::state::MAX_ORIGIN_REQUEST_POLICIES`]) — `TooManyOriginRequestPolicies`.
 //!
-//! Two further modelled errors are deliberately unreachable from this handler, so a reader
-//! does not take them for omissions:
+//! One further modelled error is deliberately unreachable from this handler, so a reader
+//! does not take it for an omission:
 //!
 //! * `AccessDenied` — this emulator authorizes no caller. The request boundary verifies the
 //!   signature, and no operation in this service consults a principal, so there is no
 //!   permission for this one to refuse on.
-//! * `InvalidArgument` — the model constrains no member of `OriginRequestPolicyConfig` (no
-//!   `@length`, `@pattern` or `@range`; the three behaviour members are enums, which the
-//!   framework refuses before this handler runs), and CloudFront publishes no syntax for a
-//!   policy name, a header, a cookie or a query string name. A rule invented here would,
-//!   again, refuse what the service accepts.
 //!
 //! ## Shape of an operation
 //!
@@ -230,6 +229,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before anything is minted.
         if let Some(list) = crate::state::origin_request_policy_list_over_quota(&config) {
             return Err(origin_request_policy_list_refusal(list).into());
+        }
+
+        // A policy name is written in the characters CloudFront admits in one, and the name
+        // travels with the policy for its whole life, so a name outside that set names no
+        // policy at all and is refused before anything is minted.
+        if !crate::state::is_policy_name(&config.name) {
+            return Err(CreateOriginRequestPolicyErrorModeled::InvalidArgument(
+                crate::state::policy_name_illegal_characters(),
+            )
+            .into());
         }
 
         // "A unique name to identify the origin request policy": a name identifies ONE

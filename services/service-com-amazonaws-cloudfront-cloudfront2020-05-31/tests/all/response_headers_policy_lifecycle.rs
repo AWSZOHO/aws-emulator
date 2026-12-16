@@ -335,6 +335,26 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// A policy name derived from arbitrary descriptive text: every character the service does not
+/// admit in a policy name becomes a dash, so a row whose subject is something else entirely can
+/// name its policy after its own case description.
+///
+/// CloudFront admits ASCII letters, digits, dashes and underscores in the `Name` a policy's
+/// configuration identifies it by (`state::is_policy_name`, asserted over both sides of the rule
+/// in [`crate::policy_name_character_set`]). `pub(crate)` so every suite that names a policy
+/// after its case reads the alphabet from here rather than growing a copy.
+pub(crate) fn policy_name_from(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 /// Every value `ReferrerPolicyList` admits. Taken from the crate's own model-derived
 /// catalog (`ops::types::REFERRER_POLICY_LIST_VALUES`, which
 /// `smithy_query(query="shape",shape="ReferrerPolicyList")` reports the same values for)
@@ -1406,7 +1426,7 @@ async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
     ];
 
     for (case, fragment) in rows {
-        let name = format!("mismatch-{}", case.replace(' ', "-"));
+        let name = policy_name_from(&format!("mismatch-{case}"));
         let body = format!(
             "<ResponseHeadersPolicyConfig \
              xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
@@ -1513,7 +1533,7 @@ async fn a_sampling_rate_outside_the_modelled_range_is_refused() {
     for (case, rate) in [("the lower bound", 0.0), ("the upper bound", 100.0), ("a rate inside the range", 12.5)] {
         let policy = Policy {
             case,
-            name: format!("sampling-{rate}"),
+            name: policy_name_from(&format!("sampling-{rate}")),
             server_timing: Some(ServerTiming {
                 enabled: true,
                 sampling_rate: Some(rate),
@@ -1544,7 +1564,7 @@ async fn a_sampling_rate_outside_the_modelled_range_is_refused() {
         ("one past the upper bound", 100.5),
         ("one past the lower bound", -0.5),
     ] {
-        let name = format!("sampling-out-of-range-{rate}");
+        let name = policy_name_from(&format!("sampling-out-of-range-{rate}"));
         let policy = Policy {
             case,
             name: name.clone(),

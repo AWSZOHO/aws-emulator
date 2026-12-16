@@ -31,6 +31,10 @@
 //!   ([`crate::state::MAX_HEADERS_IN_POLICY`]) — `TooManyHeadersInCachePolicy`,
 //!   `TooManyCookiesInCachePolicy` or `TooManyQueryStringsInCachePolicy` (HTTP 400), the
 //!   SAME bounds the create path applies, since the lists are stored whole;
+//! * a `Name` carrying a character CloudFront does not admit in a policy name —
+//!   `InvalidArgument` (HTTP 400) naming the parameter, the SAME judgement the create path
+//!   makes, so a rename cannot store a name a create would have refused
+//!   ([`crate::state::is_policy_name`]);
 //! * a `Name` ANOTHER policy already holds — `CachePolicyConfig$Name` is "A unique name to
 //!   identify the cache policy", so renaming a policy onto a name that is taken is
 //!   `CachePolicyAlreadyExists` (HTTP 409); the name this policy already holds is its own,
@@ -320,6 +324,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }
             }
+            .into());
+        }
+
+        // A policy name is written in the characters CloudFront admits in one, and the name
+        // travels with the configuration for the whole life of the policy, so a name outside
+        // that set is refused here exactly as the create path refuses it — before the stored
+        // name, its version token or its last-modified instant move.
+        if !crate::state::is_policy_name(&config.name) {
+            return Err(UpdateCachePolicyErrorModeled::InvalidArgument(
+                crate::state::policy_name_illegal_characters(),
+            )
             .into());
         }
 

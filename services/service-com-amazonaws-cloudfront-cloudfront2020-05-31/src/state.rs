@@ -4702,6 +4702,13 @@ pub use response_headers_policy_header_lists::*;
 mod wire_timestamps;
 pub use wire_timestamps::*;
 
+/// The NAME a cache, origin request or response headers POLICY is identified by: the characters
+/// CloudFront admits in one, judged once for every payload that states such a configuration. A
+/// SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+mod policy_names;
+pub use policy_names::*;
+
 /// The version tokens a CONTINUOUS DEPLOYMENT POLICY has stood at, and what an `If-Match`
 /// carrying one of them — or carrying a token the policy never stood at — says about the
 /// policy. A SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name
