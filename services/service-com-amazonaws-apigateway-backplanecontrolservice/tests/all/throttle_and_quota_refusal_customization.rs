@@ -31,6 +31,11 @@
 //! the customization carries (a status alone, a template alone, a header alone, all three),
 //! and the status code it moves the answer to.
 //!
+//! Beside that, one api customizing BOTH metering classes at once shows that the two are told
+//! apart: a request the stage's own throttle sheds is answered through `THROTTLED` and one past
+//! the plan's budget through `QUOTA_EXCEEDED`, each with its own status, header and message,
+//! over every period a quota may be counted in and every budget it may state for one.
+//!
 //! Nothing here waits on the clock: every throttled row either admits nothing at all
 //! (burst 0) or refills at a thousandth of a request per second, so a shed request is a fact
 //! about the bucket and not about how fast the host runs.
@@ -52,6 +57,13 @@ const STAGE: &str = "shaped";
 
 /// The path the refused method sits on.
 const ROUTE: &str = "metered";
+
+/// The path of the method no limit is in force for: what proves a limit is the serving
+/// method's and not the stage's.
+const OPEN_ROUTE: &str = "open";
+
+/// The path of the method the stage's own throttle closes outright.
+const SHED_ROUTE: &str = "shed";
 
 /// That resource path as a `methodSettings` pointer writes it: "any slash ("/") character
 /// appearing in path names must be escaped with "~1"" (`PatchOperation$path`).
@@ -255,6 +267,44 @@ fn customization(row: &Row) -> Value {
     Value::Object(request)
 }
 
+/// One `MOCK` `GET` on `route` under `root`, answering `body` when it is served; `keyed` is
+/// the method's own `apiKeyRequired`.
+///
+/// The one stand-up every case in this suite builds a route from: the shared
+/// [`crate::execute_api_data_plane::mock_method`] declares neither of the two things a case
+/// here needs — the method's `apiKeyRequired` and the `MOCK` integration's own
+/// `requestTemplates`, which is what selects the integration response a served request is
+/// answered through.
+async fn mock_route(gateway: &Gateway, api: &str, root: &str, route: &str, keyed: bool, body: &str) {
+    let resource = resource_under(gateway, api, root, route).await;
+    put_method(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        json!({ "authorizationType": "NONE", "apiKeyRequired": keyed }),
+    )
+    .await;
+    put_integration(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        json!({ "type": "MOCK", "requestTemplates": { JSON: r#"{"statusCode": 200}"# } }),
+    )
+    .await;
+    method_response(gateway, api, &resource, "GET", "200", json!({})).await;
+    integration_response(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        "200",
+        json!({ "responseTemplates": json_template(body) }),
+    )
+    .await;
+}
+
 /// `UpdateStage` for [`STAGE`] of `api` with `operations`, asserting the modelled 200.
 async fn update_stage(gateway: &Gateway, api: &str, case: &str, operations: Vec<Value>) {
     let answer = gateway
@@ -276,33 +326,7 @@ async fn update_stage(gateway: &Gateway, api: &str, case: &str, operations: Vec<
 /// the key value a metered row presents.
 async fn stood_up(gateway: &Gateway, row: &Row) -> (String, Option<String>) {
     let (api, root) = create_api(gateway, "throttle-quota-customization").await;
-    let resource = resource_under(gateway, &api, &root, ROUTE).await;
-    put_method(
-        gateway,
-        &api,
-        &resource,
-        "GET",
-        json!({ "authorizationType": "NONE", "apiKeyRequired": row.source.keyed() }),
-    )
-    .await;
-    put_integration(
-        gateway,
-        &api,
-        &resource,
-        "GET",
-        json!({ "type": "MOCK", "requestTemplates": { JSON: r#"{"statusCode": 200}"# } }),
-    )
-    .await;
-    method_response(gateway, &api, &resource, "GET", "200", json!({})).await;
-    integration_response(
-        gateway,
-        &api,
-        &resource,
-        "GET",
-        "200",
-        json!({ "responseTemplates": json_template(SERVED) }),
-    )
-    .await;
+    mock_route(gateway, &api, &root, ROUTE, row.source.keyed(), SERVED).await;
 
     // Customized BEFORE the deployment: a stage answers from the snapshot it serves.
     let customized =
@@ -477,32 +501,14 @@ async fn an_uncustomized_type_keeps_its_default_answer_beside_the_customized_one
     let case = "a customized THROTTLED beside an uncustomized MISSING_AUTHENTICATION_TOKEN";
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "throttle-quota-uncustomized").await;
-    for route in ["open", ROUTE] {
-        let resource = resource_under(&gateway, &api, &root, route).await;
-        put_method(
+    for route in [OPEN_ROUTE, ROUTE] {
+        mock_route(
             &gateway,
             &api,
-            &resource,
-            "GET",
-            json!({ "authorizationType": "NONE" }),
-        )
-        .await;
-        put_integration(
-            &gateway,
-            &api,
-            &resource,
-            "GET",
-            json!({ "type": "MOCK", "requestTemplates": { JSON: r#"{"statusCode": 200}"# } }),
-        )
-        .await;
-        method_response(&gateway, &api, &resource, "GET", "200", json!({})).await;
-        integration_response(
-            &gateway,
-            &api,
-            &resource,
-            "GET",
-            "200",
-            json!({ "responseTemplates": json_template(&format!("{{\"at\":\"{route}\"}}")) }),
+            &root,
+            route,
+            false,
+            &format!("{{\"at\":\"{route}\"}}"),
         )
         .await;
     }
@@ -549,7 +555,7 @@ async fn an_uncustomized_type_keeps_its_default_answer_beside_the_customized_one
     .await;
 
     // The route no throttle is in force for is served, and carries no customization's header.
-    let served = invoke(&gateway, &api, "GET", &format!("/{STAGE}/open"), &[]).await;
+    let served = invoke(&gateway, &api, "GET", &format!("/{STAGE}/{OPEN_ROUTE}"), &[]).await;
     assert_eq!(
         (served.status, served.body.as_str()),
         (200, r#"{"at":"open"}"#),
@@ -634,5 +640,247 @@ async fn an_uncustomized_type_keeps_its_default_answer_beside_the_customized_one
              defaultResponse {default_response}, got {:?}",
             read.body["defaultResponse"]
         );
+    }
+}
+
+/// The periods a usage plan's quota may be stated for, each of which the metering period is
+/// counted over.
+///
+/// Source: `smithy_query(query="shape", shape="QuotaPeriodType")`, whose values are DAY, WEEK
+/// and MONTH, read by `QuotaSettings$period` ("The time period in which the limit applies").
+///
+/// Beside each period is the BUDGET the plan states for it — "the target maximum number of
+/// requests that can be made in a given time period" (`QuotaSettings$limit`) — which the rows
+/// also differ along, so a row is passed only by a plan that COUNTS the key's requests rather
+/// than by one that refuses the second of them whatever the budget.
+const QUOTA_BUDGETS: [(&str, usize); 3] = [("DAY", 1), ("WEEK", 2), ("MONTH", 3)];
+
+/// The two customizations an api carries below: each metering refusal's own type beside the
+/// status its customization moves the answer to.
+const BOTH_CLASSES: [(&str, &str); 2] = [("THROTTLED", "503"), ("QUOTA_EXCEEDED", "402")];
+
+/// What a row's template renders for `response_type`: the type's own name and the quoted
+/// default message of that class.
+fn rendered_refusal(response_type: &str, message: &str) -> String {
+    format!(
+        "{{\"refusal\":\"{}\",\"type\":\"{response_type}\",\"detail\":\"{message}\"}}",
+        literal_of(response_type)
+    )
+}
+
+/// RULE, over the two refusals of the metering steps answered by ONE api that customizes both:
+/// the rate shed is answered through `THROTTLED` and the spent metering period through
+/// `QUOTA_EXCEEDED`, so each carries its OWN customization's status, header and rendered body,
+/// with `$context.error.messageString` bound to that class's own default message — the two are
+/// never answered as one another, and a method no limit is in force for is still served.
+///
+/// The rows differ along the period the quota is counted over and along the budget it states
+/// for that period ([`QUOTA_BUDGETS`]): every request within the budget is served and the one
+/// past it is refused, so the count is what decides the refusal.
+#[tokio::test]
+async fn the_two_metering_refusals_are_distinguished_on_one_customizing_api() {
+    for (period, budget) in QUOTA_BUDGETS {
+        // One emulator per row: a bucket and a metering period belong to their api's stage.
+        let case = format!("a quota of {budget} request(s) per {period} beside a closed method");
+        let case = case.as_str();
+        let gateway = Gateway::new();
+        let (api, root) = create_api(&gateway, "throttle-quota-classes").await;
+        for (route, keyed) in [(OPEN_ROUTE, false), (SHED_ROUTE, false), (ROUTE, true)] {
+            mock_route(
+                &gateway,
+                &api,
+                &root,
+                route,
+                keyed,
+                &format!("{{\"at\":\"{route}\"}}"),
+            )
+            .await;
+        }
+
+        // Both classes customized, each to a status of its own, before the deployment.
+        for (response_type, status) in BOTH_CLASSES {
+            let literal = literal_of(response_type);
+            let answer = put_gateway_response(
+                &gateway,
+                &api,
+                response_type,
+                json!({
+                    "statusCode": status,
+                    "responseParameters": {
+                        format!("gatewayresponse.header.{REFUSAL_HEADER}"): format!("'{literal}'"),
+                    },
+                    "responseTemplates": refusal_template(&literal),
+                }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 201,
+                "case {case:?}: expected 201 from PutGatewayResponse({response_type}), got {} \
+                 with {:?}",
+                answer.status, answer.body
+            );
+        }
+        deploy(&gateway, &api, STAGE).await;
+
+        // The pair AWS publishes as the way to admit nothing through one method, in force for
+        // the shed route alone.
+        update_stage(
+            &gateway,
+            &api,
+            case,
+            vec![
+                json!({
+                    "op": "replace",
+                    "path": format!("/~1{SHED_ROUTE}/GET/throttling/rateLimit"),
+                    "value": "0",
+                }),
+                json!({
+                    "op": "replace",
+                    "path": format!("/~1{SHED_ROUTE}/GET/throttling/burstLimit"),
+                    "value": "0",
+                }),
+            ],
+        )
+        .await;
+
+        // An enabled key metered over this api's stage, with the row's budget for the period
+        // and a throttle far above the rate this test sends at, so what refuses the request
+        // past the budget is the QUOTA and not a rate.
+        let value = "q".repeat(40);
+        let created = create_key(
+            &gateway,
+            case,
+            json!({ "name": "classes", "value": value, "enabled": true }),
+        )
+        .await;
+        let key_id = string_member(&created, "id", case);
+        let plan = create_usage_plan(
+            &gateway,
+            case,
+            json!({
+                "name": format!("plan-{period}"),
+                "apiStages": [{ "apiId": api, "stage": STAGE }],
+                "quota": { "limit": budget, "offset": 0, "period": period },
+                "throttle": unthrottled(),
+            }),
+        )
+        .await;
+        let plan = string_member(&plan, "id", case);
+        let bound = create_usage_plan_key(&gateway, &plan, &key_id, API_KEY_TYPE).await;
+        assert_eq!(
+            bound.status, 201,
+            "case {case:?}: expected 201 from CreateUsagePlanKey, got {} with {:?}",
+            bound.status, bound.body
+        );
+
+        // The method no limit is in force for is served, and carries no refusal's header.
+        let served = invoke(&gateway, &api, "GET", &format!("/{STAGE}/{OPEN_ROUTE}"), &[]).await;
+        assert_eq!(
+            (served.status, served.body.as_str(), served.header(REFUSAL_HEADER_LOWER)),
+            (200, r#"{"at":"open"}"#, None),
+            "case {case:?}: expected the open method served with no refusal header, got {} with \
+             {:?} and {:?}",
+            served.status,
+            served.body,
+            served.header(REFUSAL_HEADER_LOWER)
+        );
+
+        // The closed method is shed through the THROTTLED customization.
+        let shed = invoke(&gateway, &api, "GET", &format!("/{STAGE}/{SHED_ROUTE}"), &[]).await;
+        let (_, throttled_message) = THROTTLED;
+        assert_eq!(
+            (shed.status, shed.body.as_str(), shed.header(REFUSAL_HEADER_LOWER)),
+            (
+                503,
+                rendered_refusal("THROTTLED", throttled_message).as_str(),
+                Some("throttled")
+            ),
+            "case {case:?}: expected the customized THROTTLED answer, got {} with {:?} and {:?}",
+            shed.status,
+            shed.body,
+            shed.header(REFUSAL_HEADER_LOWER)
+        );
+
+        // The keyed method: every request within the period's budget is served, and the one
+        // past it is answered through the OTHER type, with that class's own message.
+        for spent in 0..budget {
+            let served = send(&gateway, &api, Some(&value)).await;
+            assert_eq!(
+                (
+                    served.status,
+                    served.body.as_str(),
+                    served.header(REFUSAL_HEADER_LOWER)
+                ),
+                (200, r#"{"at":"metered"}"#, None),
+                "case {case:?}: expected request {} of the period's budget served, got {} with \
+                 {:?} and {:?}",
+                spent + 1,
+                served.status,
+                served.body,
+                served.header(REFUSAL_HEADER_LOWER)
+            );
+        }
+        let spent = send(&gateway, &api, Some(&value)).await;
+        let (_, quota_message) = QUOTA_EXCEEDED;
+        assert_eq!(
+            (spent.status, spent.body.as_str(), spent.header(REFUSAL_HEADER_LOWER)),
+            (
+                402,
+                rendered_refusal("QUOTA_EXCEEDED", quota_message).as_str(),
+                Some("quota_exceeded")
+            ),
+            "case {case:?}: expected the customized QUOTA_EXCEEDED answer, got {} with {:?} and \
+             {:?}",
+            spent.status,
+            spent.body,
+            spent.header(REFUSAL_HEADER_LOWER)
+        );
+
+        // The two are told apart by what the gateway response bound to the type's own message:
+        // a spent budget is never worded as a rate shed.
+        assert_ne!(
+            spent.body, shed.body,
+            "case {case:?}: expected the spent budget worded as its own class, got the shed \
+             answer {:?}",
+            spent.body
+        );
+
+        // A path the deployment holds no method for is answered through a type this api did
+        // NOT customize, so it keeps its own default answer and carries neither header.
+        let unmapped = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
+        let (missing_status, missing_message) = MISSING_AUTHENTICATION_TOKEN;
+        // The default body of this response type, which the endpoint terminates with a single
+        // newline, as the sibling case above pins; a rendered template carries none.
+        let default_body = format!("{{\"message\":\"{missing_message}\"}}\n");
+        assert_eq!(
+            (
+                unmapped.status,
+                unmapped.body.as_str(),
+                unmapped.header(REFUSAL_HEADER_LOWER)
+            ),
+            (missing_status, default_body.as_str(), None),
+            "case {case:?}: expected the uncustomized default answer, got {} with {:?} and {:?}",
+            unmapped.status,
+            unmapped.body,
+            unmapped.header(REFUSAL_HEADER_LOWER)
+        );
+
+        // And the control plane reports each customized type's own stored status, no longer as
+        // the default response.
+        for (response_type, status) in BOTH_CLASSES {
+            let read = get_gateway_response(&gateway, &api, response_type).await;
+            assert_eq!(
+                (
+                    read.status,
+                    read.body["statusCode"].clone(),
+                    read.body["defaultResponse"].clone()
+                ),
+                (200, json!(status), json!(false)),
+                "case {case:?}: expected GetGatewayResponse({response_type}) to report \
+                 {status:?} and defaultResponse false, got {} with {:?}",
+                read.status,
+                read.body
+            );
+        }
     }
 }
