@@ -3010,11 +3010,24 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
         self.sequence_counter
     }
 
+    /// Mint `count` ids for records the ACCOUNT holds at once, the way
+    /// [`Self::reserve_sub_resource_ids`] mints a batch for records held under a parent:
+    /// each id in the batch names one of those records, so they are drawn distinct from one
+    /// another; see [`Self::mint_id`] for the width.
+    pub fn reserve_ids(&mut self, count: usize) -> Vec<String> {
+        identifier::drawn_distinct_ids(identifier::ACCOUNT_RECORD_ID_LEN, count)
+    }
+
     /// Mint `count` ids for records held UNDER an existing parent at once, so a handler that
     /// needs several can take the store lock once and then do its work — building a cloned
     /// resource tree, say — with the lock released; see [`Self::mint_sub_resource_id`].
+    ///
+    /// Each id in the batch names ONE of those records: the ids are drawn distinct from one
+    /// another ([`identifier::drawn_distinct_ids`]), because two records handed the same id
+    /// would be stored as one. A batch the draw could not fill comes back short, which the
+    /// caller answers as a state it cannot serve.
     pub fn reserve_sub_resource_ids(&mut self, count: usize) -> Vec<String> {
-        (0..count).map(|_| self.mint_sub_resource_id()).collect()
+        identifier::drawn_distinct_ids(identifier::SUB_RESOURCE_ID_LEN, count)
     }
 
     /// Drop every usage plan association that names `key_id`, answering how many plans

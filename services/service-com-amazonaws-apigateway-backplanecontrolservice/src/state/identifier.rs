@@ -13,6 +13,8 @@
 //!
 //! The record keeps the id it was drawn: the handler that mints one stores it with the
 //! record, so every later read, listing and cross-reference reports the same characters.
+//! A call that mints for SEVERAL records at once hands each of them a different id
+//! ([`drawn_distinct_ids`]), because two records sharing an id would be one record.
 
 use rand::Rng;
 
@@ -45,6 +47,42 @@ pub fn drawn_id(width: usize) -> String {
     (0..width)
         .map(|_| char::from(ID_ALPHABET[generator.random_range(0..ID_ALPHABET.len())]))
         .collect()
+}
+
+/// How many draws beyond `count` a batch of distinct ids may spend on repeats, over and
+/// above one spare per id asked for: the budget that caps the work whatever the draws land
+/// on, so the loop filling a batch is bounded by the batch and not by the draws.
+const BATCH_DRAW_SLACK: usize = 64;
+
+/// `count` ids of `width`, each drawn as [`drawn_id`] draws one, and no two of them the
+/// same word.
+///
+/// What ADDRESSES a record addresses exactly one record, so a single call that assigns
+/// identifiers to several records assigns a different identifier to each. Independent draws
+/// are not a permutation — two of them may land on the same word, and at the narrower width
+/// a batch as large as a record kind's own quota does so about once in a thousand batches
+/// (the birthday bound, count^2 / 2 / 36^width) — so a draw repeating a word already in the
+/// batch is DISCARDED and another drawn in its place, rather than handed to a second record
+/// that would then displace the first.
+///
+/// Bounded: at most one spare draw per id asked for plus [`BATCH_DRAW_SLACK`], which a
+/// batch spends only on repeats and is far more than the handful the bound above predicts.
+/// A batch that cannot be filled inside that budget is handed back SHORT, so the caller
+/// answers a state it cannot serve rather than storing two records under one id.
+pub fn drawn_distinct_ids(width: usize, count: usize) -> Vec<String> {
+    let budget = count.saturating_mul(2).saturating_add(BATCH_DRAW_SLACK);
+    let mut drawn: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+    let mut ids: Vec<String> = Vec::new();
+    for _ in 0..budget {
+        if ids.len() == count {
+            break;
+        }
+        let id = drawn_id(width);
+        if drawn.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// The `width`-character word `bytes` spells in the alphabet above, one character per byte —
@@ -121,6 +159,45 @@ mod tests {
                     word,
                     base36_word(bytes, width),
                     "case {case:?} at width {width}: expected the same word twice"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_of_assigned_ids_holds_no_word_twice() {
+        // Rows differ along how many ids ONE call asks for: none, one, a handful, the
+        // largest batch this service mints in a single call (one id per documentation part
+        // an API may hold, where independent draws repeat a word in about one batch in a
+        // thousand) and a batch far larger than any it mints, where they repeat one in
+        // nearly every run — the row that fails unless the repeat is discarded.
+        for count in [0usize, 1, 7, 2_000, 150_000] {
+            for width in [SUB_RESOURCE_ID_LEN, ACCOUNT_RECORD_ID_LEN] {
+                let ids = drawn_distinct_ids(width, count);
+                assert_eq!(
+                    ids.len(),
+                    count,
+                    "case {count} ids at width {width}: expected one id per record asked \
+                     for, got {}",
+                    ids.len()
+                );
+                let distinct: std::collections::BTreeSet<&String> = ids.iter().collect();
+                assert_eq!(
+                    distinct.len(),
+                    count,
+                    "case {count} ids at width {width}: expected a distinct id per record, \
+                     got {} distinct of {}",
+                    distinct.len(),
+                    ids.len()
+                );
+                assert!(
+                    ids.iter().all(|id| id.chars().count() == width
+                        && id
+                            .chars()
+                            .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit())),
+                    "case {count} ids at width {width}: every id in a batch is spelled as \
+                     one drawn on its own, got {:?}",
+                    ids.iter().find(|id| id.chars().count() != width)
                 );
             }
         }

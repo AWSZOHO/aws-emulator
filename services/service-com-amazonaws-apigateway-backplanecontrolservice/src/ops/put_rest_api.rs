@@ -3240,22 +3240,22 @@ impl ReservedIds {
         Self {
             resources: store.reserve_sub_resource_ids(planned),
             resource_sequences: (0..planned).map(|_| store.next_sequence()).collect(),
-            request_validators: definition
-                .request_validators
-                .iter()
-                .map(|_| (store.mint_id(), store.next_sequence()))
+            request_validators: store
+                .reserve_ids(definition.request_validators.len())
+                .into_iter()
+                .map(|id| (id, store.next_sequence()))
                 .collect(),
-            models: definition
-                .models
-                .iter()
-                .map(|_| (store.mint_sub_resource_id(), store.next_sequence()))
+            models: store
+                .reserve_sub_resource_ids(definition.models.len())
+                .into_iter()
+                .map(|id| (id, store.next_sequence()))
                 .collect(),
             // An authorizer is a record held UNDER an api, so it is minted at the width
             // `CreateAuthorizer` mints one at.
-            authorizers: definition
-                .authorizers
-                .iter()
-                .map(|_| (store.mint_sub_resource_id(), store.next_sequence()))
+            authorizers: store
+                .reserve_sub_resource_ids(definition.authorizers.len())
+                .into_iter()
+                .map(|id| (id, store.next_sequence()))
                 .collect(),
         }
     }
