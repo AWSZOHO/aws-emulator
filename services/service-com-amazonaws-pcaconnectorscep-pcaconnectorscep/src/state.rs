@@ -932,26 +932,44 @@ pub fn remember_token(
     );
 }
 
+/// One field of a value that is supposed to be an ARN, as `field` picks it off the six
+/// fields the tree's single reading of the ARN form reports
+/// ([`::service_common::arn::parse`]) — `None` for a value that is not a well-formed ARN at
+/// all, and for one whose field is EMPTY, which AWS writes for a partition-global or
+/// account-less resource and which therefore places no resource anywhere.
+///
+/// The ONE place this service takes a field off an ARN, so the readers below are three
+/// choices of field rather than three readings of the form: the Region gate every lookup
+/// passes through ([`ComAmazonawsPcaconnectorscepPcaconnectorscepState::connector`]) and the
+/// placement a create reads a referenced CA's ARN for ([`private_ca_failure_reason`]) cannot
+/// disagree about which values are ARNs.
+fn arn_field<'a>(
+    arn: &'a str,
+    field: impl FnOnce(::service_common::arn::Arn<'a>) -> &'a str,
+) -> Option<&'a str> {
+    Some(field(::service_common::arn::parse(arn)?)).filter(|value| !value.is_empty())
+}
+
 /// The Region segment of an ARN: field four of
 /// `arn:<partition>:<service>:<region>:<account>:<resource>`, which is where both
-/// `ConnectorArn`'s and `ChallengeArn`'s own patterns put it. `None` for a string that
-/// carries no non-empty Region segment there.
+/// `ConnectorArn`'s and `ChallengeArn`'s own patterns put it. `None` for a value that is not
+/// an ARN, and for one that carries no non-empty Region segment ([`arn_field`]).
 pub fn arn_region(arn: &str) -> Option<&str> {
-    arn.split(':').nth(3).filter(|region| !region.is_empty())
+    arn_field(arn, |fields| fields.region)
 }
 
 /// The partition segment of an ARN: field two of
-/// `arn:<partition>:<service>:<region>:<account>:<resource>`. `None` for a string that
-/// carries no non-empty partition segment there.
+/// `arn:<partition>:<service>:<region>:<account>:<resource>`. `None` for a value that is not
+/// an ARN, and for one that carries no non-empty partition segment ([`arn_field`]).
 pub fn arn_partition(arn: &str) -> Option<&str> {
-    arn.split(':').nth(1).filter(|partition| !partition.is_empty())
+    arn_field(arn, |fields| fields.partition)
 }
 
 /// The account segment of an ARN: field five of
-/// `arn:<partition>:<service>:<region>:<account>:<resource>`. `None` for a string that
-/// carries no non-empty account segment there.
+/// `arn:<partition>:<service>:<region>:<account>:<resource>`. `None` for a value that is not
+/// an ARN, and for one that carries no non-empty account segment ([`arn_field`]).
 pub fn arn_account(arn: &str) -> Option<&str> {
-    arn.split(':').nth(4).filter(|account| !account.is_empty())
+    arn_field(arn, |fields| fields.account)
 }
 
 /// Why the private CA an ARN names cannot be linked by a connector created in `region`, as
