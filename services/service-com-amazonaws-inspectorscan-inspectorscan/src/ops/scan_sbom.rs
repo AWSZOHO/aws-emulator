@@ -1094,8 +1094,19 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
     let _properties = submitted_properties(metadata)?;
     match submitted_tools(metadata)? {
         SubmittedTools::Absent => {}
+        // The 1.5 object form states the tools as COMPONENTS of the report, at
+        // the very member the deprecated array form below is carried over into,
+        // and the report keeps that array verbatim — so its entries, and
+        // everything nested under them, are read by the rule every carried-over
+        // component subtree is read by, exactly as the array beside them
+        // (`services`) is read by the rule its own member type states. Both
+        // array members of the object are read here, so two siblings of one
+        // object are not decided by different rules.
         SubmittedTools::Object(tools) => {
             let _services = submitted_services(tools)?;
+            if let Some(components) = submitted_components(tools)? {
+                validate_component_subtree(components, 0)?;
+            }
         }
         // Each entry of the deprecated 1.4 array form is carried over into the
         // report as a tool component, so its own members are read through the
