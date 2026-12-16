@@ -86,10 +86,11 @@ pub use usage_window::*;
 /// (dimension, hour), so the hour its instant falls in is what the ledger is searched
 /// over for it ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::dedup_entry_in_hour`]).
 /// A `MeterUsage` request that carries a token is validated by that token instead (see
-/// that operation's module docs) — but the hour is still the form its reported instant
-/// is COMPARED in, because "requests that are identical after the Timestamp is rounded
-/// down" is what the operation states identity to be: that is how
-/// [`meter_usage_fingerprint`] takes the instant a token's request reported.
+/// that operation's module docs), and nothing in this bucket reaches that regime: "The
+/// Timestamp request parameter is not rounded down to the hour and is not used for
+/// duplicate validation" is the model's statement about exactly that request, so the
+/// instant a token's request reported is compared as the value the caller passed (see
+/// [`meter_usage_fingerprint`]).
 ///
 /// `BatchMeterUsage` states no rounding of its own, and nothing in this bucket belongs
 /// to it: a usage record is "a quantity of usage for a given product, customer, dimension
@@ -701,13 +702,15 @@ pub fn registration_signature(
 /// `MeterUsageRequest$ClientToken`: "Passing the same value to a later call to an
 /// operation requires that you also pass the same value for all other parameters" —
 /// so this is what a replay is compared against, and it compares the request in its
-/// NORMALIZED form, the one the operation states:
+/// NORMALIZED form, which normalizes only what the model says carries no meaning of its
+/// own:
 ///
-/// * the reported instant counts as the hour it falls in ([`hour_bucket`]) — "For
-///   requests that are identical after the Timestamp is rounded down, the API is
-///   idempotent and returns the metering record ID" is the model's one statement of what
-///   makes two of this operation's requests identical, and the raw second it arrived as
-///   is compared by no rule the operation states;
+/// * the reported instant is the VALUE the request passed for `Timestamp`, to the second,
+///   because in the regime a `ClientToken` selects "The Timestamp request parameter is not
+///   rounded down to the hour and is not used for duplicate validation" — the once-per-hour
+///   rounding is the token-LESS regime's, where the hour index
+///   ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::dedup_entry_in_hour`])
+///   is what de-duplicates, so it is no part of what a retried token is compared against;
 /// * the allocations are the SET of buckets they split the quantity into
 ///   ([`allocation_buckets`]), tags and buckets alike unordered, because a set's wire
 ///   order carries no meaning;
@@ -726,7 +729,7 @@ pub fn meter_usage_fingerprint(
     let mut hasher = DefaultHasher::new();
     product_code.hash(&mut hasher);
     dimension.hash(&mut hasher);
-    hour_bucket(timestamp_secs).hash(&mut hasher);
+    timestamp_secs.hash(&mut hasher);
     quantity.hash(&mut hasher);
     // A `Vec`'s own hash carries its length, so how MANY buckets the request split its
     // quantity into is part of the fingerprint without counting them separately.
@@ -868,15 +871,20 @@ mod tests {
         }
     }
 
+    /// A token's request is compared on the instant it PASSED, to the second: the
+    /// once-per-hour rounding belongs to the token-less regime, and the regime a
+    /// `ClientToken` selects is the one the model says the `Timestamp` is not rounded in.
     #[test]
-    fn a_reported_instant_counts_as_the_hour_it_falls_in() {
+    fn a_reported_instant_is_compared_as_the_value_the_request_passed() {
         let hour_start = MID_HOUR - 600;
         let rows: &[(&str, i64, bool)] = &[
             ("the same second", MID_HOUR, true),
-            ("a minute later in the hour", MID_HOUR + 60, true),
-            ("the first second of the hour", hour_start, true),
-            // The bucket is [start, start + 3600).
-            ("the last second of the hour", hour_start + USAGE_BUCKET_SECS - 1, true),
+            ("one second later", MID_HOUR + 1, false),
+            ("one second earlier", MID_HOUR - 1, false),
+            ("a minute later in the hour", MID_HOUR + 60, false),
+            ("the first second of the hour", hour_start, false),
+            // The bucket is [start, start + 3600) — inside it changes nothing here.
+            ("the last second of the hour", hour_start + USAGE_BUCKET_SECS - 1, false),
             ("one second before the hour", hour_start - 1, false),
             ("one second past the hour", hour_start + USAGE_BUCKET_SECS, false),
             ("a whole hour earlier", MID_HOUR - USAGE_BUCKET_SECS, false),

@@ -17,11 +17,17 @@
 //! repeat each other's quantity or instant, which member spells the quantity, and whether
 //! they carry allocations — rather than along the shape of any one recorded request.
 //!
-//! And a token the ledger HAS seen is compared against the request it stands for in that
-//! request's normalized form — "For requests that are identical after the Timestamp is
-//! rounded down, the API is idempotent and returns the metering record ID" — so the last
-//! table here drives where in the hour an instant falls, which hour it falls in, the wire
-//! order of a set-valued member, and which member spells a quantity.
+//! And a token the ledger HAS seen is compared against the request it stands for member by
+//! member, on the values that request passed — "Passing the same value to a later call to
+//! an operation requires that you also pass the same value for all other parameters ... If
+//! you retry the operation with the same `ClientToken`, but with different parameters, the
+//! retry fails with an `IdempotencyConflictException` error" — normalizing only what the
+//! model says carries no meaning of its own, the quantity by value and the allocations as a
+//! set. The reported instant is not one of those: in the regime a `ClientToken` selects it
+//! "is not rounded down to the hour", so a retry re-stamped to ANY other second conflicts.
+//! The last table here drives that by how far the instant moves (one second, minutes, to
+//! either end of its hour, into the next or previous hour), beside the wire order of a
+//! set-valued member and which member spells a quantity.
 
 use serde_json::{json, Value};
 
@@ -281,15 +287,15 @@ struct RetryRow {
     /// The members the retry spells differently, merged over the first report. A member
     /// the patch names `null` is one the retry leaves out.
     patch: Value,
-    /// Whether the retry is still a DIFFERENT report once the request is normalized — the
-    /// instant taken as its hour, the quantity by value, the allocations as a set.
+    /// Whether the retry passed a different VALUE for some other parameter — the instant
+    /// to the second, the quantity by value, the allocations as a set.
     conflicts: bool,
 }
 
 /// The retry-identity table. Every row reports once under a token of its own and then
-/// retries under the same token, differing from the others along what the normalization
-/// generalises over: where in the hour the instant falls (including both ends of the
-/// bucket and one second past each), which hour it falls in, the wire order of the
+/// retries under the same token, differing from the others along what the comparison
+/// generalises over: how far the re-stamped instant moves (one second, minutes, to either
+/// end of its hour, one second past each end, a whole hour), the wire order of the
 /// allocation list and of the tags inside one allocation, which buckets the quantity is
 /// split into, and which member spells a quantity.
 fn retry_rows(hour_start: i64) -> Vec<RetryRow> {
@@ -305,7 +311,23 @@ fn retry_rows(hour_start: i64) -> Vec<RetryRow> {
             first: json!({"UsageQuantity": 10}),
             at: 120,
             patch: json!({"Timestamp": hour_start + 3_000}),
-            conflicts: false,
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the instant re-stamped one second later",
+            dimension: DIMENSIONS[1],
+            first: json!({"UsageQuantity": 10}),
+            at: 120,
+            patch: json!({"Timestamp": hour_start + 121}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the instant re-stamped one second earlier",
+            dimension: DIMENSIONS[2],
+            first: json!({"UsageQuantity": 10}),
+            at: 120,
+            patch: json!({"Timestamp": hour_start + 119}),
+            conflicts: true,
         },
         RetryRow {
             case: "the instant re-stamped at the first second of that hour",
@@ -313,7 +335,7 @@ fn retry_rows(hour_start: i64) -> Vec<RetryRow> {
             first: json!({"UsageQuantity": 7}),
             at: 1_500,
             patch: json!({"Timestamp": hour_start}),
-            conflicts: false,
+            conflicts: true,
         },
         RetryRow {
             case: "the instant re-stamped at the last second of that hour",
@@ -322,6 +344,14 @@ fn retry_rows(hour_start: i64) -> Vec<RetryRow> {
             at: 1_500,
             // The bucket is [start, start + 3600), so its last second is still in it.
             patch: json!({"Timestamp": hour_start + USAGE_BUCKET_SECS - 1}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the instant re-stamped to the very second it already reported",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 7}),
+            at: 1_500,
+            patch: json!({"Timestamp": hour_start + 1_500}),
             conflicts: false,
         },
         RetryRow {
@@ -456,15 +486,15 @@ fn retried(first: &Value, patch: &Value) -> Value {
     retry
 }
 
-/// What a `ClientToken` stands for is the request in its NORMALIZED form: the instant it
-/// reported taken as the hour it falls in — "For requests that are identical after the
-/// Timestamp is rounded down, the API is idempotent and returns the metering record ID" —
-/// the quantity by value, and the allocations as the set of tagged buckets they split it
-/// into. A retry that is the same report after that normalization replays the stored
-/// `MeteringRecordId`; only one that still differs is the 409
+/// What a `ClientToken` stands for is the request it was first seen on, compared member by
+/// member on the values that request passed: the instant to the second — in this regime
+/// "The Timestamp request parameter is not rounded down to the hour" — the quantity by
+/// value, and the allocations as the set of tagged buckets they split it into. A retry
+/// passing the same value for every other parameter replays the stored `MeteringRecordId`;
+/// one that passes a different value for any of them is the 409
 /// `IdempotencyConflictException`. Either way the retry writes nothing.
 #[tokio::test]
-async fn a_reused_client_token_is_compared_against_the_normalized_request() {
+async fn a_reused_client_token_is_compared_against_the_request_it_stands_for() {
     let hour_start = shared_hour_start();
 
     for (index, row) in retry_rows(hour_start).iter().enumerate() {
@@ -496,8 +526,8 @@ async fn a_reused_client_token_is_compared_against_the_normalized_request() {
             assert_eq!(
                 metering_record_id(case, &replay),
                 stored_id,
-                "case {case:?}: a retry identical after the Timestamp is rounded down replays \
-                 {stored_id}, got {replay}"
+                "case {case:?}: a retry passing the same value for every other parameter \
+                 replays {stored_id}, got {replay}"
             );
         }
 
@@ -522,9 +552,8 @@ async fn a_reused_client_token_is_compared_against_the_normalized_request() {
 
 /// And a token is still a token: reusing one is judged against the usage it stands for,
 /// not against the hour — a retry that reports other usage conflicts (HTTP 409) even
-/// where the hour has room for the report, and a retry reporting the same usage replays
-/// its record, the re-stamped instant of a client that retries with a fresh `now`
-/// included.
+/// where the hour has room for the report, whether what it changed is the quantity or the
+/// instant, and only a retry repeating the very same report replays its record.
 #[tokio::test]
 async fn a_reused_client_token_is_judged_against_the_usage_it_stands_for() {
     let (router, engine) = seeded();
@@ -548,9 +577,10 @@ async fn a_reused_client_token_is_judged_against_the_usage_it_stands_for() {
             json!({"UsageQuantity": 8}),
         ),
         (
-            // Identical after the Timestamp is rounded down, so the same report.
+            // A different value for the `Timestamp` parameter, which this regime does not
+            // round down: a different report.
             "another instant in the same hour",
-            "replays",
+            "conflicts",
             json!({"Timestamp": hour_start + 2_000}),
         ),
         (

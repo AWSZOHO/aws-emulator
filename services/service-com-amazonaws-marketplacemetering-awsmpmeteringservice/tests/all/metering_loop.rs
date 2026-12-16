@@ -1399,9 +1399,9 @@ async fn meter_usage_client_token_answers_a_dry_run_retry_the_same() {
             true,
         ),
         (
-            // Another HOUR: a retry re-stamped INSIDE the hour it already reported is the
-            // same report once the Timestamp is rounded down, which the
-            // `client_token_regimes` suite drives over both ends of the bucket.
+            // Another HOUR: a retry passing any other value for the `Timestamp` parameter
+            // is a different report, which the `client_token_regimes` suite drives over
+            // a one-second move and both ends of the hour.
             "reported instant moved to another hour",
             7_340,
             |r| {
