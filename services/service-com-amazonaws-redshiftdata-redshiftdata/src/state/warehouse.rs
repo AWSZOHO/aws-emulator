@@ -25,6 +25,10 @@
 
 use super::ConnectionTarget;
 
+/// Whether the warehouse AUTHENTICATES the credentials a request's secret
+/// holds, asked of the warehouse's own endpoint.
+pub mod login;
+
 /// The Region a request is resolved in when it carries no SigV4 credential
 /// scope that names one. Matches the Region the emulator's own clients default
 /// to.
@@ -106,6 +110,36 @@ pub struct TargetFacts {
     /// reported no namespace at all — an identifier is never invented from
     /// silence, and the function that reports it then answers NULL.
     pub namespace: Option<String>,
+    /// The ADMINISTRATOR the warehouse was created with, as its own control
+    /// plane reports it: a provisioned cluster's `MasterUsername` ("the master
+    /// user name for the cluster") and the `adminUsername` of the namespace a
+    /// serverless workgroup is the compute of ("the username of the
+    /// administrator for the first database created in the namespace").
+    ///
+    /// It is the one account the warehouse itself authenticates a password for,
+    /// which is what a login presenting that account's name is judged against
+    /// ([`login`]). `None` for a target whose owner could not be asked and for
+    /// one that reports none.
+    pub admin_user: Option<String>,
+    /// Where the warehouse's own SQL endpoint answers, as the same owner
+    /// publishes it ([`WarehouseEndpoint`]). `None` for a target whose owner
+    /// could not be asked and for one publishing no endpoint yet.
+    pub endpoint: Option<WarehouseEndpoint>,
+}
+
+/// Where one warehouse answers a database connection: the host and port its own
+/// control plane publishes for it — a provisioned cluster's `Endpoint`
+/// ("the connection endpoint") and a serverless workgroup's `endpoint`
+/// ("the endpoint that is created from the workgroup").
+///
+/// The pair a client of this emulator really dials, which is why it is read from
+/// the owner rather than built here: the owner is what serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseEndpoint {
+    /// The host the endpoint answers on.
+    pub host: String,
+    /// The port it listens on.
+    pub port: u16,
 }
 
 impl TargetFacts {
@@ -119,6 +153,8 @@ impl TargetFacts {
             arn: None,
             slices: super::storage_blocks::cluster_slices(None, 0),
             namespace: None,
+            admin_user: None,
+            endpoint: None,
         }
     }
 
@@ -595,6 +631,19 @@ async fn describe_cluster(
                 .iter()
                 .filter_map(::aws_sdk_redshift::types::Cluster::cluster_namespace_arn)
                 .find_map(namespace_identifier),
+            // The cluster's master user and the connection endpoint it
+            // publishes, both as the owner reports them: the account the
+            // warehouse authenticates a password for, and where it answers one.
+            admin_user: answer
+                .clusters()
+                .iter()
+                .find_map(::aws_sdk_redshift::types::Cluster::master_username)
+                .map(str::to_string),
+            endpoint: answer
+                .clusters()
+                .iter()
+                .filter_map(::aws_sdk_redshift::types::Cluster::endpoint)
+                .find_map(|endpoint| published_endpoint(endpoint.address(), endpoint.port())),
         },
         Err(error) => {
             if error
@@ -615,6 +664,19 @@ async fn describe_cluster(
             TargetFacts::without_databases(TargetResolution::Unresolvable).with_arn(arn)
         }
     }
+}
+
+/// Where a warehouse answers, out of the `address` and `port` its owner
+/// published for it: `None` unless the owner reported BOTH, because a host
+/// without a port and a port without a host are no address a client can dial,
+/// and nothing here is completed from a default the owner did not state.
+fn published_endpoint(address: Option<&str>, port: Option<i32>) -> Option<WarehouseEndpoint> {
+    let host = address.map(str::trim).filter(|host| !host.is_empty())?;
+    let port = u16::try_from(port?).ok().filter(|port| *port > 0)?;
+    Some(WarehouseEndpoint {
+        host: host.to_string(),
+        port,
+    })
 }
 
 /// Resolve one `WorkgroupName` against Amazon Redshift Serverless, and read the
@@ -647,10 +709,12 @@ async fn describe_workgroup(
         .map(|database| (*database).to_string())
         .collect();
     let mut namespace_identifier = None;
+    let mut admin_user = None;
     if let Some(namespace) = resolved.namespace {
         let read = namespace_facts(ctx, region, &namespace).await;
         provisioned_databases.extend(read.databases);
         namespace_identifier = read.identifier;
+        admin_user = read.admin_user;
     }
     TargetFacts {
         resolution: resolved.resolution,
@@ -665,6 +729,12 @@ async fn describe_workgroup(
         // The identifier of the namespace the workgroup is the compute of, as
         // the control plane that owns that namespace minted it.
         namespace: namespace_identifier,
+        // The administrator of that namespace — "the username of the
+        // administrator for the first database created in the namespace" — and
+        // the endpoint the WORKGROUP publishes, which is where a connection as
+        // that administrator is made.
+        admin_user,
+        endpoint: resolved.endpoint,
     }
 }
 
@@ -675,6 +745,9 @@ struct ResolvedWorkgroup {
     resolution: TargetResolution,
     namespace: Option<String>,
     arn: Option<String>,
+    /// The endpoint the workgroup publishes (`Workgroup$endpoint`), where a
+    /// session on it is opened.
+    endpoint: Option<WarehouseEndpoint>,
 }
 
 impl ResolvedWorkgroup {
@@ -685,6 +758,7 @@ impl ResolvedWorkgroup {
             resolution,
             namespace: None,
             arn: None,
+            endpoint: None,
         }
     }
 }
@@ -720,6 +794,10 @@ async fn resolve_workgroup(
                 .workgroup()
                 .and_then(::aws_sdk_redshiftserverless::types::Workgroup::workgroup_arn)
                 .map(str::to_string),
+            endpoint: answer
+                .workgroup()
+                .and_then(::aws_sdk_redshiftserverless::types::Workgroup::endpoint)
+                .and_then(|endpoint| published_endpoint(endpoint.address(), endpoint.port())),
         },
         Err(error) => {
             if error
@@ -746,6 +824,9 @@ struct NamespaceFacts {
     databases: Vec<String>,
     /// Its own unique identifier (`Namespace$namespaceId`).
     identifier: Option<String>,
+    /// Its administrator (`Namespace$adminUsername`), the account the warehouse
+    /// behind it authenticates a password for.
+    admin_user: Option<String>,
 }
 
 /// What one serverless NAMESPACE was created with — its `dbName` — and the
@@ -773,6 +854,10 @@ async fn namespace_facts(
             identifier: answer
                 .namespace()
                 .and_then(::aws_sdk_redshiftserverless::types::Namespace::namespace_id)
+                .map(str::to_string),
+            admin_user: answer
+                .namespace()
+                .and_then(::aws_sdk_redshiftserverless::types::Namespace::admin_username)
                 .map(str::to_string),
         },
         Err(error) => {
@@ -827,6 +912,9 @@ async fn resolve_workgroup_arn(
                 resolution: TargetResolution::Exists,
                 namespace: workgroup.namespace_name().map(str::to_string),
                 arn: workgroup.workgroup_arn().map(str::to_string),
+                endpoint: workgroup
+                    .endpoint()
+                    .and_then(|endpoint| published_endpoint(endpoint.address(), endpoint.port())),
             };
         }
         token = page.next_token().map(str::to_string);

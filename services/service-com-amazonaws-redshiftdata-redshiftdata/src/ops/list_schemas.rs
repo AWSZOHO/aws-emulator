@@ -269,6 +269,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what records it (`state::database_catalogue`).
         let facts = facts.without_dropped(&state.lock().dropped_databases(&connection.target));
 
+        // A request authorizing with Secrets Manager connects with the
+        // credentials that secret holds, and whether they log on is the
+        // WAREHOUSE's to answer: a pair it does not authenticate opens no
+        // connection at all, so the caller is answered the fatal line the
+        // backend ended the attempt on, as an invalid request. Asked before
+        // anything about the database, because that is the order a connection
+        // is made in.
+        if let crate::state::warehouse::login::SecretLogin::Refused(refusal) =
+            crate::state::warehouse::login::authenticate_secret(
+                &*self.engine,
+                ctx,
+                &connection,
+                &facts,
+            )
+            .await
+        {
+            return Err(validation(&refusal));
+        }
+
         let schema_pattern = non_empty(input.schema_pattern.as_ref());
 
         // The database whose catalogue this request reads, which is `Database`

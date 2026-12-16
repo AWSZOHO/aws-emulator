@@ -386,6 +386,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it, so a connection that fails can name it.
         let connection_database = connection.database.clone();
 
+        // A batch authorizing with Secrets Manager connects with the credentials
+        // that secret holds, and whether they log on is the WAREHOUSE's to
+        // answer ([`crate::state::warehouse::login`]) — the same gate
+        // `ExecuteStatement` applies, and not a synchronous rejection here
+        // either: the batch is accepted and every statement of it then fails
+        // with the fatal line the backend ended the connection attempt on.
+        let refused_login = match crate::state::warehouse::login::authenticate_secret(
+            &*self.engine,
+            ctx,
+            &connection,
+            &warehouse,
+        )
+        .await
+        {
+            crate::state::warehouse::login::SecretLogin::Refused(refusal) => Some(refusal),
+            _ => None,
+        };
+
         // "If set to TRANSACTION (the default), all SQL statements are run as a
         // single transaction". A value outside the modelled set names no mode.
         let execution_mode = match non_empty(input.execution_mode.as_ref()) {
@@ -561,7 +579,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A batch whose database the warehouse has none of gets no engine,
             // for the same reason one statement does not: opening one would add
             // that database to the warehouse.
-            let (reserved, id) = if absent_database {
+            let (reserved, id) = if absent_database || refused_login.is_some() {
                 let pid = store.mint_pid();
                 let id = store.record_pending(submission, pid, bound.interrupt());
                 (None, id)
@@ -628,7 +646,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the queue slot at the end hands the database on.
         let engine = ::std::sync::Arc::clone(&self.engine);
         let recorded = id.clone();
-        let absent = connection_database.clone();
+        // WHY no connection was made, for a batch where none could be: the login
+        // the warehouse refused comes first, because a connection is
+        // authenticated before the database it asks for is resolved.
+        let connection_failure = refused_login.unwrap_or_else(|| {
+            crate::state::warehouse::absent_database_message(&connection_database)
+        });
         // The callback this request was served over, carried into the
         // transaction: a batch that asked for an event is published when it
         // STOPS, which happens inside that transaction and not in this request.
@@ -653,10 +676,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(state) = crate::state::service_state(&*engine) {
                     state.lock().complete(
                         &recorded,
-                        crate::state::connection_failures(
-                            statements,
-                            &crate::state::warehouse::absent_database_message(&absent),
-                        ),
+                        crate::state::connection_failures(statements, &connection_failure),
                     );
                 }
                 crate::state::statement_events::publish_pending(&callback, &*engine).await;

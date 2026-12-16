@@ -23,6 +23,13 @@
 //! holds nothing for, or whose value carries no `username`, resolves to NO user,
 //! and the session functions then report none rather than a user nobody
 //! authenticated as.
+//!
+//! The secret's OTHER half is read here too: a secret holds "the database user
+//! name and password", and whether that pair logs on at all is the warehouse's
+//! own answer ([`super::warehouse::login`]), which reads the credentials through
+//! this one module so that the user a statement runs as and the login the
+//! warehouse authenticates can never come from two different readings of one
+//! secret.
 
 use super::Connection;
 
@@ -31,6 +38,11 @@ use super::Connection;
 /// specified secret contains credentials to connect to the database you
 /// specify", whose documented form holds the user name and the password.
 const USERNAME_ENTRY: &str = "username";
+
+/// The `password` entry of that same document: the secret half of the login the
+/// Data API connects with, which the warehouse itself authenticates
+/// ([`super::warehouse::login`]).
+const PASSWORD_ENTRY: &str = "password";
 
 /// The Secrets Manager vendor field a secret's ARN carries, which is what says
 /// the value names a secret at all.
@@ -63,6 +75,48 @@ async fn secret_username(
     secret_arn: &str,
     region: &str,
 ) -> Option<String> {
+    let credentials = secret_credentials(ctx, secret_arn, region).await?;
+    (!credentials.username.is_empty()).then_some(credentials.username)
+}
+
+/// The DATABASE LOGIN one secret holds: the pair a Data API request
+/// authenticating with Secrets Manager connects to the warehouse with.
+///
+/// Either half may be missing from the document the secret holds, and then it is
+/// EMPTY rather than invented: a document carrying no password proves no
+/// password, which is what the warehouse decides about the login
+/// ([`super::warehouse::login`]).
+#[derive(Clone, Default)]
+pub struct SecretCredentials {
+    /// The `username` entry: the database user the login names.
+    pub username: String,
+    /// The `password` entry: what the login presents to prove itself.
+    pub password: String,
+}
+
+/// Written by hand rather than derived: the password is a secret and no
+/// formatter writes it.
+impl ::std::fmt::Debug for SecretCredentials {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("SecretCredentials")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The credentials the secret `secret_arn` holds, or `None` when this emulator
+/// answered no value for it at all.
+///
+/// `region` is the Region the request was signed for, which is where a secret
+/// named by anything but an ARN of its own is resolved — the same reading
+/// [`database_user`] makes, so the user a statement runs as and the login its
+/// warehouse authenticates come from ONE read of one secret.
+pub async fn secret_credentials(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    secret_arn: &str,
+    region: &str,
+) -> Option<SecretCredentials> {
     // A secret is resolved only in the Region that holds it, which its own ARN
     // names; a value that is not an ARN names a secret of the Region the
     // request itself was addressed in.
@@ -77,8 +131,8 @@ async fn secret_username(
         Ok(retrieved) => retrieved,
         Err(_error) => {
             ::tracing::debug!(
-                "no value was answered for a submission's secret, so the database user it \
-                 authenticates as is not established"
+                "no value was answered for a request's secret, so neither the database user it \
+                 names nor whether the warehouse authenticates it is established"
             );
             return None;
         }
@@ -89,10 +143,17 @@ async fn secret_username(
     else {
         return None;
     };
-    let username = entries
-        .get(USERNAME_ENTRY)
-        .and_then(::serde_json::Value::as_str)?;
-    (!username.is_empty()).then(|| username.to_string())
+    let entry = |name: &str| {
+        entries
+            .get(name)
+            .and_then(::serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some(SecretCredentials {
+        username: entry(USERNAME_ENTRY),
+        password: entry(PASSWORD_ENTRY),
+    })
 }
 
 /// The Secrets Manager client a secret is read through.
