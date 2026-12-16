@@ -923,6 +923,21 @@ pub fn job_exists<Eng: Send + Sync + 'static>(engine: &Eng, job_arn: &str) -> bo
 ///
 /// Built from the request's own `JobArn`: the ARN the caller asked to be routed to is
 /// what the sentence names, so the refusal says which value could not be resolved.
+///
+/// WHICH modelled error carries this sentence is not a choice between the members of an
+/// error set. Every operation of this model binds both `ValidationException` (400) and
+/// `ResourceNotFoundException` (404) (`smithy_query(query="digest")`), and an error set
+/// states what an operation MAY answer, never which member answers which condition; what
+/// decides that is the answer the service serves for the condition. For a well-formed
+/// `JobArn` no job was ever created for, the recorded answer of the sampling pair is the
+/// 400 carrying this sentence, so that is the class it is reported through (the `Invalid`
+/// class of [`SamplingRefusal`], from [`serve_sampling_turn`]; the recorded sentence
+/// itself is pinned by `tests/all/job_resolution.rs`). The 404 those two operations also
+/// declare is left to the condition the rollout-lifecycle pair reports it for — the
+/// absence of the TRAJECTORY they are served by ([`trajectory_not_found_message`], the
+/// `NotFound` class of [`RolloutRefusal`]) — so the two
+/// families answer "the resource this request names is not here" through different
+/// modelled errors because they are not reporting the same resource.
 #[must_use]
 pub fn job_not_found_message(job_arn: &str) -> String {
     format!("Could not find job with jobArn {job_arn}")
@@ -1365,6 +1380,12 @@ where
     if let Some(message) = unservable_job_arn_message(request.job_arn, region) {
         return Err(SamplingRefusal::invalid(message));
     }
+    // The job the turn would be routed to does not exist. Nothing the request carries is
+    // wrong, and which modelled error reports that is stated where the sentence is worded
+    // (`job_not_found_message`): the class the service's recorded answer to a
+    // well-formed `JobArn` no job was created for carries, which is this pair's
+    // `ValidationException` and not the `ResourceNotFoundException` the rollout pair
+    // reports ITS resource, the trajectory, absent through.
     if !job_exists(engine, request.job_arn) {
         return Err(SamplingRefusal::invalid(job_not_found_message(
             request.job_arn,

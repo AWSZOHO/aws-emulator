@@ -160,6 +160,19 @@ directory is the only place an ARN resolves:
   `state::trajectory_not_found_message`, which names the trajectory and the ACCOUNT
   the call is served for (`state::serve_rollout_trajectory`).
 
+WHICH modelled error each of those two refusals carries is not a choice between the
+members of an error set: all four operations bind `ValidationException` (400) AND
+`ResourceNotFoundException` (404), and an error set states what an operation MAY answer,
+never which member answers which condition. What decides it is the answer the service
+serves for the condition, operation by operation. For a well-formed `JobArn` no job was
+ever created for, the recorded answer of the sampling pair is the `400
+ValidationException` naming the ARN — the recording `tests/all/job_resolution.rs` pins the
+whole sentence of — so that is what this data plane reports it as, and the `404
+ResourceNotFoundException` the sampling pair also declares is left to the condition the
+rollout-lifecycle pair reports it for: the TRAJECTORY those two operations are served by.
+The two families therefore answer "the resource this request names is not here" with
+different modelled errors because they are not reporting the same resource.
+
 Which partition and account an ARN was addressed through identifies no job, so a job
 the control plane created resolves however a caller addresses it within its Region, and
 a trajectory is keyed by the job that resolution identifies together with the request's
