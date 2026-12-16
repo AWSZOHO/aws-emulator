@@ -278,25 +278,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // READ — exactly as `GetServiceLastAccessedDetails` reads them.
         let carried = store.report_resource_policies(&job.arn).unwrap_or_default();
 
-        // An attached policy AWS owns whose document this emulator's catalog is short of:
-        // what it grants is not held, so whether it puts this service in reach cannot be
-        // answered, and the honest answer is that nobody has written that entry down yet
-        // — never a list that silently leaves its entities out.
-        if let Some(uncarried) =
-            carried
-                .iter()
-                .find_map(|policy| match (&policy.document, &policy.source) {
-                    (None, crate::state::PolicySource::Managed { policy_arn, .. }) => {
-                        Some(policy_arn)
-                    }
-                    _ => None,
-                })
-        {
-            return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                crate::state::uncarried_aws_managed_policy(uncarried, "document"),
-            ));
-        }
-
+        // An attached policy AWS owns whose document this emulator's catalog is short of
+        // puts this service in reach of nothing here: whether the service is in reach is
+        // read off the documents that ARE held, since a grant whose text is not held names
+        // no service this report can resolve. The operation models no failure for a
+        // document it cannot read, and reports what it can read rather than refusing the
+        // whole report.
+        //
         // The entities are reported for the service the request names, and only once the
         // generation the clock owes is due ("this operation retrieves the status of your
         // report job and a list of entities that COULD HAVE USED group or policy

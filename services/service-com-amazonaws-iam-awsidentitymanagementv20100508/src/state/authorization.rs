@@ -209,6 +209,40 @@ pub fn decision_name(identity: Decision, resource: Decision) -> &'static str {
     }
 }
 
+/// What the identity-based documents in force decide once a grant this emulator cannot READ
+/// is taken into account — an attached managed policy whose document is not held, which
+/// [`IamState::principal_policies`] reports as uncarried.
+///
+/// A grant whose text is not held states nothing here, so it can neither ground a refusal nor
+/// overturn one. Where the documents that ARE held state nothing about the request, a
+/// principal carrying such a grant is read as granted: what that document permits is unknown
+/// here, and deciding against it on evidence this emulator does not have would withhold access
+/// the service permits. An explicit `Deny` in a held document still decides, because no grant
+/// overturns one, and a held grant already decides on its own.
+///
+/// ONE reading, shared by this service's request-time authorizer and by its policy simulator,
+/// so the decision a caller SIMULATES for a principal and the answer that principal's own call
+/// gets cannot disagree about the same unreadable grant.
+///
+/// It is the reading of a DECISION only, and deliberately not the one the operations that
+/// REPORT an identity's policies take of the same grant (`GetContextKeysForPrincipalPolicy`,
+/// `ListPoliciesGrantingServiceAccess` and the two access-advisor reads, which leave it out of
+/// what they report). A decision has to come to an allow or a deny, and refusing on evidence
+/// this emulator does not have would withhold access the service permits; those reports name a
+/// document's own CONTENT — which condition keys it tests, which service it grants access to,
+/// which policy a caller should look at — and an unheld text names none of those, so there is
+/// nothing to list rather than something to assume. Neither side is the other's bug: one
+/// answers "what would happen", the other "what does this document say".
+pub fn decision_with_unreadable_grant(
+    decided: Decision,
+    carries_unreadable_grant: bool,
+) -> Decision {
+    match decided {
+        Decision::NotStated if carries_unreadable_grant => Decision::Allowed,
+        decided => decided,
+    }
+}
+
 /// The condition key whose value is the signing IAM user's friendly name: "`aws:username`
 /// — the friendly name of the current user", which for an IAM user is its name without
 /// the path it lives under.
@@ -983,9 +1017,12 @@ fn authorize_request(
     // document the account does not hold is a grant this emulator cannot read, so it
     // cannot be the basis of a refusal — but it cannot overturn one either: an explicit
     // `Deny` in a document that IS held wins over every grant, including one whose
-    // content is unknown here.
-    let granted = iam::is_allowed(decided, Decision::NotStated)
-        || (decided != Decision::Denied && !policies.uncarried.is_empty());
+    // content is unknown here. That reading is the one the policy simulator reports as
+    // well ([`decision_with_unreadable_grant`]).
+    let granted = iam::is_allowed(
+        decision_with_unreadable_grant(decided, !policies.uncarried.is_empty()),
+        Decision::NotStated,
+    );
     // What the permissions boundary in force on the principal says about the call. "A
     // permissions boundary … sets the maximum permissions that an identity-based policy
     // can grant to an entity": the boundary CAPS what those policies grant and grants

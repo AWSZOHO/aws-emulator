@@ -275,25 +275,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the account no longer holds reports no service at all.
         let carried = store.report_resource_policies(&job.arn).unwrap_or_default();
 
-        // An attached policy AWS owns whose document this emulator's catalog is short of:
-        // what it grants is not held, so which services it puts in reach cannot be
-        // answered, and the honest answer is that nobody has written that entry down yet
-        // — never a report that silently leaves those services out.
-        if let Some(uncarried) =
-            carried
-                .iter()
-                .find_map(|policy| match (&policy.document, &policy.source) {
-                    (None, crate::state::PolicySource::Managed { policy_arn, .. }) => {
-                        Some(policy_arn)
-                    }
-                    _ => None,
-                })
-        {
-            return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                crate::state::uncarried_aws_managed_policy(uncarried, "document"),
-            ));
-        }
-
+        // An attached policy AWS owns whose document this emulator's catalog is short of
+        // puts no service in reach of this report: the services reported are the ones the
+        // documents that ARE held allow an action of, since a grant whose text is not held
+        // names no service this report can resolve. The operation models no failure for a
+        // document it cannot read, and reports what it can read rather than refusing the
+        // whole report.
+        //
         // "When the report is complete, you can retrieve the generated report": until the
         // generation the clock owes is due there is no report to serve, so the services
         // are reported from the due instant on. Then it is one entry per service the

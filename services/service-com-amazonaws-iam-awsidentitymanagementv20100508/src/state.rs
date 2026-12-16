@@ -2851,8 +2851,9 @@ pub struct PrincipalPolicies {
     pub documents: Vec<String>,
     /// The ARNs of the attached managed policies whose document this emulator does
     /// not hold — an ARN in AWS's own namespace that [`AWS_MANAGED_POLICIES`] does
-    /// not carry, the only attachment that can resolve to no document, so nothing
-    /// can be reported about its content ([`uncarried_aws_managed_policy`]).
+    /// not carry, the only attachment that can resolve to no document, so what it
+    /// grants is unknown here
+    /// ([`authorization::decision_with_unreadable_grant`] is how a decision reads one).
     pub uncarried: Vec<String>,
 }
 
@@ -3081,30 +3082,6 @@ pub fn delegated_asks(document: &str) -> Option<Vec<(String, String)>> {
         }
     }
     (!asks.is_empty()).then_some(asks)
-}
-
-/// The scaffold's 501 payload for a policy ATTACHED to an identity whose ARN is in
-/// AWS's own managed-policy namespace and which [`AWS_MANAGED_POLICIES`] does not
-/// carry — `what` naming the part of the policy the caller needed ("document").
-///
-/// NOT for an operation addressed by a `PolicyArn`: a read of the policy resource
-/// itself resolves the ARN and refuses a miss with the `NoSuchEntityException` its
-/// model declares ([`policy_not_found`]), because an operation may answer only the
-/// errors it models. This payload is for the operations whose subject is an IDENTITY
-/// that exists and whose attached grant the emulator holds no document for: nothing
-/// they model says "a document this request needed is not available", so the honest
-/// answer is that nobody has written that catalog entry down yet.
-///
-/// ONE wording, shared by those operations, so they cannot describe the same
-/// unreadable grant three different ways.
-pub fn uncarried_aws_managed_policy(arn: &str, what: &str) -> crate::scaffolded::NotImplemented {
-    crate::scaffolded::NotImplemented {
-        message: format!(
-            "AWS-managed policy {arn} is not in this emulator's catalog of AWS-managed \
-             policies, so its {what} cannot be reported; the policy is not claimed to \
-             be absent"
-        ),
-    }
 }
 
 /// The message IAM refuses an operation addressed by `PolicyArn` with when the

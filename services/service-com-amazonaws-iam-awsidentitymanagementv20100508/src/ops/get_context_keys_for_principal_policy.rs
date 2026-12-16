@@ -278,19 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // An attached policy AWS owns that this emulator's catalog is short of: its
-        // document is not held, so the keys it references cannot be reported, and the
-        // honest answer is that nobody has written that entry down yet — never a key
-        // list that silently omits it.
-        if let Some(uncarried) = carried.uncarried.first() {
-            return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                crate::state::uncarried_aws_managed_policy(uncarried, "document"),
-            ));
-        }
-
         // "You can optionally include a list of one or more additional policies,
         // specified as strings": the keys reported are those of the principal's own
         // policies TOGETHER with the supplied ones, as one set.
+        //
+        // An attached policy AWS owns whose document this emulator's catalog is short of
+        // names no key here: the keys reported are the ones the documents that ARE held
+        // reference, since a grant whose text is not held references nothing this report
+        // can name. The operation models no failure for a document it cannot read, and
+        // reports what it can read rather than refusing the whole list.
         let documents = carried
             .documents
             .iter()

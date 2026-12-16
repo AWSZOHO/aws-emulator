@@ -426,7 +426,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing — simulating a call neither performs it nor records it. The lock is
         // held only for the collection, so nothing else waits on it while the
         // decisions below are made.
-        let (documents, sources, attached_boundary): (Vec<String>, Vec<String>, Option<String>) = {
+        let (documents, sources, attached_boundary, unreadable_grants): (
+            Vec<String>,
+            Vec<String>,
+            Option<String>,
+            bool,
+        ) = {
             let store = state.lock();
             // IAM authorizes its own API: the signing principal's identity-based policies
             // are evaluated before the simulation reads any document, and before the
@@ -455,23 +460,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into_iter()
                 .filter(|policy| !excluded(&policy.source, &exclusions))
                 .collect();
-            // An attached policy AWS owns whose document this emulator's catalog is
-            // short of: what it grants is not held, so no decision can be made about
-            // it, and the honest answer is that nobody has written that entry down yet
-            // — never a decision that silently leaves it out.
-            if let Some(uncarried) =
-                kept.iter()
-                    .find_map(|policy| match (&policy.document, &policy.source) {
-                        (None, crate::state::PolicySource::Managed { policy_arn, .. }) => {
-                            Some(policy_arn)
-                        }
-                        _ => None,
-                    })
-            {
-                return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                    crate::state::uncarried_aws_managed_policy(uncarried, "document"),
-                ));
-            }
+            // Whether the principal carries an attached policy AWS owns whose document
+            // this emulator's catalog is short of: what that grant permits is not held,
+            // so the decision is reached from the documents that ARE held and the
+            // unreadable grant is read the way this service's authorizer reads one
+            // (`crate::state::authorization::decision_with_unreadable_grant`). The
+            // simulation is a modelled operation and answers what the policies in force
+            // decide, so a grant it cannot read degrades the decision rather than
+            // refusing the whole report.
+            let unreadable_grants = kept.iter().any(|policy| {
+                matches!(
+                    (&policy.document, &policy.source),
+                    (None, crate::state::PolicySource::Managed { .. })
+                )
+            });
             // "An optional list of additional policy documents to include in the
             // simulation": the principal's own documents TOGETHER with the supplied
             // ones. Each is collected BESIDE the identifier the response names it by, so
@@ -496,7 +498,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }))
                 .unzip();
-            (documents, sources, attached_boundary)
+            (documents, sources, attached_boundary, unreadable_grants)
         };
         // "An IAM entity can only have one permissions boundary in effect at a time …
         // if a permissions boundary is attached to an entity and you pass in a different
@@ -596,6 +598,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource ARN" (`ResourceOwner`): a simulation whose resources another
             // account owns needs both sides to allow.
             cross_account: simulation::cross_account(input.resource_owner.as_deref(), &caller_arn),
+            // Whether the principal carries a grant whose document this emulator holds no
+            // text for (see above).
+            unreadable_grants,
         };
         // One result per action, and the page is taken BEFORE anything is decided, so a
         // request asking about many actions does the work of the page it asked for

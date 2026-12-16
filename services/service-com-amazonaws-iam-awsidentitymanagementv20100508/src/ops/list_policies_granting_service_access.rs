@@ -297,25 +297,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             carried
         };
 
-        // An attached policy AWS owns whose document this emulator's catalog is short
-        // of: what it grants is not held, so whether it grants access to a service
-        // cannot be answered, and the honest answer is that nobody has written that
-        // entry down yet — never a list that silently leaves it out.
-        if let Some(uncarried) =
-            carried
-                .iter()
-                .find_map(|policy| match (&policy.document, &policy.source) {
-                    (None, crate::state::PolicySource::Managed { policy_arn, .. }) => {
-                        Some(policy_arn)
-                    }
-                    _ => None,
-                })
-        {
-            return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                crate::state::uncarried_aws_managed_policy(uncarried, "document"),
-            ));
-        }
-
+        // An attached policy AWS owns whose document this emulator's catalog is short of
+        // is listed under no namespace: a policy is listed for a namespace because a
+        // document that IS held grants access to it, and a grant whose text is not held
+        // grants nothing this list can report. The operation models no failure for a
+        // document it cannot read, and reports what it can read rather than refusing the
+        // whole list.
+        //
         // One entry per namespace the request asks about, in the order it asked —
         // `serviceNamespaceListType` bounds that list at 200 members, and a page
         // carries at most the number of items an IAM list operation reports by

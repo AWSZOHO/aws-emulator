@@ -458,6 +458,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the account that owns the simulated calling user CallerArn": a simulation
             // whose resources another account owns needs both sides to allow.
             cross_account: simulation::cross_account(input.resource_owner.as_deref(), &caller_arn),
+            // "If you want to simulate only policies specified as strings, use
+            // SimulateCustomPolicy": this operation decides from the documents the request
+            // supplies and from no principal's attachments, so there is no grant of an
+            // identity for this emulator to be short of the text of.
+            unreadable_grants: false,
         };
         // One result per action, and the page is taken BEFORE anything is decided, so a
         // request asking about many actions does the work of the page it asked for rather

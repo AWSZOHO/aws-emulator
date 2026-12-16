@@ -549,6 +549,15 @@ pub struct Simulated<'a> {
     /// Whether the simulated resources are owned by another account than the simulated
     /// caller's, which is when an allow needs BOTH sides ([`cross_account`]).
     pub cross_account: bool,
+    /// Whether the simulated principal carries an identity-based grant this emulator cannot
+    /// READ — an attached managed policy AWS publishes whose document the catalog holds no
+    /// text for, so none of [`Self::documents`] carries it.
+    ///
+    /// Such a grant is reported the way this service's own authorizer decides one
+    /// ([`super::authorization::decision_with_unreadable_grant`]), so the decision a caller
+    /// simulates for the principal is the one its own call gets. `false` for a simulation of
+    /// supplied documents alone, which has no principal and so no attachment.
+    pub unreadable_grants: bool,
 }
 
 /// What one `(action, resource)` pair was decided, as the report carries it.
@@ -879,6 +888,20 @@ fn decide(
         .with_context(simulated.context)
         .with_complete_context();
     let identity = iam::identity_outcome_prepared(simulated.documents, &granting);
+    // A grant the simulated principal carries whose document this emulator holds no text for
+    // is read here exactly as this service's authorizer reads one
+    // ([`super::authorization::decision_with_unreadable_grant`]): it states nothing, so it
+    // neither grounds a deny nor overturns one, and where the documents that ARE held state
+    // nothing the principal is reported as granted — the answer its own call gets. No
+    // statement is named for such a decision, because the grant that admitted the request has
+    // no text here to name.
+    let identity = iam::Outcome {
+        decision: super::authorization::decision_with_unreadable_grant(
+            identity.decision,
+            simulated.unreadable_grants,
+        ),
+        ..identity
+    };
     let from_resource = match simulated.resource_policy {
         Some(document) => {
             let denying = iam::Request::new(action, resource, simulated.denying_principals)
@@ -963,6 +986,11 @@ fn decide(
     // ceiling caused — a boundary or an SCP withholding a request the identity-based
     // policies allowed — names no statement for the same reason: the documents this member
     // is about are the identity-based and resource-based ones, and none of them denied.
+    //
+    // An allow the simulated principal's UNREADABLE grant admitted names no statement either,
+    // and for the same reason: the member reports the statements of the documents in force,
+    // and that grant's text is not one of them. So a caller cannot attribute such an allow to
+    // a statement — which is the honest report here, not a gap to close by naming one.
     let contributing = if decision == DECISION_EXPLICIT_DENY {
         Some(iam::Decision::Denied)
     } else if decision == DECISION_ALLOWED {
