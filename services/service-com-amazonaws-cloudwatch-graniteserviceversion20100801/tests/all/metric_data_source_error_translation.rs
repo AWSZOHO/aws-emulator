@@ -9,14 +9,24 @@
 //!
 //! The RULE asserted: a connector error is TRANSLATED into one of the modelled `StatusCode`
 //! values — the one the error's `Code` names, else `InternalError` for a fault code of the
-//! connector's own — and the result reports that status with no datapoints and TWO messages: the
+//! connector's own — and the result reports that status with no datapoints, TWO messages — the
 //! connector's own `(Code, Value)` pair relayed verbatim, and CloudWatch's own note
 //! `{Code: 'Lambda', Value: "The Lambda function returned StatusCode '<status>'"}` naming the
-//! status it translated the error into.
+//! status it translated the error into — and the `Label` the query resolves, which for such an
+//! answer is the calling query's own `Id`: "the human-readable label associated with the data"
+//! (`smithy_query(query="shape",shape="MetricDataResult")`) is the one an expression's result
+//! carries, and an error answer supplies no label of its own, so the empty, status-coded result is
+//! named the way every other result of an expression query is.
 //!
 //! The rows differ along what the rule generalises over: the FORM of the code the connector
 //! reported (a fault code of its own, a code naming each of the modelled statuses, the same name
-//! in another case) and the text it reported beside it.
+//! in another case), the text it reported beside it, and the `Id` the request gave the calling
+//! query ("The valid characters are letters, numbers, and underscore. The first character must be
+//! a lowercase letter.", `smithy_query(query="doc",shape="MetricDataQuery",member="Id")`), so the
+//! label asserted is that query's id rather than one fixed name.
+//!
+//! WHICH results carry a label at all — an answer a source served against a read this service
+//! refused before asking any source — is `crate::metric_data_source_label_provenance`.
 
 use serde_json::{json, Value};
 
@@ -68,39 +78,45 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
     grant_data_source(&emulator, case, function, None).await;
     until_active(&emulator, case, function).await;
 
-    for (case, code, token, expected_status) in [
+    for (case, id, code, token, expected_status) in [
         (
             "a fault code of the connector's own",
+            "broken",
             "UpstreamStoreUnreachable",
             "store-a",
             "InternalError",
         ),
         (
             "a fault code of the connector's own, written in another form",
+            "c1",
             "Store.Unreachable",
             "store-b",
             "InternalError",
         ),
         (
             "a code naming the forbidden status",
+            "src",
             "Forbidden",
             "store-c",
             "Forbidden",
         ),
         (
             "the forbidden status name spelled in lower case",
+            "q",
             "forbidden",
             "store-d",
             "Forbidden",
         ),
         (
             "a code naming the partial-data status",
+            "upstream_store_2",
             "PartialData",
             "store-e",
             "PartialData",
         ),
         (
             "a code naming the internal-error status itself",
+            "e9",
             "InternalError",
             "store-f",
             "InternalError",
@@ -109,6 +125,7 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
             // `Complete` is no account of a failure, so an error carrying it is a fault code
             // like any other.
             "a code naming the complete status",
+            "readTheStore",
             "Complete",
             "store-g",
             "InternalError",
@@ -124,7 +141,7 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
                     "Period": 60,
                 },
                 {
-                    "Id": "broken",
+                    "Id": id,
                     "Expression": format!("LAMBDA('{function}', 'error', '{code}', '{token}')"),
                     "Period": 60,
                 },
@@ -136,25 +153,31 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
             "case {case:?}: expected HTTP 200, got {status} with {body}"
         );
 
-        let (_label, found_status, values) = result_of(&body, "broken");
+        let (label, found_status, values) = result_of(&body, id);
         assert_eq!(
             found_status, expected_status,
             "case {case:?}: expected the status {expected_status:?}, got {found_status:?} in \
              {body}"
+        );
+        // The error answer carries no label of its own, so the empty result is named the way
+        // every other result of an expression query is: with that query's own `Id`.
+        assert_eq!(
+            label, id,
+            "case {case:?}: expected the Label {id:?}, got {label:?} in {body}"
         );
         assert!(
             values.is_empty(),
             "case {case:?}: expected no values for a connector that answered an error, got \
              {values:?} in {body}"
         );
-        let timestamps = timestamps_of(&body, "broken");
+        let timestamps = timestamps_of(&body, id);
         assert!(
             timestamps.is_empty(),
             "case {case:?}: expected no time stamps for a connector that answered an error, got \
              {timestamps:?} in {body}"
         );
 
-        let found = sorted_pairs(&messages_of(&body, "broken"));
+        let found = sorted_pairs(&messages_of(&body, id));
         let mut expected = vec![
             (code.to_string(), format!("store {token} did not answer")),
             (
@@ -170,7 +193,7 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
 
         // The sibling query on the same connector in the same request is unaffected: one
         // result's translated error is an account of THAT result.
-        let (_label, healthy_status, healthy_values) = result_of(&body, "healthy");
+        let (healthy_label, healthy_status, healthy_values) = result_of(&body, "healthy");
         assert_eq!(
             healthy_status, "Complete",
             "case {case:?}: expected the sibling query's status Complete, got \
@@ -181,6 +204,13 @@ async fn a_connector_error_is_reported_as_the_status_it_translates_to_and_a_note
             vec![1.0, 2.0],
             "case {case:?}: expected the sibling query's series [1.0, 2.0], got \
              {healthy_values:?} in {body}"
+        );
+        // And it keeps the label its own answer carries — the one the connector gave the series
+        // it served — so the label of an error result is not standing in for every result's.
+        assert_eq!(
+            healthy_label, "connector series",
+            "case {case:?}: expected the sibling query's label \"connector series\", got \
+             {healthy_label:?} in {body}"
         );
     }
 }
