@@ -170,11 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?),
         };
 
-        let page_size = input
-            .max_results
-            .map_or(crate::state::DEFAULT_MAX_RESULTS, |max| {
-                usize::try_from(max).unwrap_or(crate::state::DEFAULT_MAX_RESULTS)
-            });
+        let page_size = crate::state::page_size(input.max_results);
 
         // `ApplicationType` is a FILTER on the listing ("the type of application"), so an
         // application of another type is not a result at all and does not fill the page.

@@ -40,6 +40,7 @@ uuid = { version = "1", features = ["v4"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Percent-encoding for the `tagKeys` query a `UntagResource` case sends: a tag key can
 # carry `+`, `=`, `:` and `/`, so the suite encodes each value with the maintained crate

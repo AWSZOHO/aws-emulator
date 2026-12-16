@@ -5,9 +5,9 @@
 //! Besides the state struct itself this module holds the few helpers the
 //! application, event-integration and data-integration handlers share — ARN
 //! construction, identifier resolution, the request's region, the not-found wording,
-//! the record-to-modelled-shape conversions and the list cursor codec — so the
-//! operation files agree on one implementation of each instead of carrying a copy
-//! apiece that can drift apart.
+//! the record-to-modelled-shape conversions and the list page size and cursor codec —
+//! so the operation files agree on one implementation of each instead of carrying a
+//! copy apiece that can drift apart.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
@@ -1351,6 +1351,19 @@ pub fn encode_cursor(name: &str) -> String {
 /// `None` when the token was not minted by this service.
 pub fn decode_cursor(token: &str) -> Option<String> {
     String::from_utf8(::hex::decode(token).ok()?).ok()
+}
+
+/// The number of records one page of a listing holds, for the `MaxResults` the request
+/// carried.
+///
+/// A request that asks for no page size gets [`DEFAULT_MAX_RESULTS`]; a `MaxResults`
+/// that is no `usize` at all falls back to the same default rather than wrapping into a
+/// huge page. Here beside [`encode_cursor`] and [`decode_cursor`] so every listing of
+/// this service derives its page size the same way.
+pub fn page_size(max_results: Option<i32>) -> usize {
+    max_results.map_or(DEFAULT_MAX_RESULTS, |max| {
+        usize::try_from(max).unwrap_or(DEFAULT_MAX_RESULTS)
+    })
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
