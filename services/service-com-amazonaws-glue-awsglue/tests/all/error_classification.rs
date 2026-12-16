@@ -463,7 +463,8 @@ fn optimizer_address(database: &str, table: &str, optimizer_type: &str) -> Value
     })
 }
 
-/// The same address plus the configuration a create submits.
+/// The same address plus the configuration a create submits. A `CreateTableOptimizer` and an
+/// `UpdateTableOptimizer` carry the same members, so both are driven from this body.
 fn optimizer_create(database: &str, table: &str, optimizer_type: &str) -> Value {
     let mut request = optimizer_address(database, table, optimizer_type);
     request["TableOptimizerConfiguration"] =
@@ -612,6 +613,10 @@ async fn an_optimizer_of_a_table_that_cannot_be_optimized_is_a_validation_failur
                     (
                         "DeleteTableOptimizer",
                         optimizer_address("optimizer_classification", row.table, optimizer_type),
+                    ),
+                    (
+                        "UpdateTableOptimizer",
+                        optimizer_create("optimizer_classification", row.table, optimizer_type),
                     ),
                 ] {
                     let label = format!("{case} via {operation}");

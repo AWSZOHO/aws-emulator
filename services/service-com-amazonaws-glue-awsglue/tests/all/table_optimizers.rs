@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the Glue table-optimizer slice: `CreateTableOptimizer`,
-//! `GetTableOptimizer` and `DeleteTableOptimizer`.
+//! `GetTableOptimizer`, `UpdateTableOptimizer` and `DeleteTableOptimizer`.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -13,8 +13,9 @@
 //! optimized, which is an open-table-format table (the ineligible table is refused with
 //! `InvalidInputException`, which [`crate::error_classification`] covers). A table carries
 //! at most one optimizer per type, a read reports the configuration the create wrote
-//! together with the resource it belongs to, and a delete returns the table to the state
-//! where that type is a miss.
+//! together with the resource it belongs to, an update REWRITES that configuration on an
+//! optimizer that already exists (and is a miss for a type that does not, registering
+//! nothing), and a delete returns the table to the state where that type is a miss.
 //!
 //! The rows below differ along what the rule generalises over: which optimizer type is in
 //! play (every value of the modelled enum), which part of the address is missing, and which
@@ -411,4 +412,321 @@ async fn a_second_optimizer_of_one_type_is_refused_and_overwrites_nothing() {
              configuration; expected {stored}, got {after}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The update configures an optimizer that already exists
+// ---------------------------------------------------------------------------
+
+/// `UpdateTableOptimizer` REPLACES the configuration of an optimizer the table already
+/// carries under the type addressed, so the read that follows reports what the update wrote
+/// — including dropping a nested configuration the create had written — while the
+/// optimizer's identity (its type, its table) and the rest of the table are untouched.
+///
+/// The rows differ along the optimizer type and along how the submitted configuration
+/// differs from the stored one: another role and the enabled flag flipped, a nested
+/// configuration added, a nested configuration rewritten, a nested configuration dropped,
+/// and a VPC configuration added.
+#[tokio::test]
+async fn an_update_replaces_the_stored_configuration_of_an_existing_optimizer() {
+    /// Another role, so a row can assert the update rewrote the stored one.
+    const OTHER_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/glue-optimizer-replacement";
+
+    // (case, the type, what the create wrote, what the update submits, what the read must
+    //  then report — a `null` member asserting the update dropped it)
+    let cases: [(&str, &str, Value, Value, Value); 5] = [
+        (
+            "another role and the enabled flag flipped",
+            "compaction",
+            json!({ "roleArn": ROLE_ARN, "enabled": true }),
+            json!({ "roleArn": OTHER_ROLE_ARN, "enabled": false }),
+            json!({ "roleArn": OTHER_ROLE_ARN, "enabled": false }),
+        ),
+        (
+            "a compaction configuration the create did not carry",
+            "compaction",
+            json!({ "roleArn": ROLE_ARN, "enabled": true }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "compactionConfiguration": {
+                    "icebergConfiguration": {
+                        "strategy": "binpack",
+                        "minInputFiles": 7,
+                        "deleteFileThreshold": 2
+                    }
+                }
+            }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "compactionConfiguration": {
+                    "icebergConfiguration": {
+                        "strategy": "binpack",
+                        "minInputFiles": 7,
+                        "deleteFileThreshold": 2
+                    }
+                }
+            }),
+        ),
+        (
+            "a retention configuration rewritten",
+            "retention",
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "retentionConfiguration": {
+                    "icebergConfiguration": {
+                        "snapshotRetentionPeriodInDays": 7,
+                        "numberOfSnapshotsToRetain": 3,
+                        "cleanExpiredFiles": true,
+                        "runRateInHours": 24
+                    }
+                }
+            }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "retentionConfiguration": {
+                    "icebergConfiguration": {
+                        "snapshotRetentionPeriodInDays": 30,
+                        "numberOfSnapshotsToRetain": 10,
+                        "cleanExpiredFiles": false,
+                        "runRateInHours": 6
+                    }
+                }
+            }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "retentionConfiguration": {
+                    "icebergConfiguration": {
+                        "snapshotRetentionPeriodInDays": 30,
+                        "numberOfSnapshotsToRetain": 10,
+                        "cleanExpiredFiles": false,
+                        "runRateInHours": 6
+                    }
+                }
+            }),
+        ),
+        (
+            "the nested configuration dropped",
+            "orphan_file_deletion",
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "orphanFileDeletionConfiguration": {
+                    "icebergConfiguration": {
+                        "orphanFileRetentionPeriodInDays": 2,
+                        "location": "s3://lake/events/data/",
+                        "runRateInHours": 12
+                    }
+                }
+            }),
+            json!({ "roleArn": ROLE_ARN, "enabled": false }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": false,
+                "orphanFileDeletionConfiguration": null
+            }),
+        ),
+        (
+            "a VPC configuration added",
+            "compaction",
+            json!({ "roleArn": ROLE_ARN, "enabled": true }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "vpcConfiguration": { "glueConnectionName": "lake-vpc" }
+            }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": true,
+                "vpcConfiguration": { "glueConnectionName": "lake-vpc" }
+            }),
+        ),
+    ];
+
+    for (index, (case, optimizer_type, created, submitted, expected)) in cases.iter().enumerate() {
+        let router = emulator();
+        let database = format!("update_db_{index}");
+        let table = format!("update_table_{index}");
+        seed(&router, &database, &table).await;
+
+        ok(
+            &router,
+            "CreateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": created
+            }),
+        )
+        .await;
+
+        ok(
+            &router,
+            "UpdateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": submitted
+            }),
+        )
+        .await;
+
+        let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the updated optimizer must still be readable, got {status} with {read}"
+        );
+        assert_eq!(
+            read["TableOptimizer"]["type"].as_str(),
+            Some(*optimizer_type),
+            "case {case}: the update must not change the type the optimizer is addressed by, \
+             got {read}"
+        );
+        assert_eq!(
+            read["TableName"].as_str(),
+            Some(table.as_str()),
+            "case {case}: the updated optimizer must stay attributed to its table, got {read}"
+        );
+        assert_echoed(case, expected, &read["TableOptimizer"]["configuration"]);
+        assert!(
+            read["TableOptimizer"]["lastRun"].is_null(),
+            "case {case}: nothing ran the optimizer, so no run may be reported, got {read}"
+        );
+        // The update configures ONE optimizer: every other type of the same table is still a
+        // miss, so nothing was registered beside the one addressed.
+        for other in OPTIMIZER_TYPES
+            .iter()
+            .filter(|other| *other != optimizer_type)
+        {
+            let (status, body) = get_optimizer(&router, &database, &table, other).await;
+            assert_eq!(
+                status, 400,
+                "case {case}: the update must register no optimizer of type {other}, got \
+                 {status} with {body}"
+            );
+        }
+    }
+}
+
+/// An update is a configuration change to an optimizer that EXISTS, so an address that
+/// resolves to none is refused with `EntityNotFoundException` and registers nothing: the
+/// read that follows is still a miss, and the create is still the call that registers one.
+///
+/// The rows differ along which part of the address resolves to nothing — a type the table
+/// carries no optimizer of (every value of the modelled enum), a table the database does not
+/// hold, a database the catalog does not hold — and the refusal names the optimizer the
+/// request addressed.
+#[tokio::test]
+async fn an_update_of_an_optimizer_that_is_not_registered_is_not_found() {
+    let router = emulator();
+    seed(&router, "update_miss_db", "events").await;
+    // One registered optimizer, so the misses below are about the ADDRESS and not about a
+    // table that carries no optimizer at all.
+    ok(
+        &router,
+        "CreateTableOptimizer",
+        &json!({
+            "CatalogId": ACCOUNT_ID,
+            "DatabaseName": "update_miss_db",
+            "TableName": "events",
+            "Type": "compaction",
+            "TableOptimizerConfiguration": { "roleArn": ROLE_ARN, "enabled": true }
+        }),
+    )
+    .await;
+
+    // (case, the database, the table, the type, whether the refusal must name the optimizer)
+    let mut misses: Vec<(String, &str, &str, &str, bool)> = Vec::new();
+    for optimizer_type in OPTIMIZER_TYPES {
+        misses.push((
+            format!("a table the database does not hold, type {optimizer_type}"),
+            "update_miss_db",
+            "no_such_table",
+            optimizer_type,
+            false,
+        ));
+        misses.push((
+            format!("a database the catalog does not hold, type {optimizer_type}"),
+            "no_such_db",
+            "events",
+            optimizer_type,
+            false,
+        ));
+    }
+    for optimizer_type in OPTIMIZER_TYPES.iter().filter(|kind| **kind != "compaction") {
+        misses.push((
+            format!("a type the table carries no optimizer of, {optimizer_type}"),
+            "update_miss_db",
+            "events",
+            optimizer_type,
+            true,
+        ));
+    }
+
+    for (case, database, table, optimizer_type, names_the_optimizer) in &misses {
+        let (status, body) = call(
+            &router,
+            "UpdateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": { "roleArn": ROLE_ARN, "enabled": true }
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an update configures an optimizer that exists, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("EntityNotFoundException"),
+            "case {case}: expected EntityNotFoundException, got {} in {body}",
+            error_code(&body)
+        );
+        if *names_the_optimizer {
+            // The miss of ONE optimizer is worded with the two parts that address it: the
+            // type asked for and the table it was asked of.
+            let message = crate::wire::error_message(&body);
+            assert!(
+                message.contains(optimizer_type) && message.contains(table),
+                "case {case}: the refusal must name the optimizer addressed (type \
+                 {optimizer_type} of table {table}), got {message}"
+            );
+        }
+
+        let (status, read) = get_optimizer(&router, database, table, optimizer_type).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: the refused update registered nothing, so the read is a miss too, \
+             got {status} with {read}"
+        );
+        assert!(
+            error_code(&read).ends_with("EntityNotFoundException"),
+            "case {case}: expected EntityNotFoundException from the read, got {}",
+            error_code(&read)
+        );
+    }
+
+    // The optimizer that WAS registered is untouched by every refusal above.
+    let (status, read) = get_optimizer(&router, "update_miss_db", "events", "compaction").await;
+    assert_eq!(
+        status, 200,
+        "the registered optimizer must survive the refused updates, got {status} with {read}"
+    );
+    assert_eq!(
+        read["TableOptimizer"]["configuration"]["roleArn"].as_str(),
+        Some(ROLE_ARN),
+        "the registered optimizer's configuration must be unchanged, got {read}"
+    );
 }

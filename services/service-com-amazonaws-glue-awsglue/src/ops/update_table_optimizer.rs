@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTableOptimizer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTableOptimizer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTableOptimizer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Rewrites the configuration of ONE optimizer — "an optimizer associated with a table"
+//! ([`TableOptimizer`]) — already registered on the addressed table under the
+//! `TableOptimizerType` the request names.
+//!
+//! An optimizer is a resource OF a table, addressed by that table and by its type, so the
+//! update resolves the same address the read does, in the same order: a `DatabaseName` the
+//! catalog holds no database for, or a `TableName` that database holds no table for, is the
+//! catalog's own read miss (`EntityNotFoundException`); a stored table whose type can carry
+//! no optimizer at all is a refusal of the REQUEST (`InvalidInputException`); and a type the
+//! table carries no optimizer of is the optimizer's own miss (`EntityNotFoundException`) —
+//! an update CONFIGURES an existing optimizer, it never registers one, so nothing is stored
+//! for a type that was absent. On a hit the submitted `TableOptimizerConfiguration` REPLACES
+//! the stored one, so the read that follows reports the configuration this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +162,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTableOptimizer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTableOptimizerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTableOptimizer"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTableOptimizerErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        let catalog_id = crate::state::resolve_catalog_id(Some(&input.catalog_id));
+        let region = crate::state::request_region(ctx.parts());
+        // Whether the caller may address this catalog at all is decided BEFORE the entity
+        // lookup, exactly as it is for every other catalog operation (see
+        // `crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(UpdateTableOptimizerErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(UpdateTableOptimizerErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(UpdateTableOptimizerErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        }
+
+        let mut store = state.lock();
+        // The optimizer's table is resolved through the Data Catalog, so a database or a
+        // table that resolves to nothing is the catalog's own read miss, reported as this
+        // surface reports it (`crate::state::messages::table_optimizer_entity_not_found`).
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
+            return Err(UpdateTableOptimizerErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_optimizer_entity_not_found()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        let Some(table) = database
+            .tables
+            .get_mut(&crate::state::fold_name(&input.table_name))
+        else {
+            return Err(UpdateTableOptimizerErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_optimizer_entity_not_found()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // Whether the table can carry an optimizer at all is a question about the REQUEST,
+        // decided before the stored optimizers are consulted, exactly as the read and the
+        // delete decide it: a table that is no open-table-format table is one no optimizer
+        // could belong to.
+        if !table.is_iceberg_table() {
+            return Err(UpdateTableOptimizerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::unsupported_table_type()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // An update CONFIGURES an existing optimizer, so a type the table carries no
+        // optimizer of is the same miss a read of that address reports, and nothing is
+        // stored: the create is the only call that registers one.
+        let table_name = table.name.clone();
+        let Some(optimizer) = table.optimizers.get_mut(&input.r#type) else {
+            return Err(UpdateTableOptimizerErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_optimizer_not_found(
+                        &table_name,
+                        &input.r#type,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // The submitted configuration REPLACES the stored one — this operation "updates the
+        // configuration for an existing table optimizer" — so a later read reports what this
+        // call wrote rather than what the create wrote.
+        optimizer
+            .configuration
+            .clone_from(&input.table_optimizer_configuration);
+        ::tracing::info!(
+            operation = "UpdateTableOptimizer",
+            catalog_id = %catalog_id,
+            database = %input.database_name,
+            table = %table_name,
+            optimizer_type = %input.r#type,
+            "updated a table optimizer's configuration"
+        );
+
+        Ok(UpdateTableOptimizerOutput {})
     }
 }
