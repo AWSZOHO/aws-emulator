@@ -1866,7 +1866,8 @@ pub struct IngestedContent {
 /// and `ListEvents` hand back.
 #[derive(Debug, Clone)]
 pub struct StoredEvent {
-    /// `<epoch-millis>#<hex>`, minted by [`mint_event_id`]; never client-supplied.
+    /// `<zero-padded epoch-millis>#<hex>`, minted by [`mint_event_id`]; never
+    /// client-supplied.
     pub event_id: String,
     pub memory_id: String,
     pub actor_id: String,
@@ -2647,14 +2648,17 @@ pub fn normalize_memory_id(memory_id: &str) -> String {
 /// Mint an `eventId`.
 ///
 /// `EventId`'s pattern is `^[0-9]+#[a-fA-F0-9]+$` — a decimal component, `#`, then a
-/// hexadecimal one — and AgentCore mints it as the creation instant in epoch milliseconds
-/// followed by an [`EVENT_ID_SEQUENCE_DIGITS`]-digit hexadecimal discriminator, so two events
-/// minted in one millisecond differ and an id orders by the instant it carries.
+/// hexadecimal one — and this service mints both components at a FIXED width: the creation
+/// instant in epoch milliseconds, left-padded with zeros to [`EVENT_ID_INSTANT_DIGITS`], then
+/// an [`EVENT_ID_SEQUENCE_DIGITS`]-digit hexadecimal discriminator. One width for every id is
+/// what lets a client compare two ids the way it compares any opaque token — as TEXT, where an
+/// unpadded component sorts by digit count before it sorts by value — so the ids of a session
+/// order the way its events were written.
 ///
 /// The discriminator is a DIGEST of the write it identifies — that instant and the
 /// engine-wide sequence, which no two writes share — taken through this tree's one derived-id
-/// digest ([`::service_common::stable_hex_id`]) and cut to the component's width, so it is
-/// opaque hexadecimal rather than a counter read straight off the store.
+/// digest ([`::service_common::stable_hex_id`]), so two events minted inside one millisecond
+/// still differ and the component is opaque rather than a counter read straight off the store.
 pub fn mint_event_id(seq: u64) -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -2662,8 +2666,17 @@ pub fn mint_event_id(seq: u64) -> String {
     let mut discriminator =
         ::service_common::stable_hex_id(&[&millis.to_string(), &seq.to_string()]);
     discriminator.truncate(EVENT_ID_SEQUENCE_DIGITS);
-    format!("{millis}#{discriminator}")
+    format!(
+        "{millis:0instant$}#{discriminator}",
+        instant = EVENT_ID_INSTANT_DIGITS,
+    )
 }
+
+/// How many decimal digits the instant component of an `eventId` carries
+/// ([`mint_event_id`]): the widest a millisecond instant held as a 64-bit signed count takes,
+/// so every instant the component can carry is padded to one width and no id is ever wider
+/// than another.
+pub const EVENT_ID_INSTANT_DIGITS: usize = 19;
 
 /// How many hex digits the discriminator component of an `eventId` carries
 /// ([`mint_event_id`]): the full width of this tree's derived-id digest.

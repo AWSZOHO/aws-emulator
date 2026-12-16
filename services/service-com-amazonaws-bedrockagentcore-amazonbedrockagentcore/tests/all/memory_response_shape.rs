@@ -16,8 +16,9 @@
 //! * `RetrieveMemoryRecords` reports the retrieval mode it resolved for the request's
 //!   `searchCriteria` beside the records it ranked;
 //! * `CreateEvent` mints an `eventId` of AgentCore's own component shape — the creation
-//!   instant in epoch milliseconds, `#`, then a fixed-width hexadecimal discriminator — so an
-//!   id a client parses or orders by has the shape it has at AWS.
+//!   instant in epoch milliseconds zero-padded to a fixed width, `#`, then a fixed-width
+//!   hexadecimal discriminator — so an id a client parses or orders by has the shape it has at
+//!   AWS.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator serves
 //! with, so the wire shape (routes, status codes, `restJson1` bodies) is exercised rather
@@ -61,20 +62,18 @@ const STRATEGY_TYPE_NONE: &str = "NONE";
 /// (`crate::state::SEARCH_TYPE_SEMANTIC`).
 const SEARCH_TYPE_SEMANTIC: &str = "SEMANTIC";
 
-/// How many digits the decimal component of an `eventId` carries right now: the component is
-/// the creation instant in epoch milliseconds, so its width is the width of that number
-/// rather than a constant this suite can state.
-fn event_id_millis_digits() -> usize {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis())
-        .to_string()
-        .len()
-}
+/// How many decimal digits the instant component of an `eventId` carries, read from the crate
+/// rather than restated here.
+const EVENT_ID_INSTANT_DIGITS: usize = agentcore::state::EVENT_ID_INSTANT_DIGITS;
 
 /// How many hex digits its discriminator component carries, read from the crate rather than
 /// restated here.
 const EVENT_ID_SEQUENCE_DIGITS: usize = agentcore::state::EVENT_ID_SEQUENCE_DIGITS;
+
+/// An instant every event this suite writes is later than: 2020-01-01T00:00:00Z in epoch
+/// milliseconds. An id whose instant component is at least this is carrying an instant rather
+/// than a counter, which is the half of the component's shape its width does not state.
+const AFTER_2020_MILLIS: u128 = 1_577_836_800_000;
 
 /// How long a convergence poll waits for a span the emulator owes, which is far longer than
 /// that span: the test waits for the CONDITION, re-reading until it holds.
@@ -816,8 +815,8 @@ async fn a_search_reports_the_retrieval_mode_it_resolved() {
 }
 
 /// RULE: a created event's `eventId` carries AgentCore's own component shape — the creation
-/// instant in epoch milliseconds, `#`, then a hexadecimal discriminator of a fixed width — and
-/// the id addresses the event it was minted for.
+/// instant in epoch milliseconds zero-padded to a fixed width, `#`, then a hexadecimal
+/// discriminator of a fixed width — and the id addresses the event it was minted for.
 ///
 /// The rows span what one event varies along: the actor, the session (named and
 /// service-minted), the payload kind, the branch, and the instant the event carries. The ids
@@ -892,13 +891,18 @@ async fn a_created_events_id_carries_the_services_component_shape() {
             .unwrap_or_else(|| panic!("case {case:?}: expected a two-component eventId, got {event_id:?}"));
         assert_eq!(
             instant.len(),
-            event_id_millis_digits(),
-            "case {case:?}: expected the creation instant in epoch milliseconds, got \
+            EVENT_ID_INSTANT_DIGITS,
+            "case {case:?}: expected {EVENT_ID_INSTANT_DIGITS} digits of instant, got \
              {event_id:?}"
         );
         assert!(
             instant.bytes().all(|byte| byte.is_ascii_digit()),
             "case {case:?}: expected a decimal instant component, got {event_id:?}"
+        );
+        assert!(
+            instant.parse::<u128>().unwrap_or_default() >= AFTER_2020_MILLIS,
+            "case {case:?}: expected the creation instant in epoch milliseconds, got \
+             {event_id:?}"
         );
         assert_eq!(
             sequence.len(),
@@ -947,6 +951,29 @@ async fn a_created_events_id_carries_the_services_component_shape() {
         ordered, instants,
         "expected the ids' instant components to sort as the events were written, got \
          {minted:?}"
+    );
+    // The point of ONE width per component: a whole id is comparable as text, so a client that
+    // orders the ids it holds — without parsing either component — reads them back in the
+    // order the events were written. An unpadded instant breaks exactly this, because text
+    // comparison takes a shorter instant for a smaller one only by accident. Two ids minted in
+    // ONE millisecond carry one instant and are ordered by their opaque discriminators, so the
+    // pairs compared here are the ones whose instants differ at all.
+    for pair in minted.windows(2) {
+        let [earlier, later] = pair else { continue };
+        if earlier.split_once('#').map(|(instant, _)| instant)
+            == later.split_once('#').map(|(instant, _)| instant)
+        {
+            continue;
+        }
+        assert!(
+            earlier < later,
+            "expected the id minted first to sort first as text, got {earlier:?} then {later:?}"
+        );
+    }
+    let widths: Vec<usize> = minted.iter().map(String::len).collect();
+    assert!(
+        widths.iter().all(|width| *width == widths[0]),
+        "expected every minted eventId to be one width, got {minted:?}"
     );
 }
 
