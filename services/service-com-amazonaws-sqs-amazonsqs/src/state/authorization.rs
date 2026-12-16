@@ -1239,28 +1239,29 @@ fn principals(element: Option<&::serde_json::Value>) -> Vec<String> {
 }
 
 /// Whether `named` names an action of this service, as the WRITE of a queue policy reads one:
-/// IAM's bare `*`, which names EVERY action; `sqs:*`, the whole-service wildcard; or
-/// `sqs:<name>` where the name is one of [`policy_action_names`] spelled exactly, compared
-/// case-insensitively the way IAM compares action names.
+/// `sqs:*`, the whole-service wildcard, or `sqs:<name>` where the name is one of
+/// [`policy_action_names`] spelled exactly, compared case-insensitively the way IAM compares
+/// action names.
 ///
-/// A queue policy's `Action` is validated against the service's published action list before
-/// the document is stored, and a value that is not one of those names is refused — so the
-/// reading here is by NAME, not by pattern: a partial wildcard (`sqs:Send*`, `sqs:*Message`)
-/// names no published action, however many actions an evaluator would later match it against.
-/// The two values that are not spellings to match but NAMES OF A SET are accepted, because
-/// each names this service's actions whole rather than by matching them: the whole-service
-/// wildcard, and the bare `*` IAM's grammar gives for "every action" — the same value
-/// `AddPermission` takes for the set of actions a queue may be opened for
-/// (`AddPermissionRequest$Actions`), and the one every policy over a queue states to cover
-/// the service's actions along with everything else.
+/// A queue policy's action element is validated against the service's published action list
+/// before the document is stored, and every value is read as a name OF THIS SERVICE — so a
+/// value the service's own prefix does not qualify names no action a statement may state, and
+/// the reading inside the prefix is by NAME rather than by pattern. That refuses a partial
+/// wildcard (`sqs:Send*`, `sqs:*Message`), however many actions an evaluator would later match
+/// it against, and IAM's bare `*` as well: a value stating no service names no action of this
+/// one, whatever a cross-service document means by it.
+///
+/// The one value that is not a spelling to match but the NAME OF A SET is the whole-service
+/// wildcard, which names this service's actions whole rather than by matching them.
+///
+/// `AddPermission`'s `Actions` is a different parameter, taking "the name of any action or `*`"
+/// (`AddPermissionRequest$Actions`), and the statement it adds states each of them under this
+/// service's own prefix — which is why the bare wildcard is a value there and not here.
 ///
 /// Nothing else is a name a queue policy may state: a value under another service's prefix,
 /// an unknown name, and a batch action, which no statement grants or denies because its
 /// single-message sibling carries it ([`policy_action_names`]).
 fn names_an_action(named: &str) -> bool {
-    if named == super::ANY_ACTION {
-        return true;
-    }
     let Some((prefix, name)) = named.split_once(':') else {
         return false;
     };
@@ -1499,10 +1500,9 @@ mod tests {
             ("sqs:*Message", false),
             ("sqs:Send?essage", false),
             ("sqs:Zz*", false),
-            // IAM's bare wildcard names EVERY action, this service's among them: it is a
-            // name for the whole set rather than a spelling to match, which is why it is
-            // accepted where a partial wildcard is not.
-            ("*", true),
+            // IAM's bare wildcard states no service, so it names no action of THIS one: a
+            // queue policy's action element is held to this service's own published names.
+            ("*", false),
             ("sqs:NotARealAction", false),
             ("sqs:", false),
             ("s3:GetObject", false),

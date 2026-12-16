@@ -4,11 +4,11 @@
 //! policy action NAMES at the moment the document is written, wherever a `Policy` attribute is
 //! written.
 //!
-//! The rule under test: a statement may state `*`, IAM's name for every action; `sqs:*`, the
-//! whole-service wildcard; or `sqs:<name>` where `<name>` is one of this service's published
-//! policy action names compared case-insensitively the way IAM compares action names; any other
-//! value — a partial wildcard, a batch name (which its single-message sibling grants),
-//! an unknown name, a name under another service's prefix, a name with no prefix at all —
+//! The rule under test: a statement may state `sqs:*`, the whole-service wildcard, or
+//! `sqs:<name>` where `<name>` is one of this service's published policy action names compared
+//! case-insensitively the way IAM compares action names; any other value — a partial wildcard,
+//! a batch name (which its single-message sibling grants), an unknown name, a name under
+//! another service's prefix, a name with no prefix at all, IAM's bare `*` among them —
 //! refuses the WHOLE call with `InvalidParameterValue` at HTTP 400, naming the offending value
 //! back, and the call has no effect: the attribute keeps the document it held, which keeps
 //! being enforced, and a create refused that way leaves no queue behind.
@@ -111,6 +111,14 @@ fn unacceptable_values() -> Vec<(&'static str, Value, String)> {
             "sqs:".to_string(),
         ),
         (
+            // IAM's bare wildcard states no service at all, so it names no action of THIS
+            // one: the element is held to this service's published names, under this
+            // service's own prefix.
+            "the bare wildcard of IAM's grammar",
+            json!("*"),
+            "*".to_string(),
+        ),
+        (
             // The element is a list, and ONE bad value in it refuses the whole document; the
             // refusal names that value, not the list.
             "one unacceptable value among acceptable ones",
@@ -170,10 +178,6 @@ fn acceptable_values() -> Vec<(&'static str, Value, bool)> {
         // The one pattern a statement may state: it names this service's actions as a SET
         // rather than by matching their spellings.
         ("the whole-service wildcard", json!("sqs:*"), true),
-        // IAM's bare wildcard is the other value that names a SET rather than a spelling: it
-        // names EVERY action, this service's among them, which is what every document written
-        // over more than one service states.
-        ("the bare wildcard of IAM's grammar", json!("*"), true),
         // Every published name is one a policy may state; how far the grant REACHES is the
         // evaluator's question at call time, so a statement about another action grants no send.
         (

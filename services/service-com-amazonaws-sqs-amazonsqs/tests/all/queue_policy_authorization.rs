@@ -1332,12 +1332,13 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::ActionName("sqs:Zz*"),
         ),
         (
-            // IAM's bare wildcard names EVERY action, this service's among them — the same
-            // value `AddPermission` takes for the set of actions a queue may be opened for
-            // — so it is a value the write accepts.
+            // IAM's bare wildcard states no service at all, so it names no action of THIS
+            // one: the element is held to this service's published names, under this
+            // service's own prefix. (`AddPermission`'s `Actions` parameter is the one that
+            // takes it, and the statement it adds states it under that prefix.)
             "the bare wildcard",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "*", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::ActionName("*"),
         ),
         (
             "an action no operation of this service has",
