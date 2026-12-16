@@ -76,10 +76,6 @@ const COUNTRY_CODE_LIST_MAX: usize = 100;
 /// of it is done.
 const QUERY_ID_MAX: usize = 500;
 
-/// The metres a search circle's radius may name (`FilterCircle$Radius`,
-/// `range 1..21000000`).
-const CIRCLE_RADIUS_RANGE: std::ops::RangeInclusive<i64> = 1..=21_000_000;
-
 /// The bytes one retained coordinate spends: a `Position` coordinate is a double,
 /// written as the double it is so it reads back as the same one.
 const COORDINATE_BYTES: usize = std::mem::size_of::<f64>();
@@ -371,9 +367,11 @@ fn decode_context(payload: &mut Payload<'_>) -> Option<QueryContext> {
                 let center = decode_coordinates(center, POSITION_BYTES)?;
                 check_position(RETAINED_CIRCLE, &center).ok()?;
                 let radius = i64::from(u32::from_be_bytes(radius.try_into().ok()?));
-                if !CIRCLE_RADIUS_RANGE.contains(&radius) {
-                    return None;
-                }
+                // A retained radius was held to the metres `FilterCircle$Radius`
+                // models when the minting request sent it (`CIRCLE_RADIUS`), so
+                // one outside them is no circle this service ever shaped a query
+                // with.
+                CIRCLE_RADIUS.check(Some(radius)).ok()?;
                 context.circle = Some(FilterCircle { center, radius });
             }
             TAG_POLITICAL_VIEW => {

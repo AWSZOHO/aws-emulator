@@ -503,17 +503,20 @@ pub const SEARCH_TEXT_MAX_RESULTS: LimitMemberRule =
 pub const SUGGEST_MAX_RESULTS: LimitMemberRule =
     LimitMemberRule::max_results(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
 
-/// The inclusive bounds of the modeled `QueryRadius` (`DistanceMeters`,
-/// `range 1..21000000`) on ReverseGeocode and SearchNearby.
-pub const QUERY_RADIUS_MIN: i64 = 1;
-/// See [`QUERY_RADIUS_MIN`].
-pub const QUERY_RADIUS_MAX: i64 = 21_000_000;
+/// The inclusive bounds every radius member of this service declares on the
+/// metres it names (`range 1..21000000` over `DistanceMeters`): `QueryRadius` on
+/// ReverseGeocode and SearchNearby, and `FilterCircle$Radius` wherever a request
+/// names a search circle. One radius rule, stated once, so a radius is held to
+/// the same metres whichever member carries it.
+pub const SEARCH_RADIUS_MIN: i64 = 1;
+/// See [`SEARCH_RADIUS_MIN`].
+pub const SEARCH_RADIUS_MAX: i64 = 21_000_000;
 
 /// ReverseGeocode's and SearchNearby's `QueryRadius` rule (`DistanceMeters`,
 /// `range 1..21000000`): a bounded numeric member like a limit member, refused by
 /// the same [`RangeMemberRule`] over the `long` this one targets.
 pub const QUERY_RADIUS: RangeMemberRule =
-    RangeMemberRule::new("QueryRadius", QUERY_RADIUS_MIN, QUERY_RADIUS_MAX);
+    RangeMemberRule::new("QueryRadius", SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX);
 
 /// The inclusive maximum of Suggest's modeled `MaxQueryRefinements` range
 /// (`range 1..10`), which is also the maximum length of the `QueryRefinementList`
@@ -723,6 +726,16 @@ const BOUNDING_BOX_MEMBER: &str = "Filter.BoundingBox";
 
 /// The model's path to the filter member a search circle's centre arrives on.
 const CIRCLE_CENTER_MEMBER: &str = "Filter.Circle.Center";
+
+/// The model's path to the filter member a search circle's radius arrives on.
+const CIRCLE_RADIUS_MEMBER: &str = "Filter.Circle.Radius";
+
+/// A search circle's `Radius` rule (`FilterCircle$Radius`, `DistanceMeters`,
+/// `range 1..21000000`): the same bounded-numeric contract as the `QueryRadius`
+/// carrying the same range ([`QUERY_RADIUS`]), so the two members of one circle
+/// — its centre and its radius — are both re-checked where the circle is applied.
+const CIRCLE_RADIUS: RangeMemberRule =
+    RangeMemberRule::new(CIRCLE_RADIUS_MEMBER, SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX);
 
 /// The `[longitude, latitude]` a request biased its results towards, `None` when
 /// it named no bias, or the `ValidationException` the request is refused with when
@@ -3852,7 +3865,8 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// the circle it named, and measure each remaining candidate's `Distance`
     /// from the reference position it named — or refuse the request when a
     /// coordinate member it named carries no coordinate ([`check_bounding_box`],
-    /// [`check_position`]).
+    /// [`check_position`]) or the circle it named carries a radius outside the
+    /// metres that member models ([`CIRCLE_RADIUS`]).
     ///
     /// The area members are modeled the same way wherever they appear, so every
     /// operation that declares them applies them through here: the field path a
@@ -3884,6 +3898,12 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
             // the one distance measured here is both the containment test and the
             // candidate's reported `Distance`.
             let center = check_position(CIRCLE_CENTER_MEMBER, &circle.center)?;
+            // A circle's `Radius` is a bounded numeric member like any other, so
+            // it is re-checked here beside the centre: a radius outside the
+            // metres the member models names no area to search in, and is
+            // refused rather than answered with whatever the containment test
+            // happens to keep.
+            CIRCLE_RADIUS.check(Some(circle.radius))?;
             // The centre is a reference position the request named, and the metres
             // the radius test measures from it are that candidate's `Distance`: the
             // two ways of naming the same point report the same distance.

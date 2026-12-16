@@ -504,6 +504,131 @@ fn a_retained_country_filter_reads_back_every_code_the_pattern_spells() {
     }
 }
 
+/// A search circle is held to BOTH of its members where the area is applied: a
+/// `Radius` outside the metres the member models is refused naming that member,
+/// exactly as a `Center` that is no coordinate is refused naming its own.
+///
+/// SOURCE of the bounds: `FilterCircle$Radius` (`smithy_query` query="shape"
+/// shape="FilterCircle"), `range 1..21000000` over `DistanceMeters` — the rows
+/// restate that pair, and the catalog the state seeds supplies the candidates, so
+/// a refusal cannot be mistaken for "the circle kept nothing".
+#[test]
+fn a_filter_circle_is_refused_on_its_radius_as_on_its_centre() {
+    let state = ComAmazonawsGeoplacesPlacesserviceState::default();
+    assert!(
+        !state.places.is_empty(),
+        "case catalog: expected the seeded catalog to hold candidates to filter"
+    );
+    // One candidate per seeded place, so a refusal is the only thing that can
+    // empty the answer.
+    let seeded: Vec<Scored> = (0..state.places.len())
+        .map(|index| Scored {
+            index,
+            score: 1.0,
+            name_score: 1.0,
+            distance: 0,
+        })
+        .collect();
+    // A centre every seeded place lies within 21 000 000 m of, so the widest
+    // radius really keeps the candidates it admits.
+    let center = state.places[0].position.to_vec();
+    let circle = |radius: i64| FilterCircle {
+        center: center.clone(),
+        radius,
+    };
+    // Named so the closure's borrow is tied to the circle it is handed.
+    fn area(circle: &FilterCircle) -> SearchArea<'_> {
+        SearchArea {
+            circle: Some(circle),
+            ..SearchArea::default()
+        }
+    }
+
+    // Every radius the member admits, in ascending order: its published floor,
+    // three values in between and its published ceiling.
+    for radius in [SEARCH_RADIUS_MIN, 2, 5_000, 1_000_000, SEARCH_RADIUS_MAX] {
+        let mut candidates = seeded.clone();
+        let circle = circle(radius);
+        let applied = state.apply_search_area(&mut candidates, area(&circle));
+        assert!(
+            applied.is_ok(),
+            "case radius-{radius}: a radius inside the modeled range must be served, \
+             got {:?}",
+            applied.err()
+        );
+        if radius == SEARCH_RADIUS_MAX {
+            // No two points on Earth are more than 21 000 000 m apart, so the
+            // widest radius the member admits keeps every candidate: the served
+            // rows reach the filtering and not merely the check.
+            assert_eq!(
+                candidates.len(),
+                seeded.len(),
+                "case radius-{radius}: a radius that reaches the whole planet must keep \
+                 every candidate, got {} of {}",
+                candidates.len(),
+                seeded.len()
+            );
+        }
+    }
+
+    // Each bound broken: one step past it, far past it, and the floor of the
+    // target shape's own range (`DistanceMeters`, `range 0..4294967295`), which
+    // this member's range excludes.
+    let below = must_not_be_less_than(CIRCLE_RADIUS_MEMBER, &SEARCH_RADIUS_MIN.to_string());
+    let above = must_not_be_greater_than(CIRCLE_RADIUS_MEMBER, &SEARCH_RADIUS_MAX.to_string());
+    for (radius, rule) in [
+        (SEARCH_RADIUS_MIN - 1, &below),
+        (-1, &below),
+        (i64::MIN, &below),
+        (SEARCH_RADIUS_MAX + 1, &above),
+        (SEARCH_RADIUS_MAX * 2, &above),
+        (i64::MAX, &above),
+    ] {
+        let mut candidates = seeded.clone();
+        let circle = circle(radius);
+        let refused = state.apply_search_area(&mut candidates, area(&circle));
+        let refused = refused.expect_err(&format!(
+            "case radius-{radius}: a radius outside the modeled range must be refused, \
+             not answered with whatever the containment test keeps"
+        ));
+        assert_eq!(
+            (
+                refused.message.as_str(),
+                refused.reason.as_str(),
+                refused
+                    .field_list
+                    .iter()
+                    .map(|field| (field.name.as_str(), field.message.as_str()))
+                    .collect::<Vec<_>>()
+            ),
+            (
+                rule.as_str(),
+                REASON_FIELD_VALIDATION_FAILED,
+                vec![(CIRCLE_RADIUS_MEMBER, rule.as_str())]
+            ),
+            "case radius-{radius}: expected the refusal to state {rule:?} against \
+             {CIRCLE_RADIUS_MEMBER}, got {refused:?}"
+        );
+    }
+
+    // The sibling member, for contrast: a centre that is no coordinate is refused
+    // naming the CENTRE even though the radius beside it is inside the range, so
+    // the two members of one circle answer alike.
+    let mut candidates = seeded.clone();
+    let off_world = FilterCircle {
+        center: vec![999.0, 47.61],
+        radius: 5_000,
+    };
+    let refused = state
+        .apply_search_area(&mut candidates, area(&off_world))
+        .expect_err("case off-world-centre: a centre outside WGS 84 must be refused");
+    assert_eq!(
+        refused.field_list.first().map(|field| field.name.as_str()),
+        Some(CIRCLE_CENTER_MEMBER),
+        "case off-world-centre: expected the refusal to name the centre, got {refused:?}"
+    );
+}
+
 /// Only the spelling an opaque byte token was handed out in names the bytes it
 /// carries: the bytes round-trip through the minted spelling, the spellings the
 /// minter cannot emit (the padded form, the `+`/`/` alphabet, a trailing group
