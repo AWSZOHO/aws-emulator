@@ -1488,7 +1488,7 @@ fn compacted(token: &str) -> impl Iterator<Item = char> + '_ {
 /// (`@aws-sdk/client-secrets-manager`), whose token is what a handler importing it hands over.
 /// Both spell the same service, so both reach it ([`same_service_token`]); a token no entry
 /// answers to under either spelling is still refused.
-fn api_for(service: &str) -> Option<&'static Api> {
+pub(super) fn api_for(service: &str) -> Option<&'static Api> {
     APIS.iter()
         .find(|api| same_service_token(api.sdk_token, service))
 }
@@ -3309,6 +3309,22 @@ async fn read(
         ),
         _ => answered,
     };
+    // A member the answer binds to the whole body whose shape is a `@streaming` UNION is the
+    // operation's EVENT STREAM: the body is the frames a client decodes, not a document at all,
+    // so the member is stated as the EVENTS those frames carry — one per frame, keyed by the
+    // union member it names — which is what an SDK hands its caller for such a member
+    // ([`super::event_stream_answer`]). The bytes an event's payload carries travel as base64
+    // and are reported beside the document like every other byte-carrying value, so the SDK the
+    // guest calls materialises them with the same reading.
+    let (body, event_blobs) = match (&api.protocol, (200..300).contains(&status)) {
+        (Protocol::RestJson(rest), true) => {
+            match super::event_stream_answer::carried_events(rest, operation, &body, payload) {
+                Some(streamed) => (streamed.document, streamed.blobs),
+                None => (body, Vec::new()),
+            }
+        }
+        _ => (body, Vec::new()),
+    };
     // A member the answer binds to the WHOLE body whose shape is a blob is the body's own
     // BYTES, with nothing of the protocol encoded around them, so it is not read back as the
     // text those bytes happened to decode to: the bytes travel as base64, and WHETHER the SDK
@@ -3349,6 +3365,10 @@ async fn read(
         }
         _ => Vec::new(),
     };
+    // Beside them, the bytes an EVENT of this answer's stream carries, read from the frames
+    // above: a value inside the stream is no part of the plan read off the output shape, because
+    // the frames are not a document that plan walks.
+    let blobs = [blobs, event_blobs].concat();
     // WHERE the answer carries an INSTANT is the called service's own model's to say as well,
     // and it is read in ONE place for every protocol this seam reaches
     // ([`AwsAccess::call_within`]), because a service whose answer this seam builds from the

@@ -294,6 +294,10 @@ mod aws_ec2;
 /// Binding one of those calls to HTTP for a service whose protocol is `restJson1`.
 pub mod rest_json;
 
+/// Reading the answer of such a call back when that answer is an EVENT STREAM — the frames of a
+/// `@streaming` union bound to the whole body — as the events an SDK hands its caller.
+mod event_stream_answer;
+
 /// Binding one of those calls to a form-encoded `Action` wire — the `awsQuery` surface an API
 /// published over two wires keeps for the SDK generations released before it moved, and the
 /// `ec2Query` protocol Amazon EC2's own model declares — and reading that wire's XML answer

@@ -645,7 +645,7 @@ fn to_wire(model: &Model, shape: &str, value: &Value) -> Value {
 }
 
 /// The same walk the other way: from the names the wire carries to the shape's own members.
-fn from_wire(model: &Model, shape: &str, value: &Value) -> Value {
+pub(crate) fn from_wire(model: &Model, shape: &str, value: &Value) -> Value {
     renamed(model, shape, value, false)
 }
 
