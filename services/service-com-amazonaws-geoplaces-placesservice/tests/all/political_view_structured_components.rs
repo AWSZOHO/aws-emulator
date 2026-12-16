@@ -20,12 +20,16 @@
 //! holds crossed with every `GeocodeQueryComponents` member whose text that view
 //! changes (both read out of the catalog, not named here), both code forms a
 //! political view may be asked for, and — as the contrast rows — the places no view
-//! reattributes.
+//! reattributes. A query made of components ALONE, carrying no free-form text at
+//! all, is selected the same way, so the last table asks for each attribution with
+//! nothing but the components it holds.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_geoplaces_placesservice::state::{AddressNames, AddressRecord};
+use service_com_amazonaws_geoplaces_placesservice::state::{
+    AddressNames, AddressRecord, COMPONENT_GRANULARITY,
+};
 use service_com_amazonaws_geoplaces_placesservice::ComAmazonawsGeoplacesPlacesserviceState as Catalog;
 
 use crate::places_catalog::{items, place_ids, text, Emulator};
@@ -134,6 +138,19 @@ const COMPONENTS: [Component; 11] = [
     },
 ];
 
+/// The `GeocodeQueryComponents` member whose own granularity is this `PlaceType`:
+/// the finest component a structured query may name while still resolving at the
+/// level the catalog holds such a place at.
+///
+/// SOURCE: `state::COMPONENT_GRANULARITY`, the crate's mapping from a component to
+/// the `PlaceType`s a query ending at that component answers with.
+fn component_for_place_type(place_type: &str) -> Option<&'static str> {
+    COMPONENT_GRANULARITY
+        .iter()
+        .find(|(_, place_types)| place_types.contains(&place_type))
+        .map(|(member, _)| *member)
+}
+
 /// The `GeocodeQueryComponents` members, each named once.
 fn members() -> BTreeSet<&'static str> {
     COMPONENTS.iter().map(|spec| spec.member).collect()
@@ -181,6 +198,9 @@ fn attributed_texts(address: &AddressRecord, member: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 struct Attribution {
     title: String,
+    /// The `PlaceType` the catalog holds the place at, which is the granularity a
+    /// structured query has to name to ask for it.
+    place_type: String,
     default_place_id: String,
     view_place_id: String,
     /// The view's alpha-3 code, as the catalog keys an attribution by.
@@ -241,6 +261,7 @@ fn attributions() -> Vec<Attribution> {
                 .iter()
                 .map(move |(view, attribution)| Attribution {
                     title: place.title.clone(),
+                    place_type: place.place_type.clone(),
                     default_place_id: place.place_id.clone(),
                     view_place_id: attribution.place_id.clone(),
                     view: view.clone(),
@@ -691,6 +712,146 @@ async fn an_undisputed_place_answers_a_structured_component_alike_under_every_vi
                  query answers alike, got {:?} against {plain_ids:?}",
                 place_ids(&under_view)
             );
+        }
+    }
+}
+
+/// A Geocode request naming a place by STRUCTURED COMPONENTS ALONE — no free-form
+/// text at all — under the political view it asks for, if any.
+///
+/// It names the country ONE attribution files the place under and the component
+/// under test, which is the finest component the query carries and so the
+/// granularity the query resolves at ([`component_for_place_type`]).
+fn components_only(member: &str, value: &str, country: &str, view: Option<&str>) -> Value {
+    let mut components = serde_json::Map::new();
+    components.insert("Country".to_string(), json!(country));
+    components.insert(member.to_string(), json!(value));
+    let mut body = json!({
+        "MaxResults": MAX_RESULTS,
+        "QueryComponents": Value::Object(components),
+    });
+    if let Some(view) = view {
+        body["PoliticalView"] = json!(view);
+    }
+    body
+}
+
+/// A query made of STRUCTURED COMPONENTS ALONE is selected on the attribution the
+/// request's political view gives a place, exactly as one carrying free-form text
+/// is: the place answers the components of the attribution it is SERVED under —
+/// reported with that attribution's handle, country and component text — and
+/// answers neither the components of the attribution the request's view does not
+/// select.
+///
+/// The rows are every (place, political view, address component) the catalog's own
+/// data reattributes AT the granularity the place itself is held at, crossed with
+/// each of the two attributions and both code forms of that attribution's country.
+#[tokio::test]
+async fn a_structured_query_without_text_selects_on_the_attribution_the_view_gives() {
+    let rows: Vec<Reattributed> = reattributed()
+        .into_iter()
+        .filter(|row| {
+            component_for_place_type(&row.attribution.place_type) == Some(row.component().member)
+        })
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "case fixture: the catalog must reattribute a component at the granularity \
+         the place is held at, or this rule is never tested"
+    );
+    let emulator = Emulator::new();
+    for row in rows {
+        let spec = row.component();
+        let place = &row.attribution;
+        // Each of the place's two attributions as a request names it: the country
+        // it files the place under (in both code forms), the text it holds for the
+        // component, the view that serves it, and the handle it is served under.
+        let attributions: [(Vec<String>, &str, Option<&str>, &str); 2] = [
+            (
+                vec![place.view_codes().0, place.view_codes().1],
+                row.view_text.as_str(),
+                Some(place.view.as_str()),
+                place.view_place_id.as_str(),
+            ),
+            (
+                vec![place.default_codes().0, place.default_codes().1],
+                row.default_text.as_str(),
+                None,
+                place.default_place_id.as_str(),
+            ),
+        ];
+        for (codes, value, serving, place_id) in attributions {
+            if value.is_empty() {
+                continue;
+            }
+            let label = serving.unwrap_or("no-view");
+            for code in codes.iter().filter(|code| !code.is_empty()) {
+                let case = format!(
+                    "{}-{}-{}-{value}-{code}-under-{label}",
+                    place.title,
+                    place.view,
+                    spec.member
+                );
+                let body = emulator
+                    .post_ok(
+                        &case,
+                        GEOCODE,
+                        &components_only(spec.member, value, code, serving),
+                    )
+                    .await;
+                let Some(item) = item_with(&body, place_id) else {
+                    panic!(
+                        "case {case}: expected the place as this request attributes it \
+                         ({place_id:?}) among the results of a component-only query \
+                         naming that attribution's {} ({value:?}), got {:?}",
+                        spec.member,
+                        place_ids(&body)
+                    );
+                };
+                assert_eq!(
+                    reported_text(&item, spec.reported),
+                    value,
+                    "case {case}: the component the query matched on must be the one \
+                     the result reports, got {:?}",
+                    reported_text(&item, spec.reported)
+                );
+                assert!(
+                    names_country(&item, code),
+                    "case {case}: the result must report the country the query named, \
+                     got {:?}",
+                    item.get("Address").and_then(|address| address.get("Country"))
+                );
+                // The SAME components under the view that attributes the place the
+                // OTHER way name an attribution this request does not serve it
+                // under, so they select it no longer.
+                let other = match serving {
+                    Some(_) => None,
+                    None => Some(place.view.as_str()),
+                };
+                let case = format!(
+                    "{}-{}-{}-{value}-{code}-under-{}",
+                    place.title,
+                    place.view,
+                    spec.member,
+                    other.unwrap_or("no-view")
+                );
+                let body = emulator
+                    .post_ok(
+                        &case,
+                        GEOCODE,
+                        &components_only(spec.member, value, code, other),
+                    )
+                    .await;
+                let reported = place_ids(&body);
+                for handle in place.handles() {
+                    assert!(
+                        !reported.iter().any(|found| found == handle),
+                        "case {case}: this request attributes the place elsewhere, so \
+                         a component-only query naming {value:?} in {code:?} must not \
+                         report it, got {reported:?}"
+                    );
+                }
+            }
         }
     }
 }
