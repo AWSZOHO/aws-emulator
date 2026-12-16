@@ -445,29 +445,43 @@ async fn adapter_and_host_features_of_three_more_families_are_published_per_type
     }
 }
 
-/// Rule: a network card reports the figures it CARRIES and the text of those same figures, so
-/// the two readings of one card cannot disagree: every card of a type the catalog publishes a
-/// network figure for carries that whole figure, whether the type carries one card or two.
+/// Rule: a network card reports the figures it CARRIES and the text of ITS OWN published column,
+/// so the two readings of one card cannot disagree: every card of a type the catalog publishes a
+/// network figure for carries that whole figure, whether the type carries one card or two, while
+/// the column of a card of a TWO-card size names the ceiling that card's own hardware reaches
+/// rather than restating the instance's total.
 #[tokio::test]
 async fn a_network_card_reports_the_figure_it_carries_in_both_readings() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // (type, cards, the instance's figure, ONE card's figure, what it sustains and reaches, its
-    // interfaces). The rows span both halves of the rule: the two widest sizes of the network
-    // optimized family carry two cards each holding the instance's whole published bandwidth and
-    // half its interface limit, while the size below them and the smallest size of the same
-    // family carry one card, which holds that same published figure whole.
+    // (type, cards, the instance's figure, ONE card's published column, what it sustains and
+    // reaches, its interfaces). The rows span both halves of the rule: the two widest sizes of the
+    // network optimized family carry two cards each holding the instance's whole published
+    // bandwidth and half its interface limit, and each of those cards publishes the ceiling its own
+    // hardware reaches — the column this host's compute optimized family publishes for one of its
+    // cards, which the catalog holds once as
+    // `NETWORK_OPTIMIZED_ICE_LAKE_CARD_PERFORMANCE` — while the size below them and the smallest
+    // size of the same family carry one card, which holds that same published figure whole and
+    // publishes the instance's own column.
     let rows = [
         (
             "m6in.32xlarge",
             2,
             "200 Gigabit",
-            "200 Gigabit",
+            "Up to 170 Gigabit",
             200.0,
             200.0,
             8,
         ),
-        ("m6in.metal", 2, "200 Gigabit", "200 Gigabit", 200.0, 200.0, 8),
+        (
+            "m6in.metal",
+            2,
+            "200 Gigabit",
+            "Up to 170 Gigabit",
+            200.0,
+            200.0,
+            8,
+        ),
         (
             "m6in.16xlarge",
             1,

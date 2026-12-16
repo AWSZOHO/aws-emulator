@@ -139,7 +139,70 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ena_srd(false)
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
+    // Im4gn — storage optimized on AWS Graviton2 too, but built for the NETWORK its `n` names: a
+    // 64-vCPU host carrying 100 Gigabit of it, so a size's share is 1.5625 Gigabit per vCPU — the
+    // three narrowest sizes publishing that share as a baseline under the
+    // [`STORAGE_GRAVITON2_BURST_GBPS`] their column names as a ceiling, and the sizes from the
+    // `4xlarge` up publishing the share itself, 25, 50 and the host's whole 100 Gigabit. The
+    // local store is this host's AWS Nitro SSD: one device of a share of its size up to the
+    // `4xlarge`, which holds a whole 7,500 GB one, then two and four of them. Its EBS figures are
+    // that store's rows of "Amazon EBS optimized instance types" — 625 Mbps and 2,500 IOPS per
+    // vCPU, a baseline the sizes below the `4xlarge` burst above up to 10,000 Mbps and 40,000
+    // IOPS, dedicated from that size up — and its volumes share the Nitro attachment pool with
+    // the local devices and the interfaces, so the limit each size reports is what that pool
+    // leaves once the devices of its row are counted. On-Demand hibernation IS offered on the
+    // family, up to the memory the hibernation prerequisites bound an instance at, so the size
+    // that holds the whole host — which carries more — is not offered it. The queues one
+    // interface is given by default are this host's adapter's published count per size: one for
+    // each of the size's vCPUs up to the [`GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE`] of the
+    // whole adapter, which every size from the `8xlarge` up publishes.
+    PublishedInstanceTypeFacts::of("im4gn.large")
+        .ebs(1_250, 5_000, 10_000, 40_000)
+        .instance_store(1, 937)
+        .network("Up to 25 Gigabit")
+        // The share of the host this size sustains under that ceiling, truncated to the three
+        // decimals the published Gbps columns carry.
+        .network_bandwidth(1.562, STORAGE_GRAVITON2_BURST_GBPS)
+        .hibernation(true),
+    PublishedInstanceTypeFacts::of("im4gn.xlarge")
+        .ebs(2_500, 10_000, 10_000, 40_000)
+        .instance_store(1, 1_875)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(3.125, STORAGE_GRAVITON2_BURST_GBPS)
+        .hibernation(true),
+    PublishedInstanceTypeFacts::of("im4gn.2xlarge")
+        .ebs(5_000, 20_000, 10_000, 40_000)
+        .instance_store(1, 3_750)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(6.25, STORAGE_GRAVITON2_BURST_GBPS)
+        .hibernation(true),
+    PublishedInstanceTypeFacts::of("im4gn.4xlarge")
+        .ebs(10_000, 40_000, 10_000, 40_000)
+        .instance_store(1, 7_500)
+        .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
+        .ena_queues(16)
+        .hibernation(true),
+    PublishedInstanceTypeFacts::of("im4gn.8xlarge")
+        .ebs(20_000, 80_000, 20_000, 80_000)
+        .instance_store(2, 7_500)
+        .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .ena_queues(GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE)
+        .hibernation(true),
+    PublishedInstanceTypeFacts::of("im4gn.16xlarge")
+        .ebs(40_000, 160_000, 40_000, 160_000)
+        .instance_store(4, 7_500)
+        .network("100 Gigabit")
+        .network_bandwidth(100.0, 100.0)
+        .ena_queues(GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE)
+        .hibernation(false),
 ];
+
+/// The ENA queues each interface of a size on the 100 Gigabit AWS Graviton2 network optimized
+/// host is given by default once its vCPUs pass that count: the queues that host's adapter holds,
+/// which every size of the family from the `8xlarge` up publishes.
+const GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
 /// The bandwidth, in Gbps, a size of that family below the host's dedicated share can REACH: the
 /// one ceiling the `Up to` of such a size's published column names, whatever share of the host it

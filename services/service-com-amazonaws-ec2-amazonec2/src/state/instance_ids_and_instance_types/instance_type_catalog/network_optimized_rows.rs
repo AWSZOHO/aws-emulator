@@ -411,7 +411,16 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // and ENA Express, which its adapter carries whether or not a hypervisor sits under the
     // guest. The two widest sizes take eight interfaces per card, so the instance's own limit
     // is the sixteen its two cards take together, and each of those cards carries the whole
-    // instance's published network bandwidth rather than a share of it.
+    // instance's published network bandwidth rather than a share of it, while each card's own
+    // column names the ceiling that card's hardware reaches
+    // ([`NETWORK_OPTIMIZED_ICE_LAKE_CARD_PERFORMANCE`]). The adapter's queue figures are this
+    // host's own, the same ladder its compute optimized sibling publishes: the queues one
+    // interface is given by default — which a size narrower than that count publishes its own
+    // vCPUs as, and which a bare metal size, whose guest drives the adapter itself, publishes the
+    // adapter's whole count of — the queues one card holds, the ceiling one interface may be
+    // given, and the interfaces a card takes beyond the ones the size publishes once those queues
+    // are redistributed. A bare metal size publishes no card total and no additional interfaces
+    // at all, there being no hypervisor to redistribute its queues.
     PublishedInstanceTypeFacts::of("m6in.large")
         // The smallest size's published share of its host is 1,562.5 Mbps — 15,625 tenths of an
         // Mbps — which the integer bandwidth member reports as 1,562 while the throughput
@@ -420,6 +429,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(3.125, 25.0)
         .flexible_ena_queues(true)
+        // Three interfaces of the two queues this size's adapter hands each of them, and the two
+        // vCPUs of the size as the most one interface may be given.
+        .ena_queues(2)
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.5)
@@ -429,6 +443,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(6.25, 30.0)
         .flexible_ena_queues(true)
+        // Four interfaces of four queues each, and four vCPUs to give them to.
+        .ena_queues(4)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.5)
@@ -438,6 +456,9 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(12.5, 40.0)
         .flexible_ena_queues(true)
+        .ena_queues(8)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.5)
@@ -447,6 +468,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(25.0, 50.0)
         .flexible_ena_queues(true)
+        // Eight interfaces of the eight queues this size's adapter hands each of them, and the
+        // sixteen vCPUs of the size as the most one interface may be given.
+        .ena_queues(8)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.5)
@@ -456,6 +482,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(50.0, 50.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(128, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        // The eight-interface card of this adapter takes two interfaces beyond the ones the size
+        // publishes once its queues are redistributed.
+        .additional_flexible_interfaces(2)
         .efa(0)
         .ena_srd(true)
         .processor("Intel", 3.5)
@@ -465,6 +496,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(75.0, 75.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(128, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        // The queues this size's card holds leave room for four interfaces beyond the eight it
+        // publishes once they are redistributed.
+        .additional_flexible_interfaces(4)
         .efa(0)
         .ena_srd(true)
         .processor("Intel", 3.5)
@@ -474,6 +510,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(100.0, 100.0)
         .flexible_ena_queues(true)
+        // Fifteen interfaces of sixteen queues each, and one interface beyond them.
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(240, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(1)
         .efa(0)
         .ena_srd(true)
         .processor("Intel", 3.5)
@@ -485,6 +525,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_attachments(27)
         .network_bandwidth(150.0, 150.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(480, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        // Fifteen interfaces, and nine beyond them: the queues this size's card holds leave room
+        // for the whole host's interface count once they are redistributed.
+        .additional_flexible_interfaces(9)
         .efa(0)
         .ena_srd(true)
         .processor("Intel", 3.5)
@@ -494,9 +539,16 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .cores_from(4)
         .ebs(100_000, 400_000, 100_000, 400_000)
         .ebs_attachments(27)
+        // The whole host's 200 Gigabit, which EACH of its two cards carries — a card of a
+        // multi-card type is the instance's network adapter rather than a share of it — while each
+        // card's own column names the ceiling that card reaches.
         .network_bandwidth(200.0, 200.0)
+        .network_card(NETWORK_OPTIMIZED_ICE_LAKE_CARD_PERFORMANCE)
         .flexible_ena_queues(true)
         .interfaces(16)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(256, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(4)
         .efa(2)
         .ena_srd(true)
         .processor("Intel", 3.5)
@@ -505,7 +557,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs(100_000, 400_000, 100_000, 400_000)
         .ebs_attachments(31)
         .network_bandwidth(200.0, 200.0)
+        .network_card(NETWORK_OPTIMIZED_ICE_LAKE_CARD_PERFORMANCE)
         .interfaces(16)
+        // The guest drives the adapter directly, so an interface is given the adapter's full count
+        // of queues by default; the queues of the card as a whole cannot be redistributed with no
+        // hypervisor to redistribute them, so no total is published.
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
         .efa(2)
         .ena_srd(true)
         .processor("Intel", 3.5)

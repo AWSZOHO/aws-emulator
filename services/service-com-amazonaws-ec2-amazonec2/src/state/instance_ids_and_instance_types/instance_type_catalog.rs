@@ -40,6 +40,7 @@ mod burstable_rows;
 mod burstable_xen_rows;
 mod dense_hdd_storage_rows;
 mod dense_nvme_storage_rows;
+mod eighth_generation_graviton_extended_storage_rows;
 mod eighth_generation_graviton_general_purpose_rows;
 mod eighth_generation_graviton_network_rows;
 mod eighth_generation_graviton_storage_rows;
@@ -4762,7 +4763,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// hardware, and the FPGA accelerated family, the eighth generation AWS Graviton general purpose
 /// families that carry hardware of their own — the one with local NVMe devices and the network
 /// optimized one — and the eighth generation Intel memory optimized families with local NVMe
-/// devices, the block storage optimized one and the network optimized one.
+/// devices, the block storage optimized one and the network optimized one, and the AWS Graviton
+/// storage optimized family whose local store is the EXTENDED one its `e` names.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4849,6 +4851,9 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         )
         .chain(
             eighth_generation_intel_memory_storage_rows::EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            eighth_generation_graviton_extended_storage_rows::EIGHTH_GENERATION_GRAVITON_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
         )
 }
 
