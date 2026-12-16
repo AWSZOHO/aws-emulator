@@ -19,16 +19,17 @@
 //!    denies it, and when Amazon SQS itself refuses the publish, a FIFO queue taking no
 //!    message that carries no `MessageGroupId` among them. A call that is accepted leaves
 //!    exactly one message on the queue, and the domain then reports that queue.
-//! 2. **An ingested object the service can tie to no profile is reported on its domain's
-//!    dead-letter queue**: one message whose body is the submitted object and whose
-//!    attributes are the domain, the object type, and the class of rejection — a key value
-//!    no profile carries under a type that allows no profile to be created for it, a key
-//!    value more than one profile carries, which identifies none of them, and an object
-//!    carrying no value at all for a key role its type declares, which the ingest refuses to
-//!    the caller and reports here just the same: the report is about the object's KEYS, so
-//!    every arrival of an unkeyable object reaches the channel the service documents for
-//!    exactly that. An object whose keys identify exactly one profile is tied to it and
-//!    reported nowhere.
+//! 2. **An object an ACCEPTED ingest could tie to no profile is reported on its domain's
+//!    dead-letter queue, and an object the service REFUSES is not**: a reported object
+//!    leaves one message whose body is the submitted object and whose attributes are the
+//!    domain, the object type, and the class of rejection — a key value no profile carries
+//!    under a type that allows no profile to be created for it, and a key value more than
+//!    one profile carries, which identifies none of them. An object carrying no value at all
+//!    for a key role its type declares is refused to the caller instead, with the status,
+//!    the error shape and the sentence that class carries, and nothing at all is published
+//!    for it: the queue carries the ingestion failures the caller was NOT told about, so a
+//!    refusal the caller already holds is not duplicated onto it. An object whose keys
+//!    identify exactly one profile is tied to it and reported nowhere either.
 //!
 //! Two crates have to agree for either half to hold — Customer Profiles makes the publish
 //! and takes the decision, Amazon SQS holds the queue, its policy and the messages — so the
@@ -41,7 +42,9 @@
 //! rows differ along the class of rejection and along the controls for each: an object whose
 //! key identifies one profile, one that infers a profile under a type that allows it, and
 //! which key role the object carries no value for (the one identifying the object, the one
-//! tying it to a profile, a value that is empty text).
+//! tying it to a profile, a value that is empty text). The third test puts a refused object
+//! BEHIND an accepted one the domain reports, so the queue is known to be reachable and to
+//! have been read past the refusal.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -871,15 +874,18 @@ struct IngestRow {
     /// The status `PutProfileObject` answers the object with: 200 for an object the ingest
     /// took in, 400 for one it refused.
     status: u16,
+    /// The sentence the refusal states, for an object the ingest refuses to its caller.
+    refused_with: Option<&'static str>,
     /// The sentence the report's `Message` attribute must carry, or `None` for an object the
-    /// ingest ties to a profile and reports nowhere.
+    /// domain reports nowhere — one the ingest tied to a profile, and one it refused.
     reported: Option<&'static str>,
 }
 
-/// RULE: an ingested object the service can tie to no profile is reported on its domain's
+/// RULE: an object an ACCEPTED ingest could tie to no profile is reported on its domain's
 /// dead-letter queue — the object's own body under the attributes naming the domain, the
 /// object type and the class of rejection — while an object whose keys identify exactly one
-/// profile is tied to it and reported nowhere.
+/// profile is tied to it, and an object the service REFUSES is answered the refusal and
+/// reported nowhere.
 #[tokio::test]
 async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_queue() {
     let case = "the dead-letter report of an ingest";
@@ -949,6 +955,7 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some("t-0"),
             account_number: Some("ACC-NOBODY"),
             status: 200,
+            refused_with: None,
             reported: Some(PROFILE_CREATION_NOT_ALLOWED),
         },
         IngestRow {
@@ -957,6 +964,7 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some("t-1"),
             account_number: Some("ACC-SHARED"),
             status: 200,
+            refused_with: None,
             reported: Some(KEYS_BIND_MORE_THAN_ONE_PROFILE),
         },
         IngestRow {
@@ -965,6 +973,7 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some("t-2"),
             account_number: Some("ACC-ONE"),
             status: 200,
+            refused_with: None,
             reported: None,
         },
         IngestRow {
@@ -973,12 +982,13 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some("t-3"),
             account_number: Some("ACC-INFERRED"),
             status: 200,
+            refused_with: None,
             reported: None,
         },
         // The object carries no value for one of the key ROLES its type declares, so the
-        // ingest can key it onto no profile at all: it is refused, and the domain reports it
-        // on the same channel — the keys are what the report is about, not the operation the
-        // object arrived through.
+        // ingest can key it onto no profile at all: the call is REFUSED, which is what tells
+        // the caller, and nothing enters the ingest — so nothing is reported on the queue,
+        // whose own purpose is the failures the caller is not told about.
         IngestRow {
             case: "an object carrying no UNIQUE key value, whose PROFILE key identifies one \
                    profile",
@@ -986,7 +996,8 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: None,
             account_number: Some("ACC-ONE"),
             status: 400,
-            reported: Some(KEY_DOES_NOT_EXIST),
+            refused_with: Some(KEY_DOES_NOT_EXIST),
+            reported: None,
         },
         IngestRow {
             case: "an object whose UNIQUE key value is empty text",
@@ -994,7 +1005,8 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some(""),
             account_number: Some("ACC-ONE"),
             status: 400,
-            reported: Some(KEY_DOES_NOT_EXIST),
+            refused_with: Some(KEY_DOES_NOT_EXIST),
+            reported: None,
         },
         IngestRow {
             case: "an object carrying no PROFILE key value",
@@ -1002,7 +1014,8 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             ticket_id: Some("t-6"),
             account_number: None,
             status: 400,
-            reported: Some(KEY_DOES_NOT_EXIST),
+            refused_with: Some(KEY_DOES_NOT_EXIST),
+            reported: None,
         },
     ];
 
@@ -1042,12 +1055,12 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
              took in, got {}",
             answer.text()
         );
-        // An object the ingest refused is answered with the same sentence the report carries:
-        // one fact about the object's keys, worded once.
+        // An object the ingest refused is answered with the sentence its class carries — the
+        // one fact about the object's keys, told to the caller that submitted it.
         if row.status != 200 {
             assert_eq!(
                 answer.json()["Message"].as_str(),
-                row.reported,
+                row.refused_with,
                 "case {case:?}: expected the refusal to state the class, got {}",
                 answer.text()
             );
@@ -1168,4 +1181,193 @@ async fn listed_object_keys(
                 .to_string()
         })
         .collect()
+}
+
+/// One form a refused object takes: the key ROLE its type declares that the object carries no
+/// value for.
+struct RefusedRow {
+    case: &'static str,
+    object_type: &'static str,
+    /// The `ticketId` the object carries — the value its `UNIQUE` key selects — or `None` for
+    /// an object carrying no value for that role at all.
+    ticket_id: Option<&'static str>,
+    /// The `accountNumber` the object carries — the value its `PROFILE` key selects — or
+    /// `None` for an object carrying no value for that role at all.
+    account_number: Option<&'static str>,
+}
+
+/// RULE: an object the service REFUSES is reported to its caller alone — the domain's
+/// dead-letter queue carries nothing for it, even read PAST an object the domain does report
+/// there, which is what proves the queue was reachable and was read beyond the refusal.
+///
+/// The rows differ along which key role the refused object carries no value for and along the
+/// form of the missing value: the member absent altogether, and the member present as empty
+/// text.
+#[tokio::test]
+async fn a_refused_object_is_not_reported_behind_an_object_the_domain_does_report() {
+    let case = "a refusal read past a report";
+    let emulator = emulator();
+    let domain = "dlqrefusal";
+
+    let (queue_url, queue_arn) = given_queue(&emulator, case, "dlq-refusal", json!({})).await;
+    let grant = policy(json!([statement(
+        "Allow",
+        PROFILES_PRINCIPAL,
+        "sqs:SendMessage",
+        &queue_arn,
+        None
+    )]));
+    given_queue_policy(&emulator, case, &queue_url, &grant).await;
+    let created = emulator
+        .profiles(
+            "POST",
+            &format!("/domains/{domain}"),
+            Some(json!({ "DefaultExpirationDays": 2, "DeadLetterQueueUrl": queue_url })),
+        )
+        .await;
+    assert_eq!(
+        created.status,
+        200,
+        "case {case:?}: expected CreateDomain 200, got {} {}",
+        created.status,
+        created.text()
+    );
+    // The create's own publish, out of the way before any ingest is judged.
+    drained(&emulator, case, &queue_url, 1).await;
+
+    for (object_type, allow_profile_creation) in [("SupportTicket", true), ("NoteOnly", false)] {
+        let put = emulator
+            .profiles(
+                "PUT",
+                &format!("/domains/{domain}/object-types/{object_type}"),
+                Some(json!({
+                    "Description": "a support ticket",
+                    "AllowProfileCreation": allow_profile_creation,
+                    "Fields": ticket_fields(),
+                    "Keys": ticket_keys(),
+                })),
+            )
+            .await;
+        assert_eq!(
+            put.status,
+            200,
+            "case {case:?}: expected PutProfileObjectType 200, got {} {}",
+            put.status,
+            put.text()
+        );
+    }
+    let profile = given_profile(&emulator, case, domain, "ACC-ONE").await;
+
+    let rows: [RefusedRow; 4] = [
+        RefusedRow {
+            case: "no UNIQUE key member at all",
+            object_type: "SupportTicket",
+            ticket_id: None,
+            account_number: Some("ACC-ONE"),
+        },
+        RefusedRow {
+            case: "a UNIQUE key member carrying empty text",
+            object_type: "SupportTicket",
+            ticket_id: Some(""),
+            account_number: Some("ACC-ONE"),
+        },
+        RefusedRow {
+            case: "no PROFILE key member at all",
+            object_type: "SupportTicket",
+            ticket_id: Some("t-1"),
+            account_number: None,
+        },
+        RefusedRow {
+            case: "neither key member, under a type that creates no profile",
+            object_type: "NoteOnly",
+            ticket_id: None,
+            account_number: None,
+        },
+    ];
+
+    let mut refused_objects = Vec::new();
+    for row in rows.iter() {
+        let case = row.case;
+        let mut members = ::serde_json::Map::new();
+        if let Some(ticket_id) = row.ticket_id {
+            members.insert("ticketId".to_string(), json!(ticket_id));
+        }
+        if let Some(account_number) = row.account_number {
+            members.insert("accountNumber".to_string(), json!(account_number));
+        }
+        let object = Value::Object(members).to_string();
+        let answer = emulator
+            .profiles(
+                "PUT",
+                &format!("/domains/{domain}/profiles/objects"),
+                Some(json!({ "ObjectTypeName": row.object_type, "Object": object })),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?}: expected PutProfileObject 400, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.error_type.as_deref().map(shape_of),
+            Some("BadRequestException"),
+            "case {case:?}: expected the refusal to name BadRequestException, got {:?}",
+            answer.error_type
+        );
+        assert_eq!(
+            answer.json()["Message"].as_str(),
+            Some(KEY_DOES_NOT_EXIST),
+            "case {case:?}: expected the refusal to state the class, got {}",
+            answer.text()
+        );
+        refused_objects.push(object);
+    }
+
+    // The barrier: an object the ingest TAKES IN and can tie to no profile, under a type that
+    // creates none — the one thing the domain does report — so the queue is known to be
+    // reachable and the drain below has read past every refusal above.
+    let barrier = json!({ "ticketId": "t-barrier", "accountNumber": "ACC-NOBODY" }).to_string();
+    let accepted = emulator
+        .profiles(
+            "PUT",
+            &format!("/domains/{domain}/profiles/objects"),
+            Some(json!({ "ObjectTypeName": "NoteOnly", "Object": barrier })),
+        )
+        .await;
+    assert_eq!(
+        accepted.status,
+        200,
+        "case {case:?}: expected the unmatched object to be accepted, got {} {}",
+        accepted.status,
+        accepted.text()
+    );
+
+    let held = drained(&emulator, case, &queue_url, 1).await;
+    let expected = vec![Drained {
+        body: barrier.clone(),
+        attributes: vec![
+            (DOMAIN_NAME_ATTRIBUTE.to_string(), domain.to_string()),
+            (
+                MESSAGE_ATTRIBUTE.to_string(),
+                PROFILE_CREATION_NOT_ALLOWED.to_string(),
+            ),
+            (OBJECT_TYPE_NAME_ATTRIBUTE.to_string(), "NoteOnly".to_string()),
+        ],
+    }];
+    assert_eq!(
+        held, expected,
+        "case {case:?}: expected the unmatched object to be the ONLY report, got {held:?} \
+         (the refused objects were {refused_objects:?})"
+    );
+
+    // Nothing of a refused object was stored either: the profile its PROFILE key named holds
+    // only what the ingest took in, which here is nothing.
+    let listed = listed_object_keys(&emulator, case, domain, "SupportTicket", &profile).await;
+    assert!(
+        listed.is_empty(),
+        "case {case:?}: expected a refused object to be stored nowhere, profile {profile} \
+         holds {listed:?}"
+    );
 }

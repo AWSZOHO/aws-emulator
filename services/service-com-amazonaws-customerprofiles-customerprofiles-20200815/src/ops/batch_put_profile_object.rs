@@ -237,11 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &item.object,
                     now,
                 );
-                // An object the ingest tied to no profile is reported on the domain's
-                // dead-letter queue, exactly as one submitted on its own is: the ingest path
-                // is shared, so the reporting of its rejections is too — both the object an
-                // ingest accepted and could tie to no profile, and the one it refused for
-                // carrying no key value to tie it by.
+                // This call is ACCEPTED and answers every item's own outcome, so the objects
+                // it carried in reached the ingest whatever each of them came to: an object
+                // the ingest could tie to no profile — one it took in and could key onto
+                // none, and one it refused for carrying no key value to tie it by — is an
+                // ingestion failure of an accepted call, which is what the domain's
+                // dead-letter queue reports. A call the service REFUSES (which is how
+                // `PutProfileObject` answers such an object) ingests nothing and publishes
+                // nothing.
                 let reported = match &outcome {
                     Ok(ingested) => ingested.rejected,
                     Err(refusal) => refusal.dead_letter_reason(),

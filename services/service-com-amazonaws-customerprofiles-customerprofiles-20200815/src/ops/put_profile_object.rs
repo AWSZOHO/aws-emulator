@@ -193,17 +193,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             );
 
-            // An object the ingest tied to no profile is reported on the domain's
+            // An object this call TOOK IN and tied to no profile is reported on the domain's
             // dead-letter queue, "which is used for reporting errors associated with
             // ingesting data from third party applications" — the only channel the service
             // has for telling a client that an accepted call stored nothing against a
-            // profile, and the channel an object refused for carrying no key value to tie it
-            // by is reported on as well. Joined exactly as the batch joins it, so the two
-            // call sites read alike.
-            let reported = match &outcome {
-                Ok(ingested) => ingested.rejected,
-                Err(refusal) => refusal.dead_letter_reason(),
-            };
+            // profile.
+            //
+            // An object the ingest REFUSED is not reported there: this call answers its
+            // caller the refusal itself, stores nothing and ingests nothing, so there is no
+            // ingestion failure the caller was not told about. Reporting it as well would
+            // make a refused request indistinguishable, to a client watching that queue,
+            // from an object the service accepted and could not key.
+            let reported = outcome
+                .as_ref()
+                .ok()
+                .and_then(|ingested| ingested.rejected);
             let rejected = reported
                 .zip(domain.dead_letter_queue_url.clone())
                 .map(|(reason, queue_url)| crate::state::RejectedObject {

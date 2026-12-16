@@ -2647,16 +2647,21 @@ impl IngestRefusal {
         }
     }
 
-    /// How the domain REPORTS an object refused this way on its dead-letter queue, or `None`
-    /// for a refusal that is no such report.
+    /// How the domain REPORTS an object refused this way on its dead-letter queue, when the
+    /// call that carried the object in was ACCEPTED and reports that object's own outcome as
+    /// part of its answer, or `None` for a refusal that is no such report.
     ///
     /// The queue is "used for reporting errors associated with ingesting data from third
     /// party applications" (`smithy_query(query="doc", shape="CreateDomainRequest",
-    /// member="DeadLetterQueueUrl")`), and an object the ingest could key onto no profile is
-    /// exactly such an error: it is reported there whichever operation took the object in,
-    /// beside the objects the ingest ACCEPTED and could tie to no profile
-    /// ([`Ingested::rejected`]) — the two differ in what the caller is answered, not in what
-    /// the domain has to report.
+    /// member="DeadLetterQueueUrl")`), so what belongs on it is the ingestion failure of an
+    /// object a call the service accepted carried in — beside the objects the ingest accepted
+    /// and could tie to no profile ([`Ingested::rejected`]).
+    ///
+    /// A call the service REFUSES answers the refusal to its caller instead: it ingests
+    /// nothing and stores nothing, so there is no ingestion failure for the queue to carry
+    /// and nothing is published for it. That is why this is read by the batch ingest, whose
+    /// call is accepted and whose items each carry their own outcome, and not by an ingest
+    /// the service refuses whole.
     ///
     /// The capacity refusals are facts about this emulator's own store rather than about the
     /// object's keys, and an `Object` that is no JSON object at all carries no key the
