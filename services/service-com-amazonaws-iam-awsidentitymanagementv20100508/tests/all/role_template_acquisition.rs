@@ -55,8 +55,12 @@ use crate::user_lifecycle::{
 const MIN_ARN_CHARACTERS: usize = 20;
 const MAX_ARN_CHARACTERS: usize = 2048;
 
-/// The ARN the fixture template is published under.
-pub(crate) const TEMPLATE_ARN: &str = "arn:aws:iam::aws:role-template/PartnerDeployment";
+/// The ARN the fixture template is published under, in the form a role template's ARN takes:
+/// `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>`, which
+/// is the form `AcquireRole` reads the member against before it resolves anything
+/// (`state::unreadable_role_template_arn`).
+pub(crate) const TEMPLATE_ARN: &str =
+    "arn:aws:iam::aws:role-template/partner.amazonaws.com/PartnerDeployment:1";
 
 /// The minor version the fixture template declares as its default.
 pub(crate) const DEFAULT_MINOR_VERSION: i32 = 3;
@@ -504,37 +508,56 @@ async fn the_addressed_minor_version_is_the_one_the_request_names_or_the_default
 /// (HTTP 404, awsQuery code `NoSuchEntity`) naming the template asked about, and nothing is
 /// created.
 ///
-/// Rows span the ARN's shape and BOTH published length bounds of `arnType` (20..2048).
+/// Rows span the ARN's shape inside the FORM a role template's ARN takes, up to the published
+/// maximum length of `arnType` (20..2048) that form can reach. (A value OUTSIDE that form is
+/// not a template that happens to be missing but a value the member cannot take, refused
+/// before the lookup — `tests/all/role_template_render_refusals.rs` is the rule for it.)
 #[tokio::test]
 async fn an_arn_the_account_holds_no_template_under_is_refused_as_a_missing_entity() {
-    let longest = format!(
-        "arn:aws:iam::aws:role-template/{}",
-        "L".repeat(MAX_ARN_CHARACTERS - "arn:aws:iam::aws:role-template/".len())
+    const PUBLISHER_PREFIX: &str = "arn:aws:iam::aws:role-template/partner.amazonaws.com/";
+    const MAJOR_VERSION_SUFFIX: &str = ":1";
+    // "`TemplateName` (roleTemplateNameType, len 1..128)" (`smithy_query(query="shape",
+    // shape="RoleTemplateVersion")`): an identity past the lengths IAM publishes for its parts
+    // names no template that could exist, so the longest row sits on that maximum rather than
+    // on `arnType`'s.
+    const MAX_TEMPLATE_NAME_CHARACTERS: usize = 128;
+    let longest =
+        format!("{PUBLISHER_PREFIX}{}{MAJOR_VERSION_SUFFIX}", "L".repeat(MAX_TEMPLATE_NAME_CHARACTERS));
+    assert!(
+        longest.chars().count() <= MAX_ARN_CHARACTERS,
+        "the longest row must stay inside arnType's own bound, got {}",
+        longest.chars().count()
     );
-    let shortest = "arn:aws:iam:::rt/aaa".to_string();
-    assert_eq!(
-        shortest.chars().count(),
-        MIN_ARN_CHARACTERS,
-        "the shortest row must sit on the published minimum, got {shortest:?}"
+    // The shortest value the form admits: a one-character publisher, a one-character name and
+    // the lowest major version, which is still inside `arnType`'s published minimum.
+    let shortest = "arn:aws:iam::aws:role-template/p/n:1".to_string();
+    assert!(
+        (MIN_ARN_CHARACTERS..=MAX_ARN_CHARACTERS).contains(&shortest.chars().count()),
+        "the shortest row must sit inside the published bounds, got {shortest:?}"
     );
     let rows = vec![
-        ("the published minimum length", shortest),
-        ("the published maximum length", longest),
+        ("the shortest value the form admits", shortest),
+        ("a template name on its published maximum", longest),
         (
             "another template of the same publisher",
-            "arn:aws:iam::aws:role-template/OtherDeployment".to_string(),
+            format!("{PUBLISHER_PREFIX}OtherDeployment{MAJOR_VERSION_SUFFIX}"),
         ),
         (
-            "a template of this account rather than of a service",
-            format!("arn:aws:iam::{}:role-template/PartnerDeployment", account_id()),
+            "the held template's name under another publishing service",
+            "arn:aws:iam::aws:role-template/other.amazonaws.com/PartnerDeployment:1".to_string(),
         ),
         (
             "the held template's ARN in another partition",
-            "arn:aws-us-gov:iam::aws:role-template/PartnerDeployment".to_string(),
+            "arn:aws-us-gov:iam::aws:role-template/partner.amazonaws.com/PartnerDeployment:1"
+                .to_string(),
         ),
         (
             "the held template's ARN in another case",
-            "arn:aws:iam::aws:role-template/partnerdeployment".to_string(),
+            format!("{PUBLISHER_PREFIX}partnerdeployment{MAJOR_VERSION_SUFFIX}"),
+        ),
+        (
+            "the held template at another major version",
+            format!("{PUBLISHER_PREFIX}PartnerDeployment:2"),
         ),
     ];
 
@@ -664,10 +687,12 @@ async fn a_disabled_template_or_minor_version_creates_no_role() {
 /// … supplied for an input parameter" — the modelled `InvalidInputException` (HTTP 400,
 /// awsQuery code `InvalidInput`) — and nothing is created.
 ///
-/// Rows span every way a request can fail to fill the template: a `TemplateArn` that is no
-/// ARN at all, one that is an ARN of another service, a required parameter nothing supplies
-/// a value for, a value supplied for a parameter the template does not define, and a
-/// rendering that produces a name or a path the role's own members do not admit.
+/// Rows span every way a request can fail to fill the template: a required parameter nothing
+/// supplies a value for, a value supplied for a parameter the template does not define, and a
+/// rendering that produces a name or a path the role's own members do not admit. (A
+/// `TemplateArn` whose FORM is no role template's ARN is refused before any of this, with the
+/// query protocol's validation fault — `tests/all/role_template_render_refusals.rs` is the
+/// rule for it.)
 #[tokio::test]
 async fn a_value_the_template_cannot_be_rendered_with_is_refused_as_invalid_input() {
     // The rendered-name and rendered-path rows need their own template, so each row names
@@ -689,34 +714,18 @@ async fn a_value_the_template_cannot_be_rendered_with_is_refused_as_invalid_inpu
 
     let rows = vec![
         Row {
-            case: "a template ARN that is no ARN at all",
-            seeded: template(DEFAULT_MINOR_VERSION),
-            template_arn: "not-an-arn-but-long-enough".to_string(),
-            values: vec![("Team", vec!["Alpha"])],
-            message: state::ARN_UNPARSEABLE.to_string(),
-        },
-        Row {
-            case: "a well-formed ARN of another service",
-            seeded: template(DEFAULT_MINOR_VERSION),
-            template_arn: "arn:aws:s3:::role-template/PartnerDeployment".to_string(),
-            values: vec![("Team", vec!["Alpha"])],
-            message: state::ARN_WRONG_RESOURCE_TYPE.to_string(),
-        },
-        Row {
             case: "no value for the required parameter",
             seeded: template(DEFAULT_MINOR_VERSION),
             template_arn: TEMPLATE_ARN.to_string(),
             values: vec![("Regions", vec!["us-east-1"])],
-            message: "No replacement value was supplied for the required role template \
-                      parameter Team"
-                .to_string(),
+            message: "Failed to render template: Parameter 'Team' not found.".to_string(),
         },
         Row {
             case: "a value for a parameter the template does not define",
             seeded: template(DEFAULT_MINOR_VERSION),
             template_arn: TEMPLATE_ARN.to_string(),
             values: vec![("Team", vec!["Alpha"]), ("Squad", vec!["Red"])],
-            message: "The role template version defines no parameter named Squad".to_string(),
+            message: "Failed to render template: Unrecognized parameter: Squad".to_string(),
         },
         Row {
             case: "a rendering one character past the role name's published maximum",
@@ -724,7 +733,7 @@ async fn a_value_the_template_cannot_be_rendered_with_is_refused_as_invalid_inpu
             template_arn: TEMPLATE_ARN.to_string(),
             values: vec![("Team", vec!["Alpha"])],
             message: format!(
-                "The value rendered for RoleName is not valid: {}-Alpha",
+                "Role name '{}-Alpha' exceeds the maximum length of 64 characters.",
                 "N".repeat(64)
             ),
         },
@@ -733,7 +742,10 @@ async fn a_value_the_template_cannot_be_rendered_with_is_refused_as_invalid_inpu
             seeded: spaced_name,
             template_arn: TEMPLATE_ARN.to_string(),
             values: vec![("Team", vec!["Alpha"])],
-            message: "The value rendered for RoleName is not valid: Partner Alpha".to_string(),
+            message: "Role name 'Partner Alpha' contains invalid characters. Allowed \
+                      characters: alphanumeric, plus (+), equals (=), comma (,), period (.), \
+                      at (@), underscore (_), and hyphen (-)."
+                .to_string(),
         },
         Row {
             case: "a rendering that is no entity path",
@@ -949,8 +961,9 @@ async fn a_rendered_name_held_by_another_role_is_a_name_conflict() {
         );
         assert_eq!(
             element(&body, "Message"),
-            "Role with name Partner-Alpha-Deploy already exists in this account.",
-            "case {case:?}: the refusal must name the rendered role, got {:?}",
+            state::ROLE_NAME_HELD_OUTSIDE_TEMPLATE,
+            "case {case:?}: the refusal must be the fixed sentence for a name the account \
+             holds from outside this template, got {:?}",
             element(&body, "Message")
         );
         assert_eq!(
@@ -1005,7 +1018,7 @@ async fn a_caller_whose_policies_do_not_allow_the_call_is_refused() {
 
         for template_arn in [
             TEMPLATE_ARN,
-            "arn:aws:iam::aws:role-template/NeverPublished",
+            "arn:aws:iam::aws:role-template/partner.amazonaws.com/NeverPublished:1",
         ] {
             let case = format!("{case} acquiring from {template_arn}");
             let (status, body) = acquire(

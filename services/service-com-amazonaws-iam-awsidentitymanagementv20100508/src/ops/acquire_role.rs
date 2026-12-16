@@ -21,6 +21,11 @@
 //!
 //! The refusals, each the modelled one for what it refuses:
 //!
+//! * a `TemplateArn` whose FORM is not a role template's ARN —
+//!   `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>`,
+//!   whichever way it misses that form — which is a value the member cannot take rather than
+//!   a template that happens to be missing: `400` `<Code>ValidationError</Code>` stating
+//!   IAM's unparseable-ARN sentence ([`crate::state::unreadable_role_template_arn`]).
 //! * an ARN neither the account recorded a template under nor a service publishes one at,
 //!   or a minor version no such template carries, references "a resource entity that does
 //!   not exist": `404` `<Code>NoSuchEntity</Code>` naming the template the request
@@ -34,8 +39,11 @@
 //!   used to create new roles", `400` `<Code>RoleTemplateDisabled</Code>`.
 //! * a value the template cannot be rendered with — a required
 //!   parameter nothing supplied a value for, a replacement value for a parameter the
-//!   template does not define, or a rendered name or path outside what the role's own
-//!   members admit: `400` `<Code>InvalidInput</Code>`.
+//!   template does not define, several values for a parameter defined as one, a blank value,
+//!   a rendered name or path outside what the role's own
+//!   members admit, or a rendered inline policy declaring a value the IAM policy language
+//!   does not define (a resource that is neither an ARN nor the wildcard, say):
+//!   `400` `<Code>InvalidInput</Code>`.
 //! * a managed policy's ARN the template attaches that cannot be read as one —
 //!   `arn:<partition>:iam::<account>:policy/<path><name>`, whichever way it misses that form
 //!   — which is a FORM the member cannot take: `400` `<Code>ValidationError</Code>`
@@ -154,11 +162,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The AWS service whose namespace a role template's ARN lives in: IAM's own, since a role
-/// template is an IAM resource (`AcquireRole$TemplateArn`, "the Amazon Resource Name (ARN)
-/// of the role template").
-const IAM_VENDOR: &str = "iam";
-
 /// The characters `roleNameType` admits — "upper and lowercase alphanumeric characters with
 /// no spaces. You can also include any of the following characters: `_+=,.@-`"
 /// (`CreateRole$RoleName`, the same type this operation's rendered name has to satisfy),
@@ -176,14 +179,145 @@ fn rendered_value_refusal(member: &str, value: &str) -> String {
     format!("The value rendered for {member} is not valid: {value}")
 }
 
-/// Whether `name` satisfies `roleNameType`: 1..64 characters, each one
-/// `roleNameType`'s pattern admits (see [`ROLE_NAME_PUNCTUATION`]).
-fn is_role_name(name: &str) -> bool {
-    let characters = name.chars().count();
-    (1..=crate::state::MAX_ROLE_NAME_CHARACTERS).contains(&characters)
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ROLE_NAME_PUNCTUATION.contains(c))
+/// How IAM refuses a RENDERED role name carrying a character `roleNameType` does not admit.
+///
+/// MEASURED wording, from the recorded refusal of an acquisition whose rendered name carries a
+/// character the member does not admit: `Role name '`, the rendered name, `' contains invalid
+/// characters. Allowed characters: ` and then the characters the member admits, read out.
+/// The rendered name is the
+/// sentence's only variable part, and the list is that member's published pattern
+/// (`^[\w+=,.@-]+$`) written out in words, so every rendering refused this way is told the
+/// same rule. The name a template renders is never seen by the model-level walk — it is
+/// computed from the template and the request rather than supplied — so this is where that
+/// member's own pattern is read.
+fn invalid_role_name_characters_refusal(role_name: &str) -> String {
+    format!(
+        "Role name '{role_name}' contains invalid characters. Allowed characters: \
+         alphanumeric, plus (+), equals (=), comma (,), period (.), at (@), underscore (_), \
+         and hyphen (-)."
+    )
+}
+
+/// How IAM refuses an acquisition whose rendering could not resolve a value for one of the
+/// template's parameters: the render failed, and the refusal names the parameter it found no
+/// value for.
+///
+/// MEASURED wording: `Failed to render template: Parameter '` then the parameter's name, then
+/// `' not found.` — fixed text with the unresolved parameter's own name as its only variable
+/// part. The template is rendered from the values the call resolves for its parameters, so a
+/// parameter the call resolves none for is one the renderer looked up and did not find, and
+/// `InvalidInputException` is "an invalid or out-of-range value was supplied for an input
+/// parameter": what was supplied is the `ReplacementValues` map, which did not fill the
+/// template.
+fn unresolved_parameter_refusal(parameter_name: &str) -> String {
+    format!("Failed to render template: Parameter '{parameter_name}' not found.")
+}
+
+/// How IAM refuses an acquisition that supplied a replacement value under a name the
+/// template defines no parameter under: the render failed, and the refusal names the
+/// parameter it does not recognise.
+///
+/// MEASURED wording: the render-failure prefix ([`unresolved_parameter_refusal`] carries the
+/// same one), then `Unrecognized parameter: ` and the supplied name, with no closing stop —
+/// fixed text with the unrecognised name as its only variable part. A value supplied for a
+/// name the template defines no parameter under substitutes nowhere, so the template cannot
+/// be rendered with it.
+fn unrecognized_parameter_refusal(parameter_name: &str) -> String {
+    format!("Failed to render template: Unrecognized parameter: {parameter_name}")
+}
+
+/// The `parameterTypeType` values that name a LIST of values — the data type of a parameter
+/// is one of `String`, `StringList`, `Number`, `NumberList`, `Arn` and `ArnList`
+/// (`ParameterDefinition$Type`), of which these three are the list types and the other three
+/// name ONE value each.
+///
+/// SOURCE: `crate::ops::types::PARAMETER_TYPE_TYPE_VALUES`, the enum's own members, as
+/// `smithy_query(query="shape", shape="parameterTypeType")` declares them.
+const LIST_PARAMETER_TYPES: &[&str] = &["ArnList", "NumberList", "StringList"];
+
+/// Whether the parameter defined as `parameter_type` takes the whole list of values
+/// `ReplacementValueEntry$Values` carries ([`LIST_PARAMETER_TYPES`]); every other type takes
+/// exactly one value.
+fn takes_a_list_of_values(parameter_type: &str) -> bool {
+    LIST_PARAMETER_TYPES.contains(&parameter_type)
+}
+
+/// How IAM refuses an acquisition that supplied SEVERAL replacement values for a parameter
+/// defined as a single value: the render failed, and the refusal names the parameter and how
+/// many values it was handed.
+///
+/// MEASURED wording: the render-failure prefix, then `Parameter `, the parameter's name,
+/// ` expects single value, got ` and the count, with no closing stop — the name and the count
+/// are its only variable parts, read off the template and the request.
+fn single_value_parameter_refusal(parameter_name: &str, supplied: usize) -> String {
+    format!(
+        "Failed to render template: Parameter {parameter_name} expects single value, got \
+         {supplied}"
+    )
+}
+
+/// How IAM refuses an acquisition that supplied a BLANK replacement value for a parameter:
+/// the render failed, and the refusal names the parameter whose value says nothing.
+///
+/// MEASURED wording: the render-failure prefix, then `Replacement value for parameter `, the
+/// parameter's name in single quotes and ` must not be null or blank`, with no closing stop —
+/// the parameter's name is its only variable part.
+fn blank_parameter_value_refusal(parameter_name: &str) -> String {
+    format!(
+        "Failed to render template: Replacement value for parameter '{parameter_name}' must \
+         not be null or blank"
+    )
+}
+
+/// How IAM refuses an acquisition whose RENDERED inline policy is no policy IAM would embed:
+/// the inline policy named, and the sentence the broken clause carries.
+///
+/// MEASURED wording: `Inline policy '` the rendered policy name `' failed validation: ` and
+/// then the shared sentence for the clause the document breaks
+/// (`::service_common::iam_policy::PolicyValueDefect::message`) — the very sentence
+/// `PutRolePolicy` refuses the same document with. The fault is in the values the request
+/// supplied rather than in a document the caller wrote, so this operation answers it as the
+/// modelled `InvalidInputException` and says which of the template's embedded policies the
+/// rendering broke.
+fn inline_policy_validation_refusal(policy_name: &str, clause: &str) -> String {
+    format!("Inline policy '{policy_name}' failed validation: {clause}")
+}
+
+/// How IAM refuses a RENDERED role name longer than `roleNameType` admits.
+///
+/// MEASURED wording, from the recorded refusal of an acquisition whose rendered name is longer
+/// than the member admits: `Role name '`, the rendered name, `' exceeds the maximum length of `,
+/// the published maximum and ` characters.` — the rendered name is its only variable part beside
+/// the limit, which is the member's own published one
+/// ([`crate::state::MAX_ROLE_NAME_CHARACTERS`]) rather than a number written into the sentence.
+fn role_name_past_maximum_length_refusal(role_name: &str) -> String {
+    format!(
+        "Role name '{role_name}' exceeds the maximum length of {} characters.",
+        crate::state::MAX_ROLE_NAME_CHARACTERS
+    )
+}
+
+/// Why a RENDERED role name is no role name, or `None` when it is one.
+///
+/// `roleNameType` states two things about the member a rendered name is carried on — the
+/// characters it admits (its pattern, read out by
+/// [`invalid_role_name_characters_refusal`]) and its length (1..64) — and the two are
+/// different facts about the rendering, so each is worded with the sentence measured for it.
+/// A rendering that produced NOTHING at all states neither fault: it is a value the member
+/// cannot take, worded as every other rendering outside its member's constraint is
+/// ([`rendered_value_refusal`]).
+fn rendered_role_name_refusal(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some(rendered_value_refusal("RoleName", name));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || ROLE_NAME_PUNCTUATION.contains(c))
+    {
+        return Some(invalid_role_name_characters_refusal(name));
+    }
+    (name.chars().count() > crate::state::MAX_ROLE_NAME_CHARACTERS)
+        .then(|| role_name_past_maximum_length_refusal(name))
 }
 
 /// Whether `path` satisfies `pathType`: the ONE reading of that published form
@@ -210,27 +344,55 @@ fn is_entity_path(path: &str) -> bool {
 /// defines no parameter under is refused too: it substitutes nowhere, so it is a value the
 /// template cannot be rendered with.
 ///
-/// `ReplacementValueEntry$Values` is a LIST (length 1..20), which a pattern has one slot
-/// for, so several values render as the comma-separated list they are; AWS publishes no
-/// other rendering for a multi-valued parameter, and `parameterTypeType`'s list types
-/// (`StringList`, `NumberList`, `ArnList`) are the parameters that carry one.
+/// `ReplacementValueEntry$Values` is a LIST (length 1..20), and how many of its values a
+/// parameter takes is the parameter's own TYPE: a LIST type ([`LIST_PARAMETER_TYPES`]) renders
+/// its values as the comma-separated list they are — AWS publishes no other rendering for a
+/// multi-valued parameter — while a parameter defined as ONE value is handed one, and a
+/// request supplying several for it is one the template cannot be rendered with. A value that
+/// carries nothing at all is no value either: a blank one supplies the parameter nothing to be
+/// rendered with, so it is refused rather than rendering the placeholder away.
 fn rendered_parameters(
     definitions: &[ParameterDefinition],
     supplied: Option<&std::collections::HashMap<String, ReplacementValueEntry>>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
     if let Some(supplied) = supplied {
-        for name in supplied.keys() {
+        // The supplied map is unordered, so the names are read in one total order: a request
+        // carrying two names the template does not define is refused for the same one on
+        // every run rather than for whichever the map happened to hand over first.
+        let mut names: Vec<&String> = supplied.keys().collect();
+        names.sort();
+        for name in names {
             if !definitions.iter().any(|defined| &defined.name == name) {
-                return Err(format!(
-                    "The role template version defines no parameter named {name}"
-                ));
+                return Err(unrecognized_parameter_refusal(name));
             }
         }
     }
     let mut rendered = std::collections::BTreeMap::new();
     for definition in definitions {
-        let value = supplied
-            .and_then(|supplied| supplied.get(&definition.name))
+        let entry = supplied.and_then(|supplied| supplied.get(&definition.name));
+        // A parameter the template defines as ONE value has one slot in the patterns it is
+        // substituted into, so a request handing it several values does not say which of them
+        // the role is rendered with.
+        if let Some(entry) = entry {
+            if !takes_a_list_of_values(&definition.r#type) && entry.values.len() > 1 {
+                return Err(single_value_parameter_refusal(
+                    &definition.name,
+                    entry.values.len(),
+                ));
+            }
+            // A value is what the placeholder is replaced BY, so a value carrying nothing —
+            // empty, or whitespace only — supplies no value for the parameter at all, and the
+            // template cannot be rendered with it. An entry carrying NO value says the same
+            // thing; the model-level walk answers that one first, since `Values` is
+            // `@required` on `ReplacementValueEntry` (length 1..20), so it is read here only
+            // so the rule holds whatever reached the handler.
+            if entry.values.is_empty()
+                || entry.values.iter().any(|value| value.trim().is_empty())
+            {
+                return Err(blank_parameter_value_refusal(&definition.name));
+            }
+        }
+        let value = entry
             .map(|entry| entry.values.join(","))
             .or_else(|| definition.default_value.clone());
         match value {
@@ -238,11 +400,7 @@ fn rendered_parameters(
                 rendered.insert(definition.name.clone(), value);
             }
             None if definition.is_required => {
-                return Err(format!(
-                    "No replacement value was supplied for the required role template \
-                     parameter {}",
-                    definition.name
-                ));
+                return Err(unresolved_parameter_refusal(&definition.name));
             }
             None => {}
         }
@@ -336,26 +494,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `arnType` asks only for a 20..2048 character string, so the value still has to
-        // BE an ARN, and an ARN in IAM's own namespace: anything else names no role
-        // template and is an "invalid … value … supplied for an input parameter". Decided
-        // before the store is touched at all, so a request IAM cannot read creates
-        // nothing. The two sentences are the ones this crate words both ARN defects with.
-        if ::service_common::arn::parse(&input.template_arn).is_none() {
-            return Err(AcquireRoleErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::ARN_UNPARSEABLE.to_string()),
-                },
-            )
-            .into());
-        }
-        if ::service_common::arn::parse_of(&input.template_arn, IAM_VENDOR).is_none() {
-            return Err(AcquireRoleErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::ARN_WRONG_RESOURCE_TYPE.to_string()),
-                },
-            )
-            .into());
+        // `arnType` asks only for a 20..2048 character string, so the value still has to BE
+        // an ARN, and a role template's own: anything else names no role template and is a
+        // value the member cannot take, refused before the store is touched at all so a
+        // request IAM cannot read creates nothing. The reading, and the sentence it states,
+        // are the crate's one acquisition-side reading of the member
+        // (`crate::state::unreadable_role_template_arn`).
+        if let Some(refusal) = crate::state::unreadable_role_template_arn(&input.template_arn) {
+            return Err(refusal);
         }
 
         // A mutation: the operation "creates an IAM role from the specified role
@@ -454,10 +600,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // role carries it on: a rendering outside what that member admits is no role name,
         // and nothing is created for it.
         let role_name = render(version.role_name_pattern.as_deref().unwrap_or_default());
-        if !is_role_name(&role_name) {
+        if let Some(message) = rendered_role_name_refusal(&role_name) {
             return Err(AcquireRoleErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(rendered_value_refusal("RoleName", &role_name)),
+                    message: Some(message),
                 },
             )
             .into());
@@ -612,6 +758,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(AcquireRoleErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {
                         message: Some(defect.message().to_string()),
+                    },
+                )
+                .into());
+            }
+            // Beside being a policy document at all, the VALUES the rendered document
+            // declares are read against the IAM policy language through the one reading
+            // every operation embedding an identity-based policy asks
+            // (`::service_common::iam_policy::identity_policy_value_defect`): the version it
+            // declares has to exist, a statement's effect has to be one the language
+            // defines, its actions and condition keys name the service whose each is, and —
+            // since an inline policy is an identity-based policy — every resource its
+            // statements name is named by ARN or by the wildcard. A template whose embedded
+            // policy names the resource the acquisition parameterises can render a resource
+            // out of a replacement value, so this is the clause the VALUES the request
+            // supplied break: the refusal is the modelled invalid input, naming the embedded
+            // policy the rendering broke and carrying the clause's own sentence.
+            if let Some(defect) =
+                ::service_common::iam_policy::identity_policy_value_defect(&policy_document)
+            {
+                return Err(AcquireRoleErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(inline_policy_validation_refusal(
+                            &policy_name,
+                            &defect.message(),
+                        )),
                     },
                 )
                 .into());
@@ -806,11 +977,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // minor version of this one — and it is what this operation's own modelled
             // conflict names: "the resulting role name conflicts with an existing role in
             // the account".
+            ::tracing::info!(
+                audit = true,
+                operation = "AcquireRole",
+                outcome = "refused_name_conflict",
+                caller_akid = %caller_akid,
+                template_arn = %input.template_arn,
+                role_name = %role_name,
+                "the rendered name is held by a role this template version did not create"
+            );
             return Err(AcquireRoleErrorModeled::NameConflictException(
                 NameConflictException {
-                    message: Some(format!(
-                        "Role with name {role_name} already exists in this account."
-                    )),
+                    message: Some(crate::state::ROLE_NAME_HELD_OUTSIDE_TEMPLATE.to_string()),
                 },
             )
             .into());

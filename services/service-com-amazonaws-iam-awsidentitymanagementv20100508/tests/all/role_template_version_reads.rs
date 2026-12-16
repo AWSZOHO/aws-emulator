@@ -631,26 +631,29 @@ async fn a_disabled_template_is_reported_rather_than_refused() {
 /// call is refused `NoSuchEntityException` (HTTP 404, awsQuery code `NoSuchEntity`) with the
 /// sentence naming the template that cannot be found.
 ///
-/// Rows span the ARN's shape — including the published MAXIMUM length of `arnType`
-/// (20..2048) — the recorded template's own publisher and the published catalog, each
-/// addressed at a name, a case and a major version nothing resolves.
+/// Rows span the ARN's shape inside the lengths IAM publishes for the parts a role template's
+/// identity spells — including a template name on the published MAXIMUM of
+/// `roleTemplateNameType` (1..128) — the recorded template's own publisher and the published
+/// catalog, each addressed at a name, a case and a major version nothing resolves. (An identity
+/// PAST those lengths names no template that could exist, which is the ARN reading beside this
+/// one rather than a missing resource.)
 #[tokio::test]
 async fn an_arn_no_template_resolves_under_is_refused_as_a_missing_entity() {
-    let name_padding = MAX_ARN_CHARACTERS
-        - format!("arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/:1").chars().count();
+    // "`TemplateName` (roleTemplateNameType, len 1..128)" (`smithy_query(query="shape",
+    // shape="RoleTemplateVersion")`), the longest name an identity may spell.
+    const MAX_TEMPLATE_NAME_CHARACTERS: usize = 128;
     let longest = format!(
         "arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/{}:1",
-        "L".repeat(name_padding)
+        "L".repeat(MAX_TEMPLATE_NAME_CHARACTERS)
     );
-    assert_eq!(
-        longest.chars().count(),
-        MAX_ARN_CHARACTERS,
-        "the longest row must sit on the published maximum, got {} characters",
+    assert!(
+        longest.chars().count() <= MAX_ARN_CHARACTERS,
+        "the longest row must stay inside arnType's own bound, got {} characters",
         longest.chars().count()
     );
 
     let rows: Vec<(&str, String)> = vec![
-        ("the published maximum length", longest),
+        ("a template name on its published maximum", longest),
         (
             "another template of the same publisher",
             format!("arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/NeverRecorded:1"),
@@ -894,6 +897,27 @@ async fn a_template_arn_whose_form_is_not_a_role_templates_is_refused_as_a_bad_v
             "a role-template ARN carrying a further segment",
             format!("arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/team/ReadFixture:1"),
             TEMPLATE_ARN_NOT_VALID,
+        ),
+        // An identity past the length IAM publishes for the parts it spells — "`TemplateName`
+        // (roleTemplateNameType, len 1..128)" and "`ManagedByValue` (managedByValueType, len
+        // 1..128)" (`smithy_query(query="shape", shape="RoleTemplateVersion")`) — names no
+        // template that could ever exist, so it is a value the ARN parser cannot read rather
+        // than one of the shape classes. The whole value stays inside `arnType`'s own bound.
+        (
+            "a template name one character past its published maximum",
+            format!(
+                "arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/{}:1",
+                "L".repeat(129)
+            ),
+            ARN_NOT_PARSEABLE,
+        ),
+        (
+            "a publishing service one character past its published maximum",
+            format!(
+                "arn:aws:iam::aws:role-template/{}/ReadFixture:1",
+                "p".repeat(129)
+            ),
+            ARN_NOT_PARSEABLE,
         ),
         (
             "a major version of zero",

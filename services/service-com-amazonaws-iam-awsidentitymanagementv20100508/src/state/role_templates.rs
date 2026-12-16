@@ -29,6 +29,25 @@ pub const ROLE_ACQUIRED_WITH_DIFFERENT_VALUES: &str =
     "A role with this name exists but was created with different parameters. Pass a unique \
      roleName to create a new role.";
 
+/// The message an acquisition whose rendered role name is already held by a role the
+/// addressed template version did NOT create is refused with — the other
+/// `NameConflictException` message, whose whole sentence pair is that error class's fixed
+/// text.
+///
+/// MEASURED wording, entirely fixed: it quotes neither the rendered name nor the role holding
+/// it, states what is the matter — the account holds that name, but not from this template —
+/// and names the two ways out of it. The modelled refusal is "the resulting role name
+/// conflicts with an existing role in the account" (`NameConflictException`), and this is the
+/// class of it a role OUTSIDE the addressed template version answers: one created by hand,
+/// one acquired from another template, or one acquired from another minor version of this
+/// one. The role that template version itself created is the role the acquisition asks for
+/// rather than a conflict, and renders it again with other values
+/// ([`ROLE_ACQUIRED_WITH_DIFFERENT_VALUES`]), so the two sentences live here side by side.
+pub const ROLE_NAME_HELD_OUTSIDE_TEMPLATE: &str =
+    "A role with this name already exists in the account but was not created from this \
+     template. Choose a different role name, or remove the existing role if it is no longer \
+     needed.";
+
 /// The message a call that resolves no VERSION of a role template is refused with — the
 /// `NoSuchEntityException` message, whose fixed text is `Role template not found: ` followed
 /// by the ARN the request supplied, with no trailing stop.
@@ -98,7 +117,7 @@ pub const ROLE_TEMPLATE_ARN_NOT_PUBLISHED_BY_AWS: &str =
 /// Amazon Resource Name (ARN) of the role template" has to carry that ARN, and a value that
 /// does not is one IAM cannot accept rather than a template that happens to be missing.
 ///
-/// Three classes, each told what is wrong with the value it carries rather than one sentence
+/// Four classes, each told what is wrong with the value it carries rather than one sentence
 /// for all of them, so a caller can tell them apart:
 ///
 /// 1. a value nothing can be read as an ARN from is refused as IAM refuses any such value,
@@ -106,7 +125,11 @@ pub const ROLE_TEMPLATE_ARN_NOT_PUBLISHED_BY_AWS: &str =
 /// 2. an ARN that names a role template of IAM's under an account rather than the publisher
 ///    is in the wrong namespace rather than the wrong shape
 ///    ([`ROLE_TEMPLATE_ARN_NOT_PUBLISHED_BY_AWS`]);
-/// 3. anything else about the form — another service's namespace, a Region, another resource
+/// 3. an ARN whose IDENTITY is past the length IAM publishes for the parts it spells
+///    ([`role_template_arn_identity_past_published_length`]) names no role template that could
+///    ever exist, so it is one the ARN parser cannot read rather than a shape defect, and it
+///    answers the unparseable sentence too;
+/// 4. anything else about the form — another service's namespace, a Region, another resource
 ///    type, or an identity that is not `<service principal>/<template name>:<major version>`
 ///    — answers the sentence stating the whole form ([`ROLE_TEMPLATE_ARN_NOT_VALID`]), as
 ///    [`PublishedRoleTemplate::arn`] builds it.
@@ -120,13 +143,92 @@ pub fn role_template_arn_refusal(value: &str) -> Option<&'static str> {
     // publisher, is in the wrong namespace rather than of the wrong shape — a caller that
     // built the ARN from its own account id is told which field is the problem. A value that
     // names something else entirely is of the wrong shape, however its account field reads.
+    // Decided before the identity is read at all, because the FIELD is what is wrong.
     if arn.vendor == IAM_ARN_VENDOR
         && arn.resource_type() == ROLE_TEMPLATE_ARN_RESOURCE
         && arn.account != AWS_MANAGED_POLICY_ACCOUNT
     {
         return Some(ROLE_TEMPLATE_ARN_NOT_PUBLISHED_BY_AWS);
     }
+    if role_template_arn_identity_past_published_length(value) {
+        return Some(ARN_UNPARSEABLE);
+    }
     (!is_role_template_arn(value)).then_some(ROLE_TEMPLATE_ARN_NOT_VALID)
+}
+
+/// The longest a role template's own NAME may be: "`TemplateName` (roleTemplateNameType, len
+/// 1..128)" (`smithy_query(query="shape", shape="RoleTemplateVersion")`), the member the last
+/// part of a role template's ARN spells.
+const MAX_ROLE_TEMPLATE_NAME_CHARACTERS: usize = 128;
+
+/// The longest the PUBLISHING SERVICE's identifier may be: "`ManagedByValue`
+/// (managedByValueType, len 1..128)" (`smithy_query(query="shape",
+/// shape="RoleTemplateVersion")`), the member the first part of a role template's ARN spells.
+const MAX_MANAGED_BY_VALUE_CHARACTERS: usize = 128;
+
+/// Whether `value` spells a role template IDENTITY past the length IAM publishes for the parts
+/// it is made of — the publishing service ([`MAX_MANAGED_BY_VALUE_CHARACTERS`]) and the
+/// template's own name ([`MAX_ROLE_TEMPLATE_NAME_CHARACTERS`]).
+///
+/// The whole value can still sit inside `arnType`'s own 20..2048 bound, which is why the
+/// model-level walk admits it: that bound is about the ARN as a STRING, while this is about the
+/// resource the ARN addresses. A role template is identified by the service that publishes it
+/// and its own name, each with a published length, and an ARN spelling an identity longer than
+/// those names no template that could ever exist — so it is not a template that happens to be
+/// missing, exactly as an over-long managed-policy identifier is not a policy that happens to
+/// be missing ([`policy_arn_identifier_past_published_length`]).
+///
+/// A value that is not a role template's ARN at all answers `false`: that it is no such ARN is
+/// the reading beside this one ([`role_template_arn_refusal`]), not this one's.
+pub fn role_template_arn_identity_past_published_length(value: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse(value) else {
+        return false;
+    };
+    if arn.vendor != IAM_ARN_VENDOR || arn.resource_type() != ROLE_TEMPLATE_ARN_RESOURCE {
+        return false;
+    }
+    let Some(identity) = arn
+        .resource
+        .strip_prefix(ROLE_TEMPLATE_ARN_RESOURCE)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    // The identity is read exactly as the form states it; a value that does not spell its
+    // parts has no part to measure, and is the form's business rather than this reading's.
+    let Some((service_principal, named)) = identity.split_once('/') else {
+        return false;
+    };
+    let template_name = named.split_once(':').map_or(named, |(name, _)| name);
+    service_principal.chars().count() > MAX_MANAGED_BY_VALUE_CHARACTERS
+        || template_name.chars().count() > MAX_ROLE_TEMPLATE_NAME_CHARACTERS
+}
+
+/// How an ACQUISITION refuses a value supplied for a role template's ARN whose FORM is not
+/// one, or `None` when the value takes that form.
+///
+/// MEASURED per operation, and this is `AcquireRole`'s half: a value it cannot read as a role
+/// template's ARN goes to IAM's generic ARN parser, whose refusal states the crate's one
+/// unparseable-ARN sentence ([`ARN_UNPARSEABLE`]) and quotes nothing of the value. It carries
+/// the code every wrong ARN FORM carries in this crate — the query protocol's validation fault
+/// ([`crate::scaffolded::Scaffolded::validation_error`]), exactly as a wrong `PolicyArn` form
+/// does ([`policy_arn_form_refusal`]) — rather than the operation's modelled "invalid … value …
+/// supplied for an input parameter", which classifies a value that DOES name a template and
+/// then fails a rule of the account's own.
+///
+/// Two readings, one sentence: an identity past the length IAM publishes for its parts
+/// ([`role_template_arn_identity_past_published_length`]) and a shape that is not
+/// `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>` are
+/// both values the parser cannot read, so neither is carried into the lookup and reported as a
+/// template the account does not hold.
+///
+/// A READ of a template version words the same family of defects by CLASS
+/// ([`role_template_arn_refusal`]), which is what its own recorded refusals state. The two
+/// readings live side by side here, so which operation states which sentence is settled in ONE
+/// module.
+pub fn unreadable_role_template_arn<E>(value: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
+    (role_template_arn_identity_past_published_length(value) || !is_role_template_arn(value))
+        .then(|| crate::scaffolded::Scaffolded::validation_error(ARN_UNPARSEABLE))
 }
 
 /// Whether `value` is of the form a role template's ARN takes
@@ -495,7 +597,9 @@ impl PublishedRoleTemplate {
 /// root, trusted by the service principal the request names. For [`RDS_SERVICE_PRINCIPAL`] it
 /// is the snapshot-export role: the export principal in the trust policy and, embedded in the
 /// role, the bucket permissions the "Exporting DB snapshot data to Amazon S3" page writes for
-/// the bucket the acquisition names.
+/// the bucket the acquisition names. For `secretsmanager.amazonaws.com` it is the rotation
+/// role: the rotation principal in the trust policy and, embedded in the role, the rotation
+/// permissions over the one secret the acquisition names.
 ///
 /// A service publishes a template so that every account can create that role without
 /// writing its trust policy by hand, so the entries here are the templates a client can
@@ -652,6 +756,106 @@ pub const PUBLISHED_ROLE_TEMPLATES: &[PublishedRoleTemplate] = &[
         inline_policies: &[PublishedInlinePolicyTemplate {
             policy_name: "RDSExportPolicy",
             policy_document: r#"{"Version":"2012-10-17","Statement":[{"Sid":"ExportPolicy","Effect":"Allow","Action":["s3:PutObject*","s3:ListBucket","s3:GetObject*","s3:DeleteObject*","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::@{bucketName}","arn:aws:s3:::@{bucketName}/*"]}]}"#,
+        }],
+    },
+    PublishedRoleTemplate {
+        managed_by_value: "secretsmanager.amazonaws.com",
+        template_name: "AWSSecretsManagerRotationRoleTemplate",
+        major_version: 1,
+        minor_version: 0,
+        template_version_id: "AVTAH5R2VBQ7CMJYLX4ZE",
+        description: "Service role that lets AWS Secrets Manager rotate a secret in your account on your behalf",
+        role_name_pattern: "@{RoleName}",
+        // A rotation role is a service role, so it is filed under the path AWS reserves for
+        // one, the same path the other service-role templates here publish.
+        role_path_pattern: "/service-role/",
+        role_description_pattern: Some(
+            "Rotation role that lets AWS Secrets Manager rotate the @{resourceType} \
+             credentials in @{region} under the @{adminType} rotation strategy",
+        ),
+        // The rotation is run by Secrets Manager itself, narrowed to the account whose secret
+        // is rotated.
+        assume_role_policy_document_template: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"secretsmanager.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"@{accountId}"}}}]}"#,
+        // The rotation role's permissions name the very secret the acquisition parameterises,
+        // so they are published as an inline policy rather than as a managed one.
+        managed_policy_arns: &[],
+        max_session_duration: DEFAULT_MAX_SESSION_DURATION_SECONDS,
+        parameters: &[
+            PublishedTemplateParameter {
+                name: "RoleName",
+                parameter_type: "String",
+                description: "Name of the rotation role to create",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "accountId",
+                parameter_type: "String",
+                description: "Account whose secret the service rotates",
+                is_required: true,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "region",
+                parameter_type: "String",
+                description: "Region whose Secrets Manager endpoint rotates the secret",
+                // The rotation runs wherever the secret lives, so a caller that names no
+                // Region leaves the grant to every Region the secret can be rotated from.
+                is_required: false,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "resourceType",
+                parameter_type: "String",
+                description: "Type of resource whose credentials the rotated secret holds",
+                is_required: false,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "adminType",
+                parameter_type: "String",
+                description: "Whether rotation signs in with the rotated credentials themselves or with a superuser secret",
+                is_required: false,
+                default_value: None,
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "CMK_ENABLED",
+                parameter_type: "String",
+                description: "Whether the secret is encrypted with a customer managed key rather than with the service's own",
+                is_required: false,
+                // The service encrypts a secret with its own key unless the account names a
+                // customer managed one, which is what this parameter turns on.
+                default_value: Some("false"),
+                immutable: false,
+            },
+            PublishedTemplateParameter {
+                name: "kmsKeyArn",
+                // "The data type of the parameter. Valid values are String, StringList,
+                // Number, NumberList, Arn, and ArnList" (`ParameterDefinition$Type`): a key is
+                // addressed by its ARN, which is the type the publisher declares.
+                parameter_type: "Arn",
+                description: "ARN of the customer managed key the secret is encrypted with",
+                is_required: false,
+                // A caller that names no customer managed key leaves the key grant over every
+                // key the rotation reaches through Secrets Manager, which the embedded
+                // policy's own condition narrows to this service.
+                default_value: Some("*"),
+                immutable: false,
+            },
+        ],
+        // The rotation permissions AWS's "Permissions for rotation" page writes for the
+        // rotation role: reading a secret's metadata and versions, writing a new version and
+        // moving the staging labels, over the secrets of the account and Region the
+        // acquisition parameterises — and, for a secret encrypted with a customer managed key,
+        // decrypting and re-encrypting it through Secrets Manager itself.
+        inline_policies: &[PublishedInlinePolicyTemplate {
+            policy_name: "SecretRotationPermissionPolicy",
+            policy_document: r#"{"Version":"2012-10-17","Statement":[{"Sid":"SecretRotationPolicy","Effect":"Allow","Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue","secretsmanager:PutSecretValue","secretsmanager:UpdateSecretVersionStage"],"Resource":"arn:aws:secretsmanager:@{region}:@{accountId}:secret:*"},{"Sid":"SecretEncryptionKeyPolicy","Effect":"Allow","Action":["kms:Decrypt","kms:DescribeKey","kms:GenerateDataKey"],"Resource":"@{kmsKeyArn}","Condition":{"StringEquals":{"kms:ViaService":"secretsmanager.@{region}.amazonaws.com"}}}]}"#,
         }],
     },
 ];

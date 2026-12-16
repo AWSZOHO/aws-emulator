@@ -407,7 +407,7 @@ async fn a_published_template_is_rendered_only_with_the_parameters_it_defines() 
                 ("accountId", &["111122223333"]),
                 ("Region", &["us-east-1"]),
             ],
-            expected: "The role template version defines no parameter named Region",
+            expected: "Failed to render template: Unrecognized parameter: Region",
         },
         Row {
             case: "a value for a parameter the power-user template does not define",
@@ -416,28 +416,25 @@ async fn a_published_template_is_rendered_only_with_the_parameters_it_defines() 
                 ("RoleName", &["power-user-role"]),
                 ("accountId", &["111122223333"]),
             ],
-            expected: "The role template version defines no parameter named accountId",
+            expected: "Failed to render template: Unrecognized parameter: accountId",
         },
         Row {
             case: "no value for the account the AWS Backup template's trust policy names",
             template_arn: BACKUP_TEMPLATE_ARN,
             values: &[("RoleName", &["backup-default-service-role"])],
-            expected: "No replacement value was supplied for the required role template \
-                       parameter accountId",
+            expected: "Failed to render template: Parameter 'accountId' not found.",
         },
         Row {
             case: "no value for the principal the power-user template's trust policy names",
             template_arn: POWER_USER_TEMPLATE_ARN,
             values: &[("RoleName", &["power-user-role"])],
-            expected: "No replacement value was supplied for the required role template \
-                       parameter AWSServiceName",
+            expected: "Failed to render template: Parameter 'AWSServiceName' not found.",
         },
         Row {
             case: "no name for the role the AWS Backup template creates",
             template_arn: BACKUP_TEMPLATE_ARN,
             values: &[("accountId", &["111122223333"])],
-            expected: "No replacement value was supplied for the required role template \
-                       parameter RoleName",
+            expected: "Failed to render template: Parameter 'RoleName' not found.",
         },
     ];
 
