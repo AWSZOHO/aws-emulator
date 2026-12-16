@@ -239,7 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: Some(arn.clone()),
             name: Some(input.name.clone()),
             r#type: Some(input.r#type),
-            export_config: Some(input.export_config),
+            // The destination as the SERVICE resolves it: the owner of the export bucket
+            // is stated for a request that named none
+            // (`crate::state::effective_report_export_config`), so every read reports the
+            // destination a report run would be exported to.
+            export_config: Some(crate::state::effective_report_export_config(
+                input.export_config,
+            )),
             created: Some(created),
             // Nothing has changed the record yet, so it was last modified when it was
             // created; `UpdateReportGroup` is what moves this on.

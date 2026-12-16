@@ -66,10 +66,12 @@ async fn assert_refused(
 /// value misses it: a size that was never declared, a modelled value in the wrong case or
 /// carrying whitespace, and a value of another enumerated type of this service.
 ///
-/// The EMPTY value is not among them: the model's own `@length(min: 1)` on the list's member
-/// refuses it before any handler runs, and recorded behaviour states that refusal as the
-/// constraint report at the LIST rather than as this service's compute-type sentence (the
-/// suite that owns that rule is `constraint_report_rendering`).
+/// The EMPTY value is not among them because the model's own `@length(min: 1)` on the list's
+/// member refuses it before any handler runs, and the sentence recorded for THAT refusal
+/// depends on the member it arrived on: on the `buildBatchConfig` a project is stored with it
+/// is this service's compute-type sentence (the test below), and on the
+/// `buildBatchConfigOverride` one start call carries it is the constraint report at the LIST
+/// (the suite that owns that rule is `constraint_report_rendering`).
 const UNKNOWN_COMPUTE_TYPES: [(&str, &str); 5] = [
     ("a size that was never declared", "BUILD_GENERAL1_HUGE"),
     ("a modelled value in lower case", "build_general1_small"),
@@ -151,6 +153,87 @@ async fn create_project_refuses_a_compute_type_the_service_does_not_have() {
         json!(COMPUTE_TYPE_VALUES),
         "the stored restriction must read back as stored, got {read}"
     );
+}
+
+/// RULE: the restrictions a PROJECT is stored with state the compute types a batch build of
+/// it may run on, and a value that is no compute type is refused as one — the EMPTY value
+/// included, which the model's own non-empty bound on the list's member sees first. So a
+/// client correcting the field is pointed at the value set rather than at a length bound
+/// whose repair (padding the value) would not make the value valid.
+///
+/// The rows differ along what the rule generalises over: whether the empty value stands
+/// alone or beside a compute type the service has, where in the list it sits, and which of
+/// the two operations that write a project's configuration carries it.
+#[tokio::test]
+async fn an_empty_compute_type_in_a_project_configuration_is_refused_as_an_invalid_one() {
+    let router = emulator();
+    create_project(
+        &router,
+        "ctype-empty",
+        restricted_to(&["BUILD_GENERAL1_SMALL"]),
+    )
+    .await;
+
+    // (case, the compute types the restriction allows)
+    let rows: [(&str, &[&str]); 3] = [
+        ("the empty value alone", &[""]),
+        (
+            "the empty value behind a compute type the service has",
+            &["BUILD_GENERAL1_SMALL", ""],
+        ),
+        (
+            "the empty value ahead of one",
+            &["", "BUILD_GENERAL1_SMALL"],
+        ),
+    ];
+    for (row, (case, compute_types)) in rows.into_iter().enumerate() {
+        let name = format!("ctype-empty-{row}");
+        assert_refused(
+            &router,
+            &format!("CreateProject with {case}"),
+            "CreateProject",
+            create_project_body(&name, restricted_to(compute_types)),
+            state::INVALID_BATCH_COMPUTE_TYPE_MESSAGE,
+        )
+        .await;
+
+        let mut update = restricted_to(compute_types);
+        if let Value::Object(members) = &mut update {
+            members.insert("name".to_string(), json!("ctype-empty"));
+        }
+        assert_refused(
+            &router,
+            &format!("UpdateProject with {case}"),
+            "UpdateProject",
+            update,
+            state::INVALID_BATCH_COMPUTE_TYPE_MESSAGE,
+        )
+        .await;
+
+        // A refused write stores nothing: the create's project is absent, and the stored
+        // one keeps the restriction it was created with.
+        let (status, read) = call(
+            &router,
+            "BatchGetProjects",
+            json!({"names": [name.clone(), "ctype-empty"]}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: BatchGetProjects expected 200, got {status} with {read}"
+        );
+        assert_eq!(
+            read["projectsNotFound"],
+            json!([name]),
+            "case {case:?}: a refused create must store no project, got {read}"
+        );
+        assert_eq!(
+            read["projects"][0]["buildBatchConfig"]["restrictions"]["computeTypesAllowed"],
+            json!(["BUILD_GENERAL1_SMALL"]),
+            "case {case:?}: a refused update must leave the stored restriction alone, got \
+             {read}"
+        );
+    }
 }
 
 /// RULE: the same rule holds wherever a batch build configuration is ACCEPTED, because the

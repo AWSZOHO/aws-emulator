@@ -15,30 +15,34 @@ hand-written schema or serializer. The same mechanism is used by
 (`smithy-model/local-additions.json` + `src/ops/types/zonal_shift_types.rs`) and
 by `services/service-com-amazonaws-workspaces-workspacesservice`.
 
-All three members below are declared in `src/ops/types/recorded_members_types.rs`,
+All the members below are declared in `src/ops/types/recorded_members_types.rs`,
 generated from `local-additions.json`. That overlay restates the members the
 snapshot declares — with their own targets, so every length, enum and required
 constraint is captured exactly as the snapshot spells it — and adds the ones AWS
-carries. The shapes it declares beyond those three are only the shapes those
+carries. The shapes it declares beyond those are only the shapes those
 members target, and only as much of each as codegen reads: the enums carry their
 values, the strings their length, and a structure a member targets is declared as
 a structure (its own members are generated from the snapshot, beside the other
 modelled shapes).
 
-## `type` on the artifacts of a build record
+## `type` and the naming members on the artifacts of a build record
 
 - **What AWS does**: a build and a batch build report the destination they ran
-  with in `artifacts`, whose `type` is that destination's type in the token form
-  CodeBuild puts on the wire for an artifact it REPORTS — the configured value
-  lowercased (`NO_ARTIFACTS` -> `no_artifacts`).
+  with in `artifacts`, as the WHOLE descriptor the run resolved — its `type` in
+  the token form CodeBuild puts on the wire for an artifact it REPORTS (the
+  configured value lowercased, `NO_ARTIFACTS` -> `no_artifacts`), and the
+  `name`, `path`, `namespaceType` and `packaging` the destination composes its
+  location from, the last two in lower camel case (`BUILD_ID` -> `buildId`).
 - **What the snapshot declares**: `BuildArtifacts` with `location`, `sha256sum`,
   `md5sum`, `overrideArtifactName`, `encryptionDisabled`, `artifactIdentifier`
-  and `bucketOwnerAccess`, and no `type`. (`ProjectArtifacts`, the CONFIGURED
-  destination, does declare one, as the modelled `ArtifactsType` enum.)
-- **The value**: derived from the configured destination type
-  (`crate::state::wire_artifacts_type`), never written out, so a destination type
-  this service has not seen before reports in the same form. An open `string` in
-  the overlay, because the token form is published nowhere as a value set.
+  and `bucketOwnerAccess`, and none of the five. (`ProjectArtifacts`, the
+  CONFIGURED destination, does declare them, as the modelled `ArtifactsType`,
+  `ArtifactNamespace` and `ArtifactPackaging` enums and as plain strings.)
+- **The value**: derived from the configured destination
+  (`crate::state::wire_artifacts_type`, `crate::state::wire_artifact_token`),
+  never written out, so a value this service has not seen before reports in the
+  same form. Open `string`s in the overlay, because the token forms are
+  published nowhere as a value set.
 
 ## `customEntrypoint` on a provisioned build's environment
 
@@ -56,15 +60,19 @@ modelled shapes).
   (`crate::state::build_queue`) and cleared for a build that has not been
   provisioned yet (`crate::ops::retry_build`).
 
-## `webhookDeletedStatus` on the delete of a project
+## `webhookDeletedStatus` on the delete and the update of a project
 
 - **What AWS does**: a project is connected to its repository's events by the
-  webhook record CodeBuild keeps against it, and deleting the project
-  disconnects it, so the recorded 200 body of `DeleteProject` states the
-  disposition of that webhook.
-- **What the snapshot declares**: `DeleteProjectOutput` with no members at all.
+  webhook record CodeBuild keeps against it, and a call that disconnects it says
+  so, so the recorded 200 bodies of `DeleteProject` and `UpdateProject` both
+  state the disposition of that webhook — deleting the project takes its webhook
+  with it, and an update whose new source has no provider that sends the events
+  the webhook was registered for leaves nothing to deliver.
+- **What the snapshot declares**: `DeleteProjectOutput` with no members at all,
+  and `UpdateProjectOutput` with the project alone.
 - **The value**: computed from the project's webhook state inside the same
-  critical section as the removal (`crate::state::webhook_deleted_status`).
+  critical section as the removal (`crate::state::webhook_deleted_status`, with
+  `crate::state::update_disconnects_webhook` deciding it for the update).
 
 `tests/all/local_model_additions.rs` pins both halves: the members on the wire,
 over a set of inputs each rule generalises over, and the overlay against the

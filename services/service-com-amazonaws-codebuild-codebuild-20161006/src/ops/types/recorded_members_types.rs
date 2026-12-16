@@ -8,20 +8,23 @@
 //! `smithy-model/LOCAL-ADDITIONS.md`), so those three are declared here instead of beside
 //! the shapes rendered from it:
 //!
-//! * `BuildArtifacts$type` — the artifact destination type a build RECORD reports, in the
-//!   token form the service puts on the wire ([`crate::state::wire_artifacts_type`]). The
+//! * `BuildArtifacts$type`, `$name`, `$path`, `$namespaceType` and `$packaging` — the
+//!   destination a build RECORD reports, in the token form the service puts on the wire
+//!   ([`crate::state::wire_artifacts_type`], [`crate::state::wire_artifact_token`]). The
 //!   snapshot declares `BuildArtifacts` with the location and the checksums only.
 //! * `ProjectEnvironment$customEntrypoint` — that the container a provisioned build ran in
 //!   was started with CodeBuild's own entrypoint, the agent that runs the buildspec, rather
 //!   than the image's. The snapshot declares the member on no shape at all.
-//! * `DeleteProjectOutput$webhookDeletedStatus` — the disposition of the deleted project's
-//!   webhook ([`crate::state::webhook_deleted_status`]). The snapshot declares
-//!   `DeleteProjectOutput` with no members whatsoever.
+//! * `DeleteProjectOutput$webhookDeletedStatus` and
+//!   `UpdateProjectOutput$webhookDeletedStatus` — the disposition of the project's webhook
+//!   after the call ([`crate::state::webhook_deleted_status`]). The snapshot declares
+//!   `DeleteProjectOutput` with no members whatsoever, and `UpdateProjectOutput` with the
+//!   project alone.
 //!
 //! Each is generated, like every other modelled shape, from a model file — the small
 //! overlay `smithy-model/local-additions.json`, which restates the members the snapshot
 //! declares, with their own targets so every length, enum and required constraint is
-//! captured exactly as the snapshot spells it, and adds the one AWS carries. Nothing about
+//! captured exactly as the snapshot spells it, and adds the ones AWS carries. Nothing about
 //! the wire is hand-written: the member names, the shape ids and the constraints all come
 //! from that file.
 //!
@@ -51,6 +54,18 @@ pub struct BuildArtifacts {
     pub encryption_disabled: Option<bool>,
     pub artifact_identifier: Option<String>,
     pub bucket_owner_access: Option<String>,
+    /// The member the snapshot does not declare: the name of the output artifact object
+    /// the destination resolved.
+    pub name: Option<String>,
+    /// The member the snapshot does not declare: the path the output artifact is stored
+    /// under, absent for a destination that configures none.
+    pub path: Option<String>,
+    /// The member the snapshot does not declare: whether the run's id is part of the
+    /// artifact's location, in the token form the service reports it in.
+    pub namespace_type: Option<String>,
+    /// The member the snapshot does not declare: how the output is packaged, in the token
+    /// form the service reports it in.
+    pub packaging: Option<String>,
 }
 
 /// The build environment of a project, and of every build and batch build that reports the
@@ -80,6 +95,16 @@ pub struct ProjectEnvironment {
 #[derive(Debug, Clone, Default)]
 pub struct DeleteProjectOutput {
     /// The member the snapshot does not declare: what the delete did to the project's
+    /// webhook.
+    pub webhook_deleted_status: Option<String>,
+}
+
+/// What `UpdateProject` answers with.
+#[smithy_macros::smithy(shape = "com.amazonaws.codebuild#UpdateProjectOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateProjectOutput {
+    pub project: Option<Project>,
+    /// The member the snapshot does not declare: what the update did to the project's
     /// webhook.
     pub webhook_deleted_status: Option<String>,
 }

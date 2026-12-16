@@ -68,8 +68,9 @@ fn phase_types(build: &Value) -> Vec<String> {
 
 /// RULE: a run reports the artifacts destination it RUNS WITH — the destination's type in
 /// the token form the service puts on the wire (the configured value lowercased) and its
-/// location as a stated value, which is the empty string for a destination that names none
-/// — and the record it persists reports the same thing when it is read back.
+/// location as a stated value, which is the S3 reference the destination's own members
+/// compose and the empty string for a destination that names none — and the record it
+/// persists reports the same thing when it is read back.
 ///
 /// The rows differ along what the rule generalises over: which destination type is
 /// configured (each value `ArtifactsType` declares, from
@@ -79,7 +80,9 @@ fn phase_types(build: &Value) -> Vec<String> {
 #[tokio::test]
 async fn a_run_states_the_artifacts_destination_it_carries() {
     let router = emulator();
-    // (case, the project's `artifacts`, the `StartBuild` override, the type, the location)
+    // (case, the project's `artifacts`, the `StartBuild` override, the type, the location
+    // with `{project}` standing for the project's own name, which is what an output
+    // artifact the request did not name is named after)
     let rows: Vec<(&str, Value, Value, &str, &str)> = vec![
         (
             "a project that produces no artifacts",
@@ -93,7 +96,7 @@ async fn a_run_states_the_artifacts_destination_it_carries() {
             json!({"artifacts": {"type": "S3", "location": "artifact-destination"}}),
             json!({}),
             "s3",
-            "artifact-destination",
+            "arn:aws:s3:::artifact-destination/{project}",
         ),
         (
             // The pipeline's own destination names no location: the pipeline decides it.
@@ -108,7 +111,7 @@ async fn a_run_states_the_artifacts_destination_it_carries() {
             json!({"artifacts": {"type": "NO_ARTIFACTS"}}),
             json!({"artifactsOverride": {"type": "S3", "location": "override-destination"}}),
             "s3",
-            "override-destination",
+            "arn:aws:s3:::override-destination/",
         ),
     ];
 
@@ -116,6 +119,7 @@ async fn a_run_states_the_artifacts_destination_it_carries() {
         rows.iter().enumerate()
     {
         let project = format!("artifacts-record-proj-{index}");
+        let expected_location = expected_location.replace("{project}", &project);
         create_project(&router, &project, artifacts.clone()).await;
         let started = start_build(
             &router,

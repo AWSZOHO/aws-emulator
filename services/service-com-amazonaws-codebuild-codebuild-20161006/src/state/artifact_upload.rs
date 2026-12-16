@@ -31,16 +31,19 @@
 //! An upload the build could not make is not reported as one it made: the phase ends in the
 //! client error CodeBuild reports for it — the buildspec declaring no artifact file at all,
 //! the paths it declared matching nothing the build produced, or the store not taking an
-//! object — and the build's own `artifacts` then report no location, because nothing of what
-//! the build declared arrived whole. The destination a PIPELINE manages is the one place a
+//! object — and nothing of the build's output is then at its destination. The destination a
+//! build RUNS WITH is stated on its record from the instant it is started
+//! ([`super::build_artifacts_of`]), so what the build put there is read off the
+//! `UPLOAD_ARTIFACTS` phase rather than off the destination. The destination a PIPELINE
+//! manages is the one place a
 //! buildspec declaring no `artifacts` section at all is not such an error: that action's
 //! output artifact exists whatever the project builds, so the empty archive is what goes
 //! there ([`upload`]).
 //!
 //! What the build then REPORTS for its artifacts is read off the upload: `location` is the
-//! S3 ARN of what was put there, and the checksums are stated only for the packaging AWS
-//! documents them for ("This value is available only if the build project's packaging value
-//! is set to ZIP").
+//! S3 ARN of what was put there — the same reference the destination composed before the
+//! build ran — and the checksums are stated only for the packaging AWS documents them for
+//! ("This value is available only if the build project's packaging value is set to ZIP").
 //!
 //! # As whom the output is put there
 //!

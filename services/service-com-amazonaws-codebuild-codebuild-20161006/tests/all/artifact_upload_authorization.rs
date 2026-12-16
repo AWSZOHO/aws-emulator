@@ -11,7 +11,8 @@
 //! object store would refuse, so nothing of the upload is written, the `UPLOAD_ARTIFACTS`
 //! phase ends `phaseStatus` FAILED carrying the refusal — the principal the build acts as, the
 //! action withheld, the object it was withheld on and which rule withheld it — and the build
-//! ends `buildStatus` FAILED with no artifact location to report. The otherwise identical
+//! ends `buildStatus` FAILED, still stating the destination it was given but with nothing of
+//! its own at it. The otherwise identical
 //! build whose role allows the write ends SUCCEEDED, with the object really at the destination.
 //!
 //! Three services have to agree for that to hold — IAM holds the role's policies, Amazon S3
@@ -485,15 +486,17 @@ async fn an_artifact_upload_is_authorized_against_the_builds_service_role() {
         };
 
         // Nothing of the upload was written, so a client reading the bucket finds it as it
-        // was, and the build reports no artifact location at all.
+        // was. The build still states the destination it was GIVEN — a run reports where its
+        // output goes from the instant it is started — and what it put there is reported by
+        // the phase below rather than by the destination.
         assert!(
             held.is_empty(),
             "case {case:?}: a withheld upload writes nothing, got {held:?}"
         );
-        assert_ne!(
-            build["artifacts"]["location"],
-            json!(format!("arn:aws:s3:::{bucket}/{}", row.destination_key)),
-            "case {case:?}: a build that published nothing reports no artifact ARN, got {build}"
+        assert!(
+            build["artifacts"]["sha256sum"].is_null() && build["artifacts"]["md5sum"].is_null(),
+            "case {case:?}: a build that published nothing reports no checksum of it, got \
+             {build}"
         );
         let context = phase["contexts"][0].clone();
         assert_eq!(

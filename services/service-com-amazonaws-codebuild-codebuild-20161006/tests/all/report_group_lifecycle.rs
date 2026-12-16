@@ -111,9 +111,31 @@ fn expected_arn(resource: &str) -> String {
     )
 }
 
+/// `export_config` as the SERVICE stores it: a destination that names a bucket but no
+/// owner is stored with the account that configured it as the owner
+/// (`S3ReportExportConfig$bucketOwner`, whose rule is
+/// `crate::resolved_record_members`'s subject).
+fn with_resolved_owner(export_config: &Value) -> Value {
+    let mut resolved = export_config.clone();
+    let Some(destination) = resolved
+        .get_mut("s3Destination")
+        .and_then(Value::as_object_mut)
+    else {
+        return resolved;
+    };
+    if !destination.contains_key("bucketOwner") {
+        destination.insert(
+            "bucketOwner".to_string(),
+            json!(engine::EMULATOR_ACCOUNT_ID),
+        );
+    }
+    resolved
+}
+
 /// RULE: `CreateReportGroup` mints a report group from the request alone — the ARN
 /// `arn:aws:codebuild:<region>:<account>:report-group/<name>`, the requested `name`,
-/// `type`, `exportConfig` and `tags` kept verbatim, a read-only `status` of `ACTIVE`
+/// `type`, `exportConfig` (with the members the service resolves filled in) and `tags`,
+/// a read-only `status` of `ACTIVE`
 /// (the model: "The report group is active"), and `created` == `lastModified` because
 /// nothing has changed it yet — and the stored record is exactly what a later read
 /// reports.
@@ -244,7 +266,8 @@ async fn create_report_group_persists_every_member_it_was_given() {
             "{case}: expected type {report_type}, got {created}"
         );
         assert_eq!(
-            created["exportConfig"], export_config,
+            created["exportConfig"],
+            with_resolved_owner(&export_config),
             "{case}: expected exportConfig {export_config}, got {created}"
         );
         assert_eq!(

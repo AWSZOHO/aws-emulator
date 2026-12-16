@@ -440,10 +440,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             project.environment.clone().unwrap_or_default(),
             &input,
         ));
-        let logs_config = input
-            .logs_config_override
-            .clone()
-            .or_else(|| project.logs_config.clone());
+        let logs_config = crate::state::effective_logs_config(
+            input
+                .logs_config_override
+                .clone()
+                .or_else(|| project.logs_config.clone()),
+        );
         // The artifacts destinations this build RUNS WITH, resolved the same way: the
         // override when the request carries one, and the project's own otherwise. The
         // build's own record reports them as `BuildArtifacts`, which states the
@@ -495,15 +497,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .or(project.secondary_source_versions)
                     .unwrap_or_default(),
             ),
-            artifacts: artifacts_destination
-                .clone()
-                .map(crate::state::build_artifacts_of),
-            secondary_artifacts: secondary_destinations.as_ref().map(|list| {
-                list.iter()
-                    .cloned()
-                    .map(crate::state::build_artifacts_of)
-                    .collect()
-            }),
+            // Filled in by the WRITE PASS below, where this build's id is allocated: the
+            // location a destination resolves is composed from the run's own id
+            // (`crate::state::build_artifacts_of`).
+            artifacts: None,
+            secondary_artifacts: None,
             cache: Some(crate::state::effective_cache(
                 input.cache_override.clone().or(project.cache),
             )),
@@ -622,6 +620,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &id,
                 logs_config.as_ref(),
             ));
+            // The destinations this build RUNS WITH as the record reports them: the
+            // location each one resolves is composed from this build's id
+            // (`crate::state::build_artifacts_of`), which is allocated here.
+            build.artifacts = artifacts_destination
+                .clone()
+                .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id));
+            build.secondary_artifacts = secondary_destinations.as_ref().map(|list| {
+                list.iter()
+                    .cloned()
+                    .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id))
+                    .collect()
+            });
             guard.insert_build(
                 id.clone(),
                 crate::state::StoredBuild {

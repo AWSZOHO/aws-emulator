@@ -11,8 +11,9 @@
 //! written once, here, rather than once per operation.
 
 use super::{
-    build_arn, build_logs_location, datetime, declaration_levels, in_progress_phases,
-    source_download_declaration, BatchBuildDeclaration, GroupArtifacts, BUILD_SETTLE_MILLIS,
+    build_arn, build_artifacts_of, build_logs_location, datetime, declaration_levels,
+    in_progress_phases, source_download_declaration, BatchBuildDeclaration, GroupArtifacts,
+    BUILD_SETTLE_MILLIS,
 };
 use crate::ops::types::{Build, BuildBatch};
 
@@ -79,8 +80,10 @@ pub fn batch_group_settle_due_millis(now_millis: i64, level: usize) -> i64 {
 /// build number from that project's sequence, and it names the batch it belongs to through
 /// `buildBatchArn`.
 ///
-/// `artifacts` is the batch's destination as a run reports one ([`super::build_artifacts_of`]),
-/// so a build of the batch answers exactly what a build of the same project answers.
+/// `artifacts` is the batch's destination as a run reports one
+/// ([`super::build_artifacts_of`], composed from the id of THIS build, since the location a
+/// destination resolves carries the run's own id), so a build of the batch answers exactly
+/// what a build of the same project answers.
 pub fn batch_group_build(
     build_batch: &BuildBatch,
     artifacts: &GroupArtifacts,
@@ -111,8 +114,15 @@ pub fn batch_group_build(
         source: Some(source),
         secondary_sources: build_batch.secondary_sources.clone(),
         secondary_source_versions: build_batch.secondary_source_versions.clone(),
-        artifacts: artifacts.primary.clone(),
-        secondary_artifacts: artifacts.secondary.clone(),
+        artifacts: artifacts
+            .primary
+            .clone()
+            .map(|artifacts| build_artifacts_of(artifacts, build_id)),
+        secondary_artifacts: artifacts.secondary.clone().map(|list| {
+            list.into_iter()
+                .map(|artifacts| build_artifacts_of(artifacts, build_id))
+                .collect()
+        }),
         cache: build_batch.cache.clone(),
         environment: build_batch.environment.clone(),
         service_role: build_batch.service_role.clone(),

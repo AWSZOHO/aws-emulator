@@ -37,10 +37,6 @@ const REGION: &str = "us-west-2";
 /// reports the calling identity, which is this.
 const ACCESS_KEY_ID: &str = "AKIDCODEBUILDBATCH";
 
-/// Long enough for a batch build's clock-owed transition out of `IN_PROGRESS` to have
-/// fallen due (the service settles it 750 ms after StartBuildBatch).
-const PAST_THE_SETTLE_SPAN: Duration = Duration::from_millis(1_100);
-
 /// One router carrying only this service, over one shared engine — the same assembly
 /// `core/router` builds, minus the other services.
 fn emulator() -> MultiServiceRouter {
@@ -203,8 +199,8 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
         "StartBuildBatch: a fresh batch build is not complete, got {batch}"
     );
     assert_eq!(
-        batch["currentPhase"], "DOWNLOAD_BATCHSPEC",
-        "StartBuildBatch: a submitted batch build fetches its batch spec next, got {batch}"
+        batch["currentPhase"], "SUBMITTED",
+        "StartBuildBatch: a batch build is in the phase it was submitted into, got {batch}"
     );
     assert_eq!(
         batch["initiator"], ACCESS_KEY_ID,
@@ -384,7 +380,8 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
     );
 
     // The transition the clock owes the batch build: still IN_PROGRESS when read
-    // straight after the call, terminal once the span has elapsed. The failing phase
+    // straight after the call, terminal once it has fallen due. The wait ends on the
+    // CONDITION ([`settled_build_batch`]), never on a fixed span. The failing phase
     // says why — nothing here fetches a source or runs a build container, so the
     // batch build specification is never downloaded.
     assert_eq!(
@@ -392,8 +389,7 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
         "IN_PROGRESS",
         "a batch build read straight after StartBuildBatch is still IN_PROGRESS"
     );
-    tokio::time::sleep(PAST_THE_SETTLE_SPAN).await;
-    let settled = get_build_batch(&router, &id).await;
+    let settled = settled_build_batch(&router, &id).await;
     assert_eq!(
         settled["buildBatchStatus"], "FAULT",
         "past its due instant the batch build must report the terminal status, got {settled}"
@@ -607,10 +603,12 @@ async fn each_override_replaces_the_project_setting_for_that_batch_build_only() 
             json!("refs/heads/release"),
         ),
         (
+            // The batch reports its destination as a RUN reports one: the location is the
+            // S3 reference the destination's own members compose, not the bucket alone.
             "artifacts, reported as the batch build's artifacts",
             json!({"artifactsOverride": {"type": "S3", "location": "bucket/out"}}),
             vec!["artifacts", "location"],
-            json!("bucket/out"),
+            json!("arn:aws:s3:::bucket/out"),
         ),
         (
             "debug session",
@@ -1243,8 +1241,8 @@ async fn retry_build_batch_restarts_a_failed_batch_build_in_place() {
         );
         assert_eq!(
             retried["currentPhase"],
-            json!("DOWNLOAD_BATCHSPEC"),
-            "case {case:?}: a restarted batch fetches its batchspec first, got {retried}"
+            json!("SUBMITTED"),
+            "case {case:?}: a restarted batch is submitted again, got {retried}"
         );
 
         // A retry restarts the batch rather than minting a second one.

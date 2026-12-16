@@ -56,6 +56,8 @@ mod artifacts;
 mod artifact_upload;
 /// How a batch build fans out into builds: the plan, its pacing, and one group's build.
 mod batch_fan_out;
+/// The phases a batch build reports, and the phase it is in at each point of its life.
+mod batch_phases;
 /// What a batch build's restrictions may name: the compute types this service has.
 mod batch_restrictions;
 /// Which builds the `batch` section of a buildspec declares a batch build is made of.
@@ -102,6 +104,8 @@ mod identifiers;
 /// What a project identifier names: a project NAME, or an ARN whose fields are read
 /// before anything is looked up.
 mod project_reference;
+/// WHERE a report group's raw results are exported, as the service resolves it.
+mod report_export;
 /// What a report ARN and a report group ARN a request hands over may be.
 mod report_references;
 /// The FORM a resource policy is held in, and so the form every read of one reports.
@@ -123,6 +127,7 @@ pub use arn_fields::*;
 pub use artifact_upload::*;
 pub use artifacts::*;
 pub use batch_fan_out::*;
+pub use batch_phases::*;
 pub use batch_restrictions::*;
 pub use batchspec::*;
 pub use build_cache::*;
@@ -141,6 +146,7 @@ pub use build_tools::{BuildPrograms, BuildTools};
 pub use buildspec::*;
 pub use identifiers::*;
 pub use project_reference::*;
+pub use report_export::*;
 pub use report_references::*;
 pub use resource_policy_document::*;
 pub use runtime_versions::*;
@@ -196,6 +202,17 @@ pub const BUILD_SETTLE_MILLIS: i64 = 750;
 /// deliberately not zero: a caller that reads the sandbox straight after starting it
 /// still observes `QUEUED`. The due instant is stored, never slept on.
 pub const SANDBOX_SETTLE_MILLIS: i64 = 500;
+
+/// How long after `StartBuildBatch` the clock owes a batch build's move out of
+/// [`BATCH_PHASE_SUBMITTED`] into [`BATCH_PHASE_DOWNLOAD_BATCHSPEC`] — the span in which
+/// the batch is handed to the batch system before it fetches its specification.
+///
+/// AWS documents no duration for it, so this span is CHOSEN, inside the 250-750 ms band
+/// this project fixes for an emulated transition. It is deliberately not zero: a caller
+/// that reads the batch straight after starting it still observes the phase the batch was
+/// submitted into. The due instant is derived from the batch's start instant and never
+/// slept on.
+pub const BATCH_SUBMITTED_MILLIS: i64 = 250;
 
 /// How long an idempotency token stays in force. AWS documents the same lifetime
 /// on every build operation that takes one: `StartBuildInput$idempotencyToken` —
@@ -2977,8 +2994,20 @@ impl StoredBuildBatch {
     /// summaries are refreshed from the build records first. A batch that fanned out
     /// into nothing never had a specification to act on, which is the batch-system
     /// failure [`BATCH_SPEC_NOT_DOWNLOADED_MESSAGE`] reports.
+    ///
+    /// The move out of `SUBMITTED` is owed the same way: a batch is submitted into that
+    /// phase and begins fetching its specification a span later
+    /// ([`BATCH_SUBMITTED_MILLIS`]), so a batch past that instant reports the phase it is
+    /// then in — whether or not anybody called, and without anything sleeping for it.
     pub fn settle(&mut self, now_millis: i64) {
-        if self.build_batch.complete || now_millis < self.settle_due_millis {
+        if self.build_batch.complete {
+            return;
+        }
+        if now_millis < self.settle_due_millis {
+            if now_millis >= self.start_millis + BATCH_SUBMITTED_MILLIS {
+                self.build_batch.current_phase = Some(BATCH_PHASE_DOWNLOAD_BATCHSPEC.to_string());
+                self.build_batch.phases = Some(in_progress_batch_phases(self.start_millis));
+            }
             return;
         }
         let start = self.start_millis;
@@ -4096,188 +4125,6 @@ fn open_phase(phase_type: &str, start_millis: i64) -> BuildPhase {
     }
 }
 
-/// The phases of a batch build that is still `IN_PROGRESS`: it was submitted,
-/// and CodeBuild is fetching the batch build specification.
-///
-/// `BuildBatchPhaseType` is its own enum — `SUBMITTED`, `DOWNLOAD_BATCHSPEC`,
-/// `IN_PROGRESS`, `COMBINE_ARTIFACTS`, `SUCCEEDED`, `FAILED`, `STOPPED` — so a
-/// batch's phases are built from these rather than from a build's.
-pub fn in_progress_batch_phases(start_millis: i64) -> Vec<BuildBatchPhase> {
-    vec![
-        finished_batch_phase("SUBMITTED", "SUCCEEDED", start_millis, start_millis, None),
-        open_batch_phase("DOWNLOAD_BATCHSPEC", start_millis),
-    ]
-}
-
-/// The terminal `BuildBatchPhaseType` marker a batch ends in: the phase a batch build
-/// reports last, which is its own outcome.
-fn terminal_batch_phase(fan_out: Option<bool>) -> &'static str {
-    if fan_out == Some(true) {
-        buildspec::BUILD_STATUS_SUCCEEDED
-    } else {
-        buildspec::BUILD_STATUS_FAILED
-    }
-}
-
-/// The phases of a batch build that has reached its terminal state.
-///
-/// Where a batch ends depends on whether its specification declared any build: a batch
-/// that fanned out got past `DOWNLOAD_BATCHSPEC` and its `IN_PROGRESS` phase ends in the
-/// status its own builds ended in (`fan_out`), while one that declared nothing never got
-/// a specification to act on at all (see [`BATCH_SPEC_NOT_DOWNLOADED_MESSAGE`]).
-///
-/// A batch that fanned out then does its OWN finishing work before it ends, which the
-/// model names and documents as a phase of its own: `COMBINE_ARTIFACTS`, where "build
-/// output artifacts are being combined and uploaded to the output location". That is the
-/// work the batch does after its builds have finished, so it fills the last span of the
-/// batch's life — the one span the batch takes beyond its deepest level of builds — and
-/// carries the outcome those builds settled on.
-fn terminal_batch_phases(
-    start_millis: i64,
-    due_millis: i64,
-    fan_out: Option<bool>,
-) -> Vec<BuildBatchPhase> {
-    let Some(succeeded) = fan_out else {
-        return vec![
-            finished_batch_phase("SUBMITTED", "SUCCEEDED", start_millis, start_millis, None),
-            finished_batch_phase(
-                "DOWNLOAD_BATCHSPEC",
-                "FAULT",
-                start_millis,
-                due_millis,
-                Some(vec![PhaseContext {
-                    status_code: None,
-                    message: Some(BATCH_SPEC_NOT_DOWNLOADED_MESSAGE.to_string()),
-                }]),
-            ),
-            open_batch_phase("FAILED", due_millis),
-        ];
-    };
-    let outcome = if succeeded {
-        buildspec::BUILD_STATUS_SUCCEEDED
-    } else {
-        buildspec::BUILD_STATUS_FAILED
-    };
-    // The instant the batch's builds were all done and the batch's own combining work
-    // began: one span before the batch itself came due, which is the span
-    // `StartBuildBatch` allots the batch beyond its deepest level of builds.
-    let builds_done_millis = due_millis
-        .saturating_sub(BUILD_SETTLE_MILLIS)
-        .max(start_millis);
-    vec![
-        finished_batch_phase("SUBMITTED", "SUCCEEDED", start_millis, start_millis, None),
-        finished_batch_phase(
-            "DOWNLOAD_BATCHSPEC",
-            "SUCCEEDED",
-            start_millis,
-            start_millis,
-            None,
-        ),
-        finished_batch_phase(
-            "IN_PROGRESS",
-            outcome,
-            start_millis,
-            builds_done_millis,
-            None,
-        ),
-        finished_batch_phase(
-            "COMBINE_ARTIFACTS",
-            outcome,
-            builds_done_millis,
-            due_millis,
-            None,
-        ),
-        open_batch_phase(outcome, due_millis),
-    ]
-}
-
-/// The phases of a batch build that was stopped while it was still running: it
-/// leaves the phase it sat in with the same status the batch took, under
-/// [`StoredBuild::stop`]'s rule applied to `BuildBatchPhaseType` — a running batch
-/// reports `DOWNLOAD_BATCHSPEC` as the phase it is in, so that is the phase the stop
-/// is stamped on.
-pub fn stopped_batch_phases(start_millis: i64, stopped_millis: i64) -> Vec<BuildBatchPhase> {
-    vec![
-        finished_batch_phase("SUBMITTED", "SUCCEEDED", start_millis, start_millis, None),
-        finished_batch_phase(
-            "DOWNLOAD_BATCHSPEC",
-            "STOPPED",
-            start_millis,
-            stopped_millis,
-            None,
-        ),
-        open_batch_phase("STOPPED", stopped_millis),
-    ]
-}
-
-/// [`finished_phase`], for a batch build's phase list.
-fn finished_batch_phase(
-    phase_type: &str,
-    phase_status: &str,
-    start_millis: i64,
-    end_millis: i64,
-    contexts: Option<Vec<PhaseContext>>,
-) -> BuildBatchPhase {
-    BuildBatchPhase {
-        phase_type: Some(phase_type.to_string()),
-        phase_status: Some(phase_status.to_string()),
-        start_time: Some(datetime(start_millis)),
-        end_time: Some(datetime(end_millis)),
-        duration_in_seconds: Some((end_millis - start_millis) / 1000),
-        contexts,
-    }
-}
-
-/// [`open_phase`], for a batch build's phase list.
-fn open_batch_phase(phase_type: &str, start_millis: i64) -> BuildBatchPhase {
-    BuildBatchPhase {
-        phase_type: Some(phase_type.to_string()),
-        phase_status: None,
-        start_time: Some(datetime(start_millis)),
-        end_time: None,
-        duration_in_seconds: None,
-        contexts: None,
-    }
-}
-
-/// A started run's view of its output artifacts: the destination it RUNS WITH, with
-/// the checksums left absent because nothing has been uploaded yet.
-///
-/// A run always STATES the destination it carries, the way it states its cache, source
-/// and environment ([`effective_cache`] and its siblings): the `type` is that
-/// destination's type in the token form the service puts on the wire
-/// ([`wire_artifacts_type`]) and the `location` is a stated value — the empty string for
-/// a destination that names none — so a client reading `artifacts` to decide whether a
-/// run produces output can tell a destination that holds nothing from an answer that
-/// said nothing.
-///
-/// Shared by `StartBuild` and `StartBuildBatch` (and so by every read of the records
-/// they persist), which project the same `ProjectArtifacts` onto the `BuildArtifacts`
-/// their records carry.
-pub fn build_artifacts_of(artifacts: ProjectArtifacts) -> BuildArtifacts {
-    BuildArtifacts {
-        r#type: Some(wire_artifacts_type(&artifacts.r#type)),
-        location: Some(artifacts.location.unwrap_or_default()),
-        sha256sum: None,
-        md5sum: None,
-        override_artifact_name: artifacts.override_artifact_name,
-        encryption_disabled: artifacts.encryption_disabled,
-        artifact_identifier: artifacts.artifact_identifier,
-        bucket_owner_access: artifacts.bucket_owner_access,
-    }
-}
-
-/// The artifacts destination each build of a batch build carries, projected once for the
-/// whole fan-out: the primary artifacts and the secondary ones, as a run reports them
-/// ([`build_artifacts_of`]).
-#[derive(Debug, Clone, Default)]
-pub struct GroupArtifacts {
-    /// The build's primary output artifacts.
-    pub primary: Option<BuildArtifacts>,
-    /// The build's secondary output artifacts.
-    pub secondary: Option<Vec<BuildArtifacts>>,
-}
-
 /// An `ArtifactsType` in the token form CodeBuild puts on the wire for an artifact it
 /// REPORTS — the modelled value lowercased (`NO_ARTIFACTS` -> `no_artifacts`).
 ///
@@ -4459,6 +4306,14 @@ pub fn resolve_project_defaults(project: &mut Project, region: &str) {
             .queued_timeout_in_minutes
             .unwrap_or(DEFAULT_QUEUED_TIMEOUT_MINUTES),
     );
+    // The batch deadline and the log destination are resolved the same way, and for the
+    // same reason: a project that configures either without stating every member the
+    // service supplies still RUNS with those members, so the record states them.
+    project.build_batch_config = project
+        .build_batch_config
+        .take()
+        .map(effective_project_build_batch_config);
+    project.logs_config = effective_logs_config(project.logs_config.take());
 }
 
 /// The identifiers an operation acts on, in the order the request first named each one
@@ -4682,8 +4537,7 @@ pub const DEFAULT_MAXIMUM_BUILDS_ALLOWED: i32 = 100;
 pub fn effective_build_batch_config(
     config: Option<crate::ops::types::ProjectBuildBatchConfig>,
 ) -> crate::ops::types::ProjectBuildBatchConfig {
-    let mut config = config.unwrap_or_default();
-    config.timeout_in_mins = Some(config.timeout_in_mins.unwrap_or(DEFAULT_BATCH_TIMEOUT_MINUTES));
+    let mut config = effective_project_build_batch_config(config.unwrap_or_default());
     let mut restrictions = config.restrictions.take().unwrap_or_default();
     restrictions.maximum_builds_allowed = Some(
         restrictions
@@ -4691,6 +4545,23 @@ pub fn effective_build_batch_config(
             .unwrap_or(DEFAULT_MAXIMUM_BUILDS_ALLOWED),
     );
     config.restrictions = Some(restrictions);
+    config
+}
+
+/// `buildBatchConfig` as a build PROJECT stores it: the batch build options the project
+/// was configured with, with the deadline a batch of it runs to stated.
+///
+/// `ProjectBuildBatchConfig$timeoutInMins` is "the maximum amount of time, in minutes,
+/// that the batch build must be completed in", and a configuration that states none still
+/// has one ([`DEFAULT_BATCH_TIMEOUT_MINUTES`]): a client reading the project back to find
+/// the effective limit — the deadline its own wait logic is built on — must find the value
+/// a batch would run to rather than null. The fan-out RESTRICTIONS are not resolved here:
+/// `BatchRestrictions` describes what a batch build is allowed to do, which is settled per
+/// batch by [`effective_build_batch_config`] rather than stored on the project.
+pub fn effective_project_build_batch_config(
+    mut config: crate::ops::types::ProjectBuildBatchConfig,
+) -> crate::ops::types::ProjectBuildBatchConfig {
+    config.timeout_in_mins = Some(config.timeout_in_mins.unwrap_or(DEFAULT_BATCH_TIMEOUT_MINUTES));
     config
 }
 
@@ -4823,6 +4694,28 @@ pub fn webhook_deleted_status(deleted_a_webhook: bool) -> &'static str {
     } else {
         WEBHOOK_NOT_DELETED_STATUS
     }
+}
+
+/// Whether the project `project`, as an update left it, can no longer carry the webhook
+/// CodeBuild keeps against it — so that update DISCONNECTED it from its repository's
+/// events.
+///
+/// A webhook belongs to a pairing of its own build type with the project's SOURCE type
+/// ([`webhook_build_type_violation`], the one statement of that pairing), and an update
+/// replaces the source whole: a project whose new source has no provider that sends the
+/// events the webhook was registered for has nothing left for CodeBuild to deliver, so the
+/// record goes with the source that justified it. A project carrying no webhook had
+/// nothing to disconnect.
+pub fn update_disconnects_webhook(project: &Project) -> bool {
+    let Some(webhook) = project.webhook.as_ref() else {
+        return false;
+    };
+    let source_type = project
+        .source
+        .as_ref()
+        .map(|source| source.r#type.as_str())
+        .unwrap_or_default();
+    webhook_build_type_violation(source_type, webhook.build_type.as_deref()).is_some()
 }
 
 /// What CodeBuild states as the reason the role a request hands it is one it cannot run a

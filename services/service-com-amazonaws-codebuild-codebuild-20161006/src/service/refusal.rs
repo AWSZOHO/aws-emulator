@@ -447,13 +447,22 @@ type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Opti
 /// carries the `@pattern` and the `@length` — the walk's own refusal stands, worded by the
 /// rules keyed to those traits.
 ///
-/// A member whose rule the service applies to one ELEMENT of a list is not here unless its
-/// sentence is recorded for that list: recorded behaviour refuses an empty compute type among a
-/// batch build's restrictions with the shared constraint report stated at the list
-/// ([`stated_clause_text`]) rather than with the sentence the handler states for every other
-/// value that is no compute type, so the compute types a batch may be restricted to are judged
-/// where the request reaches the handler and nowhere else.
-const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 15] = [
+/// A member whose rule the service applies to one ELEMENT of a list is here only where that
+/// list's own sentence is recorded. The compute types a batch build may be restricted to are
+/// the one such member: the restrictions a PROJECT is stored with
+/// (`ProjectBuildBatchConfig$restrictions` reached through `buildBatchConfig`, the member
+/// only the two inputs that write a project carry) are refused with CodeBuild's own
+/// compute-type sentence, element length and unknown value alike, while the
+/// `buildBatchConfigOverride` one start call carries for one batch keeps the shared
+/// constraint report stated at the list ([`stated_clause_text`]) — recorded behaviour of
+/// each, which is why the entry is keyed to the member path that names the stored
+/// configuration rather than to the restrictions wherever they arrive.
+const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 16] = [
+    (
+        None,
+        "buildBatchConfig.restrictions.computeTypesAllowed.member",
+        crate::state::batch_compute_type_violation,
+    ),
     (None, "reportArns.member", crate::state::report_arn_violation),
     (
         Some("BatchGetBuildBatchesInput"),

@@ -82,17 +82,59 @@ fn effective_cloud_watch_logs(config: Option<&LogsConfig>) -> CloudWatchLogsConf
         })
 }
 
+/// Whether an unconfigured `S3LogsConfig$encryptionDisabled` flag is on.
+///
+/// AWS documents the default on the member itself: "Set to true if you do not want your S3
+/// build log output encrypted. By default S3 build logs are encrypted." So a log
+/// destination that does not opt out has its log output encrypted.
+pub const DEFAULT_LOG_ENCRYPTION_DISABLED: bool = false;
+
+/// `s3_logs` as the SERVICE resolves it: the opt-out encryption flag stated with the value
+/// the destination is actually configured with ([`DEFAULT_LOG_ENCRYPTION_DISABLED`]).
+///
+/// The same rule [`crate::state::effective_artifacts`] applies to an output destination's
+/// own flag: a member whose unset value AWS documents is stated with that value wherever
+/// this service reports the configuration, so a client reading whether build logs are
+/// encrypted never has to guess at a null boolean.
+#[must_use]
+pub fn effective_s3_logs_config(mut s3_logs: S3LogsConfig) -> S3LogsConfig {
+    s3_logs.encryption_disabled = Some(
+        s3_logs
+            .encryption_disabled
+            .unwrap_or(DEFAULT_LOG_ENCRYPTION_DISABLED),
+    );
+    s3_logs
+}
+
+/// `config` as the SERVICE resolves it: the log configuration with every member CodeBuild
+/// supplies rather than the client stated ([`effective_s3_logs_config`]).
+///
+/// Called wherever a log configuration is PERSISTED — the project record `CreateProject`
+/// and `UpdateProject` write, and the configuration a started run reports — so the
+/// resolution happens on the write and no reader reinvents it. A caller that configures no
+/// logs at all still configures nothing: the member stays absent, and what a BUILD of such
+/// a project delivers under is [`effective_s3_logs`]'s business.
+#[must_use]
+pub fn effective_logs_config(config: Option<LogsConfig>) -> Option<LogsConfig> {
+    let mut config = config?;
+    config.s3_logs = config.s3_logs.map(effective_s3_logs_config);
+    Some(config)
+}
+
 /// The S3 configuration a build RUNS with: the project's own, and `DISABLED` for a build
-/// whose project configures none — CodeBuild uploads no log file for such a build.
+/// whose project configures none — CodeBuild uploads no log file for such a build. Either
+/// way the encryption flag is stated ([`effective_s3_logs_config`]).
 fn effective_s3_logs(config: Option<&LogsConfig>) -> S3LogsConfig {
-    config
-        .and_then(|config| config.s3_logs.clone())
-        .unwrap_or_else(|| S3LogsConfig {
-            status: LOGS_DISABLED.to_string(),
-            location: None,
-            encryption_disabled: None,
-            bucket_owner_access: None,
-        })
+    effective_s3_logs_config(
+        config
+            .and_then(|config| config.s3_logs.clone())
+            .unwrap_or_else(|| S3LogsConfig {
+                status: LOGS_DISABLED.to_string(),
+                location: None,
+                encryption_disabled: None,
+                bucket_owner_access: None,
+            }),
+    )
 }
 
 /// The STREAM one build's output went to: the configured prefix followed by the build's own

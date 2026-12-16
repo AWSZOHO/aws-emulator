@@ -7,10 +7,10 @@
 //! it, whether or not the published model declares the member — and a member the published
 //! model does not declare is declared in this crate from the overlay model beside the
 //! snapshot (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`),
-//! which restates what the snapshot declares and adds only that member. Three members are
-//! in that position: the destination `type` of a build record's `artifacts`, the
-//! `customEntrypoint` of a provisioned build's `environment`, and the
-//! `webhookDeletedStatus` a project delete answers with.
+//! which restates what the snapshot declares and adds only those members. Four shapes are
+//! in that position: the destination `type` and naming members of a build record's
+//! `artifacts`, the `customEntrypoint` of a provisioned build's `environment`, and the
+//! `webhookDeletedStatus` a project delete and a project update answer with.
 //!
 //! The wire halves are driven end to end through the harness `project_build_lifecycle.rs`
 //! keeps: `POST /` with `X-Amz-Target: CodeBuild_20161006.<Operation>` on awsJson1_1. The
@@ -46,14 +46,24 @@ const OVERLAY: &str = include_str!(concat!(
     "/smithy-model/local-additions.json"
 ));
 
-/// The shapes the overlay restates in order to add a member to them, with the one member
-/// each of them adds.
-const LOCAL_MEMBERS: &[(&str, &str)] = &[
-    ("com.amazonaws.codebuild#BuildArtifacts", "type"),
-    ("com.amazonaws.codebuild#ProjectEnvironment", "customEntrypoint"),
+/// The shapes the overlay restates in order to add members to them, with the members each
+/// of them adds.
+const LOCAL_MEMBERS: &[(&str, &[&str])] = &[
+    (
+        "com.amazonaws.codebuild#BuildArtifacts",
+        &["type", "name", "path", "namespaceType", "packaging"],
+    ),
+    (
+        "com.amazonaws.codebuild#ProjectEnvironment",
+        &["customEntrypoint"],
+    ),
     (
         "com.amazonaws.codebuild#DeleteProjectOutput",
-        "webhookDeletedStatus",
+        &["webhookDeletedStatus"],
+    ),
+    (
+        "com.amazonaws.codebuild#UpdateProjectOutput",
+        &["webhookDeletedStatus"],
     ),
 ];
 
@@ -66,6 +76,7 @@ const TARGET_STUBS: &[&str] = &[
     "com.amazonaws.codebuild#EnvironmentVariable",
     "com.amazonaws.codebuild#RegistryCredential",
     "com.amazonaws.codebuild#DockerServer",
+    "com.amazonaws.codebuild#Project",
 ];
 
 /// `CreateProject` members for a project whose builds run a buildspec with one command, on
@@ -252,6 +263,99 @@ async fn deleting_a_project_reports_the_disposition_the_published_model_omits() 
     }
 }
 
+/// RULE: the UPDATE of a project states what became of the webhook record CodeBuild kept
+/// against it — a member the published `UpdateProjectOutput` declares none of. An update
+/// whose new source has no provider that sends the events the webhook was registered for
+/// disconnects it; any other update leaves it where it was.
+///
+/// The rows differ along how the project came to carry a webhook and what the update does
+/// to the source that justified it: an update that changes nothing, one that moves to
+/// another source type a webhook can be created for, one that moves to a source type none
+/// can, and the same move on a project carrying no webhook at all.
+#[tokio::test]
+async fn updating_a_project_reports_the_webhook_disposition_the_published_model_omits() {
+    // (case, whether a webhook is connected, the update's extra members, whether it was
+    // disconnected)
+    let rows: Vec<(&str, bool, Value, bool)> = vec![
+        (
+            "an update that changes nothing but the description",
+            true,
+            json!({"description": "changed"}),
+            false,
+        ),
+        (
+            "an update that moves to another source a webhook can be created for",
+            true,
+            json!({"source": source_of(state::WEBHOOK_SOURCE_TYPES[1])}),
+            false,
+        ),
+        (
+            "an update that moves to a source no webhook can be created for",
+            true,
+            json!({"source": source_of(state::NO_SOURCE_TYPE)}),
+            true,
+        ),
+        (
+            "the same move on a project carrying no webhook",
+            false,
+            json!({"source": source_of(state::NO_SOURCE_TYPE)}),
+            false,
+        ),
+    ];
+
+    for (index, (case, with_webhook, update, disconnected)) in rows.into_iter().enumerate() {
+        // A fresh emulator per row: a row's state must not depend on the one before.
+        let router = emulator();
+        let project = format!("local-additions-update-{index}");
+        create_project(
+            &router,
+            &project,
+            json!({"source": source_of(state::WEBHOOK_SOURCE_TYPES[0])}),
+        )
+        .await;
+        if with_webhook {
+            import_source_credentials(&router, state::WEBHOOK_SOURCE_TYPES[0]).await;
+            import_source_credentials(&router, state::WEBHOOK_SOURCE_TYPES[1]).await;
+            let (status, body) = call(&router, "CreateWebhook", json!({"projectName": project}))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateWebhook expected 200, got {status} with {body}"
+            );
+        }
+
+        let mut request = json!({"name": project});
+        if let (Value::Object(target), Value::Object(members)) = (&mut request, update) {
+            target.extend(members);
+        }
+        let (status, updated) = call(&router, "UpdateProject", request.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateProject expected 200, got {status} with {updated}"
+        );
+        let expected = state::webhook_deleted_status(disconnected);
+        assert_eq!(
+            updated["webhookDeletedStatus"],
+            json!(expected),
+            "case {case:?}: expected the disposition {expected:?}, got {updated}"
+        );
+        // The two tokens themselves, as the recording words them: the decision above is
+        // read from the same rule the handler applies, so the vocabulary is pinned here.
+        assert_eq!(
+            expected,
+            if disconnected { "successful" } else { "no_webhook" },
+            "case {case:?}: expected CodeBuild's own disposition token, got {expected:?}"
+        );
+        // The disposition reports what the record now holds: a disconnected project
+        // carries no webhook, and one that kept its own still does.
+        assert_eq!(
+            updated["project"]["webhook"].is_null(),
+            disconnected || !with_webhook,
+            "case {case:?}: the reported webhook must match the disposition, got {updated}"
+        );
+    }
+}
+
 /// The `shapes` object of one model document.
 fn model_shapes(model: &str) -> Value {
     let parsed: Value = serde_json::from_str(model).expect("a model document must be JSON");
@@ -287,15 +391,17 @@ fn without_docs(declaration: &Value) -> Value {
     }
 }
 
-/// `declaration` without the member `added`, when it adds one — what the overlay restates
-/// of the snapshot, which is what has to match it.
-fn without_added(declaration: &Value, added: Option<&str>) -> Value {
-    let Some(added) = added else {
-        return declaration.clone();
-    };
+/// `declaration` without the members `added` — what the overlay restates of the snapshot,
+/// which is what has to match it.
+fn without_added(declaration: &Value, added: &[&str]) -> Value {
     let mut restated = declaration.clone();
-    if let Some(members) = restated["members"].as_object_mut() {
-        members.remove(added);
+    if added.is_empty() {
+        return restated;
+    }
+    if let Some(members) = restated.get_mut("members").and_then(Value::as_object_mut) {
+        for member in added {
+            members.remove(*member);
+        }
     }
     restated
 }
@@ -331,23 +437,23 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             continue;
         }
 
-        let added = LOCAL_MEMBERS
+        let added: &[&str] = LOCAL_MEMBERS
             .iter()
             .find(|(carrier, _)| *carrier == shape_id.as_str())
-            .map(|(_, member)| *member);
-        if let Some(added) = added {
+            .map_or(&[][..], |(_, members)| *members);
+        for member in added {
             assert!(
                 modelled["members"]
                     .as_object()
-                    .is_none_or(|members| !members.contains_key(added)),
-                "the snapshot now declares {added} on {shape_id}, so the local declaration \
+                    .is_none_or(|members| !members.contains_key(*member)),
+                "the snapshot now declares {member} on {shape_id}, so the local declaration \
                  should give way to the modelled member"
             );
             assert!(
                 declared["members"]
                     .as_object()
-                    .is_some_and(|members| members.contains_key(added)),
-                "the overlay restates {shape_id} in order to add {added}, which it does not \
+                    .is_some_and(|members| members.contains_key(*member)),
+                "the overlay restates {shape_id} in order to add {member}, which it does not \
                  declare"
             );
         }
@@ -364,10 +470,11 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
 
     // Every shape a local declaration is of is restated: a carrier left out of the overlay
     // would silently lose the member.
-    for (carrier, member) in LOCAL_MEMBERS {
+    for (carrier, members) in LOCAL_MEMBERS {
         assert!(
             restated.contains_key(*carrier),
-            "the overlay must restate {carrier}, the shape the local {member} is declared on"
+            "the overlay must restate {carrier}, the shape the local {members:?} are declared \
+             on"
         );
     }
 }

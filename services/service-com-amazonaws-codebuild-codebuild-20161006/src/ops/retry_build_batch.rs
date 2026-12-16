@@ -324,11 +324,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // being retried ran with ([`retried_destinations`]).
             let (configured_artifacts, configured_secondary_artifacts) =
                 retried_destinations(&guard, &retried, &project_name);
-            // The destination as each build of the batch REPORTS it, which the retried
-            // batch's own record already carries in that form.
+            // The destination as each build of the batch REPORTS it, composed from the id
+            // of that build (`crate::state::build_artifacts_of`). The secondary list is
+            // stated only where the retried batch ran with one, the way
+            // `crate::ops::retry_build` states it: a batch that configured none reports no
+            // secondary artifacts rather than an empty list.
             let group_artifacts = crate::state::GroupArtifacts {
-                primary: retried.artifacts.clone(),
-                secondary: retried.secondary_artifacts.clone(),
+                primary: configured_artifacts.clone(),
+                secondary: (!configured_secondary_artifacts.is_empty())
+                    .then(|| configured_secondary_artifacts.clone()),
             };
 
             // The SAME batch build, restarted: recorded behaviour of `RetryBuildBatch` is
@@ -339,14 +343,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut build_batch = BuildBatch {
                 start_time: Some(crate::state::datetime(now)),
                 end_time: None,
-                // A batch build's first act after being submitted is to fetch the batch
-                // build specification from the project's source.
-                current_phase: Some("DOWNLOAD_BATCHSPEC".to_string()),
+                // A restarted batch build is SUBMITTED by this call, exactly as
+                // `StartBuildBatch` submits one; the batchspec download is the move the
+                // clock then owes it.
+                current_phase: Some(crate::state::BATCH_PHASE_SUBMITTED.to_string()),
                 build_batch_status: Some("IN_PROGRESS".to_string()),
                 // Nothing clones a repository here, so the retry has no resolved revision of
                 // its own yet.
                 resolved_source_version: None,
-                phases: Some(crate::state::in_progress_batch_phases(now)),
+                phases: Some(crate::state::submitted_batch_phases(now)),
                 complete: false,
                 initiator: Some(initiator),
                 // Published below, once the builds this batch runs have been minted.

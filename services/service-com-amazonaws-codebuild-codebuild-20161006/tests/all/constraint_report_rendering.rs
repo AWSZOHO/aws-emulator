@@ -212,9 +212,12 @@ async fn a_clause_states_no_value_for_a_member_this_service_does_not_disclose() 
 /// a position of that list.
 ///
 /// The rows span where such a list sits in this model: a top-level list of identifiers, a
-/// list nested two structures deep under a start call's override, the same list under the
-/// project configuration it overrides, and its sibling naming fleets — each with the offending
-/// element alone and mixed in beside a value the rule admits.
+/// list nested two structures deep under a start call's override, its sibling naming fleets,
+/// and the fleets a project's own configuration names — each with the offending
+/// element alone and mixed in beside a value the rule admits. The compute types under a
+/// PROJECT's configuration are not among them: that one member has a sentence of CodeBuild's
+/// own for every value that is no compute type, the empty value included (the suite that owns
+/// that rule is `semantic_input_refusals`).
 #[tokio::test]
 async fn an_element_constraint_is_reported_at_the_list_it_was_carried_in() {
     let router = emulator();
@@ -286,13 +289,13 @@ async fn an_element_constraint_is_reported_at_the_list_it_was_carried_in() {
             "[, held-fleet]",
         ),
         (
-            "the same restriction on the project configuration a start overrides",
+            "the fleets a project's own configuration names",
             "CreateProject",
             super::project_build_lifecycle::create_project_body(
                 "element-rules-create",
-                configured(json!({"computeTypesAllowed": [""]})),
+                configured(json!({"fleetsAllowed": [""]})),
             ),
-            "buildBatchConfig.restrictions.computeTypesAllowed",
+            "buildBatchConfig.restrictions.fleetsAllowed",
             "[]",
         ),
     ];

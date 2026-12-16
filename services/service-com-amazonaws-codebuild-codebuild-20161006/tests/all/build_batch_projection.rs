@@ -165,7 +165,9 @@ struct Row {
     timeout_in_mins: i32,
     /// The `restrictions.maximumBuildsAllowed` the batch must run under.
     maximum_builds: i32,
-    /// The artifacts `location` the batch must report.
+    /// The artifacts `location` the batch must report, with `{project}` standing for the
+    /// project's own name — what an output artifact the request did not name is named
+    /// after.
     location: &'static str,
 }
 
@@ -222,7 +224,7 @@ fn rows() -> Vec<Row> {
             outcome: "FAILED",
             timeout_in_mins: 5,
             maximum_builds: state::DEFAULT_MAXIMUM_BUILDS_ALLOWED,
-            location: "artifacts-bucket/out",
+            location: "arn:aws:s3:::artifacts-bucket/out/{project}",
         },
     ]
 }
@@ -423,7 +425,7 @@ async fn a_settled_batch_build_reports_its_groups_phases_and_destination() {
         );
         assert_eq!(
             settled["artifacts"]["location"],
-            json!(row.location),
+            json!(row.location.replace("{project}", &project)),
             "case {case:?}: the batch must report its destination's location, got {settled}"
         );
 

@@ -302,7 +302,10 @@ fn apply_update(report_group: &mut ReportGroup, input: UpdateReportGroupInput) {
         tags,
     } = input;
 
-    replace(&mut report_group.export_config, export_config);
+    replace(
+        &mut report_group.export_config,
+        export_config.map(crate::state::effective_report_export_config),
+    );
     replace(&mut report_group.tags, tags);
 }
 

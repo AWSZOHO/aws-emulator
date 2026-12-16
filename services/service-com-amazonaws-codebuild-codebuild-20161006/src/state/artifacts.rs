@@ -31,6 +31,7 @@
 //! build of it would upload to.
 
 use super::ProjectArtifacts;
+use crate::ops::types::BuildArtifacts;
 
 /// The `ArtifactsType` whose artifacts are uploaded to a bucket: "S3: The build project
 /// stores build output in Amazon S3" (`ProjectArtifacts$type`). The other two values
@@ -216,4 +217,216 @@ fn bucket_reported_absent(
     error
         .as_service_error()
         .is_some_and(::aws_sdk_s3::operation::head_bucket::HeadBucketError::is_not_found)
+}
+
+/// A started run's view of its output artifacts: the destination the run `run_id` RUNS
+/// WITH, with the checksums left absent because nothing has been uploaded yet.
+///
+/// A run always STATES the destination it carries, the way it states its cache, source and
+/// environment ([`super::effective_cache`] and its siblings), and it states the WHOLE
+/// descriptor — every member of the destination that was resolved for it, so a client that
+/// handed over an `artifactsOverride` can confirm from the answer that the override took
+/// effect:
+///
+/// * `type` is the destination's type in the token form the service puts on the wire
+///   ([`super::wire_artifacts_type`]);
+/// * `location` is where the run's output GOES — the S3 ARN of the object or folder the
+///   destination's own members compose ([`super::destination_of`], the one reading of that
+///   composition, which is also what the upload reports once it has run) — and the empty
+///   string for a destination that resolves none, so a client reading `artifacts` to decide
+///   whether a run produces output can tell a destination that holds nothing from an answer
+///   that said nothing;
+/// * `name`, `path`, `namespaceType` and `packaging` are the naming members of the
+///   destination the run resolved, the last two in the token form a record reports them in
+///   ([`wire_artifact_token`]);
+/// * `encryptionDisabled` is stated with the value the destination is configured with
+///   ([`DEFAULT_ENCRYPTION_DISABLED`]), the opt-out flag's documented default.
+///
+/// Shared by `StartBuild` and `StartBuildBatch` (and so by every read of the records they
+/// persist), which project the same `ProjectArtifacts` onto the `BuildArtifacts` their
+/// records carry.
+#[must_use]
+pub fn build_artifacts_of(artifacts: ProjectArtifacts, run_id: &str) -> BuildArtifacts {
+    BuildArtifacts {
+        r#type: Some(super::wire_artifacts_type(&artifacts.r#type)),
+        location: Some(
+            super::destination_of(&artifacts, run_id)
+                .map(|destination| destination.location())
+                .unwrap_or_default(),
+        ),
+        sha256sum: None,
+        md5sum: None,
+        override_artifact_name: artifacts.override_artifact_name,
+        encryption_disabled: Some(
+            artifacts
+                .encryption_disabled
+                .unwrap_or(DEFAULT_ENCRYPTION_DISABLED),
+        ),
+        artifact_identifier: artifacts.artifact_identifier,
+        bucket_owner_access: artifacts.bucket_owner_access,
+        name: artifacts.name,
+        path: artifacts.path,
+        namespace_type: artifacts.namespace_type.as_deref().map(wire_artifact_token),
+        packaging: artifacts.packaging.as_deref().map(wire_artifact_token),
+    }
+}
+
+/// A configured `ArtifactNamespace` or `ArtifactPackaging` in the token form CodeBuild puts
+/// on the wire for an artifact it REPORTS: the modelled value in lower camel case
+/// (`BUILD_ID` -> `buildId`, `ZIP` -> `zip`).
+///
+/// Recorded behaviour, the sibling of [`super::wire_artifacts_type`]: a build record states
+/// the naming members of its destination in this form, while the value the destination is
+/// CONFIGURED with (`ProjectArtifacts$namespaceType`, `$packaging`) is the modelled,
+/// upper-case one. Derived from the configured value rather than written out, so a value
+/// this service has not seen before reports in the same form.
+#[must_use]
+pub fn wire_artifact_token(configured: &str) -> String {
+    let mut token = String::with_capacity(configured.len());
+    for (index, word) in configured.split('_').filter(|word| !word.is_empty()).enumerate() {
+        let lowered = word.to_ascii_lowercase();
+        if index == 0 {
+            token.push_str(&lowered);
+            continue;
+        }
+        let mut characters = lowered.chars();
+        if let Some(first) = characters.next() {
+            token.extend(first.to_uppercase());
+            token.push_str(characters.as_str());
+        }
+    }
+    token
+}
+
+/// The artifacts destination each build of a batch build carries: the primary destination
+/// and the secondary ones, as the batch resolved them.
+///
+/// Held as the CONFIGURED destinations rather than as the descriptors a record reports,
+/// because each build of the batch reports its own ([`build_artifacts_of`] composes the
+/// location from the run's id, and a group's build has its own).
+#[derive(Debug, Clone, Default)]
+pub struct GroupArtifacts {
+    /// The build's primary output artifacts.
+    pub primary: Option<ProjectArtifacts>,
+    /// The build's secondary output artifacts.
+    pub secondary: Option<Vec<ProjectArtifacts>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the naming members of a reported artifact are the configured value in lower
+    /// camel case.
+    ///
+    /// The rows span the published value sets the members target —
+    /// `smithy_query(query="shape",shape="ArtifactNamespace,ArtifactPackaging")`: NONE |
+    /// BUILD_ID and NONE | ZIP — plus a value outside them, so the token is derived rather
+    /// than written out.
+    #[test]
+    fn a_reported_artifact_states_its_naming_members_in_the_wire_token_form() {
+        // (the configured value, the token a record reports it as)
+        let rows: Vec<(&str, &str)> = vec![
+            ("NONE", "none"),
+            ("BUILD_ID", "buildId"),
+            ("ZIP", "zip"),
+            ("A_LATER_VALUE", "aLaterValue"),
+        ];
+        for (configured, expected) in rows {
+            let token = wire_artifact_token(configured);
+            assert_eq!(
+                token, expected,
+                "case {configured:?}: expected the token {expected:?}, got {token:?}"
+            );
+        }
+    }
+
+    /// RULE: a run states the whole descriptor of the destination it runs with — the
+    /// location its output goes to, the naming members, and the encryption flag.
+    ///
+    /// The rows differ along what the rule generalises over: the destination type, whether
+    /// the build id is part of the location, whether a path is configured, and whether the
+    /// destination opts out of encryption.
+    #[test]
+    fn a_run_states_the_destination_it_runs_with() {
+        let destination = |r#type: &str,
+                           location: Option<&str>,
+                           path: Option<&str>,
+                           namespace: Option<&str>| ProjectArtifacts {
+            r#type: r#type.to_string(),
+            location: location.map(str::to_string),
+            path: path.map(str::to_string),
+            namespace_type: namespace.map(str::to_string),
+            name: Some("bundle.zip".to_string()),
+            packaging: Some("ZIP".to_string()),
+            override_artifact_name: None,
+            encryption_disabled: None,
+            artifact_identifier: None,
+            bucket_owner_access: None,
+        };
+        // (case, the configured destination, the location the run reports)
+        let rows: Vec<(&str, ProjectArtifacts, &str)> = vec![
+            (
+                "a bucket destination naming a path and the build",
+                destination("S3", Some("out-bucket"), Some("MyArtifacts"), Some("BUILD_ID")),
+                "arn:aws:s3:::out-bucket/MyArtifacts/2222/bundle.zip",
+            ),
+            (
+                "the same destination without the build in its location",
+                destination("S3", Some("out-bucket"), Some("MyArtifacts"), Some("NONE")),
+                "arn:aws:s3:::out-bucket/MyArtifacts/bundle.zip",
+            ),
+            (
+                "a bucket destination naming no path",
+                destination("S3", Some("out-bucket"), None, None),
+                "arn:aws:s3:::out-bucket/bundle.zip",
+            ),
+            (
+                "a destination that produces no output",
+                destination("NO_ARTIFACTS", None, None, None),
+                "",
+            ),
+        ];
+        for (case, configured, expected_location) in rows {
+            let reported = build_artifacts_of(configured.clone(), "a-project:2222");
+            assert_eq!(
+                reported.location.as_deref(),
+                Some(expected_location),
+                "case {case:?}: expected the location {expected_location:?}, got {:?}",
+                reported.location
+            );
+            assert_eq!(
+                reported.name, configured.name,
+                "case {case:?}: expected the artifact name {:?}, got {:?}",
+                configured.name, reported.name
+            );
+            assert_eq!(
+                reported.path, configured.path,
+                "case {case:?}: expected the path {:?}, got {:?}",
+                configured.path, reported.path
+            );
+            assert_eq!(
+                reported.packaging.as_deref(),
+                Some("zip"),
+                "case {case:?}: expected the packaging token \"zip\", got {:?}",
+                reported.packaging
+            );
+            assert_eq!(
+                reported.namespace_type,
+                configured
+                    .namespace_type
+                    .as_deref()
+                    .map(wire_artifact_token),
+                "case {case:?}: expected the namespace token for {:?}, got {:?}",
+                configured.namespace_type,
+                reported.namespace_type
+            );
+            assert_eq!(
+                reported.encryption_disabled,
+                Some(DEFAULT_ENCRYPTION_DISABLED),
+                "case {case:?}: expected the resolved encryption flag, got {:?}",
+                reported.encryption_disabled
+            );
+        }
+    }
 }

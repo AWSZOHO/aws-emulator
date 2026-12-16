@@ -10,6 +10,16 @@
         "smithy.api#output": {}
       }
     },
+    "com.amazonaws.codebuild#UpdateProjectOutput": {
+      "type": "structure",
+      "members": {
+        "project": { "target": "com.amazonaws.codebuild#Project" },
+        "webhookDeletedStatus": { "target": "com.amazonaws.codebuild#String" }
+      },
+      "traits": {
+        "smithy.api#output": {}
+      }
+    },
     "com.amazonaws.codebuild#BuildArtifacts": {
       "type": "structure",
       "members": {
@@ -20,7 +30,11 @@
         "encryptionDisabled": { "target": "com.amazonaws.codebuild#WrapperBoolean" },
         "artifactIdentifier": { "target": "com.amazonaws.codebuild#String" },
         "bucketOwnerAccess": { "target": "com.amazonaws.codebuild#BucketOwnerAccess" },
-        "type": { "target": "com.amazonaws.codebuild#String" }
+        "type": { "target": "com.amazonaws.codebuild#String" },
+        "name": { "target": "com.amazonaws.codebuild#String" },
+        "path": { "target": "com.amazonaws.codebuild#String" },
+        "namespaceType": { "target": "com.amazonaws.codebuild#String" },
+        "packaging": { "target": "com.amazonaws.codebuild#String" }
       }
     },
     "com.amazonaws.codebuild#ProjectEnvironment": {
@@ -127,6 +141,9 @@
       "type": "structure"
     },
     "com.amazonaws.codebuild#DockerServer": {
+      "type": "structure"
+    },
+    "com.amazonaws.codebuild#Project": {
       "type": "structure"
     }
   }

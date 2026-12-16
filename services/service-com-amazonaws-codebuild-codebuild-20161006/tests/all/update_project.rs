@@ -241,9 +241,16 @@ async fn update_project_replaces_the_members_it_was_given_and_keeps_the_rest() {
             }}),
         ),
         (
+            // The replacement log destination is resolved the way the create resolves
+            // one: the opt-out encryption flag is stated with the value the destination
+            // is configured with.
             "a replacement logs configuration",
             json!({"logsConfig": {"s3Logs": {"status": "ENABLED", "location": "bucket/logs"}}}),
-            json!({"logsConfig": {"s3Logs": {"status": "ENABLED", "location": "bucket/logs"}}}),
+            json!({"logsConfig": {"s3Logs": {
+                "status": "ENABLED",
+                "location": "bucket/logs",
+                "encryptionDisabled": false,
+            }}}),
         ),
         (
             "a replacement vpc configuration",

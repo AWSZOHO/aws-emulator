@@ -119,6 +119,9 @@
 //! ## Output
 //!
 //! * `project` (Project) — Information about the build project that was changed.
+//! * `webhookDeletedStatus` (String) — what the update did to the webhook CodeBuild keeps
+//!   against the project. Not declared by the published model snapshot; see
+//!   `smithy-model/LOCAL-ADDITIONS.md`.
 //!
 //! ## Errors
 //!
@@ -413,6 +416,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration still states them, so the stored record carries them.
         crate::state::resolve_project_defaults(&mut project, &region);
 
+        // What this update did to the webhook CodeBuild keeps against the project: an
+        // update whose new source has no provider that sends the events the webhook was
+        // registered for leaves nothing for CodeBuild to deliver, so the record goes with
+        // the source that justified it (`crate::state::update_disconnects_webhook`).
+        let disconnected_webhook = crate::state::update_disconnects_webhook(&project);
+        if disconnected_webhook {
+            project.webhook = None;
+        }
+
         guard.projects.insert(
             name,
             crate::state::StoredProject {
@@ -438,6 +450,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the stored one exactly as `BatchGetProjects` does
             // ([`crate::state::project_without_webhook_secret`]).
             project: Some(crate::state::project_without_webhook_secret(project)),
+            // What the update did to the project's webhook
+            // (`crate::state::webhook_deleted_status`, the same disposition the delete of
+            // a project reports): a client that updates a project reads this to find out
+            // whether its hook survived the change.
+            webhook_deleted_status: Some(
+                crate::state::webhook_deleted_status(disconnected_webhook).to_string(),
+            ),
         })
     }
 }

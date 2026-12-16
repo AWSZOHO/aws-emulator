@@ -353,6 +353,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 environment.custom_entrypoint = None;
                 environment
             });
+            // The destinations the retry RUNS WITH, as its own record reports them: the
+            // same configured destinations the retried build was started with, projected
+            // onto THIS build's id — the location a destination resolves carries the run's
+            // own id, and nothing of the retry has been uploaded yet
+            // (`crate::state::build_artifacts_of`).
+            let artifacts = retried_artifacts
+                .clone()
+                .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id));
+            let secondary_artifacts = retried.secondary_artifacts.as_ref().map(|_| {
+                retried_secondary_artifacts
+                    .iter()
+                    .cloned()
+                    .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id))
+                    .collect()
+            });
             let build = Build {
                 id: Some(id.clone()),
                 arn: Some(arn.clone()),
@@ -362,6 +377,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 current_phase: Some("QUEUED".to_string()),
                 build_status: Some("IN_PROGRESS".to_string()),
                 environment,
+                artifacts,
+                secondary_artifacts,
                 // Nothing clones a repository here, so the retry has no resolved
                 // revision of its own yet.
                 resolved_source_version: None,

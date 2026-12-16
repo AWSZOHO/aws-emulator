@@ -433,14 +433,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .or_else(|| project.secondary_artifacts.clone());
         let build_artifacts = crate::state::GroupArtifacts {
-            primary: configured_artifacts
-                .clone()
-                .map(crate::state::build_artifacts_of),
-            secondary: configured_secondary_artifacts.clone().map(|list| {
-                list.into_iter()
-                    .map(crate::state::build_artifacts_of)
-                    .collect::<Vec<_>>()
-            }),
+            primary: configured_artifacts.clone(),
+            secondary: configured_secondary_artifacts.clone(),
         };
 
         let mut build_batch = BuildBatch {
@@ -451,16 +445,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             build_batch_number: None,
             start_time: Some(crate::state::datetime(now)),
             end_time: None,
-            // A batch build's first act after being submitted is to fetch the batch
-            // build specification from the project's source.
-            current_phase: Some("DOWNLOAD_BATCHSPEC".to_string()),
+            // A batch build is SUBMITTED by this call; its first act after that, fetching
+            // the batch build specification from the project's source, is the move the
+            // clock owes it (`crate::state::BATCH_SUBMITTED_MILLIS`).
+            current_phase: Some(crate::state::BATCH_PHASE_SUBMITTED.to_string()),
             build_batch_status: Some("IN_PROGRESS".to_string()),
             source_version: input.source_version.clone().or(project.source_version),
             // The commit the source version resolved to. Nothing clones a repository
             // here, so there is no resolved revision to report.
             resolved_source_version: None,
             project_name: Some(input.project_name.clone()),
-            phases: Some(crate::state::in_progress_batch_phases(now)),
+            phases: Some(crate::state::submitted_batch_phases(now)),
             source: Some(source),
             secondary_sources: Some(
                 input
@@ -481,14 +476,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .or(project.secondary_source_versions)
                     .unwrap_or_default(),
             ),
-            artifacts: configured_artifacts
-                .clone()
-                .map(crate::state::build_artifacts_of),
-            secondary_artifacts: configured_secondary_artifacts.clone().map(|list| {
-                list.into_iter()
-                    .map(crate::state::build_artifacts_of)
-                    .collect()
-            }),
+            // Filled in by the WRITE PASS below, where the batch's id is allocated: the
+            // location a destination resolves is composed from the run's own id
+            // (`crate::state::build_artifacts_of`).
+            artifacts: None,
+            secondary_artifacts: None,
             cache: Some(crate::state::effective_cache(
                 input.cache_override.clone().or(project.cache),
             )),
@@ -497,10 +489,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .service_role_override
                 .clone()
                 .or(project.service_role),
-            log_config: input
-                .logs_config_override
-                .clone()
-                .or_else(|| project.logs_config.clone()),
+            log_config: crate::state::effective_logs_config(
+                input
+                    .logs_config_override
+                    .clone()
+                    .or_else(|| project.logs_config.clone()),
+            ),
             build_timeout_in_minutes: input
                 .build_timeout_in_minutes_override
                 .or(project.timeout_in_minutes),
@@ -575,6 +569,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             build_batch.build_batch_number = Some(build_batch_number);
             build_batch.id = Some(id.clone());
             build_batch.arn = Some(crate::state::build_batch_arn(&region, &id));
+            // The destination the batch combines its builds' artifacts to, as a run
+            // reports one (`crate::state::build_artifacts_of`): the location is composed
+            // from the batch's own id, which is why it is stated here.
+            build_batch.artifacts = configured_artifacts
+                .clone()
+                .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id));
+            build_batch.secondary_artifacts = configured_secondary_artifacts.clone().map(|list| {
+                list.into_iter()
+                    .map(|artifacts| crate::state::build_artifacts_of(artifacts, &id))
+                    .collect()
+            });
 
             // The batch FANS OUT: the source download CodeBuild runs for the batch itself
             // (`crate::state::source_download_declaration`) and then one build per

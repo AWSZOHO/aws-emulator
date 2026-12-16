@@ -38,9 +38,7 @@ pub struct UpdateProjectInput {
     pub auto_retry_limit: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codebuild#UpdateProjectOutput")]
-#[derive(Debug, Clone, Default)]
-pub struct UpdateProjectOutput {
-    pub project: Option<Project>,
-}
+// `UpdateProjectOutput` is in `recorded_members_types`, with every other shape AWS answers
+// with a member for that the model snapshot does not declare: it is generated from the
+// overlay model beside the snapshot.
 
