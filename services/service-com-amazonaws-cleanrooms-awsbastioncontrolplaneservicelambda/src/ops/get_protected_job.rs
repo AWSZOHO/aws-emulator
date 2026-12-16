@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // names what was not found.
             None => Err(GetProtectedJobErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: st::protected_job_not_found_message(&membership_id, &job_id),
+                    message: st::protected_job_not_found_message(&job_id),
                     resource_id: job_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
                 },

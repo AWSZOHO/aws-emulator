@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProtectedJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProtectedJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProtectedJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves the protected job named in the path to the target status the request asks for, but
+//! only while that job is still being processed: it enters the catalog's cancelling status and
+//! the CLOCK owes it the target status, in place of the run it was waiting on. A job that has
+//! already settled in the target status is reported unchanged (the model marks this operation
+//! idempotent); one settled in any other status can no longer reach it, which is an
+//! inconsistent state. A job stays stored, and listed, in whatever status it settles in.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +153,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProtectedJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProtectedJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProtectedJob"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(UpdateProtectedJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let membership_id = input.membership_identifier;
+        let job_id = input.protected_job_identifier;
+        let target_status = input.target_status;
+
+        // `TargetProtectedJobStatus` is a modelled enum, so a value outside its catalog is
+        // refused before this handler runs; this keeps the handler total.
+        if !TARGET_PROTECTED_JOB_STATUS_VALUES.contains(&target_status.as_str()) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "targetStatus {target_status} is not a TargetProtectedJobStatus"
+            )));
+        }
+
+        // The transitions the clock already owes are materialized BEFORE the store's guard is
+        // taken — a job's run is work no guard is held for — so a job whose span has passed is
+        // judged in the status it is already in rather than the one the call that started it
+        // left it in.
+        let now = ::std::time::SystemTime::now();
+        st::settle_protected_jobs(&self.engine, ctx, now).await;
+
+        let mut store = state.lock();
+
+        if !store.memberships.contains_key(&membership_id) {
+            return Err(UpdateProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(
+                        &membership_id,
+                        st::caller_account_id(),
+                    ),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // A job is addressed under the membership that started it, exactly as the read
+        // addresses it, so one started under another membership is not found here.
+        let Some(record) = store.protected_job_mut(&membership_id, &job_id) else {
+            // `resourceId` names the protected job the request addressed and `resourceType`
+            // the MEMBERSHIP it was addressed under, because the model's `ResourceType`
+            // catalog (CONFIGURED_TABLE | COLLABORATION | MEMBERSHIP |
+            // CONFIGURED_TABLE_ASSOCIATION) declares no protected-job value; the message names
+            // what was not found.
+            return Err(UpdateProtectedJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::protected_job_not_found_message(&job_id),
+                    resource_id: job_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        if st::protected_job_is_terminal(&record.job.status) {
+            // The model marks this operation idempotent, so a job that has already settled in
+            // the status the request asks for is answered with the stored record: repeating the
+            // call reports the same job it reported the first time, and the job stays in the
+            // store and in its membership's listing. A job settled in any OTHER status can no
+            // longer reach the target, which is the inconsistent state `ConflictException` is
+            // for ("Updating or deleting a resource can cause an inconsistent state"), with the
+            // `ConflictExceptionReason` INVALID_STATE.
+            if record.job.status != target_status {
+                return Err(UpdateProtectedJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(st::protected_job_not_updatable_message(
+                            &job_id,
+                            &record.job.status,
+                            &target_status,
+                        )),
+                        resource_id: Some(job_id),
+                        resource_type: Some(st::RESOURCE_TYPE_MEMBERSHIP.to_string()),
+                        reason: Some(st::CONFLICT_REASON_INVALID_STATE.to_string()),
+                    },
+                )
+                .into());
+            }
+            return Ok(UpdateProtectedJobOutput {
+                protected_job: record.job.clone(),
+            });
+        }
+
+        // A job the clock already owes the target status is already on its way there, so the
+        // repeated request reports the stored record and leaves the owed instant where it is:
+        // restarting the span would let a caller postpone a transition by asking again for the
+        // one already under way.
+        if record.terminal_due.is_some() && record.terminal_status == target_status {
+            return Ok(UpdateProtectedJobOutput {
+                protected_job: record.job.clone(),
+            });
+        }
+
+        // The job is still being processed, so the request is accepted: it enters the catalog's
+        // cancellation status and the clock owes it the target status, in place of whatever
+        // transition it was heading for before, because the run it was waiting on is abandoned.
+        record.job.status = st::PROTECTED_JOB_STATUS_CANCELLING.to_string();
+        record.terminal_status = target_status;
+        record.terminal_due = Some(now + st::PROTECTED_JOB_SETTLE_DELAY);
+
+        // Answer out of the STORED record, so this response cannot differ from what
+        // GetProtectedJob reports for the same job.
+        Ok(UpdateProtectedJobOutput {
+            protected_job: record.job.clone(),
+        })
     }
 }

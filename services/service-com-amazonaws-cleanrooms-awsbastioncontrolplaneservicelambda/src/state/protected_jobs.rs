@@ -149,6 +149,17 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .filter(|record| record.job.membership_id == membership_id)
     }
 
+    /// [`Self::protected_job`], for a caller that goes on to move the record.
+    pub fn protected_job_mut(
+        &mut self,
+        membership_id: &str,
+        job_id: &str,
+    ) -> Option<&mut ProtectedJobRecord> {
+        self.protected_jobs
+            .get_mut(job_id)
+            .filter(|record| record.job.membership_id == membership_id)
+    }
+
     /// Materialize every protected-job transition the CLOCK already owes at `now`, CLAIMING
     /// the run of each submitted job that has fallen due, and answer the jobs claimed.
     ///
@@ -366,12 +377,32 @@ pub struct ClaimedProtectedJob {
 /// The message every operation that addresses a stored protected job reports when the
 /// identifier names none under the membership in the path.
 ///
-/// A protected job is a sub-resource of ONE membership, so the membership is what says the
-/// lookup failed in that membership's namespace rather than that the job id exists nowhere —
-/// worded as the same lookup of a protected query is
-/// ([`protected_query_not_found_message`]).
-pub fn protected_job_not_found_message(membership_id: &str, job_id: &str) -> String {
-    format!("membership {membership_id} holds no protected job {job_id}")
+/// The sentence names the resource class and then the identifier the request carried: `No such
+/// protected job: <id>`, which is how this service answers a cancel or a read of a protected
+/// job identifier the membership never started. Everything but the identifier is fixed text,
+/// and the identifier is the request's own, verbatim. Shared by the read and the update of the
+/// same resource, so one lookup reports one sentence.
+pub fn protected_job_not_found_message(job_id: &str) -> String {
+    format!("No such protected job: {job_id}")
+}
+
+/// The message `UpdateProtectedJob` reports when the job it addresses has already settled in
+/// a status other than the one the request asks for.
+///
+/// Stated in the frame this service states its other state refusals in
+/// ([`protected_query_not_updatable_message`], the same refusal on the query slice): the
+/// identifier of the resource that was refused, the status it is stored in, and the rule those
+/// two fail — only a job that is still being processed can be moved to a target status, which
+/// is what "updates the processing of a currently running job" leaves room for.
+pub fn protected_job_not_updatable_message(
+    job_id: &str,
+    status: &str,
+    target_status: &str,
+) -> String {
+    format!(
+        "You can't update protected job {job_id} to {target_status} status because it's in \
+         {status} status. Only a protected job that hasn't finished can be updated."
+    )
 }
 
 /// How long a protected job took, from its creation until it completed, in milliseconds —
@@ -1603,7 +1634,7 @@ mod tests {
                 "ResourceNotFoundException",
                 "case {label:?}: unexpected error code: {answered}"
             );
-            let expected = st::protected_job_not_found_message(&membership_id, &addressed);
+            let expected = st::protected_job_not_found_message(&addressed);
             assert_eq!(
                 error_message(&answered),
                 expected,
