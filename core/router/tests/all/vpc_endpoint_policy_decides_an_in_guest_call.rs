@@ -20,22 +20,33 @@
 //! `boto3` call. Assembling the whole router costs stack (see `boot_serve.rs`), so it is built
 //! — and the requests driven — on a sized thread.
 //!
-//! Nothing here waits a fixed time: every span this suite crosses — Amazon EC2's move to
-//! `running`, the endpoint's move to `available`, the node's registration and the invocation's
-//! move off `Pending` — is a stored due instant, so a case LOOKS AGAIN until the condition
-//! holds or [`DEADLINE`] passes ([`looked_again`], the one place anything here waits), and no
-//! assertion is made about elapsed time. That bound covers the spans the component a case waits
-//! on may itself take rather than a span chosen for this suite, so a suite running beside every
-//! other suite of a build never gives up on a run this emulator is still performing.
+//! Nothing here waits a fixed time, and NOTHING about a case is decided by the host's own
+//! clock: every span this suite crosses — Amazon EC2's move to `running`, the endpoint's move
+//! to `available`, the node's registration and the invocation's move off `Pending` — is a
+//! stored due instant, so a case LOOKS AGAIN until the condition holds ([`looked_again`], the
+//! one place anything here waits), it gives up after a NUMBER OF LOOKS rather than after a span
+//! of the clock ([`MAX_LOOKS`]), and no assertion is made about elapsed time. A host running
+//! every other suite of a build beside this one therefore takes LONGER over the same looks
+//! rather than reaching a different verdict.
+//!
+//! For the same reason a case is decided on a program this emulator RAN: what it answers for a
+//! program it ran none of — no interpreter of the process was free, the request's allowance was
+//! spent, or it gave up on or stopped a run over the time THIS HOST took — is an answer about
+//! how loaded this process is and not about what the program came to, so the command is simply
+//! sent again ([`CAPACITY_ANSWERS`], [`ran_in_guest`]) and every assertion below is made on a
+//! run that happened.
 //!
 //! The rows of the table span what the rule generalises over: WHAT the endpoint's document says
 //! (the full-access default, an explicit deny of the write, a document that allows reads alone,
 //! a deny scoped to another bucket's objects, and a document naming this one object), and each
 //! row drives TWO actions through the endpoint — a write and a read — so a decision scoped to
-//! one action is shown to leave the other alone.
+//! one action is shown to leave the other alone. The table is written once ([`rows`]) and its
+//! rows are driven by SEVERAL cases, each standing up an estate of its own: every row is two
+//! programs delivered into a guest, so a case that drove every row would be one long test whose
+//! last row waits for the twelve before it.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
@@ -132,49 +143,54 @@ const CLI_DIAGNOSTIC_PREFIX: &str = "aws: [ERROR]: ";
 /// ... and when it carried the command out: "0 -- Command was successful" (same reference).
 const CLI_SUCCEEDED: i64 = 0;
 
-/// How long ONE look-again is given for the condition it waits on.
+/// How many times ONE wait LOOKS AGAIN for the condition it waits on before it reports a move
+/// that never came.
 ///
-/// Generous ON PURPOSE, and never shorter than the span the component a case waits on may itself
-/// take: the longest such piece of work here is a script delivered into a guest, which Systems
-/// Manager performs under spans of its own
+/// A COUNT OF LOOKS and not a span of the host's clock, because every look ASKS the emulator and
+/// the answer is what decides the case: a host running every other suite of a build beside this
+/// one serves the same looks more slowly, so a count takes LONGER there over the same work
+/// instead of giving up on a move this emulator is still performing. A bound read off the clock
+/// reports that move as one that never came as soon as the host is loaded enough, which is how a
+/// suite passes alone and fails in a build.
+///
+/// Generous ON PURPOSE: every span this suite crosses is a stored due instant and nothing sleeps
+/// for one, so these are looks a case takes while the emulator finishes work of its own. The
+/// count is set ABOVE the looks the longest piece of work a case waits on could need — a script
+/// delivered into a guest, which Systems Manager performs under spans of its own
 /// (`services/service-com-amazonaws-ssm-amazonssm/src/state/guest_python.rs`, where
-/// `MAX_HOST_TIME_PER_REQUEST`, `PLACE_WAIT` and `HOST_WAIT` are 600, 250 and 253 seconds). That
-/// process runs a bounded number of guest programs AT ONCE, so a delivered program waits for one
-/// of those places before a line of it is read, is then given its whole span on the thread it
-/// runs on, and the programs of one request may spend the allowance between them: their sum is
-/// under this bound. A bound below it reports a step that never finished for one still queued
-/// behind the programs of other suites — a verdict decided by how loaded the host is rather than
-/// by what the emulator answered, which is how a suite passes alone and fails in a build.
-///
-/// Every span this suite crosses is a stored due instant and nothing sleeps for one, so a case
-/// looks again until its condition holds. All this bound is for is that a move that never comes
-/// fails instead of hanging; nothing asserts on elapsed time.
-const DEADLINE: Duration = Duration::from_secs(20 * 60);
+/// `MAX_HOST_TIME_PER_REQUEST`, `PLACE_WAIT` and `HOST_WAIT` are 600, 250 and 253 seconds): at
+/// [`POLL_INTERVAL`] between looks, this many of them is over twenty minutes of pausing on an
+/// idle host and longer on a loaded one, because each look ALSO waits for the answer it asks for.
+/// All the bound is for is that a move that never comes fails instead of hanging; nothing asserts
+/// on elapsed time.
+const MAX_LOOKS: usize = 60_000;
 
 /// How long one look-again cycle pauses before polling again. Not a bound on anything.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// Look again for the condition `waiting_for` names until `look` answers it, or [`DEADLINE`]
-/// passes — the one place this suite waits for anything.
+/// Look again for the condition `waiting_for` names until `look` answers it, or [`MAX_LOOKS`]
+/// looks have been taken — the one place this suite waits for anything.
 ///
 /// `look` answers `Ok` with what the condition held, or `Err` carrying the last read for the
-/// message a case that never reached it fails with. EACH wait is given the WHOLE deadline: what
-/// one condition spent is never taken out of the bound of the one after it, so a case that
-/// crossed one span slowly is not left with a shorter wait for the next.
+/// message a case that never reached it fails with. EACH wait is given the WHOLE count: what one
+/// condition spent is never taken out of the bound of the one after it, so a case that crossed
+/// one span slowly is not left with fewer looks for the next.
 fn looked_again<T>(
     case: &str,
     waiting_for: &str,
     mut look: impl FnMut() -> Result<T, String>,
 ) -> T {
-    let until = Instant::now() + DEADLINE;
+    let mut taken = 0_usize;
     loop {
         let last_read = match look() {
             Ok(held) => return held,
             Err(last_read) => last_read,
         };
+        taken += 1;
         assert!(
-            Instant::now() < until,
-            "case {case:?}: expected {waiting_for}, last read {last_read}"
+            taken < MAX_LOOKS,
+            "case {case:?}: expected {waiting_for} within {MAX_LOOKS} looks, last read \
+             {last_read}"
         );
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -680,10 +696,81 @@ fn exit_status(case: &str, report: &Value, label: &str) -> i64 {
         })
 }
 
-/// Send `commands` to the guest of `instance_id` as one shell script, and look again until the
-/// invocation has reached a terminal status — answering the whole `GetCommandInvocation`
-/// report, which is what a client reads the program's two streams and its exit code out of.
+/// The sentences this emulator writes for a program it RAN NONE OF, or stopped over the time
+/// THIS HOST took rather than over anything the program did: no interpreter of the process was
+/// free, the programs of one request had spent their allowance, the run was given up on, or it
+/// was stopped for taking more of this host's own time than one program may. They are the
+/// diagnostics the guest's interpreter reports those with
+/// (`services/service-com-amazonaws-ssm-amazonssm/src/state/guest_python.rs`).
+///
+/// Such an answer is about how loaded this process is at that instant and not about what the
+/// program came to, so a case does not read a decision out of it: the command is sent again
+/// ([`ran_in_guest`]), exactly as a client re-sends a call a service answered with a
+/// capacity refusal, and the assertions are made on a run that happened.
+///
+/// The sentences for a run this emulator GAVE UP ON or STOPPED over this host's own time belong
+/// here for the same reason the others do — both are read off the host's clock, so which of them
+/// a send meets is decided by what runs beside this suite. Nothing is masked by re-sending them:
+/// the sends are bounded ([`MAX_SENDS`]), and a program this emulator never runs fails the case
+/// with the whole report it answered last.
+const CAPACITY_ANSWERS: &[&str] = &[
+    "no interpreter of this emulator was free",
+    "programs one request may run",
+    "the program was given up on",
+    "more of this host's own time",
+    "the program could not be given a thread to run on",
+];
+
+/// How many times one script is SENT before a case gives up on this emulator running it.
+///
+/// A count, for the reason [`MAX_LOOKS`] is one: a send that reports no run of the program is
+/// what this process answers while every one of its interpreters is taken, and whether that
+/// happens is decided by what is running beside this suite.
+const MAX_SENDS: usize = 8;
+
+/// Which of [`CAPACITY_ANSWERS`] a report carries, for a report that is this emulator's answer
+/// about its own capacity rather than the program's outcome — and `None` for the report of a
+/// program that RAN, whatever that program then came to.
+fn capacity_answer(report: &Value) -> Option<&'static str> {
+    let written = report["StandardErrorContent"].as_str().unwrap_or_default();
+    CAPACITY_ANSWERS
+        .iter()
+        .copied()
+        .find(|answer| written.contains(answer))
+}
+
+/// Send `commands` to the guest of `instance_id` as one shell script and answer the whole
+/// `GetCommandInvocation` report of a run that HAPPENED, which is what a client reads the
+/// program's two streams and its exit code out of.
+///
+/// A send whose report is one of this emulator's own capacity answers ([`capacity_answer`]) is
+/// sent again: nothing of the program ran, so there is no outcome of it to read, and which of
+/// the two it is does not depend on the policy under test.
 fn ran_in_guest(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    case: &str,
+    instance_id: &str,
+    commands: &[String],
+) -> Value {
+    let mut sent = 0_usize;
+    loop {
+        let report = one_send_in_guest(router, runtime, case, instance_id, commands);
+        let Some(answer) = capacity_answer(&report) else {
+            return report;
+        };
+        sent += 1;
+        assert!(
+            sent < MAX_SENDS,
+            "case {case:?}: expected a run of the program within {MAX_SENDS} sends, and this \
+             emulator ran none of it every time ({answer:?}), last report {report}"
+        );
+    }
+}
+
+/// ONE send of `commands` into the guest of `instance_id`: look again until the invocation has
+/// reached a terminal status, and answer the whole report it reached it with.
+fn one_send_in_guest(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     case: &str,
@@ -1099,298 +1186,411 @@ fn allowing(actions: &str) -> String {
     )
 }
 
-#[test]
-fn a_vpc_endpoint_policy_decides_an_sdk_call_made_inside_an_instance_guest() {
+/// The TABLE, in one place: every row of it, whatever case drives one.
+///
+/// A row is driven by a CASE OF ITS OWN ([`row_named`], [`the_endpoints_decision`]) rather than
+/// by a loop over all of them, because each row is two programs delivered into a guest and a
+/// case that drove every row is one long test whose last row waits for the twelve programs
+/// before it — the shape that makes a verdict turn on how loaded the host is. Split, each case
+/// stands up its own estate and drives its own rows, so what one row took decides nothing about
+/// another.
+fn rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "the full-access default",
+            policy: full_access(),
+            key: "written/under-full-access.txt",
+            write_served: true,
+            read_served: true,
+            refusal_clause: None,
+        },
+        Row {
+            case: "a deny of the write on this bucket",
+            policy: denying("s3:PutObject", BUCKET),
+            key: "written/under-a-deny.txt",
+            write_served: false,
+            read_served: true,
+            refusal_clause: Some("with an explicit deny in a VPC endpoint policy"),
+        },
+        Row {
+            case: "a document allowing reads alone",
+            policy: allowing("\"s3:GetObject\""),
+            key: "written/under-reads-only.txt",
+            write_served: false,
+            read_served: true,
+            refusal_clause: Some("because no VPC endpoint policy allows the s3:PutObject action"),
+        },
+        Row {
+            case: "a deny scoped to another bucket",
+            policy: denying("s3:PutObject", OTHER_BUCKET),
+            key: "written/past-another-buckets-deny.txt",
+            write_served: true,
+            read_served: true,
+            refusal_clause: None,
+        },
+        Row {
+            case: "a document allowing both calls",
+            policy: allowing("\"s3:PutObject\",\"s3:GetObject\""),
+            key: "written/under-both-allowed.txt",
+            write_served: true,
+            read_served: true,
+            refusal_clause: None,
+        },
+        Row {
+            case: "a document allowing writes alone",
+            policy: allowing("\"s3:PutObject\""),
+            key: "written/under-writes-only.txt",
+            write_served: true,
+            read_served: false,
+            refusal_clause: None,
+        },
+    ]
+}
+
+/// The row of [`rows`] the case `case` names.
+fn row_named(case: &str) -> Row {
+    rows()
+        .into_iter()
+        .find(|row| row.case == case)
+        .unwrap_or_else(|| panic!("case {case:?} must be a row of the table"))
+}
+
+/// What a case is driven against: the whole router on one engine, the network the machine runs
+/// in, and the managed node whose guest runs the programs.
+struct Estate {
+    router: MultiServiceRouter,
+    runtime: tokio::runtime::Runtime,
+    /// The network an endpoint of this estate is created in, and the route table a gateway
+    /// endpoint of it is created for.
+    vpc: String,
+    route_table: String,
+    /// The node whose guest the programs run in.
+    instance: String,
+}
+
+/// Build that estate: the instance profile the machine runs as, its network, the two buckets,
+/// the object a read answers with, and the node itself — waited for until Amazon EC2 reports it
+/// running and Systems Manager reports its agent responding.
+///
+/// NO endpoint: a case that drives one creates it, so a case can observe the same calls before
+/// any endpoint exists at all.
+fn given_estate(profile: &str, role: &str) -> Estate {
+    let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+    let mut router = build_router(engine);
+    // Signatures are not what this suite is about; the router still reads the SigV4 credential
+    // scope, which is where each call's Region comes from.
+    router.set_request_authentication(false);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime");
+
+    create_profile(&router, &runtime, profile, role);
+    let image = image_id(&router, &runtime);
+    let (vpc, subnet, route_table) = dedicated_network(&router, &runtime);
+    create_bucket(&router, &runtime, BUCKET);
+    create_bucket(&router, &runtime, OTHER_BUCKET);
+    let seeded = s3(
+        &router,
+        &runtime,
+        "PUT",
+        &format!("/{BUCKET}/{SEEDED_KEY}"),
+        SEEDED_CONTENT,
+    );
+    assert_eq!(
+        seeded.status, 200,
+        "setup: the seeded object must be stored, got {seeded:?}"
+    );
+
+    let instance = launch(&router, &runtime, &image, &subnet, profile);
+    when_managed(&router, &runtime, &instance);
+    Estate {
+        router,
+        runtime,
+        vpc,
+        route_table,
+        instance,
+    }
+}
+
+/// The endpoint of this estate's network, created with no document of its own: what it is given
+/// is the full-access default, so nothing the account may do is narrowed by it.
+fn given_endpoint(estate: &Estate) -> String {
+    available_gateway_endpoint(
+        &estate.router,
+        &estate.runtime,
+        &estate.vpc,
+        &estate.route_table,
+        None,
+    )
+}
+
+/// Run `body` on a thread with the stack the assembled router needs ([`BOOT_STACK_SIZE`]).
+fn on_a_sized_thread(name: &str, body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
-        .name("vpce-policy-in-a-guest".to_string())
+        .name(name.to_string())
         .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
-            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
-            // Signatures are not what this suite is about; the router still reads the SigV4
-            // credential scope, which is where each call's Region comes from.
-            router.set_request_authentication(false);
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("a current-thread runtime");
-
-            create_profile(&router, &runtime, "vpce-node", "vpce-node-role");
-            let image = image_id(&router, &runtime);
-            let (vpc, subnet, route_table) = dedicated_network(&router, &runtime);
-            create_bucket(&router, &runtime, BUCKET);
-            create_bucket(&router, &runtime, OTHER_BUCKET);
-            let seeded = s3(
-                &router,
-                &runtime,
-                "PUT",
-                &format!("/{BUCKET}/{SEEDED_KEY}"),
-                SEEDED_CONTENT,
-            );
-            assert_eq!(
-                seeded.status, 200,
-                "setup: the seeded object must be stored, got {seeded:?}"
-            );
-
-            let instance = launch(&router, &runtime, &image, &subnet, "vpce-node");
-            when_managed(&router, &runtime, &instance);
-
-            // CONTROL, before any endpoint exists: the program's own call is a real call made
-            // by the role the instance profile carries, so the object it writes is an object
-            // Amazon S3 holds and the object it reads is the one the bucket holds.
-            let report = ran_in_guest(
-                &router,
-                &runtime,
-                "no endpoint at all",
-                &instance,
-                &object_calls_script("written/with-no-endpoint.txt"),
-            );
-            assert_eq!(
-                report["Status"].as_str(),
-                Some(SUCCESS_STATUS),
-                "case \"no endpoint at all\": the program must run to success, got {report}"
-            );
-            let put = reported("no endpoint at all", &report, "PUT");
-            assert_eq!(
-                put["served"].as_bool(),
-                Some(true),
-                "case \"no endpoint at all\": the write must be served, got {put}"
-            );
-            assert!(
-                object_is_held(&router, &runtime, "written/with-no-endpoint.txt"),
-                "case \"no endpoint at all\": the write must leave an object the bucket holds"
-            );
-            let got = reported("no endpoint at all", &report, "GET");
-            assert_eq!(
-                got["served"].as_bool(),
-                Some(true),
-                "case \"no endpoint at all\": the read must be served, got {got}"
-            );
-
-            // The same control for the other program a script reaches Amazon S3 with: the AWS
-            // CLI the machine's image ships, whose write carries a file the script itself put on
-            // the machine's storage — so the object the bucket holds is those very bytes.
-            let cli_key = "written/by-the-cli.txt";
-            let report = ran_in_guest(
-                &router,
-                &runtime,
-                "the command line with no endpoint at all",
-                &instance,
-                &cli_calls_script(cli_key),
-            );
-            assert_eq!(
-                report["Status"].as_str(),
-                Some(SUCCESS_STATUS),
-                "case \"the command line with no endpoint at all\": the script must run to \
-                 success, got {report}"
-            );
-            for label in ["PUTRC", "GETRC"] {
-                let status = exit_status("the command line with no endpoint at all", &report, label);
-                assert_eq!(
-                    status, CLI_SUCCEEDED,
-                    "case \"the command line with no endpoint at all\": expected the CLI's \
-                     {label} to be {CLI_SUCCEEDED}, got {status}"
-                );
-            }
-            assert_eq!(
-                object_text(&router, &runtime, cli_key).as_deref(),
-                Some(WRITTEN_IN_THE_GUEST),
-                "the CLI's write must leave the bytes the script put on the machine"
-            );
-            let output = written_lines(&report);
-            assert!(
-                output
-                    .iter()
-                    .any(|line| line == &format!("READ:{SEEDED_CONTENT}")),
-                "the CLI's read must leave the object's bytes on the machine, got {output:?}"
-            );
-
-            // The endpoint itself, created with no document of its own: what it is given is the
-            // full-access default, so nothing the account may do is narrowed by it.
-            let endpoint =
-                available_gateway_endpoint(&router, &runtime, &vpc, &route_table, None);
-
-            let rows = vec![
-                Row {
-                    case: "the full-access default",
-                    policy: full_access(),
-                    key: "written/under-full-access.txt",
-                    write_served: true,
-                    read_served: true,
-                    refusal_clause: None,
-                },
-                Row {
-                    case: "a deny of the write on this bucket",
-                    policy: denying("s3:PutObject", BUCKET),
-                    key: "written/under-a-deny.txt",
-                    write_served: false,
-                    read_served: true,
-                    refusal_clause: Some("with an explicit deny in a VPC endpoint policy"),
-                },
-                Row {
-                    case: "a document allowing reads alone",
-                    policy: allowing("\"s3:GetObject\""),
-                    key: "written/under-reads-only.txt",
-                    write_served: false,
-                    read_served: true,
-                    refusal_clause: Some(
-                        "because no VPC endpoint policy allows the s3:PutObject action",
-                    ),
-                },
-                Row {
-                    case: "a deny scoped to another bucket",
-                    policy: denying("s3:PutObject", OTHER_BUCKET),
-                    key: "written/past-another-buckets-deny.txt",
-                    write_served: true,
-                    read_served: true,
-                    refusal_clause: None,
-                },
-                Row {
-                    case: "a document allowing both calls",
-                    policy: allowing("\"s3:PutObject\",\"s3:GetObject\""),
-                    key: "written/under-both-allowed.txt",
-                    write_served: true,
-                    read_served: true,
-                    refusal_clause: None,
-                },
-                Row {
-                    case: "a document allowing writes alone",
-                    policy: allowing("\"s3:PutObject\""),
-                    key: "written/under-writes-only.txt",
-                    write_served: true,
-                    read_served: false,
-                    refusal_clause: None,
-                },
-            ];
-
-            for row in rows {
-                let case = row.case;
-                attach_policy(&router, &runtime, case, &endpoint, &row.policy);
-                let report = ran_in_guest(
-                    &router,
-                    &runtime,
-                    case,
-                    &instance,
-                    &object_calls_script(row.key),
-                );
-                assert_eq!(
-                    report["Status"].as_str(),
-                    Some(SUCCESS_STATUS),
-                    "case {case:?}: the program itself must run to success, got {report}"
-                );
-                for (label, served) in [("PUT", row.write_served), ("GET", row.read_served)] {
-                    let outcome = reported(case, &report, label);
-                    assert_eq!(
-                        outcome["served"].as_bool(),
-                        Some(served),
-                        "case {case:?}: expected the {label} call served={served}, got {outcome}"
-                    );
-                    if served {
-                        continue;
-                    }
-                    // A call the endpoint policy did not carry is refused the way the called
-                    // service refuses an unauthorized request, and the sentence says which
-                    // document withheld it and what it withheld.
-                    assert_eq!(
-                        outcome["code"].as_str(),
-                        Some(ACCESS_DENIED),
-                        "case {case:?}: expected the {label} refusal's code, got {outcome}"
-                    );
-                    let message = outcome["message"].as_str().unwrap_or_default();
-                    assert!(
-                        message.contains("assumed-role/vpce-node-role/")
-                            && message.contains(&format!("arn:aws:s3:::{BUCKET}/")),
-                        "case {case:?}: expected the {label} refusal to name the session and the \
-                         resource, got {message:?}"
-                    );
-                }
-                if let Some(clause) = row.refusal_clause {
-                    let message = reported(case, &report, "PUT")["message"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string();
-                    assert!(
-                        message.contains(clause),
-                        "case {case:?}: expected the refusal to state {clause:?}, got {message:?}"
-                    );
-                }
-                // The write leaves an object exactly where it travelled: a refused call writes
-                // nothing, which is what makes the decision observable in the bucket itself.
-                assert_eq!(
-                    object_is_held(&router, &runtime, row.key),
-                    row.write_served,
-                    "case {case:?}: expected the bucket to hold {:?}={}",
-                    row.key,
-                    row.write_served
-                );
-
-                // The SAME two calls through the same endpoint, made by the other program a
-                // script reaches Amazon S3 with: the AWS CLI the machine's image ships, whose
-                // write carries a file the script itself put on the machine's storage. One
-                // endpoint policy decides a call whichever program makes it.
-                let cli_key = format!("{}.cli", row.key);
-                let report = ran_in_guest(
-                    &router,
-                    &runtime,
-                    case,
-                    &instance,
-                    &cli_calls_script(&cli_key),
-                );
-                assert_eq!(
-                    report["Status"].as_str(),
-                    Some(SUCCESS_STATUS),
-                    "case {case:?}: the script itself must run to success, got {report}"
-                );
-                let written = report["StandardErrorContent"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                for (label, served) in [("PUTRC", row.write_served), ("GETRC", row.read_served)] {
-                    let status = exit_status(case, &report, label);
-                    let expected = if served {
-                        CLI_SUCCEEDED
-                    } else {
-                        CLI_SERVICE_ERROR
-                    };
-                    assert_eq!(
-                        status, expected,
-                        "case {case:?}: expected the CLI's {label} to be {expected}, got {status}"
-                    );
-                }
-                if row.write_served && row.read_served {
-                    let output = written_lines(&report);
-                    assert!(
-                        output
-                            .iter()
-                            .any(|line| line == &format!("READ:{SEEDED_CONTENT}")),
-                        "case {case:?}: the CLI's read must leave the object's bytes on the \
-                         machine, got {output:?}"
-                    );
-                } else {
-                    // The CLI reports a refused call the way it reports any service refusal: the
-                    // code and the sentence the request came back with, on its standard error.
-                    assert!(
-                        written.contains(&format!("({ACCESS_DENIED})"))
-                            && written.contains("assumed-role/vpce-node-role/"),
-                        "case {case:?}: expected the CLI to report the refusal, got {written:?}"
-                    );
-                }
-                if let Some(clause) = row.refusal_clause {
-                    assert!(
-                        written.contains(clause),
-                        "case {case:?}: expected the CLI's refusal to state {clause:?}, got \
-                         {written:?}"
-                    );
-                }
-                assert_eq!(
-                    object_is_held(&router, &runtime, &cli_key),
-                    row.write_served,
-                    "case {case:?}: expected the bucket to hold {cli_key:?}={}",
-                    row.write_served
-                );
-            }
-        })
+        .spawn(body)
         .expect("a sized thread")
         .join()
         .expect("the suite thread");
+}
+
+/// Drive ONE row of the table through `endpoint`: attach the document it states, then make the
+/// same two calls with each of the two programs a script reaches Amazon S3 with, and assert
+/// what each of them came to.
+fn the_endpoints_decision(estate: &Estate, endpoint: &str, row: &Row) {
+    let router = &estate.router;
+    let runtime = &estate.runtime;
+    let instance = estate.instance.as_str();
+    let case = row.case;
+    attach_policy(router, runtime, case, endpoint, &row.policy);
+    let report = ran_in_guest(
+        router,
+        runtime,
+        case,
+        instance,
+        &object_calls_script(row.key),
+    );
+    assert_eq!(
+        report["Status"].as_str(),
+        Some(SUCCESS_STATUS),
+        "case {case:?}: the program itself must run to success, got {report}"
+    );
+    for (label, served) in [("PUT", row.write_served), ("GET", row.read_served)] {
+        let outcome = reported(case, &report, label);
+        assert_eq!(
+            outcome["served"].as_bool(),
+            Some(served),
+            "case {case:?}: expected the {label} call served={served}, got {outcome}"
+        );
+        if served {
+            continue;
+        }
+        // A call the endpoint policy did not carry is refused the way the called service
+        // refuses an unauthorized request, and the sentence says which document withheld it
+        // and what it withheld.
+        assert_eq!(
+            outcome["code"].as_str(),
+            Some(ACCESS_DENIED),
+            "case {case:?}: expected the {label} refusal's code, got {outcome}"
+        );
+        let message = outcome["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("assumed-role/vpce-node-role/")
+                && message.contains(&format!("arn:aws:s3:::{BUCKET}/")),
+            "case {case:?}: expected the {label} refusal to name the session and the resource, \
+             got {message:?}"
+        );
+    }
+    if let Some(clause) = row.refusal_clause {
+        let message = reported(case, &report, "PUT")["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            message.contains(clause),
+            "case {case:?}: expected the refusal to state {clause:?}, got {message:?}"
+        );
+    }
+    // The write leaves an object exactly where it travelled: a refused call writes nothing,
+    // which is what makes the decision observable in the bucket itself.
+    assert_eq!(
+        object_is_held(router, runtime, row.key),
+        row.write_served,
+        "case {case:?}: expected the bucket to hold {:?}={}",
+        row.key,
+        row.write_served
+    );
+
+    // The SAME two calls through the same endpoint, made by the other program a script reaches
+    // Amazon S3 with: the AWS CLI the machine's image ships, whose write carries a file the
+    // script itself put on the machine's storage. One endpoint policy decides a call whichever
+    // program makes it.
+    let cli_key = format!("{}.cli", row.key);
+    let report = ran_in_guest(
+        router,
+        runtime,
+        case,
+        instance,
+        &cli_calls_script(&cli_key),
+    );
+    assert_eq!(
+        report["Status"].as_str(),
+        Some(SUCCESS_STATUS),
+        "case {case:?}: the script itself must run to success, got {report}"
+    );
+    let written = report["StandardErrorContent"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    for (label, served) in [("PUTRC", row.write_served), ("GETRC", row.read_served)] {
+        let status = exit_status(case, &report, label);
+        let expected = if served {
+            CLI_SUCCEEDED
+        } else {
+            CLI_SERVICE_ERROR
+        };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the CLI's {label} to be {expected}, got {status}"
+        );
+    }
+    if row.write_served && row.read_served {
+        let output = written_lines(&report);
+        assert!(
+            output
+                .iter()
+                .any(|line| line == &format!("READ:{SEEDED_CONTENT}")),
+            "case {case:?}: the CLI's read must leave the object's bytes on the machine, got \
+             {output:?}"
+        );
+    } else {
+        // The CLI reports a refused call the way it reports any service refusal: the code and
+        // the sentence the request came back with, on its standard error.
+        assert!(
+            written.contains(&format!("({ACCESS_DENIED})"))
+                && written.contains("assumed-role/vpce-node-role/"),
+            "case {case:?}: expected the CLI to report the refusal, got {written:?}"
+        );
+    }
+    if let Some(clause) = row.refusal_clause {
+        assert!(
+            written.contains(clause),
+            "case {case:?}: expected the CLI's refusal to state {clause:?}, got {written:?}"
+        );
+    }
+    assert_eq!(
+        object_is_held(router, runtime, &cli_key),
+        row.write_served,
+        "case {case:?}: expected the bucket to hold {cli_key:?}={}",
+        row.write_served
+    );
+}
+
+/// CONTROL, before any endpoint exists: a program's own call is a real call made by the role
+/// the instance profile carries, so the object it writes is an object Amazon S3 holds and the
+/// object it reads is the one the bucket holds — with each of the two programs a script reaches
+/// Amazon S3 with.
+#[test]
+fn an_in_guest_call_with_no_endpoint_at_all_is_the_accounts_own_call() {
+    on_a_sized_thread("vpce-no-endpoint-control", || {
+        let estate = given_estate("vpce-node", "vpce-node-role");
+        let router = &estate.router;
+        let runtime = &estate.runtime;
+        let instance = estate.instance.as_str();
+
+        let report = ran_in_guest(
+            router,
+            runtime,
+            "no endpoint at all",
+            instance,
+            &object_calls_script("written/with-no-endpoint.txt"),
+        );
+        assert_eq!(
+            report["Status"].as_str(),
+            Some(SUCCESS_STATUS),
+            "case \"no endpoint at all\": the program must run to success, got {report}"
+        );
+        let put = reported("no endpoint at all", &report, "PUT");
+        assert_eq!(
+            put["served"].as_bool(),
+            Some(true),
+            "case \"no endpoint at all\": the write must be served, got {put}"
+        );
+        assert!(
+            object_is_held(router, runtime, "written/with-no-endpoint.txt"),
+            "case \"no endpoint at all\": the write must leave an object the bucket holds"
+        );
+        let got = reported("no endpoint at all", &report, "GET");
+        assert_eq!(
+            got["served"].as_bool(),
+            Some(true),
+            "case \"no endpoint at all\": the read must be served, got {got}"
+        );
+
+        // The same control for the other program a script reaches Amazon S3 with: the AWS CLI
+        // the machine's image ships, whose write carries a file the script itself put on the
+        // machine's storage — so the object the bucket holds is those very bytes.
+        let cli_key = "written/by-the-cli.txt";
+        let report = ran_in_guest(
+            router,
+            runtime,
+            "the command line with no endpoint at all",
+            instance,
+            &cli_calls_script(cli_key),
+        );
+        assert_eq!(
+            report["Status"].as_str(),
+            Some(SUCCESS_STATUS),
+            "case \"the command line with no endpoint at all\": the script must run to success, \
+             got {report}"
+        );
+        for label in ["PUTRC", "GETRC"] {
+            let status = exit_status("the command line with no endpoint at all", &report, label);
+            assert_eq!(
+                status, CLI_SUCCEEDED,
+                "case \"the command line with no endpoint at all\": expected the CLI's {label} \
+                 to be {CLI_SUCCEEDED}, got {status}"
+            );
+        }
+        assert_eq!(
+            object_text(router, runtime, cli_key).as_deref(),
+            Some(WRITTEN_IN_THE_GUEST),
+            "the CLI's write must leave the bytes the script put on the machine"
+        );
+        let output = written_lines(&report);
+        assert!(
+            output
+                .iter()
+                .any(|line| line == &format!("READ:{SEEDED_CONTENT}")),
+            "the CLI's read must leave the object's bytes on the machine, got {output:?}"
+        );
+    });
+}
+
+#[test]
+fn a_vpc_endpoint_policy_decides_an_sdk_call_made_inside_an_instance_guest() {
+    on_a_sized_thread("vpce-policy-in-a-guest", || {
+        let estate = given_estate("vpce-node", "vpce-node-role");
+        let endpoint = given_endpoint(&estate);
+        for case in [
+            "the full-access default",
+            "a deny of the write on this bucket",
+        ] {
+            the_endpoints_decision(&estate, &endpoint, &row_named(case));
+        }
+    });
+}
+
+/// The SAME rule, on the rows whose document decides one ACTION of the two and leaves the other
+/// alone — a document that allows reads alone, and a deny scoped to another bucket's objects.
+#[test]
+fn a_vpc_endpoint_policy_decides_each_action_it_names_on_its_own() {
+    on_a_sized_thread("vpce-policy-per-action", || {
+        let estate = given_estate("vpce-node", "vpce-node-role");
+        let endpoint = given_endpoint(&estate);
+        for case in [
+            "a document allowing reads alone",
+            "a deny scoped to another bucket",
+        ] {
+            the_endpoints_decision(&estate, &endpoint, &row_named(case));
+        }
+    });
+}
+
+/// ... and on the rows whose document names the calls it ALLOWS, both of them and then the
+/// write alone.
+#[test]
+fn a_vpc_endpoint_policy_carries_the_calls_its_document_allows() {
+    on_a_sized_thread("vpce-policy-allowed-calls", || {
+        let estate = given_estate("vpce-node", "vpce-node-role");
+        let endpoint = given_endpoint(&estate);
+        for case in [
+            "a document allowing both calls",
+            "a document allowing writes alone",
+        ] {
+            the_endpoints_decision(&estate, &endpoint, &row_named(case));
+        }
+    });
 }
