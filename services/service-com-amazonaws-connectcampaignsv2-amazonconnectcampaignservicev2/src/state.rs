@@ -632,22 +632,16 @@ pub fn enum_value_violation(member: &str, allowed: &[&str], value: Option<&str>)
 /// and a `RestrictedPeriod` date are already held to the `@pattern` of the shape they
 /// target by the time a handler runs. `tests/all/communication_time_window_constraints.rs`
 /// pins that end to end, so a codegen change that stopped enforcing them fails there.
+///
+/// WHICH windows the walk below weighs, and the member name each refusal reports one
+/// as, are read from the one table that states them
+/// ([`communication_time_windows`], from `communication_time_windows!`), the same
+/// table [`StoredCampaign::clear_communication_time_window`] takes a window out by.
 pub fn communication_time_violation(
     member: &str,
     config: &CommunicationTimeConfig,
 ) -> Option<String> {
-    // Every per-channel window `CommunicationTimeConfig` carries, under the member
-    // name a refusal reports it as.
-    let windows: [(&str, Option<&TimeWindow>); 4] = [
-        ("telephony", config.telephony.as_ref()),
-        ("sms", config.sms.as_ref()),
-        ("email", config.email.as_ref()),
-        ("whatsApp", config.whats_app.as_ref()),
-    ];
-    for (channel, window) in windows {
-        let Some(window) = window else {
-            continue;
-        };
+    for (channel, window) in communication_time_windows(config) {
         let OpenHours::dailyHours(daily_hours) = &window.open_hours;
         if let Some(message) = enum_map_keys_violation(
             &format!("{member}.{channel}.openHours.dailyHours"),
@@ -1507,6 +1501,70 @@ channel_subtype_blocks! {
     "WHATSAPP" => whats_app,
 }
 
+/// State, once, which member of `CommunicationTimeConfig` carries the time window of
+/// which `CommunicationTimeConfigType` catalog value — and under which member name a
+/// refusal reports that window — and derive from that one table everything this service
+/// decides about a channel's window.
+///
+/// Two things are asked of the structure — walking every window it carries, which is how
+/// [`communication_time_violation`] weighs each one's `dailyHours` keys against the
+/// `DayOfWeek` catalog (the first and only line of defence for a map KEY, so
+/// `CreateCampaign` and `UpdateCampaignCommunicationTime` store no window opening a day
+/// the model does not model), and taking one window out
+/// ([`StoredCampaign::clear_communication_time_window`], which
+/// `DeleteCampaignCommunicationTime` removes the named channel's window by) — and naming
+/// each member here ONCE is what keeps them answering about the same set of channels: a
+/// window the structure gains, or a catalog value that comes to name one, is a row added
+/// here and both follow it.
+///
+/// A row is `<catalog value> => <member> as <member name>`: the member name is the path
+/// segment a refusal states the window under, so the request path a refusal names and the
+/// member a removal empties come from the same row. The ROW ORDER is the order the walk
+/// weighs the windows in, so it is the order a config breaking the rule in more than one
+/// window is refused by.
+macro_rules! communication_time_windows {
+    ($($config_type:literal => $window:ident as $member:literal),+ $(,)?) => {
+        /// Every per-channel window `config` holds, each under the member name a refusal
+        /// reports it as, in the order the table names them.
+        ///
+        /// A member carrying no window is nothing to weigh, so the walk leaves it out.
+        fn communication_time_windows(
+            config: &CommunicationTimeConfig,
+        ) -> impl Iterator<Item = (&'static str, &TimeWindow)> {
+            [$(($member, config.$window.as_ref()),)+]
+                .into_iter()
+                .filter_map(|(member, window)| Some((member, window?)))
+        }
+
+        /// Take the window of the channel `config_type` names out of `config`, reporting
+        /// whether it held one.
+        ///
+        /// A catalog value with no window on `CommunicationTimeConfig` is a channel this
+        /// emulator cannot be configured for, so it holds nothing to remove and takes
+        /// nothing out.
+        fn take_communication_time_window(
+            config: &mut CommunicationTimeConfig,
+            config_type: &str,
+        ) -> bool {
+            match config_type {
+                $($config_type => config.$window.take().is_some(),)+
+                _ => false,
+            }
+        }
+    };
+}
+
+// The values are the model's own `CommunicationTimeConfigType` catalog
+// (`COMMUNICATION_TIME_CONFIG_TYPE_VALUES` in [`crate::ops::types`]); the members are
+// every per-channel window of `CommunicationTimeConfig`, whose remaining member
+// (`localTimeZoneConfig`) carries no channel's window.
+communication_time_windows! {
+    "TELEPHONY" => telephony as "telephony",
+    "SMS" => sms as "sms",
+    "EMAIL" => email as "email",
+    "WHATSAPP" => whats_app as "whatsApp",
+}
+
 impl OptionalMembersOnly for CommunicationLimitsConfig {
     /// `allChannelSubtypes` and `instanceLimitsHandling` are the whole of
     /// `CommunicationLimitsConfig`, and the model marks neither `@required`, so an
@@ -2091,23 +2149,17 @@ impl StoredCampaign {
     /// with the time zone it was configured with and the other channels keep their
     /// windows; a campaign carrying no communication-time config at all holds no
     /// window for any channel, so there is nothing to remove and nothing is written.
+    ///
+    /// WHICH member the named channel's window is held in is read from the one table
+    /// that states it (`communication_time_windows!`), the same table
+    /// [`communication_time_violation`] walks a config's windows by.
     pub fn clear_communication_time_window(&mut self, config_type: &str, now: SystemTime) {
         let Some(config) = self.communication_time_config.as_mut() else {
             return;
         };
-        let window = match config_type {
-            "EMAIL" => &mut config.email,
-            "SMS" => &mut config.sms,
-            "TELEPHONY" => &mut config.telephony,
-            "WHATSAPP" => &mut config.whats_app,
-            // A catalog value with no window on `CommunicationTimeConfig` is a
-            // channel this emulator cannot be configured for, so it holds nothing to
-            // remove.
-            _ => return,
-        };
         // Only a removal writes anything, so a call that found no window for the named
         // channel leaves the record — the stamp included — exactly as it was.
-        if window.take().is_some() {
+        if take_communication_time_window(config, config_type) {
             self.mark_modified(now);
         }
     }
