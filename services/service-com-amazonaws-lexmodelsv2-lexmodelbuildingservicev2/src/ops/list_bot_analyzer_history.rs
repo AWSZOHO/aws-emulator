@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBotAnalyzerHistory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBotAnalyzerHistory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBotAnalyzerHistory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +154,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBotAnalyzerHistory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBotAnalyzerHistoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBotAnalyzerHistory"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBotAnalyzerHistoryErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The maximum number of history entries to return in the response. The default is
+        // 10." A value outside the modelled range 1..1000 is refused, not reinterpreted.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::DEFAULT_BOT_ANALYZER_HISTORY_PAGE,
+        };
+
+        // The cursor `nextToken` carries is how many entries the pages before this one already
+        // served, so the remainder is resolved against the order the entries are in.
+        let served = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(served) = crate::state::decode_page_token(token)
+                    .and_then(|cursor| cursor.parse::<usize>().ok())
+                else {
+                    return Err(invalid(
+                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                    ));
+                };
+                served
+            }
+            None => 0,
+        };
+
+        // "The bot version to filter the history. If not specified, defaults to DRAFT."
+        let bot_version = input
+            .bot_version
+            .clone()
+            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
+
+        let mut store = state.lock();
+        // The history is of one bot, so a bot this control plane does not hold has none to
+        // report.
+        if store.settled_bot(&input.bot_id).is_none() {
+            return Err(not_found(crate::state::BOT_ID_LABEL, &input.bot_id));
+        }
+
+        // "The locale identifier to filter the history. If not specified, returns history for
+        // all locales."
+        let mut page: Vec<BotAnalyzerHistorySummary> = store
+            .settled_bot_analyzer_runs_of_bot(
+                &input.bot_id,
+                input.locale_id.as_deref(),
+                Some(&bot_version),
+            )
+            .into_iter()
+            .map(crate::state::BotAnalyzerRun::summary)
+            .collect();
+        page.drain(..served.min(page.len()));
+        // Whatever is left over is handed back as an opaque token, so the page itself is always
+        // within `page_size`.
+        let next_token = if page.len() > page_size {
+            page.truncate(page_size);
+            Some(crate::state::encode_page_token(
+                &(served + page_size).to_string(),
+            ))
+        } else {
+            None
+        };
+
+        Ok(ListBotAnalyzerHistoryOutput {
+            bot_id: Some(input.bot_id),
+            locale_id: input.locale_id,
+            bot_version: Some(bot_version),
+            bot_analyzer_history_list: Some(page),
+            next_token,
+        })
     }
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the
+/// identifier `label` names resolves to no resource this control plane holds.
+fn not_found(label: &str, value: &str) -> ListBotAnalyzerHistoryError {
+    ListBotAnalyzerHistoryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::named_resource_not_found(label, value)),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListBotAnalyzerHistoryError {
+    ListBotAnalyzerHistoryErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

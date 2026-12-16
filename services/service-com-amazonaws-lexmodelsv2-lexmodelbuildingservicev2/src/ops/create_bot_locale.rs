@@ -233,11 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table.
         let Some(locale_name) = crate::state::locale_name(&input.locale_id) else {
             return Err(CreateBotLocaleErrorModeled::ValidationException(ValidationException {
-                message: Some(format!(
-                    "localeId must be one of [{}]; received {}",
-                    crate::state::supported_locale_ids().join(", "),
-                    input.locale_id
-                )),
+                message: Some(crate::state::unsupported_locale_message(&input.locale_id)),
             })
             .into());
         };

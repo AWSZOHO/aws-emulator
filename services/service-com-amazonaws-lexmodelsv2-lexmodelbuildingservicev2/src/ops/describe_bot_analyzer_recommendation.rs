@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeBotAnalyzerRecommendation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeBotAnalyzerRecommendation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeBotAnalyzerRecommendation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +158,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeBotAnalyzerRecommendation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeBotAnalyzerRecommendationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeBotAnalyzerRecommendation"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeBotAnalyzerRecommendationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // "The maximum number of recommendations to return in the response. The default is 5."
+        // A value outside the modelled range 1..1000 is refused, not reinterpreted, so a caller
+        // that asked for an illegal page size never gets a plausible success.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::DEFAULT_BOT_ANALYZER_PAGE,
+        };
+
+        // The cursor `nextToken` carries is how many of the run's findings the pages before
+        // this one already served, so the remainder is resolved against the order the run holds
+        // them in.
+        let served = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(served) = crate::state::decode_page_token(token)
+                    .and_then(|cursor| cursor.parse::<usize>().ok())
+                else {
+                    return Err(invalid(
+                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                    ));
+                };
+                served
+            }
+            None => 0,
+        };
+
+        let mut store = state.lock();
+        let Some(run) =
+            store.settled_bot_analyzer_run(&input.bot_id, &input.bot_analyzer_request_id)
+        else {
+            return Err(not_found());
+        };
+
+        // What the run found, which it reports only once its results are there to read: "The
+        // analysis must be in Available status before recommendations can be retrieved."
+        let mut page = run.reported_recommendations();
+        page.drain(..served.min(page.len()));
+        // Whatever is left over is handed back as an opaque token, so the page itself is always
+        // within `page_size`.
+        let next_token = if page.len() > page_size {
+            page.truncate(page_size);
+            Some(crate::state::encode_page_token(
+                &(served + page_size).to_string(),
+            ))
+        } else {
+            None
+        };
+
+        Ok(DescribeBotAnalyzerRecommendationOutput {
+            bot_id: Some(run.bot_id.clone()),
+            bot_version: Some(run.bot_version.clone()),
+            locale_id: Some(run.locale_id.clone()),
+            bot_analyzer_status: Some(run.bot_analyzer_status.clone()),
+            creation_date_time: Some(crate::state::to_date_time(run.creation_date_time)),
+            bot_analyzer_recommendation_list: Some(page),
+            next_token,
+        })
     }
 }
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the bot and
+/// the request id name no analysis this control plane holds.
+fn not_found() -> DescribeBotAnalyzerRecommendationError {
+    DescribeBotAnalyzerRecommendationErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            // The sentence this service states for a READ of a resource it does not hold,
+            // whatever the resource and whatever identified it: it carries no part of the
+            // request. The operations that CHANGE an analysis name the identifier that failed
+            // to resolve instead — see `crate::ops::delete_bot_analyzer_recommendation`.
+            message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> DescribeBotAnalyzerRecommendationError {
+    DescribeBotAnalyzerRecommendationErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartBotAnalyzer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartBotAnalyzer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartBotAnalyzer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +160,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartBotAnalyzer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartBotAnalyzerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartBotAnalyzer"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartBotAnalyzerErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The version of the bot to analyze. Defaults to DRAFT if not specified."
+        let bot_version = input
+            .bot_version
+            .clone()
+            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
+
+        // "The scope of analysis to perform. Currently only BotLocale scope is supported." The
+        // boundary validator refuses a value outside the modelled enum before this handler
+        // runs, so the one scope the model declares is what reaches here; the guard restates
+        // it because the locale requirement below is the rule for THAT scope, and a scope the
+        // model adds later would need its own.
+        if input.analysis_scope != crate::state::ANALYSIS_SCOPE_BOT_LOCALE {
+            return Err(invalid(format!(
+                "analysisScope must be one of [{}]; received {}",
+                ANALYSIS_SCOPE_VALUES.join(", "),
+                input.analysis_scope
+            )));
+        }
+
+        // "The locale identifier for the bot locale to analyze. Required when analysisScope is
+        // BotLocale" — and a bot locale is what the one scope the modelled `AnalysisScope`
+        // declares ([`crate::state::ANALYSIS_SCOPE_BOT_LOCALE`]) analyses, so every analysis
+        // this service is asked for has to name the locale it is of. The model marks the
+        // member optional, so the boundary validator serves a request that names none and the
+        // operation itself is what refuses it.
+        let Some(locale_id) = input.locale_id.clone() else {
+            return Err(invalid(crate::state::member_not_provided(
+                LOCALE_ID_MEMBER_LABEL,
+                Self::NAME,
+            )));
+        };
+
+        // `localeId` is a plain string in the model, unlike the enum-valued `analysisScope` the
+        // boundary validator checks before this handler runs, so the set of locales the service
+        // supports is checked here — a value outside it names no locale any bot could hold.
+        if crate::state::locale_name(&locale_id).is_none() {
+            return Err(invalid(crate::state::unsupported_locale_message(&locale_id)));
+        }
+        // A locale a bot can be built in is not always one the analyzer analyses, so the set it
+        // does is checked on its own.
+        if !crate::state::is_analysable_locale(&locale_id) {
+            return Err(invalid(crate::state::locale_not_analysable_message(
+                &locale_id,
+            )));
+        }
+
+        let mut store = state.lock();
+
+        // The analysis is of a bot locale, so the bot and the locale of its version both have
+        // to be there to be analysed. Whichever of the two failed to resolve is the resource
+        // the refusal names, so a caller reads back which identifier it has to fix.
+        if store.settled_bot(&input.bot_id).is_none() {
+            return Err(not_found(crate::state::BOT_ID_LABEL, &input.bot_id));
+        }
+        if store
+            .settled_bot_locale(&input.bot_id, &bot_version, &locale_id)
+            .is_none()
+        {
+            return Err(not_found(crate::state::LOCALE_ID_LABEL, &locale_id));
+        }
+
+        // What the analysis found, examined off the locale's stored configuration by this
+        // call: the work the analysis exists to do is done as the run is recorded, and what
+        // the clock still owes is the status that tells a caller the results are there.
+        let recommendations =
+            store.bot_locale_recommendations(&input.bot_id, &bot_version, &locale_id);
+
+        // The oldest runs of this locale make room for the new one, so the records a caller
+        // can make this store hold stay bounded.
+        store.fit_bot_analyzer_runs(&input.bot_id, &bot_version, &locale_id);
+        let bot_analyzer_request_id = store.mint_bot_analyzer_request_id();
+        let run = crate::state::BotAnalyzerRun::started(
+            bot_analyzer_request_id,
+            &input.bot_id,
+            &bot_version,
+            &locale_id,
+            &input.analysis_scope,
+            recommendations,
+            ::std::time::SystemTime::now(),
+        );
+        // The response is read off the record this call stores, so what it reports is what a
+        // later read reports. The id was minted against the stored runs, so nothing is there
+        // under it to replace.
+        let key = crate::state::bot_analyzer_run_key(&run.bot_id, &run.bot_analyzer_request_id);
+        let stored = store.bot_analyzer_runs.entry(key).or_insert(run);
+        Ok(StartBotAnalyzerOutput {
+            bot_id: Some(stored.bot_id.clone()),
+            bot_version: Some(stored.bot_version.clone()),
+            locale_id: Some(stored.locale_id.clone()),
+            bot_analyzer_status: Some(stored.bot_analyzer_status.clone()),
+            bot_analyzer_request_id: Some(stored.bot_analyzer_request_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(stored.creation_date_time)),
+        })
     }
+}
+
+/// How this service names the `localeId` member in a message about a request that did not
+/// carry it: the member's own name, as the modelled request states it.
+const LOCALE_ID_MEMBER_LABEL: &str = "localeId";
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the
+/// identifier `label` names resolves to no resource this control plane holds.
+fn not_found(label: &str, value: &str) -> StartBotAnalyzerError {
+    StartBotAnalyzerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::named_resource_not_found(label, value)),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> StartBotAnalyzerError {
+    StartBotAnalyzerErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

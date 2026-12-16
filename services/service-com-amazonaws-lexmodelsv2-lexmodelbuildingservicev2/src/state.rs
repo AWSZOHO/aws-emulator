@@ -76,6 +76,11 @@
 //! made for the descriptive bot builder of one locale of one bot version, which is what
 //! `ListBotResourceGenerations` reports back — see [`bot_resource_generations`].
 //!
+//! The bot analyzer slice is served out of `bot_analyzer_runs`: `StartBotAnalyzer` examines
+//! the stored configuration of the locale its request names and records one run per analysis,
+//! which is what `DescribeBotAnalyzerRecommendation` reports the recommendations of — see
+//! [`bot_analyzers`].
+//!
 //! The bot recommendation slice is served out of `bot_recommendations`:
 //! `StartBotRecommendation` reads the transcripts its request points at
 //! ([`bot_recommendation_transcripts`]) and records one job per locale it was asked for,
@@ -93,6 +98,7 @@
 //! an alias was created with — so a tag a create supplied is the tag a read reports; see
 //! [`resource_tags`].
 
+mod bot_analyzers;
 mod bot_recommendation_transcripts;
 mod bot_recommendations;
 mod bot_resource_generations;
@@ -111,6 +117,7 @@ mod test_executions;
 mod test_set_records;
 mod test_sets;
 
+pub use bot_analyzers::*;
 pub use bot_recommendation_transcripts::*;
 pub use bot_recommendations::*;
 pub use bot_resource_generations::*;
@@ -250,6 +257,27 @@ pub fn locale_name(locale_id: &str) -> Option<&'static str> {
 /// refusal tells a caller it may send instead.
 pub fn supported_locale_ids() -> Vec<&'static str> {
     SUPPORTED_LOCALES.iter().map(|(id, _)| *id).collect()
+}
+
+/// What this control plane says when a request names a `localeId` outside the set of
+/// locales Amazon Lex V2 supports ([`SUPPORTED_LOCALES`]).
+///
+/// The modelled `LocaleId` is a plain string whose documentation says only "The string must
+/// match one of the supported locales", so a value outside that set is refused by the
+/// operation itself with the modelled `ValidationException` ("One of the input parameters in
+/// your request isn't valid") stated with this sentence. The fixed text is
+/// `localeId must be one of [`, `]; received `; the variable parts are the locales the
+/// service does support, in the order [`SUPPORTED_LOCALES`] lists them, and the value the
+/// request carried, copied verbatim — so a caller reading it sees both what it sent and
+/// what it may send instead.
+///
+/// ONE sentence for every operation that takes a `localeId` in its body, so a client
+/// matching on this refusal reads the same text whichever call it made.
+pub fn unsupported_locale_message(locale_id: &str) -> String {
+    format!(
+        "localeId must be one of [{}]; received {locale_id}",
+        supported_locale_ids().join(", ")
+    )
 }
 
 /// Every member of the modelled `BotType` enum
@@ -1602,6 +1630,13 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// ([`BOT_RECOMMENDATION_ARTIFACTS_HELD_BYTES`]). What one holds and how it settles is in
     /// [`BotRecommendation`].
     pub bot_recommendations: HashMap<BotRecommendationKey, BotRecommendation>,
+    /// Every bot analyzer run this emulator holds, keyed by [`bot_analyzer_run_key`]. A run is
+    /// recorded by the operation that STARTS one against one locale of a bot version, so this
+    /// map is bounded by that writer and no read adds to it: a locale holds at most
+    /// [`BOT_ANALYZER_RUNS_PER_LOCALE`] of them, so this map is bounded the way
+    /// [`Self::bot_locales`] is times that. What one holds and how it settles is in
+    /// [`BotAnalyzerRun`].
+    pub bot_analyzer_runs: HashMap<BotAnalyzerRunKey, BotAnalyzerRun>,
     /// The custom vocabulary of each bot locale that holds one, keyed by [`bot_locale_key`].
     /// One locale holds at most one, so this map is bounded the way [`Self::bot_locales`] is
     /// and each vocabulary by [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases: a caller
