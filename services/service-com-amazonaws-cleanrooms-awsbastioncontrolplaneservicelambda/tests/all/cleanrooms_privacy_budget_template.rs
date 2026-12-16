@@ -36,6 +36,13 @@ use service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::state 
 #[path = "cleanrooms_privacy_budget_template/parameter_updates.rs"]
 mod parameter_updates;
 
+/// Reading a stored template through its COLLABORATION: the projection
+/// `GetCollaborationPrivacyBudgetTemplate` reports, and the collaboration a template is
+/// reachable through. A module of this suite for the same reason
+/// [`parameter_updates`] is.
+#[path = "cleanrooms_privacy_budget_template/collaboration_reads.rs"]
+mod collaboration_reads;
+
 use super::cleanrooms_collaboration_lifecycle::{
     account_id, error_code, error_message, is_model_uuid, minimal_collaboration, Emulator,
     ALL_LOG_STATUSES, REGION,

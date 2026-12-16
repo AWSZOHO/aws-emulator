@@ -153,6 +153,11 @@ pub use intermediate_tables::*;
 mod collaboration_analysis_templates;
 pub use collaboration_analysis_templates::*;
 
+/// The privacy budget templates of a COLLABORATION: the stored templates its members
+/// created, projected onto the collaboration-scoped shape.
+mod collaboration_privacy_budget_templates;
+pub use collaboration_privacy_budget_templates::*;
+
 /// The differential-privacy validation every analysis-template read reports, derived from
 /// the stored template and the relations its collaboration holds.
 mod analysis_template_validations;
@@ -2653,9 +2658,11 @@ pub fn configured_table_analysis_rule_exists_message(
 /// membership is what says the lookup failed in the namespace that membership reaches
 /// rather than that the template id exists nowhere. Shared by every operation that
 /// addresses a stored template, so a read and a delete of the same resource report the
-/// same thing.
+/// same thing — and the frame itself is shared with the collaboration-scoped lookup
+/// ([`privacy_budget_template_missing_message`]), so the two differ only in the scope they
+/// name.
 pub fn privacy_budget_template_not_found_message(template_id: &str, membership_id: &str) -> String {
-    format!("No privacy budget template found with id {template_id} for membership {membership_id}.")
+    privacy_budget_template_missing_message(template_id, "membership", membership_id)
 }
 
 /// The message `CreatePrivacyBudgetTemplate` reports when the collaboration already holds
