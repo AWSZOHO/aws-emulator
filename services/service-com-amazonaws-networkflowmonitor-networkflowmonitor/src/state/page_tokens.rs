@@ -9,14 +9,17 @@
 //! caller built to look like a cursor — names no position in the sequence of pages and
 //! is refused ([`super::invalid_next_token`]).
 //!
-//! What tells the two apart is the workspace's one authenticated-cursor rendering
-//! ([`::service_common::page_tokens`]): the position travels inside the token behind
-//! an authenticator computed under a secret this store drew and never reveals
-//! ([`PageTokenKey`]), so a caller cannot produce the authenticator of a position the
-//! store did not hand it. The position itself stays readable to the service that
-//! minted it, which is what lets a listing resume from a token it issued even after
-//! the record the previous page stopped at was deleted — the cursor is compared as a
-//! lower bound on the walk's key order rather than looked up.
+//! What tells the two apart is the workspace's sealed-cursor rendering
+//! ([`::service_common::page_tokens`]): the position travels SEALED inside the token
+//! under a secret this store drew and never reveals ([`PageTokenKey`]), so a caller
+//! cannot produce a token that opens to a position the store did not hand it. Every
+//! cursor of this service is the NAME of a stored record — a `monitorName` or a
+//! `scopeId` — so it is sealed rather than carried in the clear behind an
+//! authenticator: a cursor in a client log or a request trace then spells out no
+//! stored name. The position stays readable to the service that sealed it, which is
+//! what lets a listing resume from a token it issued even after the record the
+//! previous page stopped at was deleted — the cursor is compared as a lower bound on
+//! the walk's key order rather than looked up.
 
 use super::*;
 
@@ -25,20 +28,24 @@ pub use ::service_common::page_tokens::PageTokenKey;
 /// The `nextToken` that resumes the `tag` listing at `key`.
 ///
 /// `nextToken` is a plain `String` in the model with no documented form, so it is this
-/// service's to choose: the listing's tag and the key the next page starts at,
-/// authenticated under this store's key, hex-coded. Hex rather than base64 because the
+/// service's to choose: the listing's tag and the key the next page starts at, SEALED
+/// under this store's key, hex-coded. Sealed rather than authenticated in the clear
+/// because the key is a stored record's name. Hex rather than base64 because the
 /// token travels back in a query string (`?nextToken=...`), where hex needs no
 /// escaping while base64's `+` would arrive as a space; the codec is the `hex` crate
 /// this crate already renders digests with, not a codec written here.
+///
+/// The seal is deterministic, so one position of one listing always travels as the
+/// same token and a read repeated answers the same way.
 pub fn page_token(token_key: &PageTokenKey, tag: &str, key: &str) -> String {
-    ::hex::encode(token_key.mint(&format!("{tag}{key}")))
+    ::hex::encode(token_key.seal(&format!("{tag}{key}")))
 }
 
 /// The key a `nextToken` resumes the `tag` listing at, or `None` when the token is not
-/// one this listing issued: a value that is not hex, one whose authenticator this
-/// store's key does not verify (a value a caller assembled, one another store minted,
-/// one changed on the way back), one this store minted for a DIFFERENT listing, one
-/// naming no key at all, and any RE-SPELLING of a token this listing issued.
+/// one this listing issued: a value that is not hex, one whose seal this store's key
+/// does not open (a value a caller assembled, one another store issued, one changed on
+/// the way back), one this store sealed for a DIFFERENT listing, one naming no key at
+/// all, and any RE-SPELLING of a token this listing issued.
 ///
 /// The last of those is why the decoded position is resolved only from the one string
 /// [`page_token`] would itself write for it: `::hex::decode` reads the upper-case and
@@ -46,7 +53,7 @@ pub fn page_token(token_key: &PageTokenKey, tag: &str, key: &str) -> String {
 /// differ from the token this listing wrote is a value this listing did not issue.
 pub fn decode_page_token(token_key: &PageTokenKey, tag: &str, token: &str) -> Option<String> {
     let raw = ::hex::decode(token).ok()?;
-    let cursor = token_key.cursor_of(&raw)?;
+    let cursor = token_key.unseal(&raw)?;
     let key = cursor.strip_prefix(tag).filter(|key| !key.is_empty())?;
     (page_token(token_key, tag, key) == token).then(|| key.to_string())
 }
@@ -113,6 +120,51 @@ mod tests {
         ]
     }
 
+    /// Whether `haystack` carries `needle` anywhere in it.
+    fn carries(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty()
+            && haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
+    }
+
+    /// The shortest needle whose PRESENCE in a token means the token spelled it out: a
+    /// run of one or two bytes turns up in sealed output by chance, so finding it there
+    /// says nothing, while four bytes land by chance in a token of this size less than
+    /// once in a hundred million times. The shorter keys of [`keys`] are held to the
+    /// resume and refusal rules below instead.
+    const DISCLOSED_NEEDLE_BYTES: usize = 4;
+
+    #[test]
+    fn a_token_spells_out_nothing_of_the_position_it_names() {
+        let token_key = PageTokenKey::new();
+        for tag in TAGS {
+            for key in keys() {
+                let token = page_token(&token_key, tag, &key);
+                let raw = ::hex::decode(&token).expect("an issued token is hex");
+                if key.len() >= DISCLOSED_NEEDLE_BYTES {
+                    assert!(
+                        !carries(&raw, key.as_bytes()),
+                        "case {tag} {key:?}: the key must not be readable in the token, got {token}"
+                    );
+                }
+                assert!(
+                    !carries(&raw, tag.as_bytes()),
+                    "case {tag} {key:?}: the tag must not be readable in the token, got {token}"
+                );
+                // Repeating the read answers the same token, so a client paging the
+                // same position twice is handed the same cursor.
+                assert_eq!(
+                    page_token(&token_key, tag, &key),
+                    token,
+                    "case {tag} {key:?}: one position travels as one token, got {:?}",
+                    page_token(&token_key, tag, &key)
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_minted_token_resumes_the_position_it_names() {
         let token_key = PageTokenKey::new();
@@ -143,46 +195,53 @@ mod tests {
     #[test]
     fn a_token_this_store_did_not_issue_resumes_nothing() {
         let token_key = PageTokenKey::new();
-        // A second store: its tokens are authenticated under its own key, so neither
+        // A second store: its tokens are sealed under its own key, so neither
         // store resumes the other's walk.
         let other_store = PageTokenKey::new();
 
         for tag in TAGS {
             for key in keys() {
                 let issued = page_token(&token_key, tag, &key);
-                let authenticated = token_key.mint(&format!("{tag}{key}"));
-                let (authenticator, _) = authenticated
-                    .split_at(::service_common::page_tokens::AUTHENTICATOR_BYTES);
-                // A token carrying this position's own authenticator over another
-                // position: the forgery a client can actually build, since the
-                // position travels in the clear.
-                let repositioned = |position: String| {
-                    ::hex::encode([authenticator, position.as_bytes()].concat())
+                let raw = ::hex::decode(&issued).expect("an issued token is hex");
+                // A sealed cursor leaves a caller no piece of an issued token it can
+                // re-position, so the nearest forgery it can build is some LEADING
+                // run of an issued token with a position spelled behind it. The rows
+                // vary how much of the token it keeps: none of it, half of it, all of
+                // it.
+                let spliced = |kept: usize, position: String| {
+                    ::hex::encode([&raw[..kept], position.as_bytes()].concat())
                 };
                 let rows = [
                     ("not hex at all", "not-a-token".to_string()),
                     ("the empty token", String::new()),
-                    ("the tag alone, with no authenticator", ::hex::encode(tag)),
+                    ("the tag alone, in the clear", ::hex::encode(tag)),
                     (
-                        "the tag and the key, with no authenticator",
-                        ::hex::encode(format!("{tag}{key}")),
+                        "the tag and the key, in the clear",
+                        spliced(0, format!("{tag}{key}")),
                     ),
                     (
-                        "this token's authenticator over the tag with no key",
-                        repositioned(tag.to_string()),
+                        "half of this token ahead of the tag with no key",
+                        spliced(raw.len() / 2, tag.to_string()),
                     ),
                     (
-                        "this token's authenticator over another key",
-                        repositioned(format!("{tag}{key}-elsewhere")),
+                        "half of this token ahead of another key",
+                        spliced(raw.len() / 2, format!("{tag}{key}-elsewhere")),
                     ),
                     (
-                        "this token's authenticator over another listing's tag",
-                        repositioned(format!(
-                            "{}{key}",
-                            TAGS.iter()
-                                .find(|other| **other != tag)
-                                .expect("another listing's tag")
-                        )),
+                        "the whole of this token ahead of another key",
+                        spliced(raw.len(), format!("{tag}{key}-elsewhere")),
+                    ),
+                    (
+                        "half of this token ahead of another listing's tag",
+                        spliced(
+                            raw.len() / 2,
+                            format!(
+                                "{}{key}",
+                                TAGS.iter()
+                                    .find(|other| **other != tag)
+                                    .expect("another listing's tag")
+                            ),
+                        ),
                     ),
                     (
                         "the token with its last byte dropped",

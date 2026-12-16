@@ -10,8 +10,10 @@
 //! malformed, truncated, altered, another listing's, or one composed to carry the
 //! cursor's internal shape around a position no page ever stopped at — is refused
 //! with the modelled `ValidationException` (HTTP 400) instead of being served as a
-//! page. Each test asserts that over a SET of inputs: the three listings, and the
-//! shape of the token handed back.
+//! page. And because every one of these cursors is the NAME of a stored record, the
+//! token carries that name sealed: nothing of the record a cursor stopped at can be
+//! read out of a token a client holds. Each test asserts that over a SET of inputs:
+//! the three listings, and the shape of the token handed back.
 
 use serde_json::json;
 
@@ -178,18 +180,25 @@ fn issued(answer: &Answer) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// A token built out of an ISSUED one: the authenticator the issued token carries
-/// ahead of its position is kept verbatim, and the position behind it is replaced by
-/// `tag` and `key`.
+/// A token built out of an ISSUED one: the leading bytes of the issued token kept
+/// verbatim, with `tag` and `key` spelled behind them.
 ///
-/// That is the forgery a client can actually build, since a cursor travels in the
-/// clear behind its authenticator (`service_common::page_tokens`): it reuses the
-/// bytes the listing itself put in front of the position rather than guessing them, so
-/// a token refused here is refused for the POSITION it names and not for its shape.
-fn repositioned(issued: &str, tag: &str, key: &str) -> String {
+/// A cursor of this service travels SEALED under the store's own secret
+/// (`service_common::page_tokens`), so a client holds no piece of an issued token it
+/// can re-position around a position of its own; the nearest it can come is to keep
+/// the bytes the listing itself handed it and spell the position it wants behind them.
+fn spliced(issued: &str, tag: &str, key: &str) -> String {
     let raw = ::hex::decode(issued).expect("an issued cursor is hex");
-    let (authenticator, _) = raw.split_at(::service_common::page_tokens::AUTHENTICATOR_BYTES);
-    ::hex::encode([authenticator, format!("{tag}{key}").as_bytes()].concat())
+    ::hex::encode([&raw[..raw.len() / 2], format!("{tag}{key}").as_bytes()].concat())
+}
+
+/// Whether `haystack` carries `needle` anywhere in it.
+fn carries(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// Assert `answer` is the modelled refusal of a `nextToken` the listing never issued.
@@ -281,20 +290,20 @@ async fn a_cursor_no_page_issued_is_refused_by_every_listing() {
                 ::hex::encode(format!("{tag}{}", stored[1])),
             ),
             (
-                "an issued cursor repositioned at an invented key past every record",
-                repositioned(&cursor, tag, "zzzzzz"),
+                "an issued cursor's leading bytes ahead of an invented key past every record",
+                spliced(&cursor, tag, "zzzzzz"),
             ),
             (
-                "an issued cursor repositioned at an invented key before every record",
-                repositioned(&cursor, tag, "000000"),
+                "an issued cursor's leading bytes ahead of an invented key before every record",
+                spliced(&cursor, tag, "000000"),
             ),
             (
-                "an issued cursor repositioned at the first record, which no page stopped at",
-                repositioned(&cursor, tag, &stored[0]),
+                "an issued cursor's leading bytes ahead of the first record, which no page stopped at",
+                spliced(&cursor, tag, &stored[0]),
             ),
             (
-                "an issued cursor repositioned at the last record",
-                repositioned(&cursor, tag, &stored[2]),
+                "an issued cursor's leading bytes ahead of the last record",
+                spliced(&cursor, tag, &stored[2]),
             ),
             (
                 "an issued cursor with its last byte dropped",
@@ -362,8 +371,8 @@ async fn a_cursor_of_one_listing_resumes_no_other_listing() {
             let rows = [
                 ("the cursor as issued", cursor.clone()),
                 (
-                    "the cursor re-tagged for this listing",
-                    repositioned(&cursor, taker.tag(), "0"),
+                    "the cursor's leading bytes ahead of this listing's own tag",
+                    spliced(&cursor, taker.tag(), "0"),
                 ),
             ];
             for (row, token) in rows {
@@ -371,6 +380,52 @@ async fn a_cursor_of_one_listing_resumes_no_other_listing() {
                 let answer = page(&emulator, taker, 1, Some(&token)).await;
                 assert_refused(&case, &answer);
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_issued_cursor_spells_out_no_stored_key() {
+    // A cursor of these listings is the NAME of a stored record, so the token a page
+    // hands back carries it sealed: nothing of the record a cursor names, nor of the
+    // listing it belongs to, is readable in the token a client logs or traces. The
+    // cases span the three listings and the page sizes that leave records behind.
+    for listing in LISTINGS {
+        let emulator = Emulator::new();
+        let stored = listing.populate(&emulator, 3).await;
+
+        for max_results in [1, 2] {
+            let answer = page(&emulator, listing, max_results, None).await;
+            let cursor = issued(&answer).unwrap_or_else(|| {
+                panic!(
+                    "case {listing:?} maxResults {max_results}: a partial page must carry a nextToken, got body {}",
+                    answer.body
+                )
+            });
+            let raw = ::hex::decode(&cursor).unwrap_or_else(|error| {
+                panic!("case {listing:?} maxResults {max_results}: the cursor must be hex, got {cursor:?} ({error})")
+            });
+            for key in &stored {
+                assert!(
+                    !carries(&raw, key.as_bytes()),
+                    "case {listing:?} maxResults {max_results}: the cursor must not spell out {key:?}, got {cursor}"
+                );
+            }
+            assert!(
+                !carries(&raw, listing.tag().as_bytes()),
+                "case {listing:?} maxResults {max_results}: the cursor must not spell out the listing tag {:?}, got {cursor}",
+                listing.tag()
+            );
+
+            // The same page read again answers the same cursor, so a client paging
+            // the same position twice is handed the same token.
+            let again = page(&emulator, listing, max_results, None).await;
+            assert_eq!(
+                issued(&again),
+                Some(cursor.clone()),
+                "case {listing:?} maxResults {max_results}: one position travels as one token, got {:?}",
+                issued(&again)
+            );
         }
     }
 }

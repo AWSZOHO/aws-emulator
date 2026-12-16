@@ -2037,7 +2037,8 @@ pub const MONITORS_PAGE_TAG: &str = "monitors/1:";
 /// resumes the other's walk.
 ///
 /// A tag names the listing a cursor belongs to; what makes a token one this store
-/// ISSUED is the authenticator it carries ahead of the tag ([`page_token`]).
+/// ISSUED is that this store's key opens the seal the tag travels inside
+/// ([`page_token`]).
 pub const SCOPES_PAGE_TAG: &str = "scopes/1:";
 
 /// One page of a `@paginated` READ whose whole answer is computed complete in a
@@ -2052,7 +2053,7 @@ pub const SCOPES_PAGE_TAG: &str = "scopes/1:";
 /// cursor, or replays a saved one, reads its final empty page and stops.
 ///
 /// The LISTINGS of this service are the other case: they mint their own tagged,
-/// authenticated cursors ([`page_token`]) and so can place a token in a sequence of
+/// sealed cursors ([`page_token`]) and so can place a token in a sequence of
 /// several pages, which is why a token they did not issue is still refused there
 /// ([`invalid_next_token`]).
 pub fn single_page<T>(rows: Vec<T>, next_token: Option<&str>) -> (Vec<T>, Option<String>) {
