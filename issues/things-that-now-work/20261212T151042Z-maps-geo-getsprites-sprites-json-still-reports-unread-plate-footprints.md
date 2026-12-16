@@ -7,14 +7,55 @@ Issue-Corpus-Kind: wire
 Issue-Trace-Ids: geo-maps-sprites-style-color-variants geo-maps-vector-basemap-style-workflow
 Issue-Shape-Id: com.amazonaws.geomaps#MapsService
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.height
-Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.x
-Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.y
 Issue-Related: 20261208T094500Z-maps-geo-getsprites-sprite-index-the-plates-after-the-blue-pentagon-and-the-offsets-that-follow-them.md
 Issue-Finder-Service: com.amazonaws.geomaps#MapsService
 Issue-Trace-Services: com.amazonaws.geomaps#MapsService
 Issue-Commit: e5e9447f28e9fd89d7f9b20d1e3826d2cb3a37f3
 
 # GetSprites sprites.json still reports unread plate footprints at the shield family box, shifting every entry packed after them
+
+## Resolution
+
+The published footprint of the Moldovan national plate is now READ in both dimensions, and so are
+the published footprints of the plates of the kite run whose figures this checkout carries, in the
+per-icon footprint catalog in
+`services/service-com-amazonaws-geomaps-mapsservice/src/state.rs` (`ROUTE_SHIELD_BOXES`, read by
+`route_shield_box`):
+
+  - `shield-md:national` 23x26 — the catalog carried the published width and reported the shield
+    family's constant for the height, which is the row this report names; the published height is
+    read now, so `$.shield-md:national.height` matches the recorded index on BOTH steps;
+  - `shield-blue-pentagon` 22x23, `shield-blue-red-kite-3` 25x23 and `shield-green-red-kite-long`
+    32x27, three plates that had no row at all and were reported at the box their name's digit
+    capacity states at the family's height.
+
+The catalog's doc comment no longer says a dimension may be left at the family's constant until it
+is read: a dimension the published index gives a figure of its own is read like any other.
+
+`$.shield-md:national.x` and `$.shield-md:national.y` could NOT be closed, and are narrowed out of
+the key list above for the same reason the preceding report
+(`20261206T090000Z-maps-geo-getsprites-sprite-index-swiss-and-moldovan-plates-and-the-offsets-after-them.md`)
+narrowed them out of its own: both are the running sum of the plates packed between the Cypriot
+plate and the Moldovan one — the rest of the kite run, the 37-plate `shield-hgv-*` family,
+`shield-kite-*` and `shield-mashreq` — and of the row break those same widths move, so neither can
+land on its published value before those plates' own published footprints are read. Those
+footprints are the Issue-Keys of the open
+`20261208T094500Z-maps-geo-getsprites-sprite-index-the-plates-after-the-blue-pentagon-and-the-offsets-that-follow-them.md`,
+which now carries the two offsets as keys of its own, so nothing this report found is left unowned.
+The published figures themselves are not reproduced in any report in this checkout and the replay
+withholds recorded values.
+
+What the fix adds beyond the catalog rows: the four plates are rows of the existing per-colour-scheme
+golden table in `tests/all/map_assets.rs`
+(`a_plate_is_reported_at_the_footprint_its_own_sheet_publishes`), which asserts over every style,
+both colour schemes and both pixel ratios that each of them is reported at the rectangle its own
+sheet publishes. The packing rule the offsets fall out of — an entry abuts the entry before it on
+its row, a row is as tall as its tallest icon and a row ends only where the next icon no longer fits
+— is already pinned over every entry of every sheet by
+`the_iconography_abuts_in_listing_order_and_wraps_at_the_sheet_width` in the same suite, so it is not
+restated.
+
+The original report follows, unchanged.
 
 > _Note: this issue was identified against the code base at commit `e5e9447f28e9fd89d7f9b20d1e3826d2cb3a37f3`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

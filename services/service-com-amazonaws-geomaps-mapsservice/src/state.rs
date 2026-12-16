@@ -1360,11 +1360,10 @@ fn city_dot_box(name: &str) -> u32 {
 /// the family but narrower — so such a shield is listed here with
 /// [`SHIELD_BASE_WIDTH`] or [`SHIELD_HEIGHT`] in the dimension it shares with
 /// the family rather than being left to the fallback, which would report the
-/// family's box in both. One row still carries the family's constant in a
-/// dimension the published index gives a figure of its own
-/// (`shield-md:national`'s height): this catalog carries the published figure
-/// it has read for each plate, and leaves the dimension it has not read at the
-/// family's until that figure is read too.
+/// family's box in both. A row carries that constant only where the published
+/// index reports the plate at the family's figure in that dimension: a
+/// dimension the published index gives a figure of its own is read like any
+/// other, never left at the family's.
 ///
 /// The two colour schemes of this catalog do not draw every plate at one size:
 /// a sheet's plates are drawn art, and the published index of a dark-scheme
@@ -1426,11 +1425,14 @@ const ROUTE_SHIELD_BOXES: &[RouteShieldBox] = &[
     (None, "shield-ZM-roads", 23, 25),
     (None, "shield-autostrade-2-3", 25, 24),
     (None, "shield-autostrade-4-5", 39, 24),
+    (None, "shield-blue-pentagon", 22, 23),
     (None, "shield-blue-pentagon-long", 29, 30),
+    (None, "shield-blue-red-kite-3", 25, 23),
     (None, "shield-ch:national", 36, SHIELD_HEIGHT),
     (None, "shield-cy:national", 19, SHIELD_HEIGHT),
     (None, "shield-green-hexagon", 40, 22),
-    (None, "shield-md:national", 23, SHIELD_HEIGHT),
+    (None, "shield-green-red-kite-long", 32, 27),
+    (None, "shield-md:national", 23, 26),
 ];
 
 /// One row of [`ROUTE_SHIELD_BOXES`]: the colour scheme whose index the figure

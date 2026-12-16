@@ -3340,15 +3340,18 @@ type PlatePerColourScheme = (&'static str, (u32, u32), (u32, u32));
 ///
 /// Rows: the plates of the second row's run whose published footprints this
 /// catalog reads, with the figure the light-scheme and the dark-scheme index
-/// report for each — the two plates the schemes draw differently, and eight
+/// report for each — the two plates the schemes draw differently, and twelve
 /// they draw alike, spanning plates narrower, wider, shorter and taller than
-/// the family's box, including the widest and the tallest of the run. Source:
-/// the `sprites.json` index the Maps asset endpoint publishes for a sheet (the
-/// icon catalog `GetSprites`' own model documentation points at).
+/// the family's box, including the widest and the tallest of the run, the
+/// widest plate of a kite family, a plate NARROWER than the box its own `-3`
+/// digit capacity would state, and the Moldovan plate, which the index reports
+/// taller than the family at a width of its own. Source: the `sprites.json`
+/// index the Maps asset endpoint publishes for a sheet (the icon catalog
+/// `GetSprites`' own model documentation points at).
 #[tokio::test]
 async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
     let emulator = Emulator::new();
-    let plates: [PlatePerColourScheme; 10] = [
+    let plates: [PlatePerColourScheme; 14] = [
         ("shield-US-Hwy-1-2", (20, 20), (22, 22)),
         ("shield-US-Hwy-3", (24, 20), (26, 22)),
         ("shield-US-state", (25, 21), (25, 21)),
@@ -3356,9 +3359,13 @@ async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
         ("shield-ZM-roads", (23, 25), (23, 25)),
         ("shield-autostrade-2-3", (25, 24), (25, 24)),
         ("shield-autostrade-4-5", (39, 24), (39, 24)),
+        ("shield-blue-pentagon", (22, 23), (22, 23)),
         ("shield-blue-pentagon-long", (29, 30), (29, 30)),
+        ("shield-blue-red-kite-3", (25, 23), (25, 23)),
         ("shield-ch:national", (36, 20), (36, 20)),
         ("shield-green-hexagon", (40, 22), (40, 22)),
+        ("shield-green-red-kite-long", (32, 27), (32, 27)),
+        ("shield-md:national", (23, 26), (23, 26)),
     ];
 
     for style in MapStyleKind::ALL {

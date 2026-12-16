@@ -148,6 +148,8 @@ Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-mashreq.height
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-mashreq.width
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-mashreq.x
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-mashreq.y
+Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.x
+Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.y
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-na.height
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-na.width
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-na.x
@@ -272,13 +274,23 @@ index itself. Without them this cause cannot be closed.
 Cause 2 of 2 — the offsets and row placement that follow that unread run:
 `$.shield-blue-red-kite-3.x`, `$.shield-green-red-kite.x`, `$.shield-green-square-kite.x`,
 every `shield-hgv-*`, `shield-kite-*`, `shield-rectangle-*`, `shield-sadc`,
-`shield-white-red-square-kite`, `shield-mashreq` and `shield-na` offset, and the `x`/`y` of the
+`shield-white-red-square-kite`, `shield-mashreq`, `shield-na` and `shield-md:national` offset, and
+the `x`/`y` of the
 trailing place icons (`shopping`, `ski`, `stadium`, `swimming`, `taxi`, `theater`,
 `toll-booth`, `train`, `truck-parking`, `truck-services`, `truck-weigh-station`). Each is the
 running sum of the plates before it on its row, and the `y` values follow the row break those
 same footprints move.
 Fix: these fall out of the packing once cause 1's footprints are read; close them together and
 re-replay both steps.
+
+Note on `$.shield-md:national.x`/`.y`: those two keys were added to this report by the fix for
+`20261212T151042Z-maps-geo-getsprites-sprites-json-still-reports-unread-plate-footprints.md`, which
+read the published HEIGHT of `shield-md:national` (23x26) and the footprints of
+`shield-blue-pentagon`, `shield-blue-red-kite-3` and `shield-green-red-kite-long`. The Moldovan
+plate is packed after the whole run cause 1 names, so its two offsets are the running sum of those
+plates and of the row break their widths move: they belong with cause 2 and cannot land before
+cause 1's footprints are read. The three plates listed above are read in `ROUTE_SHIELD_BOXES`
+already, so this report's cause 1 is that much shorter.
 
 ## Evidence
 Replay of trace set simparity-wire-aws-v1 against the emulator built with the preceding fix:
