@@ -498,6 +498,78 @@ async fn a_file_location_that_names_no_format_is_written_in_the_codegens_own() {
     }
 }
 
+/// The WHOLE text of the script a `Location`-target plan generates, byte for byte: the job
+/// skeleton, the three node blocks and the closing statement the text ends on, so what is
+/// pinned is the script a caller writes into a job and not only its node blocks.
+///
+/// The counterpart of the catalog-target plan's own whole-text pin
+/// ([`crate::get_plan::the_script_carries_the_annotation_of_every_node`]): between the two,
+/// every character of both skeletons and of both sink forms is asserted.
+#[tokio::test]
+async fn the_whole_script_of_a_location_target_plan_is_the_codegen_template() {
+    let router = emulator();
+    given_source(&router).await;
+
+    let answered = ok(
+        &router,
+        "GetPlan",
+        &json!({
+            "Source": { "DatabaseName": DATABASE, "TableName": SOURCE_TABLE },
+            "Mapping": id_entry(),
+            "Location": { "S3": [{ "Name": "path", "Value": "s3://bucket/out/" }] },
+        }),
+    )
+    .await;
+    let case = "the whole text of a location-target plan";
+    let script = generated(case, &answered, false);
+    let expected = concat!(
+        "import sys\n",
+        "from awsglue.transforms import *\n",
+        "from awsglue.utils import getResolvedOptions\n",
+        "from pyspark.context import SparkContext\n",
+        "from awsglue.context import GlueContext\n",
+        "from awsglue.job import Job\n",
+        "\n",
+        "## @params: [JOB_NAME]\n",
+        "args = getResolvedOptions(sys.argv, ['JOB_NAME'])\n",
+        "\n",
+        "sc = SparkContext()\n",
+        "glueContext = GlueContext(sc)\n",
+        "spark = glueContext.spark_session\n",
+        "job = Job(glueContext)\n",
+        "job.init(args['JOB_NAME'], args)\n",
+        "## @type: DataSource\n",
+        "## @args: [database = \"plan_location_db\", table_name = \"orders\", \
+         transformation_ctx = \"datasource0\"]\n",
+        "## @return: datasource0\n",
+        "## @inputs: []\n",
+        "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
+         \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
+         \"datasource0\")\n",
+        "## @type: ApplyMapping\n",
+        "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx \
+         = \"applymapping1\"]\n",
+        "## @return: applymapping1\n",
+        "## @inputs: [frame = datasource0]\n",
+        "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
+         \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")\n",
+        "## @type: DataSink\n",
+        "## @args: [connection_type = \"s3\", connection_options = {\"path\": \
+         \"s3://bucket/out/\"}, format = \"csv\", transformation_ctx = \"datasink2\"]\n",
+        "## @return: datasink2\n",
+        "## @inputs: [frame = applymapping1]\n",
+        "datasink2 = glueContext.write_dynamic_frame.from_options(frame = applymapping1, \
+         connection_type = \"s3\", connection_options = {\"path\": \"s3://bucket/out/\"}, \
+         format = \"csv\", transformation_ctx = \"datasink2\")\n",
+        // The script's text ends HERE: the closing statement carries no newline after it.
+        "job.commit()",
+    );
+    assert_eq!(
+        script, expected,
+        "case {case:?}: expected the codegen template {expected:?}, got {script:?}"
+    );
+}
+
 /// The same mapping sent to a catalog TABLE keeps the frames that conform the mapped data to
 /// the stored schema, which is what a location has none of: the contrast the rule turns on.
 #[tokio::test]

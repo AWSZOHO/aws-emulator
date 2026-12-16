@@ -677,6 +677,23 @@ async fn a_source_config_stating_an_unsupported_member_is_refused() {
     );
 }
 
+/// The sentence an integration table property call refuses an unusable `ResourceArn` with,
+/// which follows the STEP the value fails at: a value that is not written as an ARN at all is
+/// refused on its form, and a value that IS an ARN but names a resource these properties never
+/// belong to is refused as an invalid resource arn. The form is the six colon-separated fields
+/// of an ARN, opening with `arn`.
+///
+/// One copy, shared by every row of this suite and by the delete's own table below, so the two
+/// cannot disagree about which sentence a value earns.
+fn unusable_resource_arn_message(resource_arn: &str) -> String {
+    let arn_form = resource_arn.starts_with("arn:") && resource_arn.splitn(6, ':').count() == 6;
+    if arn_form {
+        format!("Encountered invalid resource arn {resource_arn}")
+    } else {
+        format!("Resource ARN {resource_arn} is not formatted correctly.")
+    }
+}
+
 /// A `ResourceArn` this operation can interpret as no resource these properties could belong
 /// to is refused with the modelled `ValidationException` naming that value, and stores
 /// nothing; the read and the delete of the same value answer the same sentence, because the
@@ -717,7 +734,7 @@ async fn a_resource_arn_naming_no_glue_resource_is_refused() {
             format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:table/sales"),
         ),
     ] {
-        let expected = format!("Encountered invalid resource arn {resource_arn}");
+        let expected = unusable_resource_arn_message(&resource_arn);
         let (status, body) = call(
             &router,
             "CreateIntegrationTableProperties",
@@ -1415,7 +1432,7 @@ async fn a_delete_whose_resource_arn_names_no_glue_resource_is_refused() {
             "case {case}: expected ValidationException for {resource_arn:?}, got {}",
             error_code(&body)
         );
-        let expected = format!("Encountered invalid resource arn {resource_arn}");
+        let expected = unusable_resource_arn_message(&resource_arn);
         assert_eq!(
             error_message(&body),
             expected,

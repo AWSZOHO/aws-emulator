@@ -81,10 +81,18 @@ fn miss_message(resource_arn: &str, table: &str) -> String {
     )
 }
 
-/// The sentence a refusal carries for a `ResourceArn` this service can interpret as none of
-/// its resources, around its one variable part — the value the request sent.
+/// The sentence a refusal carries for a `ResourceArn` that IS an ARN but names a resource
+/// these properties never belong to, around its one variable part — the value the request
+/// sent. A value that is not written as an ARN at all earns the other sentence
+/// ([`malformed_resource_arn_message`]).
 fn invalid_resource_arn_message(resource_arn: &str) -> String {
     format!("Encountered invalid resource arn {resource_arn}")
+}
+
+/// The sentence a refusal carries for a `ResourceArn` whose FORM is not an ARN at all, so
+/// there is no resource in it to name.
+fn malformed_resource_arn_message(resource_arn: &str) -> String {
+    format!("Resource ARN {resource_arn} is not formatted correctly.")
 }
 
 /// Write one record through `CreateIntegrationTableProperties`, which answers with the
@@ -531,7 +539,7 @@ async fn an_update_refused_before_the_record_leaves_it_as_stored() {
             "a ResourceArn that is no ARN at all".to_string(),
             "not-an-arn".to_string(),
             json!({ "TargetTableConfig": { "TargetTableName": "elsewhere" } }),
-            invalid_resource_arn_message("not-an-arn"),
+            malformed_resource_arn_message("not-an-arn"),
         ),
     ];
     // One row per `SourceTableConfig` member the service documents as not yet supported, so

@@ -23,6 +23,12 @@
 //!   value, while a value it can interpret but holds nothing for is a missing record or a
 //!   missing target resource.
 //!
+//! The first of those two is itself read in two steps wherever the recording distinguishes
+//! them: a value that is not written as an ARN at all is refused on its FORM, and only a value
+//! that IS an ARN is then judged on the resource it names — the split the table-property
+//! reader ([`table_property_target`]) and the resource-property UPDATE
+//! ([`updated_resource_property_target`]) both make, each with its own pair of answers.
+//!
 //! Each operation states the FIRST of those two in its own words — the create writes against
 //! the integration's target and says so, the read names the resource it was asked to read, and
 //! the delete carries the sentence the integration table property operations carry — so the
@@ -289,15 +295,31 @@ pub fn read_resource_arn_invalid(resource_arn: &str) -> String {
     format!("The glue resource ARN {resource_arn} is invalid.")
 }
 
-/// The sentence a refusal carries for a `ResourceArn` this service can interpret as none of
-/// its resources, for the calls of this family that word it as this service's general reading
-/// of that member: `DeleteIntegrationResourceProperty` and all three integration table
-/// property operations.
+/// The sentence a refusal carries for a `ResourceArn` that IS an ARN but names a resource
+/// none of these calls takes, for the calls of this family that word it as this service's
+/// general reading of that member: `DeleteIntegrationResourceProperty`,
+/// `UpdateIntegrationResourceProperty` and all four integration table property operations.
 ///
 /// RECORDED template: the fixed text plus its one variable part, the value the request sent in
-/// `ResourceArn`.
+/// `ResourceArn`. Recorded for ARNs of another service's namespace (a Redshift Serverless
+/// namespace) and of a Glue resource type the call does not accept — i.e. for a value whose
+/// FORM is an ARN and whose subject is the wrong one, which is a different answer from the one
+/// a value that is no ARN at all earns ([`resource_arn_malformed`]).
 pub fn invalid_resource_arn(resource_arn: &str) -> String {
     format!("Encountered invalid resource arn {resource_arn}")
+}
+
+/// The sentence a refusal carries for a `ResourceArn` that is not written as an ARN at all,
+/// so there is no resource in it to name: the value is reported as one whose FORM is wrong.
+///
+/// RECORDED template: the fixed text `Resource ARN ` … ` is not formatted correctly.` around
+/// its one variable part, the value the request sent in `ResourceArn`. This is the first of
+/// the two steps every integration table property call reads that member in
+/// ([`table_property_target`]): a value that cannot be read as an ARN is refused on its form,
+/// and only a value that IS an ARN is then judged on the resource it names
+/// ([`invalid_resource_arn`]).
+pub fn resource_arn_malformed(resource_arn: &str) -> String {
+    format!("Resource ARN {resource_arn} is not formatted correctly.")
 }
 
 // ---------------------------------------------------------------------------
@@ -307,11 +329,18 @@ pub fn invalid_resource_arn(resource_arn: &str) -> String {
 /// The resource an integration table property call's `ResourceArn` names, or the sentence a
 /// refusal carries when the operation can interpret the value as none of them.
 ///
-/// One reading for the write, the read and the delete
+/// One reading for the create, the write, the read and the delete
 /// ([`crate::state::integration_table_reference`]), so they cannot disagree about which values
-/// address a resource at all. RECORDED behaviour: the refusal is the operation's modelled
-/// `ValidationException` carrying [`invalid_resource_arn`].
+/// address a resource at all. The member is read in TWO steps, which are reported with two
+/// different sentences: a value that is not written as an ARN at all is refused on its FORM
+/// ([`resource_arn_malformed`]), and a value that IS an ARN but names a resource no record of
+/// this family can belong to — another service's namespace, or a Glue resource type these
+/// calls do not take — is refused as an invalid resource arn ([`invalid_resource_arn`]).
+/// RECORDED behaviour: both refusals are the operation's modelled `ValidationException`.
 pub fn table_property_target(resource_arn: &str) -> Result<IntegrationTableResource, String> {
+    if arn_fields(resource_arn).is_none() {
+        return Err(resource_arn_malformed(resource_arn));
+    }
     integration_table_reference(resource_arn).map_err(|_| invalid_resource_arn(resource_arn))
 }
 
