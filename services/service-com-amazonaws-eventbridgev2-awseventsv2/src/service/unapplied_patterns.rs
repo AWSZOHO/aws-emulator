@@ -54,7 +54,7 @@ use aws_smithy_schema_server::constraints::{
     path, ElementConstraintsTrait, PatternTrait, Violation, ViolationKind,
 };
 use service_common::validation::{quoted_echo, submitted_leaves};
-use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
+use smithy_server_runtime::{Operation, ServerHttpProtocol};
 
 /// The step budget ONE match of one caller value may spend.
 ///
@@ -315,8 +315,8 @@ fn locked<T>(cache: &'static LazyLock<Mutex<T>>) -> MutexGuard<'static, T> {
 /// request is read twice for a clause that cannot arise in it.
 ///
 /// A body the codec cannot open, and a `@required` member the request omits, leave nothing
-/// built to walk: those are refusals the shared collecting walk already states, so nothing is
-/// collected for them here.
+/// built to walk ([`super::request_input::read_input`]): those are refusals the shared
+/// collecting walk already states, so nothing is collected for them here.
 pub(super) fn unapplied_violations<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &WireRequest,
@@ -325,10 +325,7 @@ pub(super) fn unapplied_violations<Op: Operation>(
     if unapplied.is_empty() {
         return Vec::new();
     }
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
-        return Vec::new();
-    };
-    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+    let Some(input) = super::request_input::read_input::<Op>(protocol, req) else {
         return Vec::new();
     };
     unseen(&input, Op::INPUT_SCHEMA, &unapplied)

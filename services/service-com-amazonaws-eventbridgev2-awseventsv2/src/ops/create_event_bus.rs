@@ -232,13 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
         //
-        // A create that states no token at all is idempotent on nothing, so the
-        // lookup below finds nothing for it and it mints its own bus; a create
-        // stating a value the member cannot carry never reaches here at all,
-        // being refused for the member's own constraints at this service's
-        // input-validation front door (`crate::service::validation`). So the
-        // lookup runs for a create that states a usable token, and it is what
-        // matches a retry to the bus that token minted.
+        // A create that states no token at all never reaches here: it is
+        // refused for that member at this service's input-validation front
+        // door (`crate::service::idempotency_token`), as is one stating a
+        // value the member cannot carry, which the member's own constraints
+        // refuse there. So the lookup below runs for a create that states a
+        // usable token, and it is what matches a retry to the bus that token
+        // minted.
         if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
             if let Some(bus) = state.bus_by_client_token(&region, token) {
                 if !matches_stored(bus, &input) {

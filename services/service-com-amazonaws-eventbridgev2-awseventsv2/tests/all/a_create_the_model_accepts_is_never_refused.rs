@@ -101,7 +101,7 @@ fn create(name: &str) -> CreateEventBusInput {
 }
 
 /// A create naming `name` and stating no idempotency token at all, which the model leaves
-/// optional ([`crate::a_call_states_its_idempotency_token`]).
+/// optional and this service requires ([`crate::a_call_states_its_idempotency_token`]).
 fn create_stating_no_token(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -415,20 +415,24 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
         }
     }
 
-    // The member the model leaves OPTIONAL: a create stating no idempotency token at all is
-    // SERVED (`crate::a_call_states_its_idempotency_token`) — it is idempotent on nothing — so
-    // it is no part of the refused rows above, and the bus it mints is held afterwards.
+    // The member the model leaves optional and the SERVICE requires: a create stating no
+    // idempotency token at all is refused for that parameter, on the same 400 and in the
+    // sentence that error class has, and mints nothing (the whole rule is
+    // `crate::a_call_states_its_idempotency_token`).
     let case = "a create stating no idempotency token at all";
     let name = "no-token-at-all";
-    let served = wire
-        .ok::<CreateEventBus<InMemoryEngine>>(case, &create_stating_no_token(name))
+    let (status, body) = wire
+        .call::<CreateEventBus<InMemoryEngine>>(&create_stating_no_token(name))
         .await;
-    assert_eq!(
-        served.name.as_deref(),
-        Some(name),
-        "case {case:?}: the served create must report the name it asked for, got {:?}",
-        served.name
+    assert_refused(
+        case,
+        status,
+        &body,
+        INVALID_INPUT_STATUS,
+        INVALID_INPUT_EXCEPTION,
+        Some(&eventsv2::state::idempotency_token_required()),
     );
+    asked_for.push(name.to_string());
 
     // A refused create mints nothing, so every well-formed name a refused row asked for is
     // still free afterwards.

@@ -4,13 +4,12 @@
 //! read where a client reads it: off the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **the idempotency token a call of this service is idempotent on is a
-//! member whose own value is held to the constraints that member declares and to nothing else.
-//! A request that STATES the member is served while the value sits inside every constraint the
-//! member declares, and refused `400` `InvalidInputException` outside them, in AWS's constraint
-//! envelope naming the member, quoting the value as submitted and stating each requirement it
-//! broke. A request that states the member NOT AT ALL is SERVED as well — the model marks it
-//! optional and documents "The SDK generates one automatically when the field is omitted", so
-//! such a call is idempotent on nothing
+//! member whose own STATED value is held to the constraints that member declares and to nothing
+//! else. A request that states the member is served while the value sits inside every constraint
+//! the member declares, and refused `400` `InvalidInputException` outside them, in AWS's
+//! constraint envelope naming the member, quoting the value as submitted and stating each
+//! requirement it broke. A request that states the member NOT AT ALL is refused on the same
+//! status and in the same error class, for the member rather than for a value
 //! (`crate::a_call_states_its_idempotency_token` spans that half). Every refusal here is
 //! decided from the request alone, so a create that earns it mints nothing.**
 //!
@@ -62,11 +61,14 @@ const CLIENT_TOKEN_MIN: usize = 1;
 /// What one row expects of the answer.
 #[derive(Debug, Clone)]
 enum Answer {
-    /// The call is served: the request states no member at all, or states a value that sits
-    /// inside every constraint the member declares.
+    /// The call is served: the request states a value that sits inside every constraint the
+    /// member declares.
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
+    /// The member is not stated at all, which is refused for the MEMBER: the whole sentence
+    /// that error class has, with no value in it to quote.
+    NotStated,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -87,11 +89,11 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The member stated not at all: the model tags it `@idempotencyToken` rather than
-            // `@required` and documents the SDK filling it in, so such a call is served and
-            // is idempotent on nothing.
+            // `@required`, but the SERVICE requires the value on the wire, so such a call is
+            // refused for the member and is idempotent on nothing it could have replayed.
             case: "the member omitted",
             token: None,
-            answer: Answer::Served,
+            answer: Answer::NotStated,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -161,8 +163,8 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
             assert_eq!(
                 status,
                 200,
-                "case {case:?}: a request stating no member, or a value inside every \
-                 constraint the member declares, must be served, got {status} with {:?}",
+                "case {case:?}: a request stating a value inside every constraint the member \
+                 declares must be served, got {status} with {:?}",
                 rendered(body)
             );
             true
@@ -175,6 +177,17 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
                 Some(&constraint_envelope(clauses)),
+            );
+            false
+        }
+        Answer::NotStated => {
+            assert_refused(
+                case,
+                status,
+                body,
+                INVALID_INPUT_STATUS,
+                INVALID_INPUT_EXCEPTION,
+                Some(&eventsv2::state::idempotency_token_required()),
             );
             false
         }

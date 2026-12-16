@@ -186,31 +186,42 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// The ONE reading of that member for this service, so the front door and the handlers
 /// behind it cannot disagree about which call is idempotent on a token.
 ///
-/// A request that states the member NOT AT ALL is a call of its own and is served: the model
-/// marks the member optional and documents that "The SDK generates one automatically when
-/// the field is omitted", so a request that reaches the service without one asks for a call
-/// that is idempotent on NOTHING — it replays nothing and nothing replays it. A request that
-/// states a value the member cannot carry is refused for that value by the member's own
-/// `@length` 1..64 over `@pattern` `^[\u{21}-\u{7e}]+$`, at this service's
-/// input-validation front door ([`crate::service::validation`]), in the constraint envelope
-/// every other bad value is stated in — so no handler has a second rule of its own about it.
+/// A request that states NO value here states no token at all, and a call of this service
+/// that takes the member is not served without one: it is refused for the parameter
+/// ([`idempotency_token_required`]) at this service's input-validation front door
+/// ([`crate::service::idempotency_token`]), from the request alone and before any resource the
+/// request names is resolved. A request that states a value the member cannot carry is refused
+/// for that value by the member's own `@length` 1..64 over `@pattern`
+/// `^[\u{21}-\u{7e}]+$`, in the constraint envelope every other bad value is stated in — so no
+/// handler has a second rule of its own about the member.
 ///
-/// WHY THE MODEL DECIDES IT HERE. This service was carrying the opposite rule: a create whose
-/// request stated no token was refused `InvalidInputException` / "ClientToken is required"
-/// before it read anything. Two recorded behaviours cannot both hold — one recorded create
-/// that states no token on the wire is SERVED 200 with the bus in `CREATING`, and another is
-/// REFUSED with that sentence — and the two requests cannot be told apart where a handler
-/// stands: a member present but empty or blank never reaches one (the constraint envelope
-/// above refuses it first), so the only thing left to key the refusal on is the absence
-/// itself, which is what the model declares as legal. So the emulator follows the model and
-/// serves the call; the recorded refusal is a divergence this service now has, tracked on its
-/// own, rather than a rule two calls of one service can disagree about.
+/// Behind that door it therefore decides REPLAY, over a call that was served: a stored
+/// resource's own token is what a later retry is matched against.
 ///
-/// So it decides REPLAY, over a call that was served: a stored resource's own token is what
-/// a later retry is matched against.
+/// WHY THE REQUIREMENT IS ABOUT THE WIRE. The member is optional in the model and documented
+/// as one "The SDK generates \[…\] automatically when the field is omitted" — a statement
+/// about what a code-generated CLIENT puts in the request, not about what the service accepts
+/// without. So a call made through such a client carries a token and is served, which is what
+/// every ordinary caller does and what this requirement must not break; the request it refuses
+/// is the one that reached the service with the member absent — a raw caller, a hand-rolled
+/// signer, or a client path that filled nothing in — which is a request parameter that is
+/// missing. Reading the requirement as being about the client rather than the wire is what
+/// made this service serve such a request for a while, and the refusal is answered from the
+/// request alone so the two readings cannot diverge again.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.trim().is_empty())
+}
+
+/// The whole `Message` of the `InvalidInputException` a call that takes the idempotency token
+/// earns when the request states no value in that member.
+///
+/// FIXED text of that error class: the one name in it is [`CLIENT_TOKEN_MEMBER`], the member as
+/// the model spells it, and nothing of the request or of the store is interpolated — so it is
+/// stated from the member name itself and the sentence cannot drift from the model.
+#[must_use]
+pub fn idempotency_token_required() -> String {
+    format!("{CLIENT_TOKEN_MEMBER} is required")
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value
