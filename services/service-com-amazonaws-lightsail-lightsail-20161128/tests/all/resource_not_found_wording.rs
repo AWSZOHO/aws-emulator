@@ -17,10 +17,11 @@
 //!   operations' recorded refusals carry for an alarm name.
 //!
 //! * The refusal states only that the identifier the request carried resolves to
-//!   nothing: `Requested resource not found: {<name>}`, the sentence the bucket
-//!   READS word theirs with — it names no resource type at all, and the braces are
-//!   part of the fixed text. That one is pinned, for both bucket readers, by
-//!   `bucket_refusal_wording.rs`, so no row of this suite carries it.
+//!   nothing: `Requested resource not found: {<name>}`, the sentence the whole
+//!   BUCKET surface words theirs with — it names no resource type at all, and the
+//!   braces are part of the fixed text. That one is pinned by
+//!   `bucket_refusal_wording.rs` and tabled by `bucket_error_envelope.rs`, so no
+//!   row of this suite carries it.
 //!
 //! The envelope around both — HTTP 400, the wire error `NotFoundException`, and
 //! the body `code` discriminator — is pinned by `instance_error_envelope.rs` and
@@ -70,16 +71,6 @@ const MISSING_NAMES: &[&str] = &[
 /// The same for the modelled `DomainName`, which is a DNS name rather than a
 /// `ResourceName`: one apex and one deeper label set.
 const MISSING_DOMAINS: &[&str] = &["absent.example", "deep.sub.absent.example"];
-
-/// The same for the modelled `BucketName`, whose pattern
-/// `^[a-z0-9][a-z0-9-]{1,52}[a-z0-9]$` and length 3..=54 admit neither upper case
-/// nor underscores: the modelled minimum length, a hyphenated name and one
-/// carrying digits.
-const MISSING_BUCKETS: &[&str] = &["abc", "never-created-bucket", "b2-9f2c242d-probe"];
-
-/// The same for the modelled `ContainerServiceName`, pattern
-/// `^[a-z0-9]{1,2}|[a-z0-9][a-z0-9-]+[a-z0-9]$`.
-const MISSING_SERVICES: &[&str] = &["cs", "never-created-service", "svc-9f2c242d"];
 
 /// The blueprint and bundle the instance of the alarm rows is created from
 /// (`src/state.rs`, `BLUEPRINT_SPECS` / `BUNDLE_SPECS`).
@@ -176,20 +167,14 @@ const RESOURCE_ADDRESSED: &[Row] = &[
     // `certificate_delete.rs`.
     ("GetDomain", "domainName", "Domain", MISSING_DOMAINS),
     ("DeleteDomain", "domainName", "Domain", MISSING_DOMAINS),
-    // `GetBuckets` is deliberately absent: a bucket READER states that the
-    // identifier it was handed resolves to nothing ("Requested resource not
-    // found: {<bucketName>}") rather than naming the resource type, which is the
-    // other wording this service has for the condition — pinned, for both bucket
-    // readers, by `bucket_refusal_wording.rs`. The bucket operations that act ON
-    // the record keep the wording this suite is about, so the bucket row is one of
-    // those (`bucket_error_envelope.rs` is the whole table for them).
-    ("DeleteBucket", "bucketName", "Bucket", MISSING_BUCKETS),
-    (
-        "GetContainerServices",
-        "serviceName",
-        "ContainerService",
-        MISSING_SERVICES,
-    ),
+    // `GetBuckets` and every other bucket operation are deliberately absent: the
+    // whole bucket surface states that the identifier it was handed resolves to
+    // nothing ("Requested resource not found: {<bucketName>}") rather than naming
+    // the resource type, which is another wording this service has for the
+    // condition — pinned by `bucket_refusal_wording.rs` and tabled by
+    // `bucket_error_envelope.rs`. `GetContainerServices` is absent for the same
+    // reason: its refusal is fixed text naming neither the type nor the
+    // identifier (`container_service_lifecycle.rs`).
 ];
 
 /// The `message` of a failure body.

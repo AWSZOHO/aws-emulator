@@ -402,6 +402,25 @@ pub fn certificate_not_issued_for_public_domain_names(name: &str, status: &str) 
     )
 }
 
+/// Lightsail's message for a request addressing a load balancer's SSL/TLS
+/// certificate by a name that load balancer holds no certificate under.
+///
+/// What the service reports is the ASSOCIATION between the two names the request
+/// carried, not the existence of the certificate: a certificate of this family is
+/// addressed per load balancer — the same certificate name can be held by another
+/// load balancer, in this Region or in any other — so what failed is the pairing
+/// and not the name on its own. The fixed text is the service's and both variable
+/// parts come from the request.
+pub fn certificate_not_associated_with_load_balancer(
+    certificate_name: &str,
+    load_balancer_name: &str,
+) -> String {
+    format!(
+        "Certificate {certificate_name} is not associated with the load balancer \
+         {load_balancer_name}"
+    )
+}
+
 /// One stored SSL/TLS certificate: the request the caller made, the members the
 /// service assigned, and the validation state it is in.
 #[derive(Debug, Clone)]

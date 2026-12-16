@@ -406,11 +406,13 @@ fn invalid(message: String) -> UpdateBucketError {
     .into()
 }
 
-/// No bucket of that name is stored in this Region: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
+/// No bucket of that name is stored in this Region: the refusal every operation
+/// of the bucket surface answers an identifier that resolves to nothing with —
+/// HTTP 400, wire error `NotFoundException`, the modelled exception's own name in
+/// the body's `code` and the braced identifier as the message
+/// (`crate::scaffolded::requested_resource_not_found_message`).
 fn not_found(name: &str) -> UpdateBucketError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(crate::state::RESOURCE_TYPE_BUCKET, name)
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

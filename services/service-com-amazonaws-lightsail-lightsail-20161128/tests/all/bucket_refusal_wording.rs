@@ -9,21 +9,22 @@
 //! Two rules are under test, each about the `message` a caller surfaces, matches
 //! or scrapes:
 //!
-//! * A bucket READER — an operation that REPORTS a bucket's state, which is
-//!   `GetBuckets` and the bucket metric read — is handed a bucket name and, when
-//!   the account holds no bucket under it in the Region the call was made in,
-//!   states that the identifier resolves to nothing: `NotFoundException` with
-//!   `Requested resource not found: {<bucketName>}`, the braces fixed text around
-//!   the name copied from the request. The bucket operations that act ON the
-//!   record (`DeleteBucket`, `GetBucketAccessKeys`, …) word theirs the
-//!   resource-addressed way instead (`The <ResourceType> does not exist: <name>`,
-//!   pinned by `bucket_error_envelope.rs`), and this suite pins that boundary too.
+//! * EVERY bucket operation — the ones that REPORT a bucket's state (`GetBuckets`
+//!   and the bucket metric read) and the ones that act ON the record
+//!   (`DeleteBucket`, `GetBucketAccessKeys`, …) alike — is handed a bucket name
+//!   and, when the account holds no bucket under it in the Region the call was
+//!   made in, states that the identifier resolves to nothing:
+//!   `NotFoundException` with `Requested resource not found: {<bucketName>}`, the
+//!   braces fixed text around the name copied from the request, and the modelled
+//!   exception's own name in the body `code`. The whole table of the operations
+//!   that act on the record is `bucket_error_envelope.rs`; this suite pins the
+//!   readers and that the two kinds of operation word it the same way.
 //! * A request naming a bucket BUNDLE the service does not offer — on the create
 //!   that puts a bucket on a plan and on the change that moves one — is refused
 //!   `InvalidInputException` with `The bundle id <bundleId> you provided is not
 //!   valid.`, the id copied verbatim and unquoted from the request.
 //!
-//! So each case is a TABLE: the reader rule across the two readers crossed with
+//! So each case is a TABLE: the wording rule across the readers crossed with
 //! names that differ in length (the modelled `BucketName` bounds), separators and
 //! digits — plus a bucket the account holds in ANOTHER Region and one it held and
 //! deleted, which are the two ways a name that once worked stops resolving; and
@@ -55,29 +56,23 @@ const NOT_FOUND: &str = "NotFoundException";
 /// operations model.
 const INVALID_INPUT: &str = "InvalidInputException";
 
-/// The body `code` a bucket READER reports for an identifier that resolves to
-/// nothing: the modelled exception's own name.
+/// The body `code` every bucket operation reports for an identifier that resolves
+/// to nothing: the modelled exception's own name.
 const NOT_FOUND_CODE: &str = "NotFoundException";
 
-/// The body `code` the operations that act on the bucket RECORD report for the
-/// same condition.
-const DOES_NOT_EXIST_CODE: &str = "DoesNotExist";
-
-/// How a bucket READER words a refusal naming a bucket this account does not
+/// How a bucket operation words a refusal naming a bucket this account does not
 /// hold: fixed text around the single variable part, the identifier the request
 /// carried.
 ///
-/// SOURCE: the recorded refusals of a bucket read naming a bucket the account no
-/// longer holds — `Requested resource not found: {<bucketName>}`. Nothing in it is
-/// per-run: the fixed text and the braces are the service's, and the one variable
-/// part is the request's own `bucketName`.
-fn requested_resource_not_found(name: &str) -> String {
+/// SOURCE: the recorded refusals of a bucket read, of `GetBucketAccessKeys` naming
+/// a bucket the account never held, of `DeleteBucketAccessKey` naming an unminted
+/// key id and of `SetResourceAccessForBucket` naming an instance the account does
+/// not hold. Nothing in it is per-run: the fixed text and the braces are the
+/// service's, and the one variable part is the identifier the request carried.
+///
+/// `pub(crate)` so every suite about this refusal takes the one statement of it.
+pub(crate) fn requested_resource_not_found(name: &str) -> String {
     format!("Requested resource not found: {{{name}}}")
-}
-
-/// How the operations that act on the bucket RECORD word the same condition.
-fn does_not_exist(name: &str) -> String {
-    format!("The Bucket does not exist: {name}")
 }
 
 /// How Lightsail words a refusal naming a bucket bundle it does not offer.
@@ -121,10 +116,10 @@ fn metric_body(name: &str) -> Value {
     )
 }
 
-/// RULE: a bucket reader handed a name this account holds no bucket under in the
-/// Region of the call refuses with `NotFoundException` and the identifier-only
-/// sentence, whichever reader is asked and however the name got to resolve to
-/// nothing.
+/// RULE: a bucket operation handed a name this account holds no bucket under in
+/// the Region of the call refuses with `NotFoundException` and the
+/// identifier-only sentence, whichever reader is asked and however the name got to
+/// resolve to nothing.
 #[tokio::test]
 async fn both_bucket_readers_word_a_missing_bucket_the_same_way() {
     let emulator = Emulator::new();
@@ -203,11 +198,12 @@ async fn both_bucket_readers_word_a_missing_bucket_the_same_way() {
     );
 }
 
-/// RULE (the boundary of the one above): a bucket operation that acts on the
-/// RECORD rather than reporting its state words the same condition the
-/// resource-addressed way, naming the modelled `ResourceType` and the identifier.
+/// RULE (the same one, on the other kind of bucket operation): an operation that
+/// acts on the bucket RECORD rather than reporting its state words the condition
+/// exactly as the readers do — the identifier it was handed, braced, under the
+/// modelled exception's own `code`.
 #[tokio::test]
-async fn the_operations_that_act_on_the_record_name_the_resource_type() {
+async fn the_operations_that_act_on_the_record_word_it_the_same_way() {
     let emulator = Emulator::new();
     emulator.create_bucket(REGION, "record-bucket", false).await;
 
@@ -227,14 +223,14 @@ async fn the_operations_that_act_on_the_record_name_the_resource_type() {
             );
             assert_eq!(
                 refused["code"].as_str(),
-                Some(DOES_NOT_EXIST_CODE),
-                "case {operation} on {name}: expected the body code {DOES_NOT_EXIST_CODE}, got \
+                Some(NOT_FOUND_CODE),
+                "case {operation} on {name}: expected the body code {NOT_FOUND_CODE}, got \
                  {refused:?}"
             );
             assert_eq!(
                 message(&refused),
-                does_not_exist(name),
-                "case {operation} on {name}: expected the resource-addressed sentence, got \
+                requested_resource_not_found(name),
+                "case {operation} on {name}: expected the identifier-only sentence, got \
                  {refused:?}"
             );
         }

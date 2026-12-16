@@ -167,11 +167,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         crate::state::with_state(&*self.engine, |store| match &wanted {
             // A well-formed name that names nothing in this region is the
-            // service's `DoesNotExist` rejection, never an empty 200.
+            // service's missing-resource rejection, never an empty 200.
             Some(name) => store
                 .container_service(&region, name)
                 .map(|service| vec![service.view(endpoint.as_deref())])
-                .ok_or_else(|| not_found(name)),
+                .ok_or_else(not_found),
             None => Ok(store
                 .container_services_in(&region)
                 .into_iter()
@@ -186,16 +186,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// No container service of that name is stored in that region: Lightsail's
-/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist` and a message naming the resource type and the requested
-/// name. The region scopes the LOOKUP (the modelled `serviceName` documentation),
-/// but it is not part of the message: the identifier the message names is the one
-/// the request carried.
-fn not_found(name: &str) -> GetContainerServicesError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_CONTAINER_SERVICE,
-        name,
-    )
+/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException` and body
+/// `code` `DoesNotExist` — whose message is entirely FIXED text
+/// (`crate::scaffolded::SPECIFIED_RESOURCE_DOES_NOT_EXIST_MESSAGE`).
+///
+/// The region scopes the LOOKUP (the modelled `serviceName` documentation), and
+/// neither it nor the identifier the request carried appears in the sentence: this
+/// reader states that what was named is not there and nothing more, which is why
+/// this builder takes no argument.
+fn not_found() -> GetContainerServicesError {
+    crate::scaffolded::Scaffolded::specified_resource_does_not_exist()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

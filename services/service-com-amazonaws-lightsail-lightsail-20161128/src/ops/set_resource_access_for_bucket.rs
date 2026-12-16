@@ -207,10 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this Region holds no bucket under addresses nothing to set access
             // for.
             if store.bucket(&region, &input.bucket_name).is_none() {
-                return Err(not_found(
-                    crate::state::RESOURCE_TYPE_BUCKET,
-                    &input.bucket_name,
-                ));
+                return Err(not_found(&input.bucket_name));
             }
 
             // "The name of the Lightsail instance for which to set bucket
@@ -221,9 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let instance = store
                 .instance(&input.resource_name)
                 .filter(|instance| instance.location.region_name == region)
-                .ok_or_else(|| {
-                    not_found(crate::state::RESOURCE_TYPE_INSTANCE, &input.resource_name)
-                })?;
+                .ok_or_else(|| not_found(&input.resource_name))?;
             let instance_state = instance.state;
             // From the member's own documentation: "The instance must be in a
             // running or stopped state." An instance still coming up or going
@@ -238,10 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let Some(bucket) = store.bucket_mut(&region, &input.bucket_name) else {
                 // Unreachable: the bucket was read above under this same lock.
-                return Err(not_found(
-                    crate::state::RESOURCE_TYPE_BUCKET,
-                    &input.bucket_name,
-                ));
+                return Err(not_found(&input.bucket_name));
             };
             // The grant lives on the BUCKET's record — it is what the bucket
             // reports as `resourcesReceivingAccess` and what a delete counts —
@@ -309,12 +301,18 @@ fn invalid(message: String) -> SetResourceAccessForBucketError {
     .into()
 }
 
-/// No resource of that type and name is stored in this Region: Lightsail's
-/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist` and a message naming the resource type and the requested
-/// name.
-fn not_found(resource_type: &str, name: &str) -> SetResourceAccessForBucketError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(resource_type, name)
+/// An identifier this request carried resolves to no resource this account holds
+/// in this Region — the bucket it acts on, or the instance whose access it sets.
+/// Either way it is the refusal every operation of the bucket surface answers that
+/// condition with: HTTP 400, wire error `NotFoundException`, the modelled
+/// exception's own name in the body's `code` and the braced identifier as the
+/// message (`crate::scaffolded::requested_resource_not_found_message`).
+///
+/// The sentence names no resource type, so the identifier it carries is the only
+/// thing that tells the two refusals apart — which is what the request itself
+/// states, since each of the two names is carried in its own member.
+fn not_found(name: &str) -> SetResourceAccessForBucketError {
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

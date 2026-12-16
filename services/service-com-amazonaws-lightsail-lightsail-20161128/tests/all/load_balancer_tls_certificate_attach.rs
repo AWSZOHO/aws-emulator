@@ -688,7 +688,7 @@ async fn an_attached_certificate_is_in_use_by_the_load_balancer() {
 // ---------------------------------------------------------------------------
 
 /// One `AttachLoadBalancerTlsCertificate` request that names something the
-/// account does not hold, and which resource type the refusal must name.
+/// account does not hold, and what the refusal must say.
 #[derive(Debug, Clone, Copy)]
 struct Refusal {
     case: &'static str,
@@ -696,8 +696,11 @@ struct Refusal {
     region: &'static str,
     load_balancer: &'static str,
     certificate: &'static str,
-    /// The `ResourceType` the `DoesNotExist` message must name.
-    names_type: &'static str,
+    /// The `ResourceType` the message must name, for a refusal about the load
+    /// balancer itself, and `None` where the refusal is about the ASSOCIATION
+    /// between the two names the request carried — a certificate this load
+    /// balancer does not hold — which names no resource type at all.
+    names_type: Option<&'static str>,
     /// The name that message must carry.
     names: &'static str,
 }
@@ -714,7 +717,7 @@ const REFUSALS: &[Refusal] = &[
         region: HELD_REGION,
         load_balancer: "absent-lb",
         certificate: HELD_CERTIFICATE,
-        names_type: LOAD_BALANCER_RESOURCE_TYPE,
+        names_type: Some(LOAD_BALANCER_RESOURCE_TYPE),
         names: "absent-lb",
     },
     Refusal {
@@ -722,7 +725,7 @@ const REFUSALS: &[Refusal] = &[
         region: HELD_REGION,
         load_balancer: HELD_LOAD_BALANCER,
         certificate: "other-cert",
-        names_type: CERTIFICATE_RESOURCE_TYPE,
+        names_type: None,
         names: "other-cert",
     },
     Refusal {
@@ -730,7 +733,7 @@ const REFUSALS: &[Refusal] = &[
         region: HELD_REGION,
         load_balancer: "bare-lb",
         certificate: HELD_CERTIFICATE,
-        names_type: CERTIFICATE_RESOURCE_TYPE,
+        names_type: None,
         names: HELD_CERTIFICATE,
     },
     Refusal {
@@ -738,7 +741,7 @@ const REFUSALS: &[Refusal] = &[
         region: "eu-central-1",
         load_balancer: HELD_LOAD_BALANCER,
         certificate: HELD_CERTIFICATE,
-        names_type: LOAD_BALANCER_RESOURCE_TYPE,
+        names_type: Some(LOAD_BALANCER_RESOURCE_TYPE),
         names: HELD_LOAD_BALANCER,
     },
 ];
@@ -797,12 +800,25 @@ async fn attach_load_balancer_tls_certificate_refuses_what_the_account_does_not_
             "case {case}: expected the DoesNotExist body code, got {body:?}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains(refusal.names_type) && message.contains(refusal.names),
-            "case {case}: expected a message naming the {} '{}', got {message:?}",
-            refusal.names_type,
-            refusal.names
-        );
+        match refusal.names_type {
+            Some(resource_type) => assert!(
+                message.contains(resource_type) && message.contains(refusal.names),
+                "case {case}: expected a message naming the {resource_type} '{}', got \
+                 {message:?}",
+                refusal.names
+            ),
+            // The certificate is addressed per load balancer, so what the service
+            // reports is the missing ASSOCIATION — the same sentence the delete
+            // answers for the same condition.
+            None => assert_eq!(
+                message,
+                crate::load_balancer_tls_certificate_delete::not_associated_message(
+                    refusal.names,
+                    refusal.load_balancer
+                ),
+                "case {case}: expected the association sentence, got {message:?}"
+            ),
+        }
 
         // Every refused attach attaches nothing: the held certificate is still
         // unattached and its load balancer still serves plain HTTP.

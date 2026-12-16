@@ -559,13 +559,14 @@ async fn a_refused_update_changes_nothing_of_the_stored_record() {
             "case {case}: expected one of {:?}, got {code:?} in {body:?}",
             refusal.codes
         );
-        // Lightsail answers a name it cannot find with `DoesNotExist` in the
-        // body, which is what an SDK client branches on.
+        // A bucket operation answers a name it cannot find with the modelled
+        // exception's own name in the body's `code`, which is what an SDK client
+        // branches on.
         if code == "NotFoundException" {
             assert_eq!(
                 body["code"].as_str(),
-                Some("DoesNotExist"),
-                "case {case}: expected the DoesNotExist envelope, got {body:?}"
+                Some("NotFoundException"),
+                "case {case}: expected the bucket not-found envelope, got {body:?}"
             );
         }
         let after = read(&emulator, name, true).await;

@@ -57,9 +57,10 @@ const RESOURCE_TYPE_BUCKET: &str = "Bucket";
 /// enum.
 const SUCCEEDED: &str = "Succeeded";
 
-/// The value Lightsail puts in a not-found body's `code` member, which a
-/// Lightsail SDK client branches on rather than on the HTTP status.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
+/// The value a bucket operation puts in a not-found body's `code` member, which a
+/// Lightsail SDK client branches on rather than on the HTTP status: the modelled
+/// exception's own name.
+const NOT_FOUND_CODE: &str = "NotFoundException";
 
 /// The published object-storage plans, cheapest first, as ids of the service's
 /// catalog (`GetBucketBundles`).
@@ -608,7 +609,8 @@ struct Refusal {
     region: &'static str,
     /// The wire error code (`__type`) the refusal carries.
     error: &'static str,
-    /// Whether the body carries Lightsail's `DoesNotExist` code.
+    /// Whether the body carries the bucket surface's missing-resource code — the
+    /// modelled exception's own name.
     does_not_exist: bool,
     /// A fragment the message has to name, so the caller can fix the request from
     /// the text alone.
@@ -696,8 +698,8 @@ async fn a_bundle_update_the_rules_do_not_allow_changes_nothing() {
         if refusal.does_not_exist {
             assert_eq!(
                 body["code"].as_str(),
-                Some(DOES_NOT_EXIST),
-                "case {case}: expected the {DOES_NOT_EXIST} code, got {body:?}"
+                Some(NOT_FOUND_CODE),
+                "case {case}: expected the {NOT_FOUND_CODE} code, got {body:?}"
             );
         }
         assert!(

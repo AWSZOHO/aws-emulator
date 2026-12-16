@@ -476,8 +476,9 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
 
 /// RULE: a bucket and an instance are resources of ONE Region, so a grant is made
 /// between two resources of the Region the request is made in — a name that
-/// addresses neither there is the service's `DoesNotExist` refusal, and a refused
-/// request changes nothing.
+/// addresses neither there is the bucket surface's not-found refusal, which states
+/// that the identifier it was handed resolves to nothing, and a refused request
+/// changes nothing.
 #[tokio::test]
 async fn a_grant_is_between_two_resources_of_one_region() {
     let emulator = Emulator::new();
@@ -487,9 +488,12 @@ async fn a_grant_is_between_two_resources_of_one_region() {
     create_instance(&emulator, "us-east-2a", "regional-access-instance", "running").await;
     create_instance(&emulator, "eu-central-1a", "elsewhere-access-instance", "running").await;
 
-    // (case, the Region the call is made in, the bucket, the instance, the
-    // resource type the refusal must name) — every way a request can name a
-    // resource the Region it is made in does not hold.
+    // (case, the Region the call is made in, the bucket, the instance, which of
+    // the two identifiers the refusal must name) — every way a request can name a
+    // resource the Region it is made in does not hold. The refusal's sentence
+    // names no resource type, so the last column only says WHICH of the two names
+    // the request carried is the one that resolves to nothing: the bucket is
+    // resolved first, so a request naming neither reports the bucket's.
     let absent: &[(&str, Option<&str>, &str, &str, &str)] = &[
         (
             "a bucket that was never created",
@@ -534,7 +538,12 @@ async fn a_grant_is_between_two_resources_of_one_region() {
             "Bucket",
         ),
     ];
-    for (case, region, bucket, instance, resource_type) in absent {
+    for (case, region, bucket, instance, unresolved_kind) in absent {
+        let unresolved = if *unresolved_kind == "Bucket" {
+            bucket
+        } else {
+            instance
+        };
         let (status, missing) = set_access(&emulator, *region, bucket, instance, ALLOW).await;
         assert_eq!(
             status, 400,
@@ -547,23 +556,16 @@ async fn a_grant_is_between_two_resources_of_one_region() {
         );
         assert_eq!(
             missing["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case}: expected the body code DoesNotExist, got {missing:?}"
+            Some("NotFoundException"),
+            "case {case}: expected the body code NotFoundException, got {missing:?}"
         );
         assert_eq!(
             missing["message"].as_str(),
             Some(
-                crate::instance_lifecycle::does_not_exist_message(
-                    resource_type,
-                    if *resource_type == "Bucket" {
-                        bucket
-                    } else {
-                        instance
-                    },
-                )
-                .as_str()
+                crate::bucket_refusal_wording::requested_resource_not_found(unresolved).as_str()
             ),
-            "case {case}: expected the message to name the missing resource, got {missing:?}"
+            "case {case}: expected the message to name the unresolved {unresolved}, got \
+             {missing:?}"
         );
         assert_eq!(
             granted(&emulator, Some("us-east-2"), "regional-access-bucket").await,

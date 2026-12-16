@@ -189,16 +189,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No container service of that name is stored in that region: Lightsail's
-/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist` and a message naming the resource type and the requested
-/// name. The region scopes the LOOKUP, but it is not part of the message: the
-/// identifier the message names is the one the request carried.
+/// No container service of that name is stored in that region.
+///
+/// This operation does NOT answer that with the `DoesNotExist` envelope the
+/// container-service READER uses: an operation that reports a service's OWN
+/// records — its deployments here, its metric series in
+/// `super::get_container_service_metric_data` — refuses a service name it cannot
+/// resolve with the modelled `InvalidInputException`, carrying the
+/// missing-resource discriminator in `code`
+/// (`crate::scaffolded::invalid_input_does_not_exist`) and the message built from
+/// the request: fixed text around the identifier it carried, quoted
+/// (`crate::scaffolded::resource_with_name_does_not_exist_message`). The region
+/// scopes the LOOKUP, but it is not part of the message.
 fn not_found(name: &str) -> GetContainerServiceDeploymentsError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_CONTAINER_SERVICE,
-        name,
+    GetContainerServiceDeploymentsErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_does_not_exist(
+            crate::scaffolded::resource_with_name_does_not_exist_message(name),
+        ),
     )
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

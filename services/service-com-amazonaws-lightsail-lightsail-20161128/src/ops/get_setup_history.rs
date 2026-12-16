@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // an empty history — which would say "this instance has never had a
             // certificate set up" about an instance that does not exist.
             if store.instance(&name).is_none() {
-                return Err(not_found(&name));
+                return Err(not_found());
             }
             let (setup_history, next_page_token) = store
                 .setup_history_page(&name, page_token)
@@ -197,14 +197,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No instance of that name is stored: Lightsail's `DoesNotExist` rejection —
-/// HTTP 400, wire error `NotFoundException`, body `code` `DoesNotExist` and a
-/// message naming the resource type and the requested name.
-fn not_found(name: &str) -> GetSetupHistoryError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_INSTANCE,
-        name,
-    )
+/// No instance of that name is stored.
+///
+/// This operation does NOT answer that with the `DoesNotExist` envelope the
+/// resource readers use: a setup-history read naming a resource it cannot resolve
+/// is refused as the invalid input it is — the modelled `InvalidInputException`,
+/// HTTP 400, the exception's own name in the body `code`
+/// (`crate::scaffolded::invalid_input_rule`) and the service's fixed
+/// `crate::scaffolded::REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`, the same refusal the
+/// GUI-session calls answer an unresolvable `resourceName` with. The message takes
+/// no part of the request: it names no resource, no resource type and no
+/// identifier, so this builder needs none.
+fn not_found() -> GetSetupHistoryError {
+    GetSetupHistoryErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::scaffolded::REQUESTED_RESOURCE_NOT_FOUND_MESSAGE,
+    ))
+    .into()
 }
 
 /// The token names no record of this resource's history: "To get a page token,

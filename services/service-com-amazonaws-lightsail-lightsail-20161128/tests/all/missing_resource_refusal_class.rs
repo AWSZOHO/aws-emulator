@@ -19,12 +19,13 @@
 //!   type and no id;
 //! * `GetContainerServiceMetricData` refuses an unresolvable `serviceName` with
 //!   that same exception, and its message is built from the request: fixed text
-//!   around the identifier it carried, quoted;
+//!   around the identifier it carried, quoted — the refusal
+//!   `GetContainerServiceDeployments` answers too, since both report a service's
+//!   OWN records;
 //! * the resource readers keep the service's `DoesNotExist` envelope
-//!   (`NotFoundException` over HTTP 400, `code` `DoesNotExist`, "The
-//!   &lt;ResourceType&gt; does not exist: &lt;name&gt;") for exactly the same
-//!   condition — the control that makes the first two a per-operation fact rather
-//!   than a service-wide one.
+//!   (`NotFoundException` over HTTP 400, `code` `DoesNotExist`) for exactly the
+//!   same condition — the control that makes the first two a per-operation fact
+//!   rather than a service-wide one.
 //!
 //! So each case is a TABLE: one row per operation, crossed with identifiers
 //! differing in length, case, digits and separators, plus the created-then-deleted
@@ -57,13 +58,16 @@ const DOES_NOT_EXIST: &str = "DoesNotExist";
 /// part of it, which is the point of the "discloses nothing" assertion below.
 const REQUESTED_RESOURCE_NOT_FOUND: &str = "Requested resource not found.";
 
-/// The message the container-service metric read refuses an unresolvable service
-/// with: fixed text around the identifier the request carried, quoted with double
-/// quotes.
+/// The message the operations that report a container service's OWN records refuse
+/// an unresolvable service with: fixed text around the identifier the request
+/// carried, quoted with double quotes.
 ///
-/// SOURCE: the recorded refusal of a `GetContainerServiceMetricData` naming a
-/// container service the account does not hold.
-fn missing_service_message(name: &str) -> String {
+/// SOURCE: the recorded refusals of a `GetContainerServiceMetricData` and of a
+/// `GetContainerServiceDeployments` naming a container service the account does
+/// not hold.
+///
+/// `pub(crate)` so every suite about this refusal takes the one statement of it.
+pub(crate) fn missing_service_message(name: &str) -> String {
     format!(r#"Resource with name "{name}" does not exist."#)
 }
 
@@ -288,38 +292,49 @@ pub(crate) async fn assert_instance_reader_does_not_exist(
 // The container-service metric class
 // ---------------------------------------------------------------------------
 
-/// RULE: `GetContainerServiceMetricData` naming a container service the account
-/// does not hold in the request's region is refused with the modelled
+/// RULE: an operation that reports a container service's OWN records — its
+/// metric series and its deployment history — naming a service the account does
+/// not hold in the request's region is refused with the modelled
 /// `InvalidInputException`, whose message is the service's fixed sentence around
 /// the identifier the request carried, quoted.
 #[tokio::test]
 async fn a_container_metric_read_on_an_unresolvable_service_is_refused_as_invalid_input() {
     let emulator = Emulator::new();
 
+    type Body = fn(&str) -> Value;
+    // The two operations that report a service's own records, each addressing it
+    // by `serviceName`.
+    let readers: &[(&str, Body)] = &[
+        ("GetContainerServiceMetricData", container_metric_body),
+        ("GetContainerServiceDeployments", |service| {
+            json!({"serviceName": service})
+        }),
+    ];
+
     for service in MISSING_SERVICES {
-        let case = format!("GetContainerServiceMetricData on {service:?}");
-        let (status, body) = emulator
-            .call("GetContainerServiceMetricData", container_metric_body(service))
-            .await;
-        assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400, got {status} {body:?}"
-        );
-        assert_eq!(
-            error_code(&body),
-            INVALID_INPUT,
-            "case {case}: expected the wire error {INVALID_INPUT}, got {body:?}"
-        );
-        let want = missing_service_message(service);
-        assert_eq!(
-            body["message"].as_str(),
-            Some(want.as_str()),
-            "case {case}: expected the message {want:?}, got {body:?}"
-        );
+        for (operation, body) in readers {
+            let case = format!("{operation} on {service:?}");
+            let (status, answered) = emulator.call(operation, body(service)).await;
+            assert_eq!(
+                status, 400,
+                "case {case}: expected HTTP 400, got {status} {answered:?}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                INVALID_INPUT,
+                "case {case}: expected the wire error {INVALID_INPUT}, got {answered:?}"
+            );
+            let want = missing_service_message(service);
+            assert_eq!(
+                answered["message"].as_str(),
+                Some(want.as_str()),
+                "case {case}: expected the message {want:?}, got {answered:?}"
+            );
+        }
 
         // The CONTROL: the container service READER answers the same missing
         // service with the service's `DoesNotExist` envelope, so the refusal
-        // above belongs to the metric read rather than to the kind of resource.
+        // above belongs to those operations rather than to the kind of resource.
         let (status, read) = emulator
             .call("GetContainerServices", json!({"serviceName": service}))
             .await;
@@ -335,8 +350,8 @@ async fn a_container_metric_read_on_an_unresolvable_service_is_refused_as_invali
         );
         assert_eq!(
             read["message"].as_str(),
-            Some(does_not_exist_message("ContainerService", service).as_str()),
-            "case GetContainerServices on {service:?}: expected the resource-type/name message, \
+            Some(crate::container_service_lifecycle::SPECIFIED_RESOURCE_DOES_NOT_EXIST),
+            "case GetContainerServices on {service:?}: expected the reader's fixed sentence, \
              got {read:?}"
         );
     }

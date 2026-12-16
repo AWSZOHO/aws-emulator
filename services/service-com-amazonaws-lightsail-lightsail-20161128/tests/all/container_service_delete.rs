@@ -246,6 +246,32 @@ fn assert_does_not_exist(case: &str, name: &str, status: u16, refused: &Value) {
     );
 }
 
+/// Assert that `refused` is the container-service READER's refusal of a name it
+/// resolves to nothing: the same `DoesNotExist` envelope, worded as the fixed
+/// sentence that names neither the identifier nor the resource type
+/// (`crate::container_service_lifecycle::SPECIFIED_RESOURCE_DOES_NOT_EXIST`).
+fn assert_reader_does_not_exist(case: &str, status: u16, refused: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case}: expected HTTP 400, got {status} {refused:?}"
+    );
+    assert_eq!(
+        error_code(refused),
+        NOT_FOUND,
+        "case {case}: expected the {NOT_FOUND} wire code, got {refused:?}"
+    );
+    assert_eq!(
+        refused["code"].as_str(),
+        Some(DOES_NOT_EXIST),
+        "case {case}: expected the {DOES_NOT_EXIST} body code, got {refused:?}"
+    );
+    assert_eq!(
+        refused["message"].as_str(),
+        Some(crate::container_service_lifecycle::SPECIFIED_RESOURCE_DOES_NOT_EXIST),
+        "case {case}: expected the reader's fixed sentence, got {refused:?}"
+    );
+}
+
 /// Assert that `body` is `DeleteContainerService`'s success: HTTP 200 — the
 /// status this RPC protocol answers, the model's `@http` `code` being inert —
 /// carrying no output member, the modelled `DeleteContainerServiceResult`
@@ -512,7 +538,7 @@ async fn a_delete_removes_the_whole_record_and_nothing_else() {
                 json!({"serviceName": row.name}),
             )
             .await;
-        assert_does_not_exist(case, row.name, read_status, &read);
+        assert_reader_does_not_exist(case, read_status, &read);
         let (images_status, images) = emulator
             .call(
                 region,
@@ -708,8 +734,9 @@ async fn a_name_that_addresses_no_container_service_is_refused() {
 
         let (status, refused) = emulator.delete(row.region, row.name).await;
         assert_does_not_exist(case, row.name, status, &refused);
-        // The delete's refusal of a name is the one the READER answers for it:
-        // one `DoesNotExist` envelope serves the whole service.
+        // The delete's refusal and the READER's are both the service's
+        // `DoesNotExist` envelope for that name, each worded the way that
+        // operation words it.
         let (read_status, read) = emulator
             .call(
                 row.region,
@@ -717,12 +744,7 @@ async fn a_name_that_addresses_no_container_service_is_refused() {
                 json!({"serviceName": row.name}),
             )
             .await;
-        assert_eq!(
-            (status, refused["message"].as_str()),
-            (read_status, read["message"].as_str()),
-            "case {case}: expected the delete's refusal to match the reader's, got {refused:?} \
-             against {read:?}"
-        );
+        assert_reader_does_not_exist(case, read_status, &read);
 
         // The refused call removed nothing: the Region it was made in holds the
         // same services it did, and a service held elsewhere is still held.

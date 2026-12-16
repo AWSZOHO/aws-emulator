@@ -8,18 +8,18 @@
 //! for instances, applied to the bucket surface: when Lightsail cannot find what
 //! a request names it answers **HTTP 400** with the wire error
 //! `NotFoundException` and a `message` built from the request. WHICH sentence, and
-//! which discriminator the body's `code` carries, follows the operation: an
-//! operation that acts ON the record names the resource type and the name (`code`
-//! `DoesNotExist`, `The <ResourceType> does not exist: <name>`), while a bucket
-//! READ states only that the identifier resolves to nothing (`code`
-//! `NotFoundException`, `Requested resource not found: {<name>}`) — and so does a
-//! call handed an identifier the service resolves INSIDE a bucket, an access key
-//! id, which is not a resource of the modelled `ResourceType` enum at all. The
-//! model declares `@httpError(404)`
+//! which discriminator the body's `code` carries, follows the operation — and on
+//! the bucket surface every operation answers the SAME one, reporting and
+//! mutating alike: `code` `NotFoundException`, the modelled exception's own name,
+//! and `Requested resource not found: {<identifier>}`, which states only that the
+//! identifier the request carried resolves to nothing and names no resource type.
+//! It is the same sentence whichever of the identifiers a bucket request carries
+//! resolves to nothing — the bucket's own name, or an access key id the service
+//! resolves INSIDE a bucket, which is not a resource of the modelled
+//! `ResourceType` enum at all. The model declares `@httpError(404)`
 //! on `NotFoundException`, but a Lightsail SDK client maps the failure from the
 //! body's `code`, and the recorded endpoint answers 400 — so 400 is the wire
-//! status, and it is the same envelope on every path, reporting or mutating, for
-//! every resource type the service serves.
+//! status.
 //!
 //! So every case is a TABLE: one row per bucket operation that resolves an
 //! identifier against the bucket RECORD, crossed with names that differ in length
@@ -29,10 +29,9 @@
 //! deleted-then-read path. Refusals are also asserted to change nothing a later
 //! caller sees.
 //!
-//! The bucket READERS are the one exception to the wording above and have their own
-//! suite (`bucket_refusal_wording.rs`): an operation that REPORTS a bucket's state
-//! states that the identifier it was handed resolves to nothing rather than naming
-//! the resource type.
+//! The bucket READERS answer the same envelope and have their own suite
+//! (`bucket_refusal_wording.rs`), which crosses it with the two ways a name that
+//! once worked stops resolving.
 //!
 //! The HTTP harness is the one `instance_lifecycle.rs` already has.
 
@@ -41,31 +40,25 @@ use serde_json::{json, Value};
 use crate::instance_lifecycle::{error_code, Emulator};
 
 /// The body member `code` Lightsail sets on a rejection whose cause is that what
-/// the request names does not exist.
+/// the request names does not exist, on the operations that name the resource type
+/// in their message — a different discriminator from the one the bucket surface
+/// reports, and named here for the case that asserts a constraint refusal is
+/// neither.
 const DOES_NOT_EXIST: &str = "DoesNotExist";
 
-/// The bucket operations whose recorded refusal names ONLY the identifier it could
-/// not resolve: the bucket READS. They answer the modelled exception's own name in
-/// `code` and the service's "Requested resource not found" sentence, where the
-/// operations that act on the record name the resource type instead.
-const READS_NAMING_ONLY_THE_IDENTIFIER: &[&str] = &["GetBuckets"];
-
-/// The `(code, message)` pair the refusal of `operation` on the unresolvable
-/// bucket `name` carries.
+/// The `(code, message)` pair the refusal of any bucket operation on the
+/// unresolvable bucket `name` carries.
 ///
-/// Two wordings, and which one a refusal carries follows the OPERATION: a bucket
-/// read states only that the identifier it was handed resolves to nothing — fixed
-/// text around the braced name — while an operation that acts on the record names
-/// the resource type and the name.
-fn unresolved_bucket(operation: &str, name: &str) -> (&'static str, String) {
-    if READS_NAMING_ONLY_THE_IDENTIFIER.contains(&operation) {
-        (NOT_FOUND, format!("Requested resource not found: {{{name}}}"))
-    } else {
-        (
-            DOES_NOT_EXIST,
-            crate::instance_lifecycle::does_not_exist_message(BUCKET_RESOURCE_TYPE, name),
-        )
-    }
+/// ONE wording for the whole bucket surface: every bucket operation states that
+/// the identifier it was handed resolves to nothing — fixed text around the braced
+/// name, which `bucket_refusal_wording.rs` states once — and reports the modelled
+/// exception's own name in `code`, whether it reports a bucket's state or acts on
+/// its record.
+fn unresolved_bucket(name: &str) -> (&'static str, String) {
+    (
+        NOT_FOUND,
+        crate::bucket_refusal_wording::requested_resource_not_found(name),
+    )
 }
 
 /// The wire error code (awsJson `__type`) of that rejection: the modelled shape's
@@ -75,10 +68,6 @@ const NOT_FOUND: &str = "NotFoundException";
 /// The wire error code the centralized constraint walk refuses a request with,
 /// before any handler runs — a different failure from the one under test.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// The modelled `ResourceType` member a bucket is reported under, which is what
-/// the not-found message names.
-const BUCKET_RESOURCE_TYPE: &str = "Bucket";
 
 /// A published bucket bundle id, so a create in these cases is accepted for
 /// reasons that have nothing to do with the rule under test.
@@ -124,12 +113,9 @@ fn names_outside_the_bounds() -> Vec<String> {
 /// `(operation, the rest of the request body)` — every implemented one that acts
 /// ON the bucket record, reporting and mutating alike.
 ///
-/// The bucket READERS — `GetBuckets` and the bucket metric read — are deliberately
-/// absent: an operation that REPORTS a bucket's state states that the identifier
-/// it was handed resolves to nothing instead of naming the resource type, which is
-/// the other wording this service has for the condition
-/// (`Requested resource not found: {<bucketName>}`, pinned by
-/// `bucket_refusal_wording.rs` for both readers).
+/// The bucket READERS — `GetBuckets` and the bucket metric read — answer the same
+/// envelope and are tabled by `bucket_refusal_wording.rs` instead, which crosses
+/// it with the ways a name stops resolving.
 fn bucket_operations() -> Vec<(&'static str, Value)> {
     vec![
         ("GetBucketAccessKeys", json!({})),
@@ -229,8 +215,8 @@ async fn listed_names(emulator: &Emulator, region: Option<&str>) -> Vec<String> 
 // ---------------------------------------------------------------------------
 
 /// RULE: every bucket operation that resolves `bucketName` against the store
-/// answers the same `DoesNotExist` envelope when nothing of that name is stored,
-/// with a message naming the resource's `ResourceType` and the requested name.
+/// answers the same not-found envelope when nothing of that name is stored, with
+/// the message that states the identifier resolves to nothing.
 #[tokio::test]
 async fn every_unresolvable_bucket_name_answers_the_does_not_exist_envelope() {
     let emulator = Emulator::new();
@@ -242,7 +228,7 @@ async fn every_unresolvable_bucket_name_answers_the_does_not_exist_envelope() {
         for name in missing_names() {
             let case = format!("{operation} on {name:?}");
             let (status, body) = emulator.call(operation, request(&name, &extra)).await;
-            let (code, message) = unresolved_bucket(operation, &name);
+            let (code, message) = unresolved_bucket(&name);
             assert_not_found(&case, status, &body, code, &message);
         }
     }
@@ -319,7 +305,7 @@ async fn a_deleted_bucket_is_refused_like_one_that_never_existed() {
     for (operation, extra) in bucket_operations() {
         let case = format!("{operation} after the delete");
         let (status, body) = emulator.call(operation, request(name, &extra)).await;
-        let (code, message) = unresolved_bucket(operation, name);
+        let (code, message) = unresolved_bucket(name);
         assert_not_found(&case, status, &body, code, &message);
     }
 }
@@ -343,7 +329,7 @@ async fn a_bucket_of_another_region_answers_the_same_envelope() {
             let (status, body) = emulator
                 .call_in(Some(region), operation, request(name, extra))
                 .await;
-            let (code, message) = unresolved_bucket(operation, name);
+            let (code, message) = unresolved_bucket(name);
             assert_not_found(&case, status, &body, code, &message);
         }
     }
@@ -365,9 +351,8 @@ async fn a_bucket_of_another_region_answers_the_same_envelope() {
 
 /// RULE: the same envelope answers an identifier the service resolves INSIDE a
 /// resource it did find — an access key id the bucket does not hold — with the
-/// wording for a thing that is not a resource of the modelled `ResourceType`
-/// enum: the identifier it was handed, braced, and the modelled exception's own
-/// name in `code`; and the bucket keeps the keys it has.
+/// same sentence: the identifier it was handed, braced, and the modelled
+/// exception's own name in `code`; and the bucket keeps the keys it has.
 #[tokio::test]
 async fn an_access_key_the_bucket_does_not_hold_answers_the_same_envelope() {
     let emulator = Emulator::new();

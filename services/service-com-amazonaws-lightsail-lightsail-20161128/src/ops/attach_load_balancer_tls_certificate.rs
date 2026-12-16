@@ -237,7 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //   certificate, you can attach it to your load balancer".
             balancer
                 .attach_certificate(&certificate_name)
-                .map_err(|refusal| certificate_refusal(&certificate_name, refusal))?;
+                .map_err(|refusal| {
+                    certificate_refusal(&certificate_name, &load_balancer_name, refusal)
+                })?;
 
             // `operations` is a list because a Lightsail call can act on several
             // resources at once; this one attaches exactly one certificate, so
@@ -279,19 +281,27 @@ fn not_found(resource_type: &str, name: &str) -> AttachLoadBalancerTlsCertificat
 
 /// This operation's rendering of a certificate the store says this load balancer
 /// may not terminate HTTPS with: a name it holds no certificate under is the
-/// `DoesNotExist` envelope, and a certificate the certificate authority has not
-/// issued yet is the modelled `OperationFailureException` carrying the rule's
-/// own message — the same two renderings
-/// `AttachCertificateToDistribution` gives the same two refusals.
+/// `DoesNotExist` envelope worded as the ASSOCIATION that is missing
+/// (`crate::state::certificate_not_associated_with_load_balancer`, the sentence
+/// `DeleteLoadBalancerTlsCertificate` answers the same condition with, since a
+/// certificate of this family is addressed per load balancer), and a certificate
+/// the certificate authority has not issued yet is the modelled
+/// `OperationFailureException` carrying the rule's own message — the same two
+/// renderings `AttachCertificateToDistribution` gives the same two refusals.
 fn certificate_refusal(
     certificate_name: &str,
+    load_balancer_name: &str,
     refusal: crate::state::CertificateNotUsable,
 ) -> AttachLoadBalancerTlsCertificateError {
     match refusal {
-        crate::state::CertificateNotUsable::DoesNotExist => not_found(
-            crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
-            certificate_name,
-        ),
+        crate::state::CertificateNotUsable::DoesNotExist => {
+            crate::scaffolded::Scaffolded::does_not_exist(
+                crate::state::certificate_not_associated_with_load_balancer(
+                    certificate_name,
+                    load_balancer_name,
+                ),
+            )
+        }
         crate::state::CertificateNotUsable::NotIssued { status } => operation_failure(
             crate::state::certificate_not_issued_for_load_balancer(certificate_name, status),
         ),

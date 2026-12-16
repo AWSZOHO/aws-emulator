@@ -267,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `DoesNotExist` rejection, the same envelope every other not-found
             // path in this crate answers with.
             let Some(resolved) = resolved else {
-                return Err(not_found(&name, &region));
+                return Err(not_found(&name));
             };
             let (resource_type, location) = resolved?;
             // `operations` is a list because other Lightsail calls act on several
@@ -295,17 +295,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// No resource of this account is stored under that name: Lightsail's
 /// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist`, and a message built from the request.
+/// `code` `DoesNotExist`, and the message the crate's one owner of this wording
+/// states (`crate::scaffolded::resource_was_not_found_message`).
 ///
-/// The message names the request's own members rather than one resource type,
-/// because the request names a resource without saying what kind it is; the
-/// Region is in it because the resources whose identity includes one are resolved
-/// in the Region the call was made in. The wording `UntagResource` answers with,
-/// because it is the same lookup failing.
-fn not_found(name: &str, region: &str) -> TagResourceError {
-    crate::scaffolded::Scaffolded::does_not_exist(format!(
-        "resourceName '{name}' does not name a resource of this account in {region}"
-    ))
+/// The sentence names the request's own `resourceName` and nothing else — no
+/// resource type and no Region — because the request names a resource without
+/// saying what kind it is: one member stands for every type this service tags. The
+/// wording `UntagResource` answers with, because it is the same lookup failing.
+fn not_found(name: &str) -> TagResourceError {
+    crate::scaffolded::Scaffolded::does_not_exist(
+        crate::scaffolded::resource_was_not_found_message(name),
+    )
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

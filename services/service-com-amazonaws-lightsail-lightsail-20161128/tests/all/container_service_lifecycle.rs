@@ -49,6 +49,18 @@ const PUBLIC_PATH_PREFIX: &str = "/lightsail-container-service";
 /// modelled `serviceName` documentation's example (`ur4EXAMPLE2uq`).
 const DOMAIN_TOKEN_LEN: usize = 13;
 
+/// The whole message `GetContainerServices` refuses a request naming a service
+/// this account does not hold in the Region of the call with.
+///
+/// SOURCE: the recorded refusal of a `GetContainerServices` naming a service the
+/// account had deleted. Every character is fixed text: the recorded run's own
+/// service name is not part of it, which is what the "discloses nothing"
+/// assertion below pins.
+///
+/// `pub(crate)` so the sibling suites about this reader's refusal name it once
+/// here rather than carrying a copy.
+pub(crate) const SPECIFIED_RESOURCE_DOES_NOT_EXIST: &str = "The specified resource does not exist";
+
 /// One emulator with one Lightsail service mounted on one shared engine.
 struct Emulator {
     router: MultiServiceRouter,
@@ -1033,8 +1045,9 @@ async fn an_unsigned_request_is_served_in_the_default_region() {
 
 /// RULE: a well-formed name that names no stored container service in the
 /// region of the request is refused with the service's `DoesNotExist` envelope —
-/// HTTP 400, `NotFoundException`, body code `DoesNotExist` and a message naming
-/// the resource type and the requested name — never a 501 and never a hollow 200.
+/// HTTP 400, `NotFoundException`, body code `DoesNotExist` and the reader's fixed
+/// sentence, which names neither the identifier nor the resource type — never a
+/// 501 and never a hollow 200.
 #[tokio::test]
 async fn an_unknown_container_service_does_not_exist() {
     let emulator = Emulator::new();
@@ -1072,8 +1085,15 @@ async fn an_unknown_container_service_does_not_exist() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("ContainerService", name).as_str()),
-            "case {case}: expected the resource-type/name message, got {body:?}"
+            Some(SPECIFIED_RESOURCE_DOES_NOT_EXIST),
+            "case {case}: expected the reader's fixed sentence, got {body:?}"
+        );
+        assert!(
+            !body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(name)),
+            "case {case}: the sentence is fixed text, so it must not carry the identifier, got \
+             {body:?}"
         );
     }
 }

@@ -228,11 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No bucket of that name is stored in this Region: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
+/// No bucket of that name is stored in this Region: the same refusal the missing
+/// access key below earns, because it is the same condition — an identifier a
+/// bucket request carried that resolves to nothing. HTTP 400, wire error
+/// `NotFoundException`, the modelled exception's own name in the body's `code` and
+/// the braced identifier as the message.
 fn bucket_not_found(name: &str) -> DeleteBucketAccessKeyError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(crate::state::RESOURCE_TYPE_BUCKET, name)
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The bucket holds no access key carrying that id, so the request addresses

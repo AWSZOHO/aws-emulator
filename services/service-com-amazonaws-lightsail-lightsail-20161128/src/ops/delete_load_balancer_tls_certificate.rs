@@ -208,10 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let held = balancer
                 .certificate_index(&certificate_name)
                 .ok_or_else(|| {
-                    not_found(
-                        crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
-                        &certificate_name,
-                    )
+                    certificate_not_associated(&certificate_name, &load_balancer_name)
                 })?;
             let is_attached = balancer
                 .certificates
@@ -281,10 +278,31 @@ fn operation_failure(message: String) -> DeleteLoadBalancerTlsCertificateError {
 /// The request names a resource this account does not hold: Lightsail's
 /// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
 /// `code` `DoesNotExist` and a message naming the resource type and the
-/// requested name. Deleting the same certificate twice therefore fails the
-/// second time rather than reporting a deletion that did not happen.
+/// requested name.
 fn not_found(resource_type: &str, name: &str) -> DeleteLoadBalancerTlsCertificateError {
     crate::scaffolded::Scaffolded::resource_does_not_exist(resource_type, name)
+}
+
+/// The load balancer this request names holds no certificate under the name it
+/// addressed one by: the same `DoesNotExist` envelope, worded as what the service
+/// reports for this condition — that the certificate is not associated with THAT
+/// load balancer (`crate::state::certificate_not_associated_with_load_balancer`)
+/// rather than that no certificate of the name exists.
+///
+/// The distinction is the caller's remedy: a certificate of this family is
+/// addressed per load balancer, so the same name may well be held by another one,
+/// and deleting the same certificate twice fails the second time because the
+/// pairing is gone — not because the account never had the certificate.
+fn certificate_not_associated(
+    certificate_name: &str,
+    load_balancer_name: &str,
+) -> DeleteLoadBalancerTlsCertificateError {
+    crate::scaffolded::Scaffolded::does_not_exist(
+        crate::state::certificate_not_associated_with_load_balancer(
+            certificate_name,
+            load_balancer_name,
+        ),
+    )
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

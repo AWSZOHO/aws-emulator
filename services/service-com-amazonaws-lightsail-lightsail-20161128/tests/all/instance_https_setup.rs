@@ -818,36 +818,55 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
 }
 
 /// RULE: both operations resolve their resource name against the store, so a name
-/// that was never created — or has since been deleted — is refused with the
-/// service's `DoesNotExist` envelope and nothing is recorded.
+/// that was never created — or has since been deleted — is refused and nothing is
+/// recorded; each in the class the service answers for THAT operation, which is
+/// the `DoesNotExist` envelope naming the resource type for the setup call and the
+/// invalid-input refusal with the fixed not-found sentence for the history read.
 #[tokio::test]
 async fn an_unknown_resource_answers_the_does_not_exist_envelope() {
     let emulator = Emulator::new();
     let domain_names = ACCEPTED[0].domain_names();
 
     for name in MISSING_NAMES {
-        for (operation, body) in [
-            ("SetupInstanceHttps", setup_body(name, &domain_names)),
-            ("GetSetupHistory", json!({"resourceName": name})),
-        ] {
-            let (status, answered) = emulator.call(operation, body).await;
-            assert_eq!(
-                (
-                    status,
-                    error_code(&answered),
-                    answered["code"].as_str(),
-                    answered["message"].as_str(),
-                ),
-                (
-                    400,
-                    "NotFoundException".to_string(),
-                    Some("DoesNotExist"),
-                    Some(crate::instance_lifecycle::does_not_exist_message("Instance", name).as_str()),
-                ),
-                "case {operation} on {name:?}: expected the DoesNotExist envelope naming \
-                 the resource type and the requested name, got {status} {answered:?}"
-            );
-        }
+        let (status, answered) = emulator
+            .call("SetupInstanceHttps", setup_body(name, &domain_names))
+            .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered),
+                answered["code"].as_str(),
+                answered["message"].as_str(),
+            ),
+            (
+                400,
+                "NotFoundException".to_string(),
+                Some("DoesNotExist"),
+                Some(crate::instance_lifecycle::does_not_exist_message("Instance", name).as_str()),
+            ),
+            "case SetupInstanceHttps on {name:?}: expected the DoesNotExist envelope naming \
+             the resource type and the requested name, got {status} {answered:?}"
+        );
+
+        let (status, answered) = emulator
+            .call("GetSetupHistory", json!({"resourceName": name}))
+            .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered),
+                answered["code"].as_str(),
+                answered["message"].as_str(),
+            ),
+            (
+                400,
+                "InvalidInputException".to_string(),
+                Some("InvalidInputException"),
+                Some(crate::gui_session_start::REQUESTED_RESOURCE_NOT_FOUND),
+            ),
+            "case GetSetupHistory on {name:?}: expected the invalid-input refusal with the \
+             fixed not-found sentence, got {status} {answered:?}"
+        );
     }
 
     // A deleted instance is refused exactly like one that never existed, even
@@ -862,17 +881,23 @@ async fn an_unknown_resource_answers_the_does_not_exist_envelope() {
     emulator
         .ok("DeleteInstance", json!({"instanceName": name}))
         .await;
-    for operation in ["SetupInstanceHttps", "GetSetupHistory"] {
-        let body = if operation == "SetupInstanceHttps" {
-            setup_body(name, &domain_names)
-        } else {
-            json!({"resourceName": name})
-        };
+    for (operation, body, code) in [
+        (
+            "SetupInstanceHttps",
+            setup_body(name, &domain_names),
+            "DoesNotExist",
+        ),
+        (
+            "GetSetupHistory",
+            json!({"resourceName": name}),
+            "InvalidInputException",
+        ),
+    ] {
         let (status, answered) = emulator.call(operation, body).await;
         assert_eq!(
             (status, answered["code"].as_str()),
-            (400, Some("DoesNotExist")),
-            "case {operation} after the delete: expected the DoesNotExist envelope, got \
+            (400, Some(code)),
+            "case {operation} after the delete: expected the body code {code}, got \
              {status} {answered:?}"
         );
     }

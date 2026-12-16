@@ -443,7 +443,7 @@ async fn a_bucket_access_key_is_minted_read_back_and_deleted_per_bucket() {
 }
 
 /// Every operation on an access key is about ONE bucket of ONE Region: a bucket
-/// name that names nothing is the service's `DoesNotExist` refusal, and a key of
+/// name that names nothing is the bucket surface's not-found refusal, and a key of
 /// one bucket is neither reported nor deleted through another bucket's name or
 /// another Region's.
 #[tokio::test]
@@ -482,8 +482,8 @@ async fn an_access_key_belongs_to_one_bucket_in_one_region() {
         );
         assert_eq!(
             missing["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case}: expected the body code DoesNotExist, got {missing:?}"
+            Some("NotFoundException"),
+            "case {case}: expected the body code NotFoundException, got {missing:?}"
         );
     }
 
@@ -592,8 +592,8 @@ async fn an_access_key_belongs_to_one_bucket_in_one_region() {
         );
         assert_eq!(
             missing["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case}: expected the body code DoesNotExist, got {missing:?}"
+            Some("NotFoundException"),
+            "case {case}: expected the body code NotFoundException, got {missing:?}"
         );
     }
     assert_eq!(

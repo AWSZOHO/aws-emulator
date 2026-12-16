@@ -13,8 +13,10 @@
 //! being created and the ones that ran before — newest version first, each
 //! carrying the configuration of the request that created it and the state it is
 //! in. A service that has never been deployed to reports an EMPTY list, and a
-//! name the request's region holds no container service under is the service's
-//! `DoesNotExist` rejection.
+//! name the request's region holds no container service under is refused as the
+//! invalid input it is — the modelled `InvalidInputException` with the sentence
+//! that quotes the name the request carried, the refusal this operation shares
+//! with the container-service metric read.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -590,17 +592,17 @@ async fn the_history_is_the_one_of_the_service_in_the_requests_region() {
     );
     assert_eq!(
         error_code(&refused),
-        "NotFoundException",
-        "case a region holding no such service: expected the NotFoundException wire code, got \
-         {refused:?}"
+        "InvalidInputException",
+        "case a region holding no such service: expected the InvalidInputException wire code, \
+         got {refused:?}"
     );
 }
 
-/// RULE: a name the request's region holds no container service under is the
-/// service's `DoesNotExist` rejection — HTTP 400, the `NotFoundException` wire
-/// code, the `DoesNotExist` body code and a message naming the resource type and
-/// the name the request carried — which is a different answer from the empty
-/// history of a service that exists and has never been deployed to.
+/// RULE: a name the request's region holds no container service under is refused
+/// as invalid input — HTTP 400, the `InvalidInputException` wire code, the
+/// missing-resource body code and the sentence that quotes the name the request
+/// carried — which is a different answer from the empty history of a service that
+/// exists and has never been deployed to.
 #[tokio::test]
 async fn a_name_no_service_is_held_under_is_refused() {
     let emulator = Emulator::new();
@@ -637,8 +639,8 @@ async fn a_name_no_service_is_held_under_is_refused() {
         );
         assert_eq!(
             error_code(&refused),
-            "NotFoundException",
-            "case {case}: expected the NotFoundException wire code, got {refused:?}"
+            "InvalidInputException",
+            "case {case}: expected the InvalidInputException wire code, got {refused:?}"
         );
         assert_eq!(
             refused["code"].as_str(),
@@ -647,9 +649,11 @@ async fn a_name_no_service_is_held_under_is_refused() {
         );
         assert_eq!(
             refused["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("ContainerService", name).as_str()),
-            "case {case}: expected the message to name the resource type and the name the \
-             request carried, got {refused:?}"
+            Some(
+                crate::missing_resource_refusal_class::missing_service_message(name).as_str()
+            ),
+            "case {case}: expected the sentence quoting the name the request carried, got \
+             {refused:?}"
         );
     }
 

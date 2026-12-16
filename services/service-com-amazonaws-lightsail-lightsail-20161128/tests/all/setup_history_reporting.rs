@@ -8,8 +8,9 @@
 //! 200 carrying that instance's recorded `SetupInstanceHttps` requests, newest
 //! first, every reported member taken from what the store holds for that
 //! instance and the requests it persisted; for a name the account holds no
-//! instance under — including a name another resource type holds — it answers
-//! the service's `DoesNotExist` refusal. It never answers with a status that
+//! instance under — including a name another resource type holds — it refuses the
+//! call as invalid input, with the service's fixed not-found sentence. It never
+//! answers with a status that
 //! says the operation is not served, and reading it moves nothing.
 //!
 //! Each case is a TABLE whose rows differ along what the rule generalises over:
@@ -24,6 +25,12 @@
 use serde_json::{json, Value};
 
 use crate::instance_lifecycle::{error_code, Emulator};
+
+/// The whole message `GetSetupHistory` refuses a `resourceName` it resolves to no
+/// instance with: every character fixed text, naming neither the identifier nor a
+/// resource type (`crate::gui_session_start::REQUESTED_RESOURCE_NOT_FOUND`, the
+/// same sentence the GUI-session calls answer that condition with).
+const REQUESTED_RESOURCE_NOT_FOUND: &str = crate::gui_session_start::REQUESTED_RESOURCE_NOT_FOUND;
 
 /// The only value of the modelled `CertificateProvider` enum, which every
 /// accepted request here carries.
@@ -261,8 +268,10 @@ async fn the_setups_a_store_holds_are_reported_for_the_instance_they_ran_on() {
 
 /// RULE: the history belongs to the instance the setups ran on, so a name the
 /// account holds no INSTANCE under — never created, or held by another resource
-/// type — is refused with the service's `DoesNotExist` envelope rather than
-/// answered.
+/// type — is refused as the invalid input it is rather than answered: the modelled
+/// `InvalidInputException`, the exception's own name in the body `code`, and the
+/// service's fixed not-found sentence, which discloses nothing of the name asked
+/// for.
 #[tokio::test]
 async fn a_name_no_instance_is_held_under_is_refused() {
     let emulator = Emulator::new();
@@ -297,13 +306,22 @@ async fn a_name_no_instance_is_held_under_is_refused() {
             .await;
         assert_eq!(
             (status, error_code(&body), body["code"].as_str()),
-            (400, "NotFoundException".to_string(), Some("DoesNotExist")),
-            "case {case}: expected the DoesNotExist envelope, got {status} {body:?}"
+            (
+                400,
+                "InvalidInputException".to_string(),
+                Some("InvalidInputException")
+            ),
+            "case {case}: expected the invalid-input envelope, got {status} {body:?}"
         );
         let message = body["message"].as_str().unwrap_or_default();
+        assert_eq!(
+            message, REQUESTED_RESOURCE_NOT_FOUND,
+            "case {case}: expected the fixed sentence {REQUESTED_RESOURCE_NOT_FOUND:?}, got \
+             {body:?}"
+        );
         assert!(
-            message.contains(RESOURCE_TYPE) && message.contains(name),
-            "case {case}: the refusal must name the resource type and the requested name, \
+            !message.contains(name),
+            "case {case}: the sentence is fixed text, so it must not carry the requested name, \
              got {body:?}"
         );
     }

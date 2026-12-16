@@ -63,12 +63,13 @@
 //! [`Scaffolded::alarm_resource_not_found_within`] for the alarm operations.
 //!
 //! Which ENVELOPE a missing resource earns is that operation's own recorded fact too,
-//! and for some operations it is not this one at all: the GUI-session calls and the
-//! container-service operations answer a resource they cannot find with the modelled
+//! and for some operations it is not this one at all: the GUI-session calls, the
+//! instance-setup history read and the container-service operations that report a
+//! service's own records answer a resource they cannot find with the modelled
 //! `InvalidInputException` (see [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`]), so a handler
 //! raises whichever of the two the service is recorded answering for THAT operation.
 //!
-//! The WORDING is a per-operation choice too, and there are two of them:
+//! The WORDING is a per-operation choice too, and this service has several:
 //!
 //! * an operation handed both the identifier and the kind of resource it addresses —
 //!   every resource reader, updater and deleter, whose input member names one kind and
@@ -78,7 +79,17 @@
 //!   with [`resource_not_found_within_types_message`], which names the types it looked
 //!   among — `PutAlarm`'s monitored resource — and so do the alarm operations that
 //!   address an alarm (`DeleteAlarm`, `TestAlarm`), whose recorded refusals carry that
-//!   sentence with the single-entry list.
+//!   sentence with the single-entry list;
+//! * every operation of the BUCKET surface — the ones that report a bucket's state and
+//!   the ones that act on its record alike, and whichever of the three identifiers a
+//!   bucket request carries resolves to nothing (the bucket, an access key the bucket
+//!   holds, the instance a grant names) — states only that the identifier it was handed
+//!   resolves to nothing, [`requested_resource_not_found_message`];
+//! * the container-service operations that report a service's own records word it with
+//!   [`resource_with_name_does_not_exist_message`], and the container-service READER
+//!   with the fixed [`SPECIFIED_RESOURCE_DOES_NOT_EXIST_MESSAGE`];
+//! * the TAG operations, handed a `resourceName` that stands for every type the service
+//!   tags, word it with [`resource_was_not_found_message`].
 //!
 //! A refusal answered in the modelled `InvalidInputException` carries its own
 //! discriminator too, naming the CLASS of the refusal rather than the shape it is
@@ -335,6 +346,31 @@ pub fn invalid_input_rule(message: impl Into<String>) -> crate::ops::types::Inva
     }
 }
 
+/// The modelled `InvalidInputException` for a refusal whose cause is that the
+/// identifier the request carried resolves to no resource: `message`, and the
+/// missing-resource discriminator [`DOES_NOT_EXIST_CODE`] in `code`.
+///
+/// The two halves of a refusal answer different questions, so they do not have to
+/// agree: the SHAPE says which exception class the operation raises — and
+/// `GetContainerServiceDeployments`, which reports a container service's own records,
+/// raises the input class for a service name that resolves to nothing — while `code`
+/// says what the fault was, which is still that nothing exists under the identifier.
+/// The ONE owner of that pair.
+///
+/// The container-service metric read answers the same SENTENCE in the same class but
+/// with the input-validation discriminator its own recorded refusal carries, so it
+/// builds through [`invalid_input`] instead; the sentence is shared through
+/// [`resource_with_name_does_not_exist_message`] either way.
+pub fn invalid_input_does_not_exist(
+    message: impl Into<String>,
+) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(DOES_NOT_EXIST_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
 /// The HTTP status the modelled `InvalidInputException` is answered with
 /// (`smithy_query(query="shape",shape="InvalidInputException")`: `@httpError` 400).
 ///
@@ -565,19 +601,59 @@ pub fn resource_not_found_within_types_message(resource_types: &[&str], name: &s
 /// `code` is the one those recorded refusals carry.
 pub const REQUESTED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Requested resource not found.";
 
-/// The message a BUCKET READER refuses a request naming a bucket this account does not
-/// hold with: the same fixed opening as [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`], then
-/// the identifier the request carried, braced.
+/// The message EVERY operation of the BUCKET surface refuses a request naming something
+/// it resolves to nothing with: the same fixed opening as
+/// [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`], then the identifier the request carried,
+/// braced.
 ///
-/// A third missing-resource wording, and it belongs to the operation rather than to the
-/// resource kind: the operations that REPORT a bucket's state — `GetBuckets` and the
-/// bucket metric read — are handed a bucket name and state that it resolves to nothing,
-/// while the bucket operations that act ON the record (`DeleteBucket`,
-/// `GetBucketAccessKeys`, …) word theirs with [`resource_does_not_exist_message`]. The
-/// braces are fixed text too: they are what the recorded sentence puts around the
-/// identifier.
+/// A missing-resource wording of its own, and it belongs to the SURFACE rather than to
+/// the resource kind or to the kind of operation: the operations that report a bucket's
+/// state (`GetBuckets`, the bucket metric read) and the ones that act on the record
+/// (`DeleteBucket`, `GetBucketAccessKeys`, `UpdateBucket`, …) word it alike, and so does
+/// a bucket request handed an identifier that is no resource of the modelled
+/// `ResourceType` enum at all (an access key id) or that names another kind of resource
+/// (the instance a grant names) — the sentence states no resource type, so the
+/// identifier the request carried is the whole of its variable part. The braces are
+/// fixed text too: they are what the recorded sentence puts around the identifier.
 pub fn requested_resource_not_found_message(name: &str) -> String {
     format!("Requested resource not found: {{{name}}}")
+}
+
+/// The message a CONTAINER-SERVICE operation that reports a service's own records
+/// — its deployments and its metric series — refuses a request naming a service
+/// this account does not hold in the Region of the call with: fixed text around
+/// the identifier the request carried, in double quotes, and a closing period.
+///
+/// The fixed text is the service's (`Resource with name `, ` does not exist.`) and
+/// the one variable part is the request's own `serviceName`. Those operations
+/// answer it in the modelled `InvalidInputException` rather than in the
+/// [`Scaffolded::NotFound`] envelope the container-service READER uses, so the
+/// refusal is built through [`invalid_input_does_not_exist`].
+pub fn resource_with_name_does_not_exist_message(name: &str) -> String {
+    format!("Resource with name \"{name}\" does not exist.")
+}
+
+/// The whole message the container-service READER (`GetContainerServices`)
+/// refuses a request naming a service this account does not hold with.
+///
+/// Every character is fixed text: it names no identifier, no resource type and no
+/// Region, so nothing in it comes from the request or from state — a caller that
+/// asked for one service by name is told only that what it named is not there. The
+/// envelope around it is the service's missing-resource one
+/// ([`Scaffolded::specified_resource_does_not_exist`]).
+pub const SPECIFIED_RESOURCE_DOES_NOT_EXIST_MESSAGE: &str = "The specified resource does not exist";
+
+/// The message the TAG operations (`TagResource`, `UntagResource`) refuse a
+/// request whose `resourceName` names no resource of this account with: the
+/// identifier the request carried, then the service's fixed text.
+///
+/// The identifier comes first here, which is what makes this a wording of its own:
+/// those operations are handed a name WITHOUT the kind of resource it addresses —
+/// one `resourceName` member stands for every type the service tags — so the
+/// refusal can state only the name it was handed and that it found nothing under
+/// it, naming neither a resource type nor the Region the lookup was scoped to.
+pub fn resource_was_not_found_message(name: &str) -> String {
+    format!("{name} was not found.")
 }
 
 /// The HTTP status Lightsail answers its `NotFoundException` with ON THE WIRE.
@@ -688,6 +764,15 @@ impl<E> Scaffolded<E> {
             message: Some(requested_resource_not_found_message(name)),
             ..Default::default()
         })
+    }
+
+    /// The not-found rejection whose message is entirely fixed text — it states
+    /// that what the request named is not there and nothing else
+    /// ([`SPECIFIED_RESOURCE_DOES_NOT_EXIST_MESSAGE`]) — in the same `DoesNotExist`
+    /// envelope: HTTP 400, wire error `NotFoundException` and
+    /// [`DOES_NOT_EXIST_CODE`] in `code`.
+    pub fn specified_resource_does_not_exist() -> Self {
+        Self::does_not_exist(SPECIFIED_RESOURCE_DOES_NOT_EXIST_MESSAGE)
     }
 
     /// The same `DoesNotExist` envelope for a rejection whose message is not the

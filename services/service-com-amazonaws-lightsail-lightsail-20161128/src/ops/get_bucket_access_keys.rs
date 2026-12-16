@@ -183,11 +183,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No bucket of that name is stored in this Region: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
+/// No bucket of that name is stored in this Region: the refusal every operation
+/// of the bucket surface answers an identifier that resolves to nothing with —
+/// HTTP 400, wire error `NotFoundException`, the modelled exception's own name in
+/// the body's `code` and the braced identifier as the message
+/// (`crate::scaffolded::requested_resource_not_found_message`).
+///
+/// The sentence names no resource type: a bucket request states only that what it
+/// was handed resolves to nothing, whether the identifier is the bucket's own name
+/// or one of the identifiers a bucket request carries beside it.
 fn not_found(name: &str) -> GetBucketAccessKeysError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(crate::state::RESOURCE_TYPE_BUCKET, name)
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

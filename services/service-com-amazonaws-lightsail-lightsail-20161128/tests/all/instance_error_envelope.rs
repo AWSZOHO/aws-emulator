@@ -147,8 +147,8 @@ async fn every_unresolvable_identifier_answers_the_does_not_exist_envelope() {
     }
 
     // `GetContainerServices` resolves a `ContainerServiceName`, whose modelled
-    // pattern admits only lower-case names, and answers the same envelope for its
-    // own resource type.
+    // pattern admits only lower-case names, and answers the same envelope with the
+    // reader's own fixed sentence, which names no identifier at all.
     for name in ["ab", "never-created", "a-service-with-digits-0123456789"] {
         let case = format!("GetContainerServices on {name:?}");
         let (status, body) = emulator
@@ -158,7 +158,7 @@ async fn every_unresolvable_identifier_answers_the_does_not_exist_envelope() {
             &case,
             status,
             &body,
-            &crate::instance_lifecycle::does_not_exist_message("ContainerService", name),
+            crate::container_service_lifecycle::SPECIFIED_RESOURCE_DOES_NOT_EXIST,
         );
     }
 

@@ -443,15 +443,18 @@ fn invalid_rule(message: String) -> GetContainerServiceMetricDataError {
 /// No container service of that name is stored in that region.
 ///
 /// This operation does NOT answer that with the `DoesNotExist` envelope the
-/// resource readers use: a container-service metric read naming a service it
-/// cannot resolve is refused with the modelled `InvalidInputException` — the same
-/// refusal class `DeleteContainerImage` answers a missing parent service with
-/// (`super::delete_container_image`) — and the message is built from the request:
-/// fixed text around the identifier it carried, quoted. The region scopes the
+/// container-service READER uses: a container-service metric read naming a
+/// service it cannot resolve is refused with the modelled `InvalidInputException`
+/// — the same refusal class `super::get_container_service_deployments` answers,
+/// and the same sentence, which the crate's one owner of it words
+/// (`crate::scaffolded::resource_with_name_does_not_exist_message`): fixed text
+/// around the identifier the request carried, quoted. The region scopes the
 /// LOOKUP, but it is not part of the message.
 fn not_found(name: &str) -> GetContainerServiceMetricDataError {
     GetContainerServiceMetricDataErrorModeled::InvalidInputException(
-        crate::scaffolded::invalid_input(format!(r#"Resource with name "{name}" does not exist."#)),
+        crate::scaffolded::invalid_input(
+            crate::scaffolded::resource_with_name_does_not_exist_message(name),
+        ),
     )
     .into()
 }

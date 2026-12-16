@@ -818,8 +818,8 @@ async fn delete_bucket_refuses_what_a_force_delete_is_required_for() {
     }
 }
 
-/// A delete that names no bucket of this account is the service's `DoesNotExist`
-/// refusal, and it deletes nothing — whatever `forceDelete` says.
+/// A delete that names no bucket of this account is the bucket surface's
+/// not-found refusal, and it deletes nothing — whatever `forceDelete` says.
 #[tokio::test]
 async fn deleting_a_bucket_that_does_not_exist_is_a_not_found() {
     let emulator = Emulator::new();
@@ -852,8 +852,8 @@ async fn deleting_a_bucket_that_does_not_exist_is_a_not_found() {
         );
         assert_eq!(
             body["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case:?}: expected the body code DoesNotExist, got {body:?}"
+            Some("NotFoundException"),
+            "case {case:?}: expected the body code NotFoundException, got {body:?}"
         );
         assert!(
             emulator.bucket_exists("surviving-store").await,
