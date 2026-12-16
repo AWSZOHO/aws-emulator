@@ -52,6 +52,27 @@ const SAME_CLOCK_MARGIN: Duration = Duration::from_secs(60);
 /// an invocation it performs nothing of.
 const COULD_NOT_RUN: i32 = 127;
 
+/// The REFERENCE ID the client reports for that source: the four octets of the link-local
+/// address in upper-case hexadecimal, which is how the client prints a reference id — the one
+/// field that says the clock is held on the Amazon service rather than on some public pool.
+const SOURCE_REFERENCE_ID: &str = "A9FEA97B";
+
+/// The state the client marks the source it SELECTED with, in the first column of its sources
+/// table (`^` a server, `*` the one it is synchronised to).
+const SELECTED_SERVER: &str = "^*";
+
+/// How far the client's report of the system clock may be from the source's before the two are
+/// no longer the one clock, in the seconds the client writes that field in.
+///
+/// The guest reads the very clock that source serves, so the figure it reports is no offset at
+/// all; all this bound has to exclude is a machine whose clock was never set against the source.
+const TRACKED_OFFSET_BOUND: f64 = 0.05;
+
+/// How many times the probe below looks again for the reference id of the source. Not a bound on
+/// anything timed: the client is synchronised from the moment the machine is up, so the first
+/// look already reads it, and the loop is only the shape a client's own probe is written in.
+const REFERENCE_ID_LOOKS: u32 = 5;
+
 /// The status the client exits with when there is no daemon to ask.
 const NO_DAEMON: i32 = 1;
 
@@ -446,4 +467,220 @@ async fn stopping_the_daemon_leaves_the_client_with_nothing_to_ask() {
         "case {case:?}: the client reaches the daemon and the clock is synchronised again, got \
          {written:?}"
     );
+}
+
+/// The probe a client delivers to a guest to read its clock evidence back: ONE script that waits
+/// for synchronisation, looks again until the reference id is the source's, and then writes the
+/// system clock and the sources table — each under the marker the client splits the output on.
+///
+/// `client` is how the script names the NTP client (its name or its path, with the options the
+/// probe passes it) and `bound` the words the wait is given.
+fn probe(client: &str, bound: &str) -> String {
+    format!(
+        "echo ===WAITSYNC===\n\
+         {client} waitsync {bound}; echo waitsync_rc=$?\n\
+         echo ===REFIDWAIT===\n\
+         for attempt in $(seq 1 {REFERENCE_ID_LOOKS}); do \
+         refid=$({client} tracking | grep 'Reference ID'); \
+         case \"$refid\" in *{SOURCE_REFERENCE_ID}*) echo \"locked_after=$attempt\"; break;; \
+         esac; done\n\
+         echo ===TRACKING===\n\
+         {client} tracking\n\
+         echo ===SOURCES===\n\
+         {client} sources\n\
+         echo ===DONE==="
+    )
+}
+
+/// What the guest wrote, split on the markers above: `(marker, the lines under it)`, in the order
+/// the script wrote them.
+fn sections(written: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    for line in written {
+        let trimmed = line.trim();
+        // A marker carries a NAME between its rules; the rule the sources table draws under its
+        // own column header carries none, so it is a line of that section rather than a marker.
+        let named = !trimmed.trim_matches('=').is_empty();
+        if named && trimmed.starts_with("===") && trimmed.ends_with("===") {
+            sections.push((trimmed.to_string(), Vec::new()));
+        } else if let Some((_marker, lines)) = sections.last_mut() {
+            lines.push(line.clone());
+        }
+    }
+    sections
+}
+
+/// The lines of one section, or a panic naming what the guest wrote instead.
+fn section<'written>(
+    case: &str,
+    written: &'written [(String, Vec<String>)],
+    marker: &str,
+) -> &'written [String] {
+    written
+        .iter()
+        .find_map(|(name, lines)| (name == marker).then_some(lines.as_slice()))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the section {marker:?}, got {written:?}")
+        })
+}
+
+/// The value the client reported for the field `member` of the system clock it wrote — the
+/// client writes one field per line, as `<member> : <value>`.
+fn tracked<'written>(case: &str, lines: &'written [String], member: &str) -> &'written str {
+    lines
+        .iter()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name.trim() == member).then_some(value.trim())
+        })
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the field {member:?} of the system clock, got {lines:?}")
+        })
+}
+
+/// The rule as the CLIENT reads it back: the whole probe a client delivers to the guest is one
+/// invocation, so it ends as a program that did what it was asked — status 0, nothing on standard
+/// error — and every section of what it wrote names the link-local source and no offset from it.
+///
+/// The rows differ along the FORM the probe's own commands are written in: whether addresses are
+/// asked for numerically, whether the client is named by name or by its path, and how many of the
+/// four words the wait is given.
+#[tokio::test]
+async fn the_probe_a_client_delivers_reads_the_link_local_source_back() {
+    let case = "a booted guest running a client's whole clock probe";
+    let (router, engine, image_id) = emulator();
+    let instance_id = launch(&router, case, &image_id).await;
+    until_the_guest_is_up(&engine, case, &instance_id).await;
+
+    let address = ec2::state::guest_time_sync::TIME_SYNC_ADDRESS;
+    // (case, how the script names the client, the words it gives the wait)
+    let rows: [(&str, &str, &str); 4] = [
+        (
+            "addresses numeric, the wait given all four of its words",
+            "chronyc -n",
+            "60 0.1 0.0 10",
+        ),
+        (
+            "the client by name, the wait given two of them",
+            "chronyc",
+            "30 0.1",
+        ),
+        (
+            "the client by its path, the wait given no bound at all",
+            "/usr/bin/chronyc -n",
+            "",
+        ),
+        (
+            "addresses resolved rather than numeric",
+            "chronyc -N",
+            "10 0.5 0.0 1",
+        ),
+    ];
+    for (form, client, bound) in rows {
+        let case = format!("{case}: {form}");
+        let written = written_in_guest(&engine, &case, &instance_id, &probe(client, bound));
+        let written = sections(&written);
+        let markers: Vec<&str> = written.iter().map(|(name, _lines)| name.as_str()).collect();
+        assert_eq!(
+            markers,
+            vec![
+                "===WAITSYNC===",
+                "===REFIDWAIT===",
+                "===TRACKING===",
+                "===SOURCES===",
+                "===DONE==="
+            ],
+            "case {case:?}: expected every section of the probe, in order"
+        );
+
+        // The wait ends as a client that REACHED synchronisation ends.
+        let waited = section(&case, &written, "===WAITSYNC===").join("\n");
+        assert!(
+            waited.contains("waitsync_rc=0"),
+            "case {case:?}: expected the wait to report synchronisation, got {waited:?}"
+        );
+
+        // ... which the look-again loop then reads as the source's own reference id, on a look
+        // the loop actually took.
+        let looked = section(&case, &written, "===REFIDWAIT===").join("\n");
+        let attempt: u32 = looked
+            .trim()
+            .strip_prefix("locked_after=")
+            .and_then(|attempt| attempt.trim().parse().ok())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the look the id was read on, got {looked:?}")
+            });
+        assert!(
+            (1..=REFERENCE_ID_LOOKS).contains(&attempt),
+            "case {case:?}: the id is read on one of the {REFERENCE_ID_LOOKS} looks taken, got \
+             {attempt}"
+        );
+
+        // The system clock names that source, and reports the guest's clock as the source's.
+        let tracking = section(&case, &written, "===TRACKING===");
+        let reference = tracked(&case, tracking, "Reference ID");
+        assert!(
+            reference.starts_with(SOURCE_REFERENCE_ID) && reference.contains(address),
+            "case {case:?}: expected the reference id {SOURCE_REFERENCE_ID:?} of {address:?}, got \
+             {reference:?}"
+        );
+        let stratum: u32 = tracked(&case, tracking, "Stratum")
+            .parse()
+            .unwrap_or_else(|_| {
+                panic!("case {case:?}: expected the stratum the source puts this machine at")
+            });
+        assert!(
+            stratum >= 1,
+            "case {case:?}: a machine synchronised to a source is at least one stratum below it, \
+             got {stratum}"
+        );
+        let system_time = tracked(&case, tracking, "System time");
+        let offset: f64 = system_time
+            .split_whitespace()
+            .next()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the offset in seconds, got {system_time:?}")
+            });
+        assert!(
+            offset.abs() <= TRACKED_OFFSET_BOUND,
+            "case {case:?}: the guest reads the clock that source serves, so the offset it \
+             reports is within {TRACKED_OFFSET_BOUND} seconds, got {offset} from {system_time:?}"
+        );
+        assert_eq!(
+            tracked(&case, tracking, "Leap status"),
+            "Normal",
+            "case {case:?}: a synchronised clock announces no leap, got {tracking:?}"
+        );
+
+        // ... and the sources table says the source it SELECTED is that same address, one
+        // stratum above this machine.
+        let sources = section(&case, &written, "===SOURCES===");
+        let selected = sources
+            .iter()
+            .find(|line| line.starts_with(SELECTED_SERVER))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a {SELECTED_SERVER:?} row for the source the client \
+                     selected, got {sources:?}"
+                )
+            });
+        let columns: Vec<&str> = selected.split_whitespace().collect();
+        assert_eq!(
+            columns.get(1).copied(),
+            Some(address),
+            "case {case:?}: expected the selected source to be {address:?}, got {selected:?}"
+        );
+        let source_stratum: u32 = columns
+            .get(2)
+            .and_then(|column| column.parse().ok())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the source's own stratum, got {selected:?}")
+            });
+        assert!(
+            (1..stratum).contains(&source_stratum),
+            "case {case:?}: the source serves a clock this machine is one stratum below, so its \
+             own stratum is at least 1 and below {stratum}, got {source_stratum}"
+        );
+    }
 }
