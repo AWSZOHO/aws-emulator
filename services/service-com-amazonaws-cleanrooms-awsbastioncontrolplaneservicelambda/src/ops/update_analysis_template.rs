@@ -183,18 +183,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let updated = store.update_analysis_template_metadata(
-            &input.membership_identifier,
-            &input.analysis_template_identifier,
-            input.description,
-            st::now(),
-        );
+        let updated = store
+            .update_analysis_template_metadata(
+                &input.membership_identifier,
+                &input.analysis_template_identifier,
+                input.description,
+                st::now(),
+            )
+            .cloned();
 
         // Answered from the store, so the response is exactly what a later read reports.
         match updated {
-            Some(analysis_template) => Ok(UpdateAnalysisTemplateOutput {
-                analysis_template: analysis_template.clone(),
-            }),
+            Some(analysis_template) => {
+                // The validation the response reports is performed on this answer, as it
+                // is on every read of the template.
+                Ok(UpdateAnalysisTemplateOutput {
+                    analysis_template: store.analysis_template_view(&analysis_template),
+                })
+            }
             None => Err(
                 UpdateAnalysisTemplateErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

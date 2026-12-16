@@ -177,7 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.analysis_template_identifier,
         ) {
             Some(analysis_template) => Ok(GetAnalysisTemplateOutput {
-                analysis_template: analysis_template.clone(),
+                // The validation the response reports is performed on this read, as the
+                // model says it is on every read of a template.
+                analysis_template: store.analysis_template_view(analysis_template),
             }),
             None => Err(GetAnalysisTemplateErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

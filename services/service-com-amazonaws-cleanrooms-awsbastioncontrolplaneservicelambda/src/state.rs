@@ -153,6 +153,11 @@ pub use intermediate_tables::*;
 mod collaboration_analysis_templates;
 pub use collaboration_analysis_templates::*;
 
+/// The differential-privacy validation every analysis-template read reports, derived from
+/// the stored template and the relations its collaboration holds.
+mod analysis_template_validations;
+pub use analysis_template_validations::*;
+
 /// The in-process emulator this crate's unit tests drive their requests through: one
 /// harness, so no two of them build a router differently.
 #[cfg(test)]
@@ -3903,9 +3908,11 @@ impl NewAnalysisTemplate<'_> {
             // hashed.
             source_metadata: None,
             analysis_parameters: self.analysis_parameters,
-            // `validations` carries the DIFFERENTIAL_PRIVACY validation detail (model
-            // shape `AnalysisTemplateValidationType`), which only a differential-privacy
-            // analysis acquires; no validation has run here, so no status is claimed.
+            // `validations` is not STORED: the validation it carries "is performed when
+            // analysis templates are created and fetched", so every projection of this
+            // record computes it for that read
+            // ([`CleanRoomsState::analysis_template_validations`]) rather than reporting a
+            // status frozen here.
             validations: None,
             error_message_configuration: self.error_message_configuration,
             synthetic_data_parameters: self.synthetic_data_parameters,
@@ -3922,6 +3929,11 @@ impl NewAnalysisTemplate<'_> {
 /// cannot open) no relation set is derived and `referencedTables` is left absent rather
 /// than asserted empty.
 ///
+/// Either way the relation set a template stores holds at most
+/// [`MAX_REFERENCED_TABLES`] relations: the model declares no `@length` on
+/// `AnalysisSchema$referencedTables`, so a DECLARED set is bounded here by the same cap a
+/// parsed one is, which is what keeps every later read of the template bounded work.
+///
 /// `Err` says why no relation set could be read out of the analysis.
 pub fn analysis_template_schema(
     requested: Option<AnalysisSchema>,
@@ -3929,6 +3941,13 @@ pub fn analysis_template_schema(
     source: &AnalysisSource,
 ) -> Result<AnalysisSchema, SchemaError> {
     if let Some(schema) = requested {
+        if schema
+            .referenced_tables
+            .as_ref()
+            .is_some_and(|tables| tables.len() > MAX_REFERENCED_TABLES)
+        {
+            return Err(SchemaError::TooManyRelations);
+        }
         return Ok(schema);
     }
     let referenced_tables = match source {

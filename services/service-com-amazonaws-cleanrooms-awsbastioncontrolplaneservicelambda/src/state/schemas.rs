@@ -122,6 +122,35 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             })
     }
 
+    /// Whether `collaboration_id` holds a relation under ANY of `names`.
+    ///
+    /// The same resolution [`Self::schema_source`] takes — a relation reaches a
+    /// collaboration through a membership IN that collaboration — asked of a SET of names
+    /// rather than of one: the stored associations are walked ONCE and each one's name is
+    /// looked up in `names`, so the work is bounded by the associations the store holds
+    /// (`MAX_CONFIGURED_TABLE_ASSOCIATIONS`) and does not multiply by how many relations
+    /// the caller asks about.
+    pub fn holds_any_relation_named(
+        &self,
+        collaboration_id: &str,
+        names: &HashSet<&str>,
+    ) -> bool {
+        !names.is_empty()
+            && self
+                .configured_table_association_order
+                .iter()
+                .filter_map(|id| self.configured_table_associations.get(id))
+                .any(|association| {
+                    names.contains(association.name.as_str())
+                        && self
+                            .memberships
+                            .get(&association.membership_id)
+                            .is_some_and(|membership| {
+                                membership.collaboration_id == collaboration_id
+                            })
+                })
+    }
+
     /// The account that holds the membership `membership_id`, as the membership index
     /// records it: that index is keyed by `(collaboration id, account id)`, so the owner
     /// of a membership is read from stored state rather than assumed. `None` when the

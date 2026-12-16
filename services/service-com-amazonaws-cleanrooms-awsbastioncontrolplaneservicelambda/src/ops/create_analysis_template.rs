@@ -538,7 +538,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name = %analysis_template.name,
             "created an analysis template"
         );
-        Ok(CreateAnalysisTemplateOutput { analysis_template })
+        Ok(CreateAnalysisTemplateOutput {
+            // The validation the response reports is performed on this answer: the model
+            // states it is performed when a template is created and when it is fetched.
+            analysis_template: store.analysis_template_view(&analysis_template),
+        })
     }
 }
 
