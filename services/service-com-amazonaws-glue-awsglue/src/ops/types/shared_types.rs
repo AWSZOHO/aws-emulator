@@ -11,6 +11,31 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
+// The shapes below are declared from this crate's OVERLAY model instead
+// (`crate::service::types_local`, re-exported here): each carries a member AWS answers with
+// that the snapshot does not declare, and the derive admits only members the model it is given
+// declares — so a declaration carrying one cannot resolve in this module, which loads the
+// snapshot alone. The re-export keeps `use super::types::*` resolving every one of them
+// exactly as it resolves a shape rendered here. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use crate::service::types_local::recorded_catalog_shapes::{
+    Blueprint, Catalog, Database, ErrorDetail, JobRun, PrincipalPermissions, Session, Table,
+    BLUEPRINT_SCHEMA, CATALOG_SCHEMA, DATABASE_SCHEMA, ERROR_DETAIL_SCHEMA, JOB_RUN_SCHEMA,
+    PRINCIPAL_PERMISSIONS_SCHEMA, SESSION_SCHEMA, TABLE_SCHEMA,
+};
+pub use crate::service::types_local::recorded_data_quality_shapes::{
+    DataQualityEvaluationRunAdditionalRunOptions,
+    DATA_QUALITY_EVALUATION_RUN_ADDITIONAL_RUN_OPTIONS_SCHEMA,
+};
+
+// The shapes DECLARED below against that same overlay, rather than re-exported, carry a member
+// the snapshot does not declare for the same reason: the awsJson type discriminator the Data
+// Catalog tags a nested structure it answers with (`GlueTable`, `DataQualityGlueTable`,
+// `RestConfiguration`, `ConnectorAuthenticationConfiguration`, `AuthenticationConfiguration`)
+// and, on `Capabilities`, the capability flags a read of a connection type publishes beside
+// the authentication types, data operations and compute environments the snapshot binds. Each
+// one names the overlay with a `model = "smithy-model/local-additions.json"` argument, which
+// is what a model update drops from them.
+
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
@@ -133,10 +158,6 @@ pub struct PartitionError {
     pub error_detail: Option<ErrorDetail>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`PrincipalPermissions`]
-/// is: the Data Catalog writes the type discriminator onto this nested structure too.
-pub use crate::service::types_local::recorded_catalog_shapes::ErrorDetail;
-
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AlreadyExistsException")]
 #[derive(Debug, Clone, Default)]
 pub struct AlreadyExistsException {
@@ -172,13 +193,6 @@ pub struct PartitionValueList {
 pub struct ResourceNotReadyException {
     pub message: Option<String>,
 }
-
-/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
-/// restates the published members and adds the one the registration surface answers with
-/// that the snapshot does not bind: the `Version` of the definition a registration holds.
-/// Re-exported here, so every module rendered against the snapshot resolves it through
-/// `types/mod.rs` exactly as it resolves a shape declared here.
-pub use crate::service::types_local::recorded_catalog_shapes::Blueprint;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#LastActiveDefinition")]
 #[derive(Debug, Clone, Default)]
@@ -368,10 +382,6 @@ pub struct DataSource {
     pub data_quality_glue_table: Option<DataQualityGlueTable>,
 }
 
-/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
-/// restates the published members and adds the awsJson1.1 type discriminator the Data
-/// Catalog writes onto this nested structure (`__type`, stamped by
-/// `crate::state::GLUE_TABLE_TYPE_TAG`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#GlueTable",
     model = "smithy-model/local-additions.json"
@@ -386,8 +396,6 @@ pub struct GlueTable {
     pub __type: Option<String>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`GlueTable`] is: the
-/// catalog writes a type discriminator onto this nested structure too.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#DataQualityGlueTable",
     model = "smithy-model/local-additions.json"
@@ -432,6 +440,8 @@ pub struct DistributionData {
     pub bin_edges: Option<Vec<String>>,
     pub count: Option<Vec<i32>>,
     pub data_type: Option<String>,
+    pub null_count: Option<i32>,
+    pub tail_count: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityObservation")]
@@ -469,15 +479,6 @@ pub struct DataQualityAggregatedMetrics {
     pub total_rules_passed: Option<f64>,
     pub total_rules_failed: Option<f64>,
 }
-
-// `DataQualityEvaluationRunAdditionalRunOptions` is declared from this crate's OVERLAY model
-// instead (`crate::service::types_local::recorded_data_quality_shapes`): a read of an
-// evaluation run answers the `Engine` it ran on beside the options the start named, and the
-// snapshot declares no such member.
-pub use crate::service::types_local::recorded_data_quality_shapes::{
-    DataQualityEvaluationRunAdditionalRunOptions,
-    DATA_QUALITY_EVALUATION_RUN_ADDITIONAL_RUN_OPTIONS_SCHEMA,
-};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#RowLevelResultsOptions")]
 #[derive(Debug, Clone, Default)]
@@ -2251,11 +2252,6 @@ pub struct JobNodeDetails {
     pub job_runs: Option<Vec<JobRun>>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: every read
-/// of a run answers with the arguments its START supplied (`ExecutionArguments`), which the
-/// snapshot does not bind.
-pub use crate::service::types_local::recorded_catalog_shapes::JobRun;
-
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#Predecessor")]
 #[derive(Debug, Clone, Default)]
 pub struct Predecessor {
@@ -2393,10 +2389,6 @@ pub struct IcebergOptimizationProperties {
     pub retention: Option<std::collections::HashMap<String, String>>,
     pub orphan_file_deletion: Option<std::collections::HashMap<String, String>>,
 }
-
-/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the Data
-/// Catalog writes the awsJson1.1 type discriminator onto this nested structure.
-pub use crate::service::types_local::recorded_catalog_shapes::PrincipalPermissions;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataLakePrincipal")]
 #[derive(Debug, Clone, Default)]
@@ -2784,10 +2776,6 @@ pub struct SessionCommand {
     pub python_version: Option<String>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: a read of a
-/// session answers with the `Timeout` the create named, which the snapshot does not bind.
-pub use crate::service::types_local::recorded_catalog_shapes::Session;
-
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#OperationNotSupportedException")]
 #[derive(Debug, Clone, Default)]
 pub struct OperationNotSupportedException {
@@ -2989,9 +2977,6 @@ pub struct ConditionCheckFailureException {
     pub message: Option<String>,
 }
 
-/// Declared from this crate's overlay model (`smithy-model/local-additions.json`): the
-/// connection-type catalog answers with the capability flags the snapshot does not bind,
-/// beside the type discriminator it writes onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Capabilities",
     model = "smithy-model/local-additions.json"
@@ -3004,17 +2989,10 @@ pub struct Capabilities {
     pub supports_catalog_federation: Option<bool>,
     pub supports_custom_http_proxy: Option<bool>,
     pub supports_service_managed_authorization: Option<bool>,
-    /// Whether the connector retrieves the resources of its source, which a read of a
-    /// connection type an account REGISTERED reports beside the three flags the catalog
-    /// publishes for every type. Filled by
-    /// `crate::state::registered_connector_capabilities`, so the one read that reports it
-    /// cannot report it differently.
     pub supports_resource_retrieval: Option<bool>,
     pub __type: Option<String>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`Capabilities`] is: the
-/// catalog writes a type discriminator onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#RestConfiguration",
     model = "smithy-model/local-additions.json"
@@ -3151,9 +3129,6 @@ pub struct FilterOverrides {
     pub date_time_format: Option<String>,
 }
 
-/// `ConnectorAuthenticationConfiguration` as a read of a REGISTERED connection type answers
-/// one, declared from this crate's overlay model for the same reason as [`Capabilities`]: the
-/// catalog writes the awsJson1.1 type discriminator onto this nested structure too.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#ConnectorAuthenticationConfiguration",
     model = "smithy-model/local-additions.json"
@@ -3164,10 +3139,6 @@ pub struct ConnectorAuthenticationConfiguration {
     pub o_auth2_properties: Option<ConnectorOAuth2Properties>,
     pub basic_authentication_properties: Option<BasicAuthenticationProperties>,
     pub custom_authentication_properties: Option<CustomAuthenticationProperties>,
-    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
-    /// nested structure — this shape's own name. Stamped by
-    /// `crate::state::RegisteredConnectionTypeEntry::details`, so the declaration a read
-    /// reports is tagged like every other structure of that document.
     pub __type: Option<String>,
 }
 
@@ -3245,12 +3216,6 @@ pub struct BlueprintRun {
     pub parameters: Option<String>,
     pub role_arn: Option<String>,
 }
-
-/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the catalog
-/// surface answers with the catalog it is serving under both the id and the identifier a
-/// client keys on (`CatalogIdentifier`) and with the KIND of catalog it is (`CatalogType`),
-/// neither of which the snapshot binds.
-pub use crate::service::types_local::recorded_catalog_shapes::Catalog;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#CatalogPropertiesOutput")]
 #[derive(Debug, Clone, Default)]
@@ -3505,10 +3470,6 @@ pub struct AuthenticationConfiguration {
     pub kms_key_arn: Option<String>,
     pub credential_broker_properties: Option<CredentialBrokerProperties>,
     pub o_auth2_properties: Option<OAuth2Properties>,
-    /// The `__type` discriminator the Data Catalog writes onto this nested structure, which
-    /// the read projection stamps rather than the record carrying it
-    /// (`crate::state::AUTHENTICATION_CONFIGURATION_TYPE_TAG`). Declared from this crate's
-    /// overlay model, as [`Capabilities::__type`] is.
     pub __type: Option<String>,
 }
 
@@ -3520,12 +3481,6 @@ pub struct OAuth2Properties {
     pub token_url: Option<String>,
     pub token_url_parameters_map: Option<std::collections::HashMap<String, String>>,
 }
-
-/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the catalog
-/// attributes every database it answers with to the catalog that owns it
-/// (`CatalogIdentifier`) and to the id it assigned the database (`DatabaseId`), neither of
-/// which the snapshot binds.
-pub use crate::service::types_local::recorded_catalog_shapes::Database;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataCatalogEncryptionSettings")]
 #[derive(Debug, Clone, Default)]
@@ -3776,13 +3731,6 @@ pub struct SystemTableEncryptionConfiguration {
     pub encryption_type: String,
     pub kms_key_arn: Option<String>,
 }
-
-/// Declared from this crate's overlay model, which restates the published members and adds
-/// the three the Data Catalog answers with that the snapshot does not bind: the catalog and
-/// database identity it attributes every table to (`CatalogIdentifier`, `DatabaseId`) and the
-/// row-filtering flag it reports beside the table's row-level security policy
-/// (`IsRowFilteringEnabled`).
-pub use crate::service::types_local::recorded_catalog_shapes::Table;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ViewDefinition")]
 #[derive(Debug, Clone, Default)]

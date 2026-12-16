@@ -221,13 +221,29 @@ under either of them.
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
 building through it. What the op-stub generator does rewrite is
-`src/ops/types/shared_types.rs`, into which it renders a `Table`, `Database`, `Catalog`,
-`Blueprint`, `JobRun`, `Session`, `PrincipalPermissions` and `ErrorDetail` of its own — so a
-refresh of the snapshot leaves that one file to redo, which the compiler points at: drop those
-rendered declarations and leave the re-exports of the local ones in their place (that module
-loads the snapshot alone, so a declaration carrying an unmodelled member does not resolve
-there). Then restate in `local-additions.json` whatever members the refreshed snapshot added
-to those shapes.
+`src/ops/types/shared_types.rs`, and it renders every shape the overlay extends against the
+snapshot alone — so a refresh of the snapshot leaves that one file to redo, which the compiler
+points at ("field … does not correspond to any Smithy member"). Two kinds of declaration land
+there, and each has its own repair:
+
+- a shape DECLARED in a hand-authored module (`Table`, `Database`, `Catalog`, `Blueprint`,
+  `JobRun`, `Session`, `PrincipalPermissions`, `ErrorDetail` from `recorded_catalog_shapes`,
+  and `DataQualityEvaluationRunAdditionalRunOptions` from `recorded_data_quality_shapes`):
+  drop the rendered declaration and leave the re-export of the local one in its place, beside
+  that type's `*_SCHEMA`;
+- a shape declared in `shared_types.rs` itself (`GlueTable`, `DataQualityGlueTable`,
+  `Capabilities`, `RestConfiguration`, `ConnectorAuthenticationConfiguration`,
+  `AuthenticationConfiguration`): put the `model = "smithy-model/local-additions.json"`
+  argument the refresh dropped back on its `#[smithy_macros::smithy(...)]`, exactly as the
+  per-operation modules carry it.
+
+Then bring `local-additions.json` back into agreement with the refreshed snapshot: restate
+whatever members it added to those shapes, and adopt the TARGET it now gives a member the
+overlay restates, declaring that target shape here with its own type and constraint traits (an
+enum with its whole value set). The overlay restates the snapshot and only ADDS to it, so an
+entry that contradicts it is left out of the next generated file rather than merged.
+`tests/all/overlay_declared_shape_members.rs` pins, over a table of these shapes, that each
+projection still answers the snapshot's members and the overlay's added ones together.
 
 `tests/all/data_quality_run_reported_members.rs` pins the data-source tag (and the resolved
 `CatalogId` beside it) on the wire, `tests/all/connection_type_registration.rs` the

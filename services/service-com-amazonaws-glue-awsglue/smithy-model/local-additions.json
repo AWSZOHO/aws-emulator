@@ -192,7 +192,7 @@
     "com.amazonaws.glue#ConnectionTypeBrief": {
       "type": "structure",
       "members": {
-        "ConnectionType": { "target": "com.amazonaws.glue#NameString" },
+        "ConnectionType": { "target": "com.amazonaws.glue#ConnectionType" },
         "DisplayName": { "target": "com.amazonaws.glue#DisplayName" },
         "Vendor": { "target": "com.amazonaws.glue#Vendor" },
         "Description": { "target": "com.amazonaws.glue#Description" },
@@ -211,6 +211,316 @@
     },
     "com.amazonaws.glue#ConnectionTypeVariant": { "type": "structure", "members": {} },
     "com.amazonaws.glue#UrlString": { "type": "string" },
+    "com.amazonaws.glue#ConnectionType": {
+      "type": "enum",
+      "members": {
+        "JDBC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "JDBC" } },
+        "SFTP": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SFTP" } },
+        "MONGODB": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MONGODB" }
+        },
+        "KAFKA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "KAFKA" } },
+        "NETWORK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NETWORK" }
+        },
+        "MARKETPLACE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MARKETPLACE" }
+        },
+        "CUSTOM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CUSTOM" } },
+        "SALESFORCE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SALESFORCE" }
+        },
+        "VIEW_VALIDATION_REDSHIFT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "VIEW_VALIDATION_REDSHIFT" }
+        },
+        "VIEW_VALIDATION_ATHENA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "VIEW_VALIDATION_ATHENA" }
+        },
+        "GOOGLEADS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GOOGLEADS" }
+        },
+        "GOOGLESHEETS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GOOGLESHEETS" }
+        },
+        "GOOGLEANALYTICS4": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GOOGLEANALYTICS4" }
+        },
+        "SERVICENOW": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SERVICENOW" }
+        },
+        "MARKETO": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MARKETO" }
+        },
+        "SAPODATA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SAPODATA" }
+        },
+        "ZENDESK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ZENDESK" }
+        },
+        "JIRACLOUD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "JIRACLOUD" }
+        },
+        "NETSUITEERP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NETSUITEERP" }
+        },
+        "HUBSPOT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "HUBSPOT" }
+        },
+        "FACEBOOKADS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FACEBOOKADS" }
+        },
+        "INSTAGRAMADS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INSTAGRAMADS" }
+        },
+        "ZOHOCRM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ZOHOCRM" }
+        },
+        "SALESFORCEPARDOT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SALESFORCEPARDOT" }
+        },
+        "SALESFORCEMARKETINGCLOUD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SALESFORCEMARKETINGCLOUD" }
+        },
+        "ADOBEANALYTICS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ADOBEANALYTICS" }
+        },
+        "SLACK": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SLACK" } },
+        "LINKEDIN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LINKEDIN" }
+        },
+        "MIXPANEL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MIXPANEL" }
+        },
+        "ASANA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ASANA" } },
+        "STRIPE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "STRIPE" } },
+        "SMARTSHEET": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SMARTSHEET" }
+        },
+        "DATADOG": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DATADOG" }
+        },
+        "WOOCOMMERCE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WOOCOMMERCE" }
+        },
+        "INTERCOM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INTERCOM" }
+        },
+        "SNAPCHATADS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SNAPCHATADS" }
+        },
+        "PAYPAL": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PAYPAL" } },
+        "QUICKBOOKS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "QUICKBOOKS" }
+        },
+        "FACEBOOKPAGEINSIGHTS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FACEBOOKPAGEINSIGHTS" }
+        },
+        "FRESHDESK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FRESHDESK" }
+        },
+        "TWILIO": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "TWILIO" } },
+        "DOCUSIGNMONITOR": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DOCUSIGNMONITOR" }
+        },
+        "FRESHSALES": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FRESHSALES" }
+        },
+        "ZOOM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ZOOM" } },
+        "GOOGLESEARCHCONSOLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GOOGLESEARCHCONSOLE" }
+        },
+        "SALESFORCECOMMERCECLOUD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SALESFORCECOMMERCECLOUD" }
+        },
+        "SAPCONCUR": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SAPCONCUR" }
+        },
+        "DYNATRACE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DYNATRACE" }
+        },
+        "MICROSOFTDYNAMIC365FINANCEANDOPS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MICROSOFTDYNAMIC365FINANCEANDOPS" }
+        },
+        "MICROSOFTTEAMS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MICROSOFTTEAMS" }
+        },
+        "BLACKBAUDRAISEREDGENXT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BLACKBAUDRAISEREDGENXT" }
+        },
+        "MAILCHIMP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MAILCHIMP" }
+        },
+        "GITLAB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "GITLAB" } },
+        "PENDO": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PENDO" } },
+        "PRODUCTBOARD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PRODUCTBOARD" }
+        },
+        "CIRCLECI": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CIRCLECI" }
+        },
+        "PIPEDIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PIPEDIVE" }
+        },
+        "SENDGRID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SENDGRID" }
+        },
+        "AZURECOSMOS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AZURECOSMOS" }
+        },
+        "AZURESQL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AZURESQL" }
+        },
+        "BIGQUERY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BIGQUERY" }
+        },
+        "BLACKBAUD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "BLACKBAUD" }
+        },
+        "CLOUDERAHIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CLOUDERAHIVE" }
+        },
+        "CLOUDERAIMPALA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CLOUDERAIMPALA" }
+        },
+        "CLOUDWATCH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CLOUDWATCH" }
+        },
+        "CLOUDWATCHMETRICS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CLOUDWATCHMETRICS" }
+        },
+        "CMDB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CMDB" } },
+        "DATALAKEGEN2": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DATALAKEGEN2" }
+        },
+        "DB2": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DB2" } },
+        "DB2AS400": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DB2AS400" }
+        },
+        "DOCUMENTDB": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DOCUMENTDB" }
+        },
+        "DOMO": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DOMO" } },
+        "DYNAMODB": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DYNAMODB" }
+        },
+        "GOOGLECLOUDSTORAGE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GOOGLECLOUDSTORAGE" }
+        },
+        "HBASE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "HBASE" } },
+        "KUSTOMER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "KUSTOMER" }
+        },
+        "MICROSOFTDYNAMICS365CRM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "MICROSOFTDYNAMICS365CRM" }
+        },
+        "MONDAY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MONDAY" } },
+        "MYSQL": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MYSQL" } },
+        "OKTA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "OKTA" } },
+        "OPENSEARCH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "OPENSEARCH" }
+        },
+        "ORACLE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ORACLE" } },
+        "PIPEDRIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PIPEDRIVE" }
+        },
+        "POSTGRESQL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "POSTGRESQL" }
+        },
+        "SAPHANA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SAPHANA" }
+        },
+        "SQLSERVER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SQLSERVER" }
+        },
+        "SYNAPSE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SYNAPSE" }
+        },
+        "TERADATA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TERADATA" }
+        },
+        "TERADATANOS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TERADATANOS" }
+        },
+        "TIMESTREAM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TIMESTREAM" }
+        },
+        "TPCDS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "TPCDS" } },
+        "VERTICA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "VERTICA" }
+        }
+      }
+    },
     "com.amazonaws.glue#AuthConfiguration": {
       "type": "structure",
       "members": {
@@ -554,15 +864,34 @@
       "members": {
         "Name": { "target": "com.amazonaws.glue#OrchestrationNameString" },
         "Description": { "target": "com.amazonaws.glue#Generic512CharString" },
-        "CreatedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "LastModifiedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "ParameterSpec": { "target": "com.amazonaws.glue#GenericString" },
+        "CreatedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "LastModifiedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "ParameterSpec": { "target": "com.amazonaws.glue#BlueprintParameterSpec" },
         "BlueprintLocation": { "target": "com.amazonaws.glue#GenericString" },
         "BlueprintServiceLocation": { "target": "com.amazonaws.glue#GenericString" },
-        "Status": { "target": "com.amazonaws.glue#GenericString" },
-        "ErrorMessage": { "target": "com.amazonaws.glue#GenericString" },
+        "Status": { "target": "com.amazonaws.glue#BlueprintStatus" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#ErrorString" },
         "Version": { "target": "smithy.api#Integer" },
         "LastActiveDefinition": { "target": "com.amazonaws.glue#LastActiveDefinition" }
+      }
+    },
+    "com.amazonaws.glue#BlueprintParameterSpec": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 131072 } }
+    },
+    "com.amazonaws.glue#BlueprintStatus": {
+      "type": "enum",
+      "members": {
+        "CREATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATING" }
+        },
+        "ACTIVE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ACTIVE" } },
+        "UPDATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATING" }
+        },
+        "FAILED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "FAILED" } }
       }
     },
     "com.amazonaws.glue#Catalog": {
@@ -573,7 +902,7 @@
           "target": "com.amazonaws.glue#CatalogNameString",
           "traits": { "smithy.api#required": {} }
         },
-        "ResourceArn": { "target": "com.amazonaws.glue#GenericString" },
+        "ResourceArn": { "target": "com.amazonaws.glue#ResourceArnString" },
         "Description": { "target": "com.amazonaws.glue#DescriptionString" },
         "Parameters": { "target": "com.amazonaws.glue#ParametersMap" },
         "CreateTime": { "target": "com.amazonaws.glue#Timestamp" },
@@ -587,9 +916,19 @@
         "CreateDatabaseDefaultPermissions": {
           "target": "com.amazonaws.glue#PrincipalPermissionsList"
         },
-        "AllowFullTableExternalDataAccess": { "target": "com.amazonaws.glue#GenericString" },
+        "AllowFullTableExternalDataAccess": {
+          "target": "com.amazonaws.glue#AllowFullTableExternalDataAccessEnum"
+        },
         "CatalogIdentifier": { "target": "com.amazonaws.glue#CatalogIdString" },
         "CatalogType": { "target": "com.amazonaws.glue#GenericString" }
+      }
+    },
+    "com.amazonaws.glue#ResourceArnString": { "type": "string" },
+    "com.amazonaws.glue#AllowFullTableExternalDataAccessEnum": {
+      "type": "enum",
+      "members": {
+        "True": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "True" } },
+        "False": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "False" } }
       }
     },
 
@@ -605,46 +944,217 @@
     "com.amazonaws.glue#JobRun": {
       "type": "structure",
       "members": {
-        "Id": { "target": "com.amazonaws.glue#GenericString" },
+        "Id": { "target": "com.amazonaws.glue#IdString" },
         "Attempt": {
-          "target": "smithy.api#Integer",
+          "target": "com.amazonaws.glue#AttemptCount",
           "traits": { "smithy.api#default": 0 }
         },
-        "PreviousRunId": { "target": "com.amazonaws.glue#GenericString" },
+        "PreviousRunId": { "target": "com.amazonaws.glue#IdString" },
         "TriggerName": { "target": "com.amazonaws.glue#NameString" },
         "JobName": { "target": "com.amazonaws.glue#NameString" },
-        "JobMode": { "target": "com.amazonaws.glue#GenericString" },
+        "JobMode": { "target": "com.amazonaws.glue#JobMode" },
         "JobRunQueuingEnabled": { "target": "com.amazonaws.glue#NullableBoolean" },
-        "StartedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "LastModifiedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "CompletedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "JobRunState": { "target": "com.amazonaws.glue#GenericString" },
+        "StartedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "LastModifiedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "CompletedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "JobRunState": { "target": "com.amazonaws.glue#JobRunState" },
         "Arguments": { "target": "com.amazonaws.glue#GenericMap" },
-        "ErrorMessage": { "target": "com.amazonaws.glue#GenericString" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#ErrorString" },
         "PredecessorRuns": { "target": "com.amazonaws.glue#PredecessorList" },
         "AllocatedCapacity": {
-          "target": "smithy.api#Integer",
+          "target": "com.amazonaws.glue#IntegerValue",
           "traits": { "smithy.api#default": 0 }
         },
         "ExecutionTime": {
-          "target": "smithy.api#Integer",
+          "target": "com.amazonaws.glue#ExecutionTime",
           "traits": { "smithy.api#default": 0 }
         },
-        "Timeout": { "target": "smithy.api#Integer" },
-        "MaxCapacity": { "target": "smithy.api#Double" },
-        "WorkerType": { "target": "com.amazonaws.glue#GenericString" },
-        "NumberOfWorkers": { "target": "smithy.api#Integer" },
+        "Timeout": { "target": "com.amazonaws.glue#Timeout" },
+        "MaxCapacity": { "target": "com.amazonaws.glue#NullableDouble" },
+        "WorkerType": { "target": "com.amazonaws.glue#WorkerType" },
+        "NumberOfWorkers": { "target": "com.amazonaws.glue#NullableInteger" },
         "SecurityConfiguration": { "target": "com.amazonaws.glue#NameString" },
         "LogGroupName": { "target": "com.amazonaws.glue#GenericString" },
         "NotificationProperty": { "target": "com.amazonaws.glue#NotificationProperty" },
-        "GlueVersion": { "target": "com.amazonaws.glue#GenericString" },
-        "DPUSeconds": { "target": "smithy.api#Double" },
-        "ExecutionClass": { "target": "com.amazonaws.glue#GenericString" },
-        "MaintenanceWindow": { "target": "com.amazonaws.glue#GenericString" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GlueVersionString" },
+        "DPUSeconds": { "target": "com.amazonaws.glue#NullableDouble" },
+        "ExecutionClass": { "target": "com.amazonaws.glue#ExecutionClass" },
+        "MaintenanceWindow": { "target": "com.amazonaws.glue#MaintenanceWindow" },
         "ProfileName": { "target": "com.amazonaws.glue#NameString" },
-        "StateDetail": { "target": "com.amazonaws.glue#GenericString" },
-        "ExecutionRoleSessionPolicy": { "target": "com.amazonaws.glue#GenericString" },
+        "StateDetail": { "target": "com.amazonaws.glue#OrchestrationMessageString" },
+        "ExecutionRoleSessionPolicy": {
+          "target": "com.amazonaws.glue#OrchestrationPolicyJsonString"
+        },
         "ExecutionArguments": { "target": "com.amazonaws.glue#GenericMap" }
+      }
+    },
+    "com.amazonaws.glue#IdString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#AttemptCount": {
+      "type": "integer",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#IntegerValue": {
+      "type": "integer",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#ExecutionTime": {
+      "type": "integer",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#Timeout": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1 } }
+    },
+    "com.amazonaws.glue#NullableDouble": { "type": "double" },
+    "com.amazonaws.glue#NullableInteger": { "type": "integer" },
+    "com.amazonaws.glue#ErrorString": { "type": "string" },
+    "com.amazonaws.glue#GlueVersionString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^((\\w+\\.)+\\w+|auto)$"
+      }
+    },
+    "com.amazonaws.glue#MaintenanceWindow": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^(Sun|Mon|Tue|Wed|Thu|Fri|Sat):([01]?[0-9]|2[0-3])$"
+      }
+    },
+    "com.amazonaws.glue#OrchestrationMessageString": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 400000 } }
+    },
+    "com.amazonaws.glue#OrchestrationPolicyJsonString": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 2, "max": 2048 } }
+    },
+    "com.amazonaws.glue#JobMode": {
+      "type": "enum",
+      "members": {
+        "SCRIPT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SCRIPT" } },
+        "VISUAL": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "VISUAL" } },
+        "NOTEBOOK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NOTEBOOK" }
+        }
+      }
+    },
+    "com.amazonaws.glue#JobRunState": {
+      "type": "enum",
+      "members": {
+        "STARTING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STARTING" }
+        },
+        "RUNNING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RUNNING" }
+        },
+        "STOPPING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPING" }
+        },
+        "STOPPED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPED" }
+        },
+        "SUCCEEDED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SUCCEEDED" }
+        },
+        "FAILED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "FAILED" } },
+        "TIMEOUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TIMEOUT" }
+        },
+        "ERROR": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ERROR" } },
+        "WAITING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WAITING" }
+        },
+        "EXPIRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "EXPIRED" }
+        }
+      }
+    },
+    "com.amazonaws.glue#ExecutionClass": {
+      "type": "enum",
+      "traits": { "smithy.api#length": { "min": 0, "max": 16 } },
+      "members": {
+        "FLEX": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "FLEX" } },
+        "STANDARD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STANDARD" }
+        }
+      }
+    },
+    "com.amazonaws.glue#WorkerType": {
+      "type": "enum",
+      "members": {
+        "Standard": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Standard" }
+        },
+        "G_1X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.1X" } },
+        "G_2X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.2X" } },
+        "G_4X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.4X" } },
+        "G_8X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.8X" } },
+        "G_025X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.025X" } },
+        "Z_2X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Z.2X" } },
+        "G_12X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.12X" } },
+        "G_16X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "G.16X" } },
+        "R_1X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "R.1X" } },
+        "R_2X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "R.2X" } },
+        "R_4X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "R.4X" } },
+        "R_8X": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "R.8X" } },
+        "G_1X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.1X.GRAVITON" }
+        },
+        "G_2X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.2X.GRAVITON" }
+        },
+        "G_4X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.4X.GRAVITON" }
+        },
+        "G_8X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.8X.GRAVITON" }
+        },
+        "G_12X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.12X.GRAVITON" }
+        },
+        "G_16X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "G.16X.GRAVITON" }
+        },
+        "R_1X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "R.1X.GRAVITON" }
+        },
+        "R_2X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "R.2X.GRAVITON" }
+        },
+        "R_4X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "R.4X.GRAVITON" }
+        },
+        "R_8X_GRAVITON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "R.8X.GRAVITON" }
+        }
       }
     },
     "com.amazonaws.glue#GenericMap": {
@@ -663,36 +1173,95 @@
       "type": "structure",
       "members": {
         "Id": { "target": "com.amazonaws.glue#NameString" },
-        "CreatedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "Status": { "target": "com.amazonaws.glue#GenericString" },
+        "CreatedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "Status": { "target": "com.amazonaws.glue#SessionStatus" },
         "ErrorMessage": { "target": "com.amazonaws.glue#DescriptionString" },
         "Description": { "target": "com.amazonaws.glue#DescriptionString" },
-        "Role": { "target": "com.amazonaws.glue#GenericString" },
+        "Role": { "target": "com.amazonaws.glue#OrchestrationRoleArn" },
         "Command": { "target": "com.amazonaws.glue#SessionCommand" },
-        "DefaultArguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "DefaultArguments": { "target": "com.amazonaws.glue#OrchestrationArgumentsMap" },
         "Connections": { "target": "com.amazonaws.glue#ConnectionsList" },
         "Progress": {
-          "target": "smithy.api#Double",
+          "target": "com.amazonaws.glue#DoubleValue",
           "traits": { "smithy.api#default": 0 }
         },
-        "MaxCapacity": { "target": "smithy.api#Double" },
+        "MaxCapacity": { "target": "com.amazonaws.glue#NullableDouble" },
         "SecurityConfiguration": { "target": "com.amazonaws.glue#NameString" },
-        "GlueVersion": { "target": "com.amazonaws.glue#GenericString" },
-        "NumberOfWorkers": { "target": "smithy.api#Integer" },
-        "WorkerType": { "target": "com.amazonaws.glue#GenericString" },
-        "CompletedOn": { "target": "com.amazonaws.glue#Timestamp" },
-        "ExecutionTime": { "target": "smithy.api#Double" },
-        "DPUSeconds": { "target": "smithy.api#Double" },
-        "IdleTimeout": { "target": "smithy.api#Integer" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GlueVersionString" },
+        "NumberOfWorkers": { "target": "com.amazonaws.glue#NullableInteger" },
+        "WorkerType": { "target": "com.amazonaws.glue#WorkerType" },
+        "CompletedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "ExecutionTime": { "target": "com.amazonaws.glue#NullableDouble" },
+        "DPUSeconds": { "target": "com.amazonaws.glue#NullableDouble" },
+        "IdleTimeout": { "target": "com.amazonaws.glue#IdleTimeout" },
         "Timeout": { "target": "smithy.api#Integer" },
         "ProfileName": { "target": "com.amazonaws.glue#NameString" },
-        "SessionType": { "target": "com.amazonaws.glue#GenericString" }
+        "SessionType": { "target": "com.amazonaws.glue#SessionType" }
+      }
+    },
+    "com.amazonaws.glue#IdleTimeout": { "type": "integer" },
+    "com.amazonaws.glue#DoubleValue": {
+      "type": "double",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#OrchestrationRoleArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:aws[^:]*:iam::[0-9]*:role/.+$"
+      }
+    },
+    "com.amazonaws.glue#OrchestrationArgumentsMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#OrchestrationNameString" },
+      "value": { "target": "com.amazonaws.glue#OrchestrationArgumentsValue" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 75 } }
+    },
+    "com.amazonaws.glue#OrchestrationArgumentsValue": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 4096 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#SessionStatus": {
+      "type": "enum",
+      "members": {
+        "PROVISIONING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PROVISIONING" }
+        },
+        "READY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "READY" } },
+        "FAILED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "FAILED" } },
+        "TIMEOUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TIMEOUT" }
+        },
+        "STOPPING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPING" }
+        },
+        "STOPPED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPED" }
+        }
+      }
+    },
+    "com.amazonaws.glue#SessionType": {
+      "type": "enum",
+      "members": {
+        "LIVY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "LIVY" } },
+        "SPARK_CONNECT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SPARK_CONNECT" }
+        }
       }
     },
     "com.amazonaws.glue#SessionCommand": { "type": "structure", "members": {} },
     "com.amazonaws.glue#ConnectionsList": { "type": "structure", "members": {} },
 
     "com.amazonaws.glue#Timestamp": { "type": "timestamp" },
+    "com.amazonaws.glue#TimestampValue": { "type": "timestamp" },
     "com.amazonaws.glue#NonNegativeInteger": {
       "type": "integer",
       "traits": { "smithy.api#range": { "min": 0 }, "smithy.api#default": 0 }
@@ -726,7 +1295,29 @@
     "com.amazonaws.glue#DatabaseIdentifier": { "type": "structure", "members": {} },
     "com.amazonaws.glue#FederatedDatabase": { "type": "structure", "members": {} },
     "com.amazonaws.glue#DataLakePrincipal": { "type": "structure", "members": {} },
-    "com.amazonaws.glue#Permission": { "type": "string" },
+    "com.amazonaws.glue#Permission": {
+      "type": "enum",
+      "members": {
+        "ALL": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ALL" } },
+        "SELECT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SELECT" } },
+        "ALTER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ALTER" } },
+        "DROP": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DROP" } },
+        "DELETE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DELETE" } },
+        "INSERT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "INSERT" } },
+        "CREATE_DATABASE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATE_DATABASE" }
+        },
+        "CREATE_TABLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATE_TABLE" }
+        },
+        "DATA_LOCATION_ACCESS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DATA_LOCATION_ACCESS" }
+        }
+      }
+    },
     "com.amazonaws.glue#PermissionList": {
       "type": "list",
       "member": { "target": "com.amazonaws.glue#Permission" }
