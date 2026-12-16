@@ -244,10 +244,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The stored order IS ascending `CreatedTimestamp`, because messages are
         // appended as they are accepted; DESCENDING is that view reversed. The
         // `not-before` / `not-after` bounds are inclusive, as a starting and ending
-        // timestamp.
+        // timestamp. A message the channel holds for named TARGETS is in this view only for
+        // the caller it is addressed at and for its sender — the audience rule the model
+        // states on `Target`, applied from the one place every reader of a channel's
+        // messages narrows it ([`crate::state::ChannelRecord::visible_messages`]).
         let mut view: Vec<&crate::state::ChannelMessageRecord> = channel
-            .messages
-            .iter()
+            .visible_messages(&input.chime_bearer)
             .filter(|m| not_before.is_none_or(|bound| m.created_millis >= bound))
             .filter(|m| not_after.is_none_or(|bound| m.created_millis <= bound))
             .collect();

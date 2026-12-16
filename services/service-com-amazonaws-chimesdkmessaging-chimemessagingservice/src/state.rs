@@ -1824,6 +1824,35 @@ impl ChannelRecord {
         self.messages.iter().find(|m| m.message_id == message_id)
     }
 
+    /// The message with `message_id`, if this channel holds one `caller` may SEE.
+    ///
+    /// A message the caller may not see is `None` exactly as a message the channel does not
+    /// hold is ([`ChannelMessageRecord::visible_to`]), so the operation that asked refuses
+    /// it the one way this service refuses an id it shows nothing for
+    /// ([`ABSENT_MESSAGE_REFUSAL`]) and a caller learns nothing about a message that is not
+    /// its to view.
+    pub fn visible_message(
+        &self,
+        message_id: &str,
+        caller: &str,
+    ) -> Option<&ChannelMessageRecord> {
+        self.message(message_id)
+            .filter(|message| message.visible_to(caller))
+    }
+
+    /// The messages of this channel `caller` may SEE, in the order the channel stores them.
+    ///
+    /// The one view every reporting operation over a channel's messages is built from, so
+    /// no listing can report a message its single-message reader would withhold.
+    pub fn visible_messages<'a>(
+        &'a self,
+        caller: &'a str,
+    ) -> impl Iterator<Item = &'a ChannelMessageRecord> {
+        self.messages
+            .iter()
+            .filter(move |message| message.visible_to(caller))
+    }
+
     /// [`Self::message`] for a caller that goes on to WRITE the message it resolves.
     pub fn message_mut(&mut self, message_id: &str) -> Option<&mut ChannelMessageRecord> {
         self.messages
@@ -2156,6 +2185,32 @@ impl ChannelMessageRecord {
     /// redacted.
     fn visible_content(&self) -> Option<String> {
         (!self.redacted).then(|| self.content.clone())
+    }
+
+    /// Whether `caller` may SEE this message at all.
+    ///
+    /// The model states the rule twice on `Target` — on the send's request member and on
+    /// the `ChannelMessage` every reader is answered with — "Only the target and the sender
+    /// can view targeted messages. Only users who can see targeted messages can take actions
+    /// on them." So a message stored with a target is addressed at the identities that
+    /// target names and at nobody else: its sender and those identities see it, and for
+    /// every other caller of the channel the message is not there at all. A message sent
+    /// without one is addressed at the channel, so whoever may read the channel sees it.
+    ///
+    /// One function, so every operation that reports a channel's messages or acts on one
+    /// narrows the audience from the same place and withholds the same records.
+    pub fn visible_to(&self, caller: &str) -> bool {
+        let Some(targets) = self
+            .target
+            .as_deref()
+            .filter(|targets| !targets.is_empty())
+        else {
+            return true;
+        };
+        self.sender_arn == caller
+            || targets
+                .iter()
+                .any(|target| target.member_arn.as_deref() == Some(caller))
     }
 
     /// The `MessageAttributes` a reader sees, which redaction removes with the content.

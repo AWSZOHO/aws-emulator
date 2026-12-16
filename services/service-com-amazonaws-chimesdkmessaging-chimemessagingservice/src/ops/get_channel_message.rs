@@ -198,18 +198,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
-        let message = channel.message(&input.message_id).ok_or_else(|| {
-            // The channel is resolved and this caller may read it, but WHETHER the channel
-            // holds a message under that id is not disclosed: a `MessageId` it holds no
-            // message for — one never persisted, or one this emulator's retention cap
-            // dropped — is refused with the service's one access refusal, the same answer
-            // every sibling message operation gives for the same id
-            // ([`crate::state::INSUFFICIENT_ACCESS_MESSAGE`]). So a caller learns nothing
-            // about a message it was not shown, and the modelled `NotFoundException` is
-            // kept for the sub-resources whose absence this service does report
-            // (`DescribeChannelBan`, `DescribeChannelModerator`).
-            forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
-        })?;
+        let message = channel
+            .visible_message(&input.message_id, &input.chime_bearer)
+            .ok_or_else(|| {
+                // The channel is resolved and this caller may read it, but WHETHER the
+                // channel holds a message this caller may see under that id is not
+                // disclosed: a `MessageId` it shows the caller no message for — one never
+                // persisted, one this emulator's retention cap dropped, or one addressed at
+                // TARGETS the caller is not among and did not send — is refused with the
+                // service's one access refusal, the same answer every sibling message
+                // operation gives for the same id
+                // ([`crate::state::ABSENT_MESSAGE_REFUSAL`]). So a caller learns nothing
+                // about a message it was not shown, and the modelled `NotFoundException` is
+                // kept for the sub-resources whose absence this service does report
+                // (`DescribeChannelBan`, `DescribeChannelModerator`).
+                forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
+            })?;
 
         let names = names.lock();
         Ok(GetChannelMessageOutput {
