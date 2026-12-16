@@ -171,6 +171,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
+        // `PipelineVersionId` and `PipelineVersionAlias` are two ways to name ONE version —
+        // "you can't specify this with `PipelineVersionId`" — so a request carrying both
+        // states no single selection. Read off the request alone, hence settled before the
+        // store is reached.
+        if input.pipeline_version_id.is_some() && input.pipeline_version_alias.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PIPELINE_VERSION_SELECTED_TWICE,
+            ));
+        }
+
         // `DescribePipeline` takes either form of `PipelineNameOrArn`, and both denote
         // the same pipeline; the store is keyed by name, so the shared reducer resolves
         // the ARN form the way every other `ArnOrName` reader in this service does.

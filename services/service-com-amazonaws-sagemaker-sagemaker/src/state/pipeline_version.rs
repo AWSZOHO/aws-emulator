@@ -127,6 +127,22 @@ impl Pipeline {
     }
 }
 
+/// How this service states a request that addressed ONE version of a pipeline in BOTH of the
+/// ways the operation's input declares — "You can't specify this with `PipelineVersionId`"
+/// (`smithy_query(query="doc",shape="DescribePipelineRequest",member="PipelineVersionAlias")`,
+/// and the same sentence on `StartPipelineExecutionRequest$PipelineVersionAlias`).
+///
+/// Neither member wins: an id and an alias are two ways of naming ONE version, so a request
+/// carrying both states no single selection and is refused rather than served from a guess at
+/// which of them the caller meant.
+///
+/// Stated once here so the read of a pipeline and the start of an execution word the one
+/// refusal the same way — the wording the image-version readers already state their own
+/// `Version`/`Alias` pair with.
+pub const PIPELINE_VERSION_SELECTED_TWICE: &str =
+    "PipelineVersionId and PipelineVersionAlias both select a single pipeline version, so at \
+     most one of them may be specified.";
+
 /// How this service states an alias a request asked to add to a version while ANOTHER
 /// version of the same pipeline holds it — the refusal `AliasOperations$Add` documents
 /// ("if you assigned an alias to another version of the same pipeline, you must remove it

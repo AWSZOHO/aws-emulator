@@ -203,6 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
+        // `PipelineVersionId` and `PipelineVersionAlias` are two ways to name ONE version to
+        // run — "you can't specify this with `PipelineVersionId`" — so a request carrying
+        // both states no single selection, and no run is started from a guess at which of
+        // them the caller meant. Request-derived alone, hence settled first.
+        if input.pipeline_version_id.is_some() && input.pipeline_version_alias.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PIPELINE_VERSION_SELECTED_TWICE,
+            ));
+        }
+
         // Checked BEFORE the shared store is locked, because it is request-derived
         // alone: `SelectedStepList` is modelled `len 1..50`, and a list outside that
         // bound, or one naming a step twice, is refused here so neither the membership
