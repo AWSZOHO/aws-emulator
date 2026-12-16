@@ -130,11 +130,10 @@
 //! ([`UserGroupRecord::settle`]) — so the membership still has ONE copy, the
 //! group's `user_ids`, and `User$UserGroupIds` stays derived from it.
 //!
-//! The operations of this service that are still a scaffolded 501, each owning
-//! its own gap issue, are exactly three: `DeleteServerlessCacheSnapshot`,
-//! `PrepareMigration` and `StopMigration`.
-//! Where a member of an implemented operation belongs to one of those, the
-//! comment beside it says so.
+//! No operation of this service is a scaffolded 501 any more: every one of them
+//! reads and writes this store. The census of the ones that still are, for any
+//! service, is the `SCAFFOLDED, NOT IMPLEMENTED:` marker line their handler
+//! carries.
 //!
 //! A data migration is the work that moves a customer-run cache into one this
 //! account runs: `StartMigration` starts the data sync into the target the
@@ -145,17 +144,17 @@
 //! copy is what refuses a second start on the same target and what
 //! `ServerlessCache$Migration` reports; `CompleteMigration` retires that record
 //! and `TestMigration` reads it to decide whether there is a migration to test
-//! at all, while `PrepareMigration` and `StopMigration` are still scaffolded
-//! 501s with their own gap issues — every one of them reads and writes the same
-//! record rather than a copy beside it.
+//! at all, while `PrepareMigration` opens the one a serverless cache carries and
+//! `StopMigration` halts its data sync — every one of them reads and writes the
+//! same record rather than a copy beside it.
 //!
 //! The serverless cache is another customer-created resource this store holds:
 //! `CreateServerlessCache` mints one, `ModifyServerlessCache` changes it,
 //! `DescribeServerlessCaches` reports it and `DeleteServerlessCache` removes it.
 //! `CreateServerlessCacheSnapshot`, `CopyServerlessCacheSnapshot`,
-//! `DescribeServerlessCacheSnapshots` and `ExportServerlessCacheSnapshot` do the
-//! same for a snapshot of one, while deleting a serverless snapshot is still a
-//! scaffolded 501 with its own gap issue; every one of them reads and writes the
+//! `DescribeServerlessCacheSnapshots`, `ExportServerlessCacheSnapshot` and
+//! `DeleteServerlessCacheSnapshot` do the
+//! same for a snapshot of one; every one of them reads and writes the
 //! SAME record rather than a copy beside it.
 //!
 //! A replication group is the other resource this state holds:
@@ -917,8 +916,7 @@ pub const SCALE_IN_SELECTION_MESSAGE: &str =
 /// serverless-cache-snapshot | user | user-group`).
 ///
 /// Only the resources this service both persists and changes can be the origin
-/// of an event; the rest belong to operations that are still scaffolded 501s
-/// and will record their own events when they land, and a published catalog
+/// of an event; a published catalog
 /// (service updates, reserved-cache-node offerings, the engines' default
 /// parameter groups) is never changed by a call, so nothing happens to it to
 /// record. A snapshot of a cluster is reported under the CLUSTER it was taken
@@ -1320,9 +1318,8 @@ impl CacheParameterGroupRecord {
             description: Some(self.description.clone()),
             // "Indicates whether the parameter group is associated with a
             // Global datastore": a global datastore is a global replication
-            // group, and every global-replication-group operation in this
-            // service is still a scaffolded 501, so no group is associated with
-            // one.
+            // group, and no operation of this service associates a parameter
+            // group with one, so none is.
             is_global: Some(false),
             arn: Some(parameter_group_arn(region, &self.name)),
         }

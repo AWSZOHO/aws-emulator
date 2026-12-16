@@ -36,6 +36,42 @@ pub const MIGRATION_STATUS_CUTOVER: &str = "cutover";
 /// serverless cache words it the same way.
 pub const SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE: &str = "Serverless cache not under migration.";
 
+/// How ElastiCache refuses an operation that would open a SECOND data migration
+/// on a serverless cache that already carries one, which is the condition
+/// `ServerlessCacheAlreadyUnderMigrationFault` is declared for ("a migration is
+/// already in progress for this serverless cache").
+///
+/// The counterpart of [`SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE`] and worded the
+/// same way: wholly fixed text, with nothing of the request or the store in it,
+/// stated once so every operation of this service that answers that fault words
+/// it the same way.
+pub const SERVERLESS_ALREADY_UNDER_MIGRATION_MESSAGE: &str =
+    "Serverless cache already under migration.";
+
+/// The `NetworkType` a serverless cache has to be reached over to be the TARGET
+/// of a data migration.
+///
+/// A migration opens a connection from the customer's own nodes into the cache,
+/// and ElastiCache carries that out over IPv4 only, so a cache created on the
+/// other network types the API offers (`smithy_query(query="shape",
+/// shape="NetworkType")`: `ipv4 | ipv6 | dual_stack`) is no migration target at
+/// all — which is what [`migration_target_network_refusal`] states.
+pub const MIGRATION_TARGET_NETWORK_TYPE: &str = NETWORK_TYPE_IPV4;
+
+/// How ElastiCache refuses a data migration into a serverless cache whose
+/// `NetworkType` is not [`MIGRATION_TARGET_NETWORK_TYPE`], or `None` when the
+/// cache is one a migration can read into.
+///
+/// Worded the way this service words the other precondition a migration target
+/// either meets or does not ([`MIGRATION_NEEDS_AUTO_FAILOVER_MESSAGE`]): the
+/// unsupported-for sentence, with the network type the target is on as its one
+/// variable part — the value as `NetworkType` spells it, read off the stored
+/// cache, because that is the value the request chose the cache's network with.
+pub fn migration_target_network_refusal(network_type: &str) -> Option<String> {
+    (network_type != MIGRATION_TARGET_NETWORK_TYPE)
+        .then(|| format!("Migration is not supported for {network_type} serverless cache."))
+}
+
 /// How ElastiCache refuses a `CompleteMigration` on a target whose data
 /// migration is not in flight: the cutover it asks for only exists while data is
 /// being migrated, and the work that gets a target there is work the service

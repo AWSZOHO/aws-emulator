@@ -7,7 +7,7 @@
 //! response is
 //! `<ErrorResponse><Error><Type/><Code/><Message/></Error><RequestId/></ErrorResponse>`,
 //! so whichever layer refused the call — a handler's modelled error, a handler refusal,
-//! the scaffold's 501, the boundary validator, the routing table — the answer carries a
+//! the boundary validator, the routing table — the answer carries a
 //! request id, which is what an SDK's error object exposes and what correlates a failed
 //! call against server-side records. The table below is therefore keyed on the CLASS of
 //! failure rather than on an operation, spans the parameter-group, snapshot and
@@ -36,8 +36,8 @@ struct ErrorCase {
 /// The codes are the ones each layer names: a modelled error renders its `awsQueryError`
 /// code (`smithy_query(query="operation", operation="…")` — `CacheParameterGroupNotFound`,
 /// `InvalidParameterValue`, `InvalidCacheParameterGroupState`, `CacheClusterNotFound`,
-/// `SnapshotNotFoundFault`, `ServiceUpdateNotFoundFault`), a scaffolded operation
-/// `NotImplemented`, a body the codec could not read `MalformedInput`, an absent required
+/// `SnapshotNotFoundFault`, `ServiceUpdateNotFoundFault`, `ServerlessCacheNotFoundFault`),
+/// a body the codec could not read `MalformedInput`, an absent required
 /// parameter the `InvalidParameterValue` this service states one with, and an `Action`
 /// naming no modelled operation `InvalidAction`.
 const ERROR_CASES: &[ErrorCase] = &[
@@ -138,15 +138,15 @@ const ERROR_CASES: &[ErrorCase] = &[
         code: "InvalidParameterValue",
     },
     ErrorCase {
-        case: "a scaffolded operation, which answers the 501 channel",
+        case: "a modelled 404: a migration prepared on a cache the account does not hold",
         action: "PrepareMigration",
         params: &[
             ("ServerlessCacheName", "no-such-serverless-cache"),
             ("CustomerNodeEndpointList.member.1.Address", "10.0.0.9"),
             ("CustomerNodeEndpointList.member.1.Port", "6379"),
         ],
-        status: 501,
-        code: "NotImplemented",
+        status: 404,
+        code: "ServerlessCacheNotFoundFault",
     },
     ErrorCase {
         case: "an absent required member, which the codec refuses",

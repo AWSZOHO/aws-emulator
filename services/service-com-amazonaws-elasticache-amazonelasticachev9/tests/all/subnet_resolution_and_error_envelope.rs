@@ -8,7 +8,7 @@
 //!    after `<Error>`, exactly as a success carries
 //!    `ResponseMetadata/RequestId`. The table spans the LAYERS a failure can
 //!    come from (a handler's modelled error, the synthetic validation refusal,
-//!    the boundary validator, a scaffolded 501, an `Action` that names no
+//!    the boundary validator, a modelled not-found, an `Action` that names no
 //!    operation) and the operations the issue named.
 //!
 //! 2. SUBNETS — an operation that places a resource in EC2 subnets resolves
@@ -182,16 +182,17 @@ async fn every_error_envelope_names_the_request_it_answers() {
             "InvalidParameterValue",
         ),
         (
-            // A scaffolded operation: the 501 is an error too.
-            "an operation nobody has written yet",
+            // A modelled not-found from a handler that resolves the resource the
+            // request names: that refusal carries the envelope too.
+            "a migration prepared on a cache the account does not hold",
             "PrepareMigration",
             params(&[
                 ("ServerlessCacheName", "envelope-serverless"),
                 ("CustomerNodeEndpointList.member.1.Address", "10.0.0.9"),
                 ("CustomerNodeEndpointList.member.1.Port", "6379"),
             ]),
-            501,
-            "NotImplemented",
+            404,
+            "ServerlessCacheNotFoundFault",
         ),
         (
             // No modelled operation at all: the routing failure.

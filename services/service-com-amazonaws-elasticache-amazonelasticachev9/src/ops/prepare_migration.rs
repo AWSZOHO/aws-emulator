@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PrepareMigration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PrepareMigration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PrepareMigration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: this operation opens the data migration a serverless cache carries —
+//! "validating the configuration and setting up the migration resources" — on the ONE
+//! stored copy of that cache, so it no longer answers 501 and carries no
+//! `SCAFFOLDED, NOT IMPLEMENTED:` marker line (that line is the machine-readable census of
+//! the operations that are still stubs,
+//! `grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`). This is still the ONLY file
+//! to touch for `PrepareMigration`.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +152,144 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PrepareMigration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PrepareMigrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PrepareMigration"))
+        // A mutation: "prepares the serverless cache for data migration by validating
+        // the configuration and setting up the migration resources". The migration it
+        // sets up is recorded on the ONE stored copy of the cache it will migrate into,
+        // so the answer, a later read of that cache, the sync a `StartMigration` then
+        // begins and the refusal a second preparation gets all come from the same
+        // record. `ctx` carries nothing this operation needs: the cache is named by its
+        // own identity.
+        let _ = ctx;
+        // The source's TLS and authentication configuration describe the connection
+        // ElastiCache opens to the customer's own nodes. Neither `ServerlessCache` nor
+        // the `MigrationSummary` it carries models a member for either, so nothing
+        // reports them back and nothing here is derived from them; their one modelled
+        // constraint (`SourceTlsMode`'s enum) is held to its values before this handler
+        // runs.
+        let _ = (
+            &input.source_tls_configuration,
+            &input.source_authentication_configuration,
+        );
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::STORE_UNAVAILABLE,
+            ));
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // `ServerlessCacheName` is `required` but `clientOptional`, so a request that
+        // carried no value for it reaches this handler with none: it names no cache at
+        // all, and is refused as the bad parameter value it is — in the sentence this
+        // service words for a required member that arrived empty — rather than as a
+        // cache that does not exist.
+        if input.serverless_cache_name.trim().is_empty() {
+            return Err(invalid_value(
+                "The parameter ServerlessCacheName must be provided and must not be blank.",
+            ));
+        }
+        // The endpoints the migration will read FROM, held to the one rule every
+        // migration operation of this service holds the list to
+        // (`crate::state::source_endpoints`).
+        let endpoints = match crate::state::source_endpoints(&input.customer_node_endpoint_list) {
+            Ok(endpoints) => endpoints,
+            Err(message) => return Err(invalid_value(message)),
+        };
+        // "For serverless cache migrations, the list should have only one element": a
+        // serverless cache holds ONE keyspace, so it reads from one source.
+        if endpoints.len() > 1 {
+            return Err(invalid_value(crate::state::MIGRATION_ONE_SOURCE_MESSAGE));
+        }
+
+        // A serverless cache's name "is stored as a lowercase string", so the cache
+        // this request resolves is the one held under the lowercased name.
+        let name = input.serverless_cache_name.to_ascii_lowercase();
+        let mut store = state.lock();
+        // A cache whose removal the clock has carried through is gone, and one owed
+        // `available` is available now: the record read here is the one this instant
+        // owes.
+        let Some(cache) = store.settled_serverless_cache_mut(&name, now) else {
+            return Err(PrepareMigrationErrorModeled::ServerlessCacheNotFoundFault(
+                ServerlessCacheNotFoundFault {
+                    message: Some(format!(
+                        "Serverless cache with name {} not found.",
+                        input.serverless_cache_name
+                    )),
+                },
+            )
+            .into());
+        };
+        // The configuration this operation validates is the TARGET's as much as the
+        // request's: a migration reads into a cache reached over IPv4
+        // (`crate::state::migration_target_network_refusal`), so a cache created on
+        // another network type is no migration target in any state it could be in —
+        // which is why this gate is read before the cache's status is.
+        if let Some(message) = crate::state::migration_target_network_refusal(&cache.network_type) {
+            return Err(invalid_value(message));
+        }
+        // Setting the migration resources up is a change to the cache, so the cache has
+        // to be provisioned and idle: one still being created, busy with a change of
+        // its own or on its way out is refused with the modelled state fault, reporting
+        // the status it IS in.
+        let status = cache.status.clone();
+        if status != crate::state::SERVERLESS_STATUS_AVAILABLE {
+            return Err(
+                PrepareMigrationErrorModeled::InvalidServerlessCacheStateFault(
+                    InvalidServerlessCacheStateFault {
+                        message: Some(format!(
+                            "Serverless cache {name} is in {status} state, not {}.",
+                            crate::state::SERVERLESS_STATUS_AVAILABLE
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // One migration per target: a cache that already carries an open one — whatever
+        // phase that one is in — is refused with the cache's own modelled fault rather
+        // than having its source endpoints replaced, and stays under the migration it
+        // has until that one is completed.
+        if cache.migration.is_some() {
+            return Err(
+                PrepareMigrationErrorModeled::ServerlessCacheAlreadyUnderMigrationFault(
+                    ServerlessCacheAlreadyUnderMigrationFault {
+                        message: Some(
+                            crate::state::SERVERLESS_ALREADY_UNDER_MIGRATION_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Nothing below refuses anything. The migration's resources are set up and no
+        // data is moving yet (`crate::state::MigrationRecord::prepared`), which is the
+        // phase a `StartMigration` begins the data sync from, reading the endpoints
+        // this call stored ("for serverless cache migrations, ElastiCache uses the
+        // endpoint that you provided in PrepareMigration"). The cache itself stays
+        // available — clients keep reading and writing through its endpoint while a
+        // migration is open — so no status change is owed on it, exactly as
+        // `StartMigration` owes none.
+        cache.migration = Some(crate::state::MigrationRecord::prepared(endpoints));
+        let serverless_cache = cache.to_modeled();
+        store.record_event(
+            crate::state::SOURCE_TYPE_SERVERLESS_CACHE,
+            &name,
+            "Migration resources for the serverless cache prepared",
+            now,
+        );
+
+        Ok(PrepareMigrationOutput {
+            serverless_cache: Some(serverless_cache),
+        })
     }
+}
+
+/// The modelled refusal for a parameter value this operation cannot accept:
+/// `InvalidParameterValueException` ("The value for a parameter is invalid"),
+/// HTTP 400.
+fn invalid_value(message: impl Into<String>) -> PrepareMigrationError {
+    PrepareMigrationErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        message: Some(message.into()),
+    })
+    .into()
 }
