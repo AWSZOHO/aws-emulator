@@ -549,6 +549,11 @@ pub const INVALID_RESOURCE_STATE_CODE: &str = "InvalidResourceState";
 
 /// The modelled `OperationFailureException` for a call the addressed resource's state
 /// does not allow: `message`, and [`INVALID_RESOURCE_STATE_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason the input-refusal builders are the
+/// owners of theirs: a state-blocked refusal cannot be served without the discriminator
+/// a client branches on. `docs` and `tip` stay absent — no recorded response shows what
+/// this service puts there — so they are not invented here.
 pub fn invalid_resource_state(
     message: impl Into<String>,
 ) -> crate::ops::types::OperationFailureException {
@@ -557,6 +562,23 @@ pub fn invalid_resource_state(
         message: Some(message.into()),
         ..Default::default()
     }
+}
+
+/// The message Lightsail refuses a request whose value is outside the set of values the
+/// member it arrived in accepts with: fixed text around the member's own name and every
+/// value it admits, each quoted.
+///
+/// The variable parts are the member the value arrived in, named as the model names it,
+/// and that member's whole value set, in the order the model declares it — so a caller
+/// is told what it may send rather than only that what it sent is not accepted. Owned
+/// here beside the other refusal wordings because EVERY member whose value set the
+/// service judges states it the same way.
+pub fn parameter_value_set_message(member: &str, values: &[&str]) -> String {
+    let values: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
+    format!(
+        "Sorry, parameter {{{member}}} must be one of these values: {}",
+        values.join(", ")
+    )
 }
 
 /// The message Lightsail refuses a request that named a resource by BOTH its own

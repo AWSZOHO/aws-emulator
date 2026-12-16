@@ -48,6 +48,13 @@ const MIN_SIZE_IN_GB: i64 = 8;
 /// See [`MIN_SIZE_IN_GB`].
 const MAX_SIZE_IN_GB: i64 = 16 * 1024;
 
+// The sentence a size outside that published range is refused with, and the one a
+// size inside it but under the snapshotted volume earns. Both are stated in
+// `validation_refusal_envelopes.rs`, which pins them as the rule; they are used
+// here so the rows below say WHICH refusal each size earns rather than only that
+// it was refused.
+use crate::validation_refusal_envelopes::{OUTSIDE_THE_RANGE, SMALLER_THAN_THE_SNAPSHOT};
+
 /// The IOPS baseline a Lightsail disk inherits from the EBS general purpose SSD
 /// (`gp2`) volume behind it: 3 IOPS per GB, never below 100 and never above
 /// 16,000.
@@ -668,9 +675,9 @@ async fn with_one_snapshot() -> Emulator {
 }
 
 /// Assert that `body` is refused with HTTP 400 and the modelled
-/// `InvalidInputException`, whose message names `member`, and that the disk
+/// `InvalidInputException`, whose message carries `expected`, and that the disk
 /// `disk_name` it asked for was not stored.
-async fn refused_as_invalid(emulator: &Emulator, case: &str, body: Value, member: &str) {
+async fn refused_as_invalid(emulator: &Emulator, case: &str, body: Value, expected: &str) {
     let disk_name = body["diskName"].as_str().unwrap_or_default().to_string();
     let (status, answered) = emulator.call("CreateDiskFromSnapshot", body).await;
     assert_eq!(
@@ -684,8 +691,8 @@ async fn refused_as_invalid(emulator: &Emulator, case: &str, body: Value, member
     );
     let message = answered["message"].as_str().unwrap_or_default().to_string();
     assert!(
-        message.contains(member),
-        "case {case}: expected the refusal to name {member}, got {message:?}"
+        message.contains(expected),
+        "case {case}: expected the refusal to carry {expected:?}, got {message:?}"
     );
     let (read_status, read_body) = emulator
         .call("GetDisk", json!({"diskName": disk_name}))
@@ -1018,49 +1025,73 @@ async fn a_restored_disk_is_sized_between_the_snapshot_and_the_published_maximum
         .await;
     wait_for_snapshot_state(&emulator, "mid-snapshot", "completed").await;
 
-    // (case, snapshot, size, accepted)
-    let cases: &[(&str, &str, i64, bool)] = &[
+    // (case, snapshot, size, accepted, the sentence a refused size earns)
+    //
+    // The two refusals say different things, because the two rules do: a size
+    // outside the PUBLISHED range states that range, and a size inside it but
+    // under the snapshotted volume states the comparison. Both are fixed text,
+    // which is why no row expects its own size to appear
+    // (`validation_refusal_envelopes.rs` pins the sentences themselves).
+    let cases: &[(&str, &str, i64, bool, &str)] = &[
         (
             "the published minimum, which is the snapshot's size",
             "floor-snapshot",
             MIN_SIZE_IN_GB,
             true,
+            "",
         ),
         (
             "one GB below the published minimum",
             "floor-snapshot",
             MIN_SIZE_IN_GB - 1,
             false,
+            OUTSIDE_THE_RANGE,
         ),
         (
             "the published maximum",
             "floor-snapshot",
             MAX_SIZE_IN_GB,
             true,
+            "",
         ),
         (
             "one GB past the published maximum",
             "floor-snapshot",
             MAX_SIZE_IN_GB + 1,
             false,
+            OUTSIDE_THE_RANGE,
         ),
-        ("the snapshotted volume's own size", "mid-snapshot", 64, true),
+        (
+            "the snapshotted volume's own size",
+            "mid-snapshot",
+            64,
+            true,
+            "",
+        ),
         (
             "one GB below the snapshotted volume",
             "mid-snapshot",
             63,
             false,
+            SMALLER_THAN_THE_SNAPSHOT,
         ),
         (
             "well below the snapshotted volume, but a size Lightsail creates",
             "mid-snapshot",
             MIN_SIZE_IN_GB,
             false,
+            SMALLER_THAN_THE_SNAPSHOT,
         ),
-        ("one GB above the snapshotted volume", "mid-snapshot", 65, true),
+        (
+            "one GB above the snapshotted volume",
+            "mid-snapshot",
+            65,
+            true,
+            "",
+        ),
     ];
 
-    for (index, (case, snapshot_name, size, accepted)) in cases.iter().enumerate() {
+    for (index, (case, snapshot_name, size, accepted, refusal)) in cases.iter().enumerate() {
         let disk_name = format!("sized-{index}");
         let body = json!({
             "diskName": disk_name,
@@ -1077,7 +1108,7 @@ async fn a_restored_disk_is_sized_between_the_snapshot_and_the_published_maximum
                 "case {case}: expected the accepted size to be stored, got {restored:?}"
             );
         } else {
-            refused_as_invalid(&emulator, case, body, "sizeInGb").await;
+            refused_as_invalid(&emulator, case, body, refusal).await;
         }
     }
 }

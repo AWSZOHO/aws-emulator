@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#SetResourceAccessForBucketRequest")]
+// `skip_validation = ["access"]`: the set of values this member accepts is one the
+// SERVICE judges and words itself — naming the member and every value it admits in
+// Lightsail's own parameter sentence (see
+// `super::super::set_resource_access_for_bucket`) under the modelled
+// `InvalidInputException` — because the generic constraint envelope is modelled on no
+// Lightsail operation. The attribute drops only this member's constraint traits; the
+// member stays `@required`, so a request that supplies no value for it is still the
+// missing-parameter refusal.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#SetResourceAccessForBucketRequest",
+    skip_validation = ["access"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SetResourceAccessForBucketInput {
     pub resource_name: String,

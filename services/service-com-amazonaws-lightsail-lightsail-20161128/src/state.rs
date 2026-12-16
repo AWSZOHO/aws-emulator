@@ -4499,6 +4499,21 @@ pub fn disk_blocked_by_state_message(verb: &str, state: &str) -> String {
     format!("You can't {verb} this disk right now. The state of this disk is: {state}.")
 }
 
+/// How a refusal words the condition "the instance this disk is attached to is
+/// not stopped", naming the instance's current state — the only variable part,
+/// read from that instance's own record.
+///
+/// Beside [`disk_blocked_by_state_message`], which words the condition the DISK's
+/// own state raises: here nothing is wrong with the disk, and what blocks the
+/// call is the state of the resource holding it, so the sentence reports that
+/// state instead.
+pub fn instance_not_stopped_for_detach_message(state: &str) -> String {
+    format!(
+        "You can only detach the disk when the target instance is stopped. The current state \
+         of your instance is: {state}"
+    )
+}
+
 /// How a refusal words the condition "the disk is still attached to an
 /// instance", naming the instance that holds it — the only variable part, read
 /// from the disk's own [`StoredDisk::attached_to`].

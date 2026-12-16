@@ -164,6 +164,25 @@ pub const MIN_HTTP_PUT_RESPONSE_HOP_LIMIT: i32 = 1;
 /// `HttpPutResponseHopLimit`, which a Lightsail instance's metadata service is).
 pub const MAX_HTTP_PUT_RESPONSE_HOP_LIMIT: i32 = 64;
 
+/// The refusal a `httpPutResponseHopLimit` outside the range the metadata service
+/// accepts earns, and `None` while the value is inside it.
+///
+/// The WHOLE sentence is fixed text: it names the attribute as the instance
+/// metadata service names it and states both bounds
+/// ([`MIN_HTTP_PUT_RESPONSE_HOP_LIMIT`], [`MAX_HTTP_PUT_RESPONSE_HOP_LIMIT`]),
+/// and echoes nothing the request carried — what the caller has to know is the
+/// range it must name a hop limit in. The ONE owner of it, beside the bounds it
+/// states.
+pub fn invalid_hop_limit_refusal(hop_limit: i32) -> Option<String> {
+    (!(MIN_HTTP_PUT_RESPONSE_HOP_LIMIT..=MAX_HTTP_PUT_RESPONSE_HOP_LIMIT).contains(&hop_limit))
+        .then(|| {
+            format!(
+                "The HttpPutResponseHopLimit attribute must be a number between \
+                 {MIN_HTTP_PUT_RESPONSE_HOP_LIMIT} and {MAX_HTTP_PUT_RESPONSE_HOP_LIMIT}."
+            )
+        })
+}
+
 /// One instance's metadata service configuration: the values
 /// `UpdateInstanceMetadataOptions` sets, and the instant the clock owes the
 /// instance a selection that is still being put in place.

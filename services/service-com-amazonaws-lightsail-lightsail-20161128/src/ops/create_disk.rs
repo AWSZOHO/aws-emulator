@@ -191,15 +191,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(invalid)?
         .name;
-        if !(crate::state::MIN_DISK_SIZE_IN_GB..=crate::state::MAX_DISK_SIZE_IN_GB)
-            .contains(&input.size_in_gb)
-        {
-            return Err(invalid(format!(
-                "sizeInGb must be between {} and {} GB, got {}",
-                crate::state::MIN_DISK_SIZE_IN_GB,
-                crate::state::MAX_DISK_SIZE_IN_GB,
-                input.size_in_gb
-            )));
+        if let Some(message) = crate::state::invalid_disk_size_refusal(input.size_in_gb) {
+            return Err(invalid(message));
         }
         // The request's list BECOMES the tags this resource carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one

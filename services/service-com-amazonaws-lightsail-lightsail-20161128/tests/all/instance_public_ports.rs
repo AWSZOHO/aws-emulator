@@ -749,15 +749,17 @@ async fn put_replaces_the_whole_firewall() {
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// One `portInfo` the model admits but the service does not, and the member its
-/// refusal must name. The rows cover every check the model cannot express: a
+/// One `portInfo` the model admits but the service does not, and the text its
+/// refusal must carry. The rows cover every check the model cannot express: a
 /// range that runs backwards, both address notations, the prefix bounds of each
 /// address family and the alias catalog.
 struct RefusalRow {
     case: &'static str,
     port_info: Value,
-    /// A fragment of the member name the refusal has to name, so the caller can
-    /// fix the request from the message alone.
+    /// What the refusal has to say, so the caller can fix the request from the
+    /// message alone: the member name where the service names one, and AWS's own
+    /// sentence around the rejected value where the refusal is about an ADDRESS —
+    /// the wording `validation_refusal_envelopes.rs` pins as the rule.
     names: &'static str,
 }
 
@@ -777,7 +779,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
         RefusalRow {
             case: "cidrs carrying something that is not an address",
             port_info: json!({"fromPort": 80, "toPort": 80, "protocol": "tcp", "cidrs": ["everyone"]}),
-            names: "cidrs",
+            names: "\"everyone\" is not a valid IPv4 CIDR format.",
         },
         RefusalRow {
             case: "cidrs carrying an IPv6 block",
@@ -787,7 +789,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "protocol": "tcp",
                 "cidrs": ["2001:DB8::/32"],
             }),
-            names: "cidrs",
+            names: "\"2001:DB8::/32\" is not a valid IPv4 CIDR format.",
         },
         RefusalRow {
             case: "an IPv4 prefix past the 32 bits of an IPv4 address",
@@ -797,7 +799,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "protocol": "tcp",
                 "cidrs": ["192.0.2.0/33"],
             }),
-            names: "cidrs",
+            names: "\"192.0.2.0/33\" is not a valid IPv4 CIDR format.",
         },
         RefusalRow {
             case: "ipv6Cidrs carrying an IPv4 block",
@@ -807,7 +809,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "protocol": "tcp",
                 "ipv6Cidrs": ["192.0.2.0/24"],
             }),
-            names: "ipv6Cidrs",
+            names: "\"192.0.2.0/24\" is not a valid IPv6 CIDR format.",
         },
         RefusalRow {
             case: "an IPv6 prefix past the 128 bits of an IPv6 address",
@@ -817,7 +819,7 @@ fn refusal_rows() -> Vec<RefusalRow> {
                 "protocol": "tcp",
                 "ipv6Cidrs": ["2001:DB8::/129"],
             }),
-            names: "ipv6Cidrs",
+            names: "\"2001:DB8::/129\" is not a valid IPv6 CIDR format.",
         },
         RefusalRow {
             case: "an alias this service does not publish",
@@ -833,9 +835,9 @@ fn refusal_rows() -> Vec<RefusalRow> {
 }
 
 /// RULE: a request the service cannot accept is refused with the modelled
-/// `InvalidInputException` — whose message names the member that is wrong — and
-/// the firewall is left exactly as it was, whichever of the three operations
-/// carried it.
+/// `InvalidInputException` — whose message says what is wrong, naming the member
+/// or quoting the rejected address — and the firewall is left exactly as it was,
+/// whichever of the three operations carried it.
 #[tokio::test]
 async fn a_rule_the_service_cannot_accept_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
@@ -882,7 +884,7 @@ async fn a_rule_the_service_cannot_accept_is_refused_and_changes_nothing() {
             let message = answered["message"].as_str().unwrap_or_default();
             assert!(
                 message.contains(row.names),
-                "case {case}: expected the message to name {}, got {answered:?}",
+                "case {case}: expected the message to carry {}, got {answered:?}",
                 row.names
             );
             assert_firewall(&emulator, &case, name, &want).await;

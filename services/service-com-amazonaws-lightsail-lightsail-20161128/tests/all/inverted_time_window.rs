@@ -18,8 +18,10 @@
 //! * the readers that report their findings one at a time answer ONE fixed
 //!   sentence — the service's own ([`INVERTED_WINDOW_MESSAGE`]) for most of them
 //!   and this operation's own words for the container-service metric read
-//!   ([`CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE`]) — with the exception's own
-//!   name in the body's `code`;
+//!   ([`CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE`]) — beside the class that
+//!   reader reports for the refusal in the body's `code`: the exception's own
+//!   name on the metric readers, and the bad-parameter class on the database log
+//!   reader, which is a per-operation fact of this service;
 //! * the readers that AGGREGATE their findings (`GetInstanceMetricData`,
 //!   `GetRelationalDatabaseMetricData`, `GetLoadBalancerMetricData`) answer the
 //!   count of findings and then one fixed sentence per finding — the envelope
@@ -74,9 +76,20 @@ pub(crate) const INVERTED_WINDOW_MESSAGE: &str =
 pub(crate) const CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE: &str =
     "startTime must be before endTime";
 
-/// The `code` member a single-finding refusal of this class carries: the modelled
-/// exception's own name, as the recorded `GetBucketMetricData` refusal reports it.
+/// The `code` member a single-finding refusal of this class carries on the metric
+/// readers: the modelled exception's own name, as the recorded
+/// `GetBucketMetricData` refusal reports it.
 pub(crate) const INVALID_INPUT_CODE: &str = "InvalidInputException";
+
+/// The `code` member the DATABASE LOG reader carries for the same refusal: the
+/// class Lightsail reports for a parameter VALUE it does not accept.
+///
+/// SOURCE: the recorded refusal of a `GetRelationalDatabaseLogEvents` whose window
+/// was not a window. Which discriminator a refusal carries is the refusing
+/// operation's own fact in this service — the same rule its not-found refusals
+/// follow — so the sentence is shared with the readers above while the class is
+/// not.
+pub(crate) const INVALID_PARAMS_CODE: &str = "InvalidParams";
 
 /// The blueprint, bundle and zone the control instance is created from.
 const BLUEPRINT: &str = "amazon_linux_2023";
@@ -92,8 +105,9 @@ type WindowRequest = fn(f64, f64) -> Value;
 enum Wording {
     /// One fixed sentence for the pair — the operation's own, which is the
     /// service's single-finding sentence for most readers and its own words for
-    /// the container-service metric read.
-    Sentence(&'static str),
+    /// the container-service metric read — beside the class that operation
+    /// reports for the refusal in the body's `code`.
+    Sentence(&'static str, &'static str),
     /// The aggregated envelope: how many findings there were, then one fixed
     /// sentence each, naming no request value.
     Aggregated,
@@ -133,19 +147,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerServiceMetricData",
         None,
         container_service_metric_request,
-        Wording::Sentence(CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(CONTAINER_SERVICE_INVERTED_WINDOW_MESSAGE, INVALID_INPUT_CODE),
     ),
     (
         "GetBucketMetricData",
         None,
         bucket_metric_request,
-        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE, INVALID_INPUT_CODE),
     ),
     (
         "GetDistributionMetricData",
         Some(DISTRIBUTION_REGION),
         distribution_metric_request,
-        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE, INVALID_INPUT_CODE),
     ),
     (
         "GetLoadBalancerMetricData",
@@ -163,19 +177,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerLog",
         None,
         container_log_request,
-        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE, INVALID_INPUT_CODE),
     ),
     (
         "GetRelationalDatabaseLogEvents",
         None,
         relational_database_log_request,
-        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE, INVALID_PARAMS_CODE),
     ),
     (
         "GetCostEstimate",
         None,
         cost_estimate_request,
-        Wording::Sentence(INVERTED_WINDOW_MESSAGE),
+        Wording::Sentence(INVERTED_WINDOW_MESSAGE, INVALID_INPUT_CODE),
     ),
 ];
 
@@ -378,7 +392,7 @@ async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
                 continue;
             }
 
-            let Wording::Sentence(want) = wording else {
+            let Wording::Sentence(want, class) = wording else {
                 unreachable!("the aggregated wording was handled above")
             };
             assert_eq!(
@@ -387,9 +401,9 @@ async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
             );
             assert_eq!(
                 refused["code"].as_str(),
-                Some(INVALID_INPUT_CODE),
-                "case {case}: expected the discriminator {INVALID_INPUT_CODE} a client branches \
-                 on, got {refused:?}"
+                Some(*class),
+                "case {case}: expected the discriminator {class} a client branches on, got \
+                 {refused:?}"
             );
         }
     }

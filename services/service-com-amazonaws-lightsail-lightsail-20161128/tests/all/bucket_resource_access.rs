@@ -554,6 +554,10 @@ async fn a_grant_is_between_two_resources_of_one_region() {
             "NotFoundException",
             "case {case}: expected NotFoundException, got {missing:?}"
         );
+        // Both names are identifiers this call RESOLVES, so either one resolving to
+        // nothing earns the bucket surface's one missing-resource refusal: the
+        // braced identifier, under the modelled exception's own name as the class
+        // (`validation_refusal_envelopes.rs` pins the class beside the others).
         assert_eq!(
             missing["code"].as_str(),
             Some("NotFoundException"),
@@ -599,9 +603,12 @@ async fn an_unservable_request_is_refused_and_grants_nothing() {
     create_bucket(&emulator, None, "refusing-access-bucket").await;
     create_instance(&emulator, "us-east-1a", "refusing-access-instance", "running").await;
 
-    // An access setting outside the modelled enum is refused by the centralized
-    // constraint walk before the handler runs, which is why these rows expect
-    // that refusal's own wire code rather than the service's.
+    // An access setting outside the set the modelled `ResourceBucketAccess` enum
+    // admits is judged by the SERVICE, which words it as Lightsail does — the
+    // modelled `InvalidInputException` naming the member and every value it admits
+    // — while a setting that supplies no value at all is the missing-parameter
+    // refusal instead, both under that same modelled exception. The sentences
+    // themselves are pinned in `validation_refusal_envelopes.rs`.
     let outside_the_enum: &[(&str, &str)] = &[
         ("an access setting of the wrong case", "Allow"),
         ("an access setting the enum has no member for", "revoke"),
@@ -622,8 +629,9 @@ async fn an_unservable_request_is_refused_and_grants_nothing() {
         );
         assert_eq!(
             error_code(&refused),
-            "ValidationException",
-            "case {case}: expected ValidationException for access {access:?}, got {refused:?}"
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException for access \
+             {access:?}, got {refused:?}"
         );
         assert_eq!(
             granted(&emulator, None, "refusing-access-bucket").await,

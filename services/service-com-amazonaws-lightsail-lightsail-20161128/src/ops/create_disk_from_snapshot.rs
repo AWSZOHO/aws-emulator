@@ -217,15 +217,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(invalid)?
         .name;
-        if !(crate::state::MIN_DISK_SIZE_IN_GB..=crate::state::MAX_DISK_SIZE_IN_GB)
-            .contains(&input.size_in_gb)
-        {
-            return Err(invalid(format!(
-                "sizeInGb must be between {} and {} GB, got {}",
-                crate::state::MIN_DISK_SIZE_IN_GB,
-                crate::state::MAX_DISK_SIZE_IN_GB,
-                input.size_in_gb
-            )));
+        if let Some(message) = crate::state::invalid_disk_size_refusal(input.size_in_gb) {
+            return Err(invalid(message));
         }
         // The request's list BECOMES the tags this resource carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one
@@ -270,12 +263,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cannot be smaller than the volume that was snapshotted; a larger
             // size is accepted and the extra space is the new disk's.
             if size_in_gb < snapshotted.size_in_gb {
-                return Err(invalid(format!(
-                    "sizeInGb {size_in_gb} is smaller than the {} GB volume {} captured: a \
-                     disk restored from a snapshot must be at least as large as the \
-                     snapshotted volume",
-                    snapshotted.size_in_gb, snapshotted.described
-                )));
+                return Err(invalid(
+                    crate::state::DISK_SMALLER_THAN_SNAPSHOT_MESSAGE.to_string(),
+                ));
             }
 
             let id = store.mint_uuid();
@@ -361,11 +351,6 @@ struct SnapshottedVolume {
     /// The size of the volume the snapshot captured, in GB: the floor under the
     /// new disk's own size.
     size_in_gb: i32,
-    /// How a refusal names the snapshot that captured it. A manual snapshot is
-    /// a resource with a name of its own, while an automatic one has neither
-    /// name nor ARN and is named by the resource it was taken of and the date
-    /// it was taken on (`AutoSnapshotDetails$date`, `DeleteAutoSnapshot$date`).
-    described: String,
 }
 
 /// The volume the ONE source `source` names captured, or the refusal that source
@@ -423,7 +408,6 @@ fn snapshotted_volume(
             }
             Ok(SnapshottedVolume {
                 size_in_gb: snapshot.size_in_gb,
-                described: format!("disk snapshot '{}'", snapshot.name),
             })
         }
         // An AUTOMATIC snapshot is one the `AutoSnapshot` add-on took of the
@@ -465,11 +449,6 @@ fn snapshotted_volume(
             }
             Ok(SnapshottedVolume {
                 size_in_gb: disk.size_in_gb,
-                described: format!(
-                    "the automatic snapshot of the {} {disk_name} dated {}",
-                    crate::state::RESOURCE_TYPE_DISK,
-                    copy.date
-                ),
             })
         }
     }

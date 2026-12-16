@@ -15,8 +15,10 @@
 //!   load balancer or database it was asked to watch;
 //! * the resource operations report the sub-classification `DoesNotExist` for the
 //!   same condition;
-//! * an input-validation refusal reports `InvalidParams`, whichever operation
-//!   answers it.
+//! * an input-validation refusal reports `InvalidParams` for a value the service
+//!   does not accept, whichever operation answers it — except where the service is
+//!   recorded reporting the modelled exception's own name for that refusal
+//!   instead, which is a per-refusal fact (`validation_refusal_envelopes.rs`).
 //!
 //! The not-found message is a per-operation choice too: an operation handed both
 //! the identifier and the kind of resource it addresses words it `The
@@ -360,15 +362,6 @@ async fn every_input_validation_refusal_reports_the_invalid_params_code() {
             {
                 let mut body = put_alarm_body("probe", "box");
                 body["notificationTriggers"] = json!(["OK", "INSUFFICIENT_DATA"]);
-                body
-            },
-        ),
-        (
-            "a metric the monitored resource's type does not publish",
-            "PutAlarm",
-            {
-                let mut body = put_alarm_body("probe", "box");
-                body["metricName"] = json!("DatabaseConnections");
                 body
             },
         ),

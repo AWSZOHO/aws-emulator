@@ -216,10 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if already_due.is_none() {
                 if let Some(instance) = store.instance(&instance_name) {
                     if instance.state != crate::state::STOPPED {
-                        return Err(instance_not_stopped(
-                            &instance_name,
-                            instance.state.name,
-                        ));
+                        return Err(instance_not_stopped(instance.state.name));
                     }
                 }
             }
@@ -290,33 +287,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// attachment to release: the modelled `OperationFailureException` — HTTP 400,
 /// "Lightsail throws this exception when an operation fails to execute" — whose
 /// message is built by the crate's one owner of that wording from the disk's own
-/// current `DiskState` value, the state that makes it undetachable.
+/// current `DiskState` value, the state that makes it undetachable, and whose
+/// `code` is the discriminator Lightsail reports for a call a resource's current
+/// state does not allow (`crate::scaffolded::invalid_resource_state`).
 fn not_detachable(state: &str) -> DetachDiskError {
-    DetachDiskErrorModeled::OperationFailureException(OperationFailureException {
-        message: Some(crate::state::disk_blocked_by_state_message(
-            crate::state::DISK_VERB_DETACH,
-            state,
-        )),
-        // `code`, `docs` and `tip` are members this service fills from its own
-        // catalogue of failures, and no recorded response shows what it puts
-        // there for this one — so they are left absent rather than invented.
-        ..Default::default()
-    })
+    DetachDiskErrorModeled::OperationFailureException(crate::scaffolded::invalid_resource_state(
+        crate::state::disk_blocked_by_state_message(crate::state::DISK_VERB_DETACH, state),
+    ))
     .into()
 }
 
 /// The disk is attached to an instance that is not stopped, so it cannot come
-/// off it yet: the same modelled `OperationFailureException`, with a message
-/// built from the request — the instance holding the disk and the state it is
-/// in.
-fn instance_not_stopped(instance_name: &str, state: &str) -> DetachDiskError {
-    DetachDiskErrorModeled::OperationFailureException(OperationFailureException {
-        message: Some(format!(
-            "You can't detach this disk right now. The instance it is attached to must be \
-             stopped first; the state of instance {instance_name} is: {state}."
-        )),
-        ..Default::default()
-    })
+/// off it yet: the same modelled `OperationFailureException` carrying the same
+/// state-blocked discriminator, with the sentence the crate's one owner of that
+/// wording builds from the instance's current state
+/// (`crate::state::instance_not_stopped_for_detach_message`).
+fn instance_not_stopped(state: &str) -> DetachDiskError {
+    DetachDiskErrorModeled::OperationFailureException(crate::scaffolded::invalid_resource_state(
+        crate::state::instance_not_stopped_for_detach_message(state),
+    ))
     .into()
 }
 

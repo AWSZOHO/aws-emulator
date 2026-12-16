@@ -314,18 +314,13 @@ fn add_ons_not_asked_for(name: &str) -> DeleteDiskError {
 /// not deletable yet: the modelled `OperationFailureException` — HTTP 400,
 /// "Lightsail throws this exception when an operation fails to execute" — whose
 /// message is built by the crate's one owner of that wording from the disk's own
-/// current `DiskState` value, the state that makes it undeletable.
+/// current `DiskState` value, the state that makes it undeletable, and whose
+/// `code` is the discriminator Lightsail reports for a call a resource's current
+/// state does not allow (`crate::scaffolded::invalid_resource_state`).
 fn not_deletable(state: &str) -> DeleteDiskError {
-    DeleteDiskErrorModeled::OperationFailureException(OperationFailureException {
-        message: Some(crate::state::disk_blocked_by_state_message(
-            crate::state::DISK_VERB_DELETE,
-            state,
-        )),
-        // `code`, `docs` and `tip` are members this service fills from its own
-        // catalogue of failures, and no recorded response shows what it puts
-        // there for this one — so they are left absent rather than invented.
-        ..Default::default()
-    })
+    DeleteDiskErrorModeled::OperationFailureException(crate::scaffolded::invalid_resource_state(
+        crate::state::disk_blocked_by_state_message(crate::state::DISK_VERB_DELETE, state),
+    ))
     .into()
 }
 
@@ -334,10 +329,9 @@ fn not_deletable(state: &str) -> DeleteDiskError {
 /// message names the instance holding the disk — the one resource the caller has
 /// to detach it from — read from the disk's own record.
 fn still_attached(instance_name: &str) -> DeleteDiskError {
-    DeleteDiskErrorModeled::OperationFailureException(OperationFailureException {
-        message: Some(crate::state::disk_still_attached_message(instance_name)),
-        ..Default::default()
-    })
+    DeleteDiskErrorModeled::OperationFailureException(crate::scaffolded::invalid_resource_state(
+        crate::state::disk_still_attached_message(instance_name),
+    ))
     .into()
 }
 

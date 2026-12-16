@@ -231,11 +231,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // open — but an interval whose end does not follow its start is no
         // interval at all, and this service refuses that pair with one sentence
         // wherever it reports one finding at a time
-        // (`crate::state::inverted_window_refusal`), carrying the exception's own
-        // name in `code`.
+        // (`crate::state::inverted_window_refusal`). The pair is a VALUE this
+        // reader does not accept, so the discriminator it carries is the one
+        // Lightsail reports for a bad parameter value.
         if let (Some(start), Some(end)) = (input.start_time, input.end_time) {
             if let Some(message) = crate::state::inverted_window_refusal(start, end) {
-                return Err(invalid_rule(message));
+                return Err(invalid(message));
             }
         }
 
@@ -344,9 +345,12 @@ fn not_found(name: &str) -> GetRelationalDatabaseLogEventsError {
 /// request carried is outside the domain the published set defines, which is an
 /// input fault. The WHOLE sentence is fixed text — it names neither the stream
 /// the request asked for nor the streams the database publishes — so this builder
-/// takes nothing.
+/// takes nothing. The class it carries is the one this reader reports for every
+/// value it does not accept — the bad-parameter discriminator, beside the page
+/// token, the window and `startFromHead` — because the repair is the same: send
+/// another value.
 fn stream_is_not_valid() -> GetRelationalDatabaseLogEventsError {
-    invalid_rule(crate::state::INVALID_LOG_STREAM_NAME_MESSAGE.to_string())
+    invalid(crate::state::INVALID_LOG_STREAM_NAME_MESSAGE.to_string())
 }
 
 /// `startFromHead` was supplied on a database whose engine's log reader selects
@@ -378,17 +382,6 @@ fn invalid_page_token(token: &str) -> GetRelationalDatabaseLogEventsError {
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetRelationalDatabaseLogEventsError {
     GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
-    .into()
-}
-
-/// The refusal of a read whose interval is no interval: the modelled
-/// `InvalidInputException` carrying the discriminator the service is recorded
-/// reporting for that refusal, the exception's own name
-/// (`crate::scaffolded::invalid_input_rule`).
-fn invalid_rule(message: String) -> GetRelationalDatabaseLogEventsError {
-    GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(
-        crate::scaffolded::invalid_input_rule(message),
-    )
     .into()
 }
 

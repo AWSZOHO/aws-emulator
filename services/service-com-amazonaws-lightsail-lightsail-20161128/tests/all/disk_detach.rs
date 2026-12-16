@@ -677,14 +677,17 @@ async fn detaching_a_disk_from_an_instance_that_is_not_stopped_is_refused() {
             "case {case}: expected the operation-failure rejection, got {body:?}"
         );
         let answered = message(&body);
-        assert!(
-            answered.contains(&format!(
-                "the state of instance {} is: {}.",
-                row.instance_name, row.state
-            )),
-            "case {case}: expected a message naming the instance and its state '{}', got \
+        assert_eq!(
+            answered,
+            crate::validation_refusal_envelopes::instance_not_stopped_message(row.state),
+            "case {case}: expected the service's sentence for an instance in '{}', got \
              {answered:?}",
             row.state
+        );
+        assert_eq!(
+            body["code"].as_str(),
+            Some(crate::validation_refusal_envelopes::INVALID_RESOURCE_STATE),
+            "case {case}: expected the state-blocked class a client branches on, got {body:?}"
         );
 
         // The disk is still held by the instance, at the path it was attached at.

@@ -657,7 +657,9 @@ enum Refusal {
     /// Lightsail's `DoesNotExist`: HTTP 400, the modelled `NotFoundException`,
     /// body `code` `DoesNotExist` and exactly this message.
     DoesNotExist(&'static str),
-    /// The modelled `InvalidInputException`, whose message names this member.
+    /// The modelled `InvalidInputException`, whose message carries this text —
+    /// the member the service names, or the service's own sentence for the rule
+    /// the request broke (`validation_refusal_envelopes.rs`).
     Invalid(&'static str),
 }
 
@@ -730,7 +732,7 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
             "us-east-1a",
             31,
             json!({"sourceDiskName": "copied-disk", "useLatestRestorableAutoSnapshot": true}),
-            Refusal::Invalid("sizeInGb"),
+            Refusal::Invalid(crate::validation_refusal_envelopes::SMALLER_THAN_THE_SNAPSHOT),
         ),
         (
             "well below the volume the copy was taken of, but a size Lightsail creates",
@@ -738,7 +740,7 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
             "us-east-1a",
             MIN_SIZE_IN_GB,
             json!({"sourceDiskName": "copied-disk", "useLatestRestorableAutoSnapshot": true}),
-            Refusal::Invalid("sizeInGb"),
+            Refusal::Invalid(crate::validation_refusal_envelopes::SMALLER_THAN_THE_SNAPSHOT),
         ),
         (
             "a zone of another Region",
@@ -762,7 +764,7 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
             "us-east-1a",
             MAX_SIZE_IN_GB + 1,
             json!({"sourceDiskName": "copied-disk", "useLatestRestorableAutoSnapshot": true}),
-            Refusal::Invalid("sizeInGb"),
+            Refusal::Invalid(crate::validation_refusal_envelopes::OUTSIDE_THE_RANGE),
         ),
     ];
 
@@ -793,7 +795,7 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
                     "case {case}: expected the refusal to name what is missing, got {answered:?}"
                 );
             }
-            Refusal::Invalid(member) => {
+            Refusal::Invalid(expected) => {
                 assert_eq!(
                     error_code(&answered),
                     "InvalidInputException",
@@ -801,8 +803,8 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
                 );
                 let message = answered["message"].as_str().unwrap_or_default().to_string();
                 assert!(
-                    message.contains(member),
-                    "case {case}: expected the refusal to name {member}, got {message:?}"
+                    message.contains(expected),
+                    "case {case}: expected the refusal to carry {expected:?}, got {message:?}"
                 );
             }
         }

@@ -322,13 +322,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // on an alarm that could never be evaluated.
             let metric = crate::state::alarm_metric(monitored.resource_type, &input.metric_name)
                 .ok_or_else(|| {
-                    invalid(format!(
-                        "metricName '{}' is not published by a {}: the metrics an alarm on a {} \
-                         can watch are [{}]",
-                        input.metric_name,
+                    invalid_rule(crate::state::unsupported_alarm_metric_message(
+                        &input.metric_name,
                         monitored.resource_type,
-                        monitored.resource_type,
-                        crate::state::alarm_metric_names(monitored.resource_type)
                     ))
                 })?;
             // Re-putting an EXISTING alarm name overwrites that one record, so
@@ -486,6 +482,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn invalid(message: String) -> PutAlarmError {
     PutAlarmErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
     .into()
+}
+
+/// The same 400 refusal for a value judged against a RULE this operation states
+/// itself rather than against a bound on the member: the modelled
+/// `InvalidInputException` carrying the exception's own name in the body's `code`
+/// (`crate::scaffolded::invalid_input_rule`), the discriminator this service's
+/// recorded refusals of such a value carry.
+fn invalid_rule(message: String) -> PutAlarmError {
+    PutAlarmErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(message))
+        .into()
 }
 
 /// No resource an alarm can monitor is stored under that name: the alarm

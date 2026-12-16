@@ -197,16 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checked BEFORE the first write, so a refused request changes nothing.
         let instance_name = input.instance_name;
         if let Some(hop_limit) = input.http_put_response_hop_limit {
-            if !(crate::state::MIN_HTTP_PUT_RESPONSE_HOP_LIMIT
-                ..=crate::state::MAX_HTTP_PUT_RESPONSE_HOP_LIMIT)
-                .contains(&hop_limit)
-            {
-                return Err(invalid(format!(
-                    "httpPutResponseHopLimit {hop_limit} is outside the {} to {} hops the \
-                     instance metadata service accepts",
-                    crate::state::MIN_HTTP_PUT_RESPONSE_HOP_LIMIT,
-                    crate::state::MAX_HTTP_PUT_RESPONSE_HOP_LIMIT
-                )));
+            if let Some(message) = crate::state::invalid_hop_limit_refusal(hop_limit) {
+                return Err(invalid(message));
             }
         }
         let selection = crate::state::MetadataOptionsSelection {

@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // checked beside the state, so an attach can only ever be made from
             // a disk that is both free and `available`.
             if attached_to.is_some() || disk_state != crate::state::DISK_STATE_AVAILABLE {
-                return Err(operation_failure(
+                return Err(invalid_resource_state(
                     crate::state::disk_blocked_by_state_message(
                         crate::state::DISK_VERB_ATTACH,
                         disk_state,
@@ -262,7 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // nothing to expose the disk to yet. The pair is asked of the
             // crate's one owner of it.
             if !instance_state.is_running_or_stopped() {
-                return Err(operation_failure(format!(
+                return Err(invalid_resource_state(format!(
                     "The instance {instance_name} is {}: a disk can be attached only to a \
                      running or stopped instance.",
                     instance_state.name
@@ -354,6 +354,18 @@ fn operation_failure(message: String) -> AttachDiskError {
         message: Some(message),
         ..Default::default()
     })
+    .into()
+}
+
+/// The same refusal for the subset of those conditions that is the CURRENT STATE
+/// of a resource the request addresses — a disk or an instance the call has to
+/// wait for rather than a pairing it can never make — which Lightsail classifies
+/// with its own discriminator (`crate::scaffolded::invalid_resource_state`), the
+/// one that tells a client to retry the very same request later.
+fn invalid_resource_state(message: String) -> AttachDiskError {
+    AttachDiskErrorModeled::OperationFailureException(crate::scaffolded::invalid_resource_state(
+        message,
+    ))
     .into()
 }
 

@@ -637,12 +637,10 @@ async fn a_size_outside_the_published_range_is_refused_and_stores_nothing() {
             "InvalidInputException",
             "case {case}: expected the modelled InvalidInputException, got {body:?}"
         );
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("sizeInGb"),
-            "case {case}: expected the refusal to name the member, got {body:?}"
+        assert_eq!(
+            body["message"].as_str(),
+            Some(crate::validation_refusal_envelopes::OUTSIDE_THE_RANGE),
+            "case {case}: expected the published-range sentence, got {body:?}"
         );
 
         let (read_status, read_body) = emulator.call("GetDisk", json!({"diskName": name})).await;

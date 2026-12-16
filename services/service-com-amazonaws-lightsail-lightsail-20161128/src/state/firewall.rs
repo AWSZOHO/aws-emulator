@@ -328,19 +328,24 @@ pub fn port_rule_from_request(
         &cidrs_member,
         port_info.cidrs.as_deref().unwrap_or_default(),
         is_ipv4_cidr,
-        "an IPv4 address or an IPv4 range in CIDR notation",
+        |entry| invalid_cidr_format_message(entry, AddressFamily::Ipv4.label()),
     )?;
     let ipv6_cidrs = checked_cidrs(
         &ipv6_cidrs_member,
         port_info.ipv6_cidrs.as_deref().unwrap_or_default(),
         is_ipv6_cidr,
-        "an IPv6 address or an IPv6 range in CIDR notation",
+        |entry| invalid_cidr_format_message(entry, AddressFamily::Ipv6.label()),
     )?;
     let cidr_list_aliases = checked_cidrs(
         &format!("{member}.cidrListAliases"),
         port_info.cidr_list_aliases.as_deref().unwrap_or_default(),
         |alias| alias == CIDR_LIST_ALIAS_LIGHTSAIL_CONNECT,
-        "the only alias this service publishes, 'lightsail-connect'",
+        |entry| {
+            format!(
+                "{member}.cidrListAliases entry '{entry}' is not the only alias this service \
+                 publishes, '{CIDR_LIST_ALIAS_LIGHTSAIL_CONNECT}'"
+            )
+        },
     )?;
     // Each address member is checked against the families the INSTANCE has, not
     // only against its own notation: a rule cannot admit an address family the
@@ -434,13 +439,18 @@ pub(super) fn check_family_the_instance_has(
 }
 
 /// `entries` when every one of them satisfies `accepted` and the list is within
-/// [`MAX_PORT_CIDRS`], or a refusal naming `member`, the entry that is wrong and
-/// the `notation` that member takes.
+/// [`MAX_PORT_CIDRS`], or a refusal: `refuse` words the one an entry `accepted`
+/// rejects, and the list-length refusal names `member`.
+///
+/// The wording of a rejected ENTRY is the member's own — an address is refused by
+/// its format ([`invalid_cidr_format_message`]) and an alias by the set this
+/// service publishes — so it is supplied by the caller rather than assembled from
+/// a notation phrase here.
 pub(super) fn checked_cidrs(
     member: &str,
     entries: &[String],
     accepted: impl Fn(&str) -> bool,
-    notation: &str,
+    refuse: impl Fn(&str) -> String,
 ) -> Result<Vec<String>, String> {
     if entries.len() > MAX_PORT_CIDRS {
         return Err(format!(
@@ -451,10 +461,22 @@ pub(super) fn checked_cidrs(
     }
     for entry in entries {
         if !accepted(entry) {
-            return Err(format!("{member} entry '{entry}' is not {notation}"));
+            return Err(refuse(entry));
         }
     }
     Ok(entries.to_vec())
+}
+
+/// The message an address a firewall rule names that is no address of its
+/// member's family, in the notation that member takes, is refused with: the
+/// offending value in double quotes, then fixed text naming that family.
+///
+/// The ONE owner of that wording, so `cidrs` and `ipv6Cidrs` refuse a malformed
+/// address the same way on every operation that writes a rule — the value is the
+/// caller's, copied verbatim, and the family is the member's
+/// ([`AddressFamily::label`]).
+pub fn invalid_cidr_format_message(value: &str, family: &str) -> String {
+    format!("\"{value}\" is not a valid {family} CIDR format.")
 }
 
 /// Whether `value` is an IPv4 address or a block of them in CIDR notation.

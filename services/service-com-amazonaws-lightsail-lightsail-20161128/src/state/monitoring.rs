@@ -391,10 +391,19 @@ pub fn alarm_metric_name_list(resource_type: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every metric name a resource of `resource_type` publishes, comma separated —
-/// what a refusal names so the caller can pick one that exists.
-pub fn alarm_metric_names(resource_type: &str) -> String {
-    alarm_metric_name_list(resource_type).join(", ")
+/// The refusal a request whose `metricName` the monitored resource's type does
+/// not publish earns: fixed text around the metric the request named and the
+/// modelled `ResourceType` of the resource it asked to watch it on.
+///
+/// The ONE owner of that wording. The sentence names the metric and the type
+/// rather than listing the catalog, because what makes the request wrong is the
+/// PAIR — the same metric name is accepted on a resource type that publishes it
+/// ([`alarm_metric`]).
+pub fn unsupported_alarm_metric_message(metric_name: &str, resource_type: &str) -> String {
+    format!(
+        "The specified metric {metric_name} is not supported for resource type \
+         {resource_type}."
+    )
 }
 
 /// A resource an alarm monitors, as the alarm has to report it.

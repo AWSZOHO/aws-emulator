@@ -320,11 +320,9 @@ fn set_instance_ip_address_type(
     // boundary exactly when it takes the instance's IPv4 addressing away or
     // gives it back.
     if wants_ipv4 != crate::state::ip_address_type_has_ipv4(&current) && !accept_bundle_update {
-        return Err(invalid(format!(
-            "acceptBundleUpdate must be true to change the ipAddressType of instance \
-             '{name}' from {current} to {ip_address_type}: the instance bundle changes when \
-             switching to, and from, ipv6, and billing for the new bundle begins immediately"
-        )));
+        return Err(missing_parameters(crate::state::missing_parameters_message(&[
+            "acceptBundleUpdate",
+        ])));
     }
     // A static IP IS a public IPv4 address the account has reserved and attached
     // to this instance (the modelled `StaticIp$ipAddress`), so an address type
@@ -464,6 +462,22 @@ fn set_distribution_ip_address_type(
 fn invalid(message: String) -> SetIpAddressTypeError {
     SetIpAddressTypeErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
     .into()
+}
+
+/// The refusal of a request that supplied no value for a member this operation
+/// requires of it: the modelled `InvalidInputException` carrying the
+/// missing-parameter discriminator (`crate::scaffolded::missing_params`) and the
+/// one sentence this service names every parameter it is missing with
+/// (`crate::state::missing_parameters_message`).
+///
+/// A member the model marks optional can still be one a PARTICULAR request has to
+/// supply — `acceptBundleUpdate` is "Required parameter to accept the instance
+/// bundle update when changing to, and from, IPv6-only" — and a caller that has
+/// only to supply it is told exactly that, rather than being told a value it sent
+/// is wrong.
+fn missing_parameters(message: String) -> SetIpAddressTypeError {
+    SetIpAddressTypeErrorModeled::InvalidInputException(crate::scaffolded::missing_params(message))
+        .into()
 }
 
 /// The refusal of a call the endpoint the request reached does not serve at all:

@@ -26,6 +26,32 @@ pub(super) const DISK_IOPS_FLOOR: i32 = 100;
 /// See [`DISK_IOPS_PER_GB`].
 pub(super) const DISK_IOPS_CEILING: i32 = 16_000;
 
+/// The refusal a `sizeInGb` outside the size range Lightsail creates a block
+/// storage disk in earns, and `None` while the size is inside it.
+///
+/// The WHOLE sentence is fixed text: it states the two bounds of the published
+/// range ([`MIN_DISK_SIZE_IN_GB`], [`MAX_DISK_SIZE_IN_GB`]) and echoes nothing
+/// the request carried, because what a caller has to know is the range it must
+/// name a size in. The ONE owner of it, so every operation that creates a disk
+/// refuses an impossible size with the same words.
+pub fn invalid_disk_size_refusal(size_in_gb: i32) -> Option<String> {
+    (!(MIN_DISK_SIZE_IN_GB..=MAX_DISK_SIZE_IN_GB).contains(&size_in_gb)).then(|| {
+        format!(
+            "The size of a block storage disk must be between {MIN_DISK_SIZE_IN_GB} and \
+             {MAX_DISK_SIZE_IN_GB} GB."
+        )
+    })
+}
+
+/// The message a restore asked for a disk smaller than the volume the snapshot it
+/// restores captured is refused with.
+///
+/// FIXED text with nothing interpolated: neither the size the request named nor
+/// the snapshotted volume's own is part of it, because what is wrong is the
+/// comparison between the two rather than either value.
+pub const DISK_SMALLER_THAN_SNAPSHOT_MESSAGE: &str =
+    "You can't create a new disk that's smaller than the source disk snapshot.";
+
 /// The IOPS a block storage disk of `size_in_gb` provides, from the baseline in
 /// [`DISK_IOPS_PER_GB`].
 ///

@@ -177,19 +177,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `access` targets the modelled `ResourceBucketAccess` enum, whose two
         // values say which way this call runs: `allow` gives the resource access
-        // to the bucket and its objects, `deny` takes it away again. A value
-        // outside that enum is a modelled constraint, so the centralized walk
-        // already refused it before this body ran; the last arm is therefore a
-        // defensive refusal rather than the one a client meets, and it stays a
-        // refusal — never a default direction for the write.
+        // to the bucket and its objects, `deny` takes it away again. The set of
+        // values it admits is one this service judges ITSELF (the member carries
+        // `skip_validation`, see `super::types`), so a value outside it is refused
+        // here, in the service's own parameter sentence — never defaulted into a
+        // direction for the write.
+        //
+        // A required member that carried NO VALUE supplies none, so it is reported
+        // exactly as one the request left out — in the one sentence this service
+        // names every parameter it is missing with
+        // (`crate::state::missing_parameters_refusal`), the same sentence the
+        // request boundary states for a member that never arrived (see
+        // `crate::service`).
+        if let Some(message) =
+            crate::state::missing_parameters_refusal(&[("access", input.access.as_str())])
+        {
+            return Err(missing_parameters(message));
+        }
         let allow = match input.access.as_str() {
             crate::state::RESOURCE_BUCKET_ACCESS_ALLOW => true,
             crate::state::RESOURCE_BUCKET_ACCESS_DENY => false,
-            other => {
-                return Err(invalid(format!(
-                    "access '{other}' is not an access setting this service accepts; use one \
-                     of: {}",
-                    RESOURCE_BUCKET_ACCESS_VALUES.join(", ")
+            _ => {
+                return Err(invalid_rule(crate::scaffolded::parameter_value_set_message(
+                    "access",
+                    RESOURCE_BUCKET_ACCESS_VALUES,
                 )));
             }
         };
@@ -215,6 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // address one of this Region's instances addresses nothing this call
             // can grant access to. An instance is held by name alone, so its own
             // location is what decides whether it is in this Region.
+            //
+            // What this operation answers for that name is the bucket family's
+            // own missing-resource wording — the identifier it could not resolve,
+            // braced, under the modelled exception's own name as the class
+            // (`crate::scaffolded::Scaffolded::requested_resource_not_found`) —
+            // rather than the resource-type/name sentence the readers of ONE kind
+            // of resource word theirs with: the member names a resource to
+            // RESOLVE, and this call is about the bucket.
             let instance = store
                 .instance(&input.resource_name)
                 .filter(|instance| instance.location.region_name == region)
@@ -298,6 +317,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> SetResourceAccessForBucketError {
     SetResourceAccessForBucketErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The same 400 refusal for a value outside the set its member accepts: the
+/// modelled `InvalidInputException` carrying the exception's own name in the
+/// body's `code` (`crate::scaffolded::invalid_input_rule`), the discriminator the
+/// service's recorded refusal of such a value carries.
+fn invalid_rule(message: String) -> SetResourceAccessForBucketError {
+    SetResourceAccessForBucketErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
+    .into()
+}
+
+/// The refusal of a request that supplied no value for a required member: the
+/// modelled `InvalidInputException` carrying the discriminator Lightsail reports
+/// for a parameter the caller did not supply
+/// (`crate::scaffolded::missing_params`), beside the one sentence this service
+/// names every missing parameter with.
+fn missing_parameters(message: String) -> SetResourceAccessForBucketError {
+    SetResourceAccessForBucketErrorModeled::InvalidInputException(
+        crate::scaffolded::missing_params(message),
+    )
     .into()
 }
 
