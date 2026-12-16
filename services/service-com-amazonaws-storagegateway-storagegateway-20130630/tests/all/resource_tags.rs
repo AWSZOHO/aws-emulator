@@ -7,23 +7,22 @@
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! The rule under test: the tags of a resource are the ones the call that created it
-//! stored on it, and `ListTagsForResource` reports exactly those for the resource its
-//! `ResourceARN` names — whichever of this service's taggable resource kinds that ARN
-//! spells — one `Limit`-sized page at a time, with a `Marker` exactly while tags remain,
-//! so a walk of the pages reaches every tag of the resource once. An ARN naming no stored
-//! resource of its kind is refused as a missing resource of that kind, and a value naming
-//! no taggable resource of this service at all as a malformed parameter; neither is
-//! answered with an empty tag list.
+//! The rule under test: the tags of a resource are the ones stored on it — by the call
+//! that created it or by `AddTagsToResource` afterwards — and `ListTagsForResource`
+//! reports exactly those for the resource its `ResourceARN` names — whichever of this
+//! service's taggable resource kinds that ARN spells — one `Limit`-sized page at a time,
+//! with a `Marker` exactly while tags remain, so a walk of the pages reaches every tag of
+//! the resource once. An ARN naming no stored gateway or file share is refused as a missing
+//! resource of that kind; a tapepool ARN naming no stored pool, and a value naming no
+//! taggable resource of this service at all, are refused as a malformed parameter with the
+//! supplied value quoted back. None of them is answered with an empty tag list.
 //!
-//! The second rule: `RemoveTagsFromResource` drops from the resource its `ResourceARN`
-//! names exactly the tags whose KEY its `TagKeys` names, leaving every other tag that
-//! resource carries, so a key the resource does not carry drops nothing and a repeated
-//! removal changes nothing more. It is refused for the same ARNs the reading is, and a
-//! refused call writes nothing.
-//!
-//! The request harness (`emulator`, `call`, `Answer`, `assert_not_found` and the signing
-//! constants) is the gateway suite's — see `gateway_nfs_share_lifecycle`.
+//! The second rule: `AddTagsToResource` puts the pairs its `Tags` carries on the resource
+//! its `ResourceARN` names, a key the resource already carries taking the value the request
+//! brought, and `RemoveTagsFromResource` drops from that resource exactly the tags whose
+//! KEY its `TagKeys` names, leaving every other tag that resource carries, so a key the
+//! resource does not carry drops nothing and a repeated removal changes nothing more. Both
+//! are refused for the same ARNs the reading is, and a refused call writes nothing.
 //!
 //! The request harness (`emulator`, `call`, `Answer`, `assert_not_found` and the signing
 //! constants) is the gateway suite's — see `gateway_nfs_share_lifecycle`.
@@ -31,6 +30,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_storagegateway_storagegateway_20130630::state::MAX_TAGS_PER_RESOURCE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::gateway_nfs_share_lifecycle::{
@@ -44,6 +44,116 @@ use crate::gateway_nfs_share_lifecycle::{
 /// (`smithy_query(query="shape",shape="ErrorCode")`).
 const INVALID_PARAMETERS: &str = "InvalidParameters";
 const INVALID_RESOURCE_PREFIX: &str = "Invalid resource ";
+
+/// The fixed half of the refusal a `ResourceARN` holding a tapepool ARN that names no
+/// stored pool states: everything after the ARN the request supplied. Spelled out here
+/// rather than imported, so changing the implementation's wording fails this suite.
+const NOT_A_VALID_TAPE_POOL: &str = " is not a valid tape pool";
+
+/// What a refusal for an ARN naming no stored resource of its kind must carry. The two are
+/// told apart by `error.errorCode`, the member a caller branches on.
+#[derive(Debug, Clone, Copy)]
+enum Refused {
+    /// A resource of a kind a member names outright went missing: that kind's own
+    /// `<Resource>NotFound` code, and its error class's FIXED sentence.
+    NotFound {
+        code: &'static str,
+        message: &'static str,
+    },
+    /// A `ResourceARN` holding a tapepool ARN that names no stored pool. The member accepts
+    /// ANY of this service's taggable kinds, so such a value names no resource this member
+    /// can address at all: the generic malformed-parameter code, with the ARN the request
+    /// supplied quoted back.
+    InvalidTapePool,
+}
+
+/// Check one refusal's payload against what its kind of refusal requires.
+fn assert_refused(answer: &Answer, case: &str, refused: Refused, named_arn: &str) {
+    match refused {
+        Refused::NotFound { code, message } => {
+            assert_not_found(answer, case, code, message, named_arn);
+        }
+        Refused::InvalidTapePool => {
+            assert_eq!(
+                answer.storage_gateway_error_code(),
+                INVALID_PARAMETERS,
+                "case {case}: expected error.errorCode {INVALID_PARAMETERS:?}, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.message(),
+                format!("{named_arn}{NOT_A_VALID_TAPE_POOL}"),
+                "case {case}: expected the supplied ARN quoted back, got {:?}",
+                answer.message()
+            );
+        }
+    }
+}
+
+/// The rows every tagging operation is refused for: an ARN of each taggable kind this
+/// service stores that names no stored resource, a pool `deleted_pool` names that was
+/// deleted a moment ago, and a resource of another account.
+fn missing_resources(deleted_pool: &str) -> Vec<(&'static str, String, Refused)> {
+    vec![
+        (
+            "a gateway ARN nothing activated",
+            arn("gateway/sgw-DEADBEEF"),
+            Refused::NotFound {
+                code: "GatewayNotFound",
+                message: "The specified gateway was not found.",
+            },
+        ),
+        (
+            "a file share ARN nothing created",
+            arn("share/share-DEADBEEF"),
+            Refused::NotFound {
+                code: "FileShareNotFound",
+                message: "The specified file share was not found.",
+            },
+        ),
+        (
+            "a custom tape pool ARN nothing created",
+            arn("tapepool/pool-DEADBEEF"),
+            Refused::InvalidTapePool,
+        ),
+        (
+            "a custom tape pool ARN of another form nothing created",
+            arn("tapepool/pool-FFFFFFFFFFFFFFFFF"),
+            Refused::InvalidTapePool,
+        ),
+        (
+            "a custom tape pool deleted a moment ago",
+            deleted_pool.to_string(),
+            Refused::InvalidTapePool,
+        ),
+        (
+            "a gateway ARN of another account",
+            format!("arn:aws:storagegateway:{REGION}:111122223333:gateway/sgw-0000FFFF"),
+            Refused::NotFound {
+                code: "GatewayNotFound",
+                message: "The specified gateway was not found.",
+            },
+        ),
+    ]
+}
+
+/// The values naming no taggable resource of this service AT ALL: another service's ARN, a
+/// resource portion carrying no type, and a value that is no ARN. Every one is inside
+/// `ResourceARN`'s modelled 50..500, so each is refused by the handler's own rule rather
+/// than at the boundary.
+fn malformed_resources() -> Vec<(&'static str, String)> {
+    vec![
+        ("another service's ARN", ROLE.to_string()),
+        (
+            "a resource portion carrying no type",
+            arn("sgw-DEADBEEFDEADBEEF"),
+        ),
+        (
+            "a value that is no ARN at all",
+            "gateway/sgw-DEADBEEF-is-not-an-amazon-resource-name".to_string(),
+        ),
+    ]
+}
 
 /// An IAM role ARN matching `CreateNFSFileShareInput$Role`'s pattern.
 const ROLE: &str = "arn:aws:iam::000000000000:role/storage-gateway-share";
@@ -388,9 +498,10 @@ async fn list_tags_for_resource_paginates_every_tag() {
     );
 }
 
-/// RULE: an ARN naming no stored resource of its kind is refused as a missing resource of
-/// THAT kind, and a value naming no taggable resource of this service as a malformed
-/// parameter — never as a resource carrying no tags.
+/// RULE: an ARN naming no stored gateway or file share is refused as a missing resource of
+/// THAT kind, and a tapepool ARN naming no stored pool — like a value naming no taggable
+/// resource of this service at all — as a malformed parameter; never as a resource carrying
+/// no tags.
 #[tokio::test]
 async fn list_tags_for_resource_refuses_an_arn_that_names_no_stored_resource() {
     let router = emulator();
@@ -410,41 +521,9 @@ async fn list_tags_for_resource_refuses_an_arn_that_names_no_stored_resource() {
         removed.status, removed.body
     );
 
-    // (case, the ARN named, the kind's not-found code, that error class's fixed message)
-    let missing: Vec<(&str, String, &str, &str)> = vec![
-        (
-            "a gateway ARN nothing activated",
-            arn("gateway/sgw-DEADBEEF"),
-            "GatewayNotFound",
-            "The specified gateway was not found.",
-        ),
-        (
-            "a file share ARN nothing created",
-            arn("share/share-DEADBEEF"),
-            "FileShareNotFound",
-            "The specified file share was not found.",
-        ),
-        (
-            "a custom tape pool ARN nothing created",
-            arn("tapepool/pool-DEADBEEF"),
-            "PoolNotFound",
-            "The specified pool was not found.",
-        ),
-        (
-            "a custom tape pool deleted a moment ago",
-            deleted.clone(),
-            "PoolNotFound",
-            "The specified pool was not found.",
-        ),
-        (
-            "a gateway ARN of another account",
-            format!("arn:aws:storagegateway:{REGION}:111122223333:gateway/sgw-0000FFFF"),
-            "GatewayNotFound",
-            "The specified gateway was not found.",
-        ),
-    ];
+    let missing = missing_resources(&deleted);
 
-    for (case, resource_arn, code, message) in &missing {
+    for (case, resource_arn, refused) in &missing {
         let answer = call(
             &router,
             "ListTagsForResource",
@@ -462,7 +541,7 @@ async fn list_tags_for_resource_refuses_an_arn_that_names_no_stored_resource() {
             "case {case}: expected the modelled client error, got {:?}",
             answer.body
         );
-        assert_not_found(&answer, case, code, message, resource_arn);
+        assert_refused(&answer, case, *refused, resource_arn);
         assert!(
             answer.body["Tags"].as_array().is_none(),
             "case {case}: a refusal reports no tags, got {:?}",
@@ -470,21 +549,8 @@ async fn list_tags_for_resource_refuses_an_arn_that_names_no_stored_resource() {
         );
     }
 
-    // A value that names no taggable resource of this service at all: another service's
-    // ARN, a resource portion carrying no type, and a value that is no ARN. Every one is
-    // inside `ResourceARN`'s modelled 50..500, so each is refused by the handler's own
-    // rule rather than at the boundary.
-    let malformed: Vec<(&str, String)> = vec![
-        ("another service's ARN", ROLE.to_string()),
-        (
-            "a resource portion carrying no type",
-            arn("sgw-DEADBEEFDEADBEEF"),
-        ),
-        (
-            "a value that is no ARN at all",
-            "gateway/sgw-DEADBEEF-is-not-an-amazon-resource-name".to_string(),
-        ),
-    ];
+    // A value that names no taggable resource of this service at all.
+    let malformed = malformed_resources();
 
     for (case, resource_arn) in &malformed {
         let answer = call(
@@ -768,8 +834,9 @@ async fn remove_tags_from_resource_touches_only_the_named_resource() {
 }
 
 /// RULE: a removal is refused for the ARNs a reading is refused for — a missing resource
-/// of the kind the ARN spells, or a malformed parameter for a value naming no taggable
-/// resource of this service — and a refused removal writes nothing.
+/// of the kind the ARN spells, or a malformed parameter for a tapepool ARN naming no pool
+/// and for a value naming no taggable resource of this service — and a refused removal
+/// writes nothing.
 #[tokio::test]
 async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource() {
     let router = emulator();
@@ -788,41 +855,9 @@ async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource(
         removed.status, removed.body
     );
 
-    // (case, the ARN named, the kind's not-found code, that error class's fixed message)
-    let missing: Vec<(&str, String, &str, &str)> = vec![
-        (
-            "a gateway ARN nothing activated",
-            arn("gateway/sgw-DEADBEEF"),
-            "GatewayNotFound",
-            "The specified gateway was not found.",
-        ),
-        (
-            "a file share ARN nothing created",
-            arn("share/share-DEADBEEF"),
-            "FileShareNotFound",
-            "The specified file share was not found.",
-        ),
-        (
-            "a custom tape pool ARN nothing created",
-            arn("tapepool/pool-DEADBEEF"),
-            "PoolNotFound",
-            "The specified pool was not found.",
-        ),
-        (
-            "a custom tape pool deleted a moment ago",
-            deleted.clone(),
-            "PoolNotFound",
-            "The specified pool was not found.",
-        ),
-        (
-            "a gateway ARN of another account",
-            format!("arn:aws:storagegateway:{REGION}:111122223333:gateway/sgw-0000FFFF"),
-            "GatewayNotFound",
-            "The specified gateway was not found.",
-        ),
-    ];
+    let missing = missing_resources(&deleted);
 
-    for (case, resource_arn, code, message) in &missing {
+    for (case, resource_arn, refused) in &missing {
         let answer = remove_tags(&router, resource_arn, &keys(&["team"])).await;
         assert_eq!(
             answer.status, 400,
@@ -835,7 +870,7 @@ async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource(
             "case {case}: expected the modelled client error, got {:?}",
             answer.body
         );
-        assert_not_found(&answer, case, code, message, resource_arn);
+        assert_refused(&answer, case, *refused, resource_arn);
         assert!(
             answer.body["ResourceARN"].as_str().is_none(),
             "case {case}: a refusal reports no resource, got {:?}",
@@ -843,19 +878,8 @@ async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource(
         );
     }
 
-    // A value that names no taggable resource of this service at all, each inside
-    // `ResourceARN`'s modelled 50..500 so the handler's own rule is what refuses it.
-    let malformed: Vec<(&str, String)> = vec![
-        ("another service's ARN", ROLE.to_string()),
-        (
-            "a resource portion carrying no type",
-            arn("sgw-DEADBEEFDEADBEEF"),
-        ),
-        (
-            "a value that is no ARN at all",
-            "gateway/sgw-DEADBEEF-is-not-an-amazon-resource-name".to_string(),
-        ),
-    ];
+    // A value that names no taggable resource of this service at all.
+    let malformed = malformed_resources();
 
     for (case, resource_arn) in &malformed {
         let answer = remove_tags(&router, resource_arn, &keys(&["team"])).await;
@@ -889,6 +913,278 @@ async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource(
             reported,
             expected_tags(&kept_tags),
             "case {case}: a refused removal must leave the stored tags alone, got \
+             {reported:?}"
+        );
+    }
+}
+
+/// Ask `AddTagsToResource` to put `tags` on `resource_arn`.
+async fn add_tags(router: &MultiServiceRouter, resource_arn: &str, tags: &[Value]) -> Answer {
+    call(
+        router,
+        "AddTagsToResource",
+        json!({ "ResourceARN": resource_arn, "Tags": tags }),
+    )
+    .await
+}
+
+/// One addition row: a resource of some kind created carrying `created`, the tags the
+/// addition names, and the tags the resource must report afterwards.
+struct Addition {
+    name: &'static str,
+    kind: Kind,
+    created: Vec<Value>,
+    added: Vec<Value>,
+    reported: Vec<Value>,
+}
+
+/// The rows the addition rule generalises over: every taggable resource kind this service
+/// stores, and additions differing in COUNT (none named, one, several), in whether a named
+/// key is one the resource already CARRIES, in the VALUE put on it (an empty value, which
+/// `TagValue`'s `@length(min: 0)` admits), and in the FORM of the key — the punctuation
+/// `TagKey`'s pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` admits and its published length
+/// bounds 1..128, from `smithy_query(query="shape",shape="Tag")`.
+fn additions() -> Vec<Addition> {
+    let long_key = "k".repeat(128);
+    let long_value = "v".repeat(256);
+    vec![
+        Addition {
+            name: "one tag onto a gateway carrying none",
+            kind: Kind::Gateway,
+            created: vec![],
+            added: vec![tag("team", "backup")],
+            reported: vec![tag("team", "backup")],
+        },
+        Addition {
+            name: "several tags onto a gateway already carrying one",
+            kind: Kind::Gateway,
+            created: vec![tag("team", "backup")],
+            added: vec![tag("env", "prod"), tag("cost-center", "4711")],
+            reported: vec![
+                tag("team", "backup"),
+                tag("env", "prod"),
+                tag("cost-center", "4711"),
+            ],
+        },
+        Addition {
+            name: "a key the file share already carries, with another value",
+            kind: Kind::FileShare,
+            created: vec![tag("env", "staging"), tag("owner", "storage")],
+            added: vec![tag("env", "prod")],
+            reported: vec![tag("env", "prod"), tag("owner", "storage")],
+        },
+        Addition {
+            name: "a tag whose value is empty, onto a file share",
+            kind: Kind::FileShare,
+            created: vec![tag("owner", "storage")],
+            added: vec![tag("retain", "")],
+            reported: vec![tag("owner", "storage"), tag("retain", "")],
+        },
+        Addition {
+            name: "keys carrying the punctuation TagKey admits, onto a tape pool",
+            kind: Kind::TapePool,
+            created: vec![],
+            added: vec![
+                tag("backup:window", "02:00"),
+                tag("path/to/thing", "a b c"),
+                tag("plus+minus-equals=at@", "_.:/=+-@"),
+            ],
+            reported: vec![
+                tag("backup:window", "02:00"),
+                tag("path/to/thing", "a b c"),
+                tag("plus+minus-equals=at@", "_.:/=+-@"),
+            ],
+        },
+        Addition {
+            name: "a tag at both published length maxima, onto a tape pool",
+            kind: Kind::TapePool,
+            created: vec![tag("team", "backup")],
+            added: vec![tag(&long_key, &long_value), tag("x", "")],
+            reported: vec![
+                tag("team", "backup"),
+                tag(&long_key, &long_value),
+                tag("x", ""),
+            ],
+        },
+        Addition {
+            name: "no tag at all, onto a tape pool carrying two",
+            kind: Kind::TapePool,
+            created: vec![tag("team", "backup"), tag("env", "prod")],
+            added: vec![],
+            reported: vec![tag("team", "backup"), tag("env", "prod")],
+        },
+    ]
+}
+
+/// RULE: adding tags puts every pair the request carried on the resource its `ResourceARN`
+/// names — a key the resource already carries taking the value the request brought, a key
+/// it does not carry added, every other tag it carries left alone — so a reading of that
+/// resource reports exactly those afterwards.
+#[tokio::test]
+async fn add_tags_to_resource_puts_the_named_tags_on_the_resource() {
+    let router = emulator();
+    let host = activate_gateway(&router, "addition-host-gw", &[tag("role", "host")]).await;
+
+    for (index, case) in additions().into_iter().enumerate() {
+        let Addition {
+            name,
+            kind,
+            created,
+            added,
+            reported,
+        } = case;
+        let resource =
+            create_resource(&router, kind, &host, &format!("addition-{index}"), &created).await;
+
+        let answer = add_tags(&router, &resource, &added).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {name}: expected HTTP 200 from AddTagsToResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.string("ResourceARN"),
+            resource,
+            "case {name}: the answer must echo the resource the tags were added to, got {:?}",
+            answer.body
+        );
+
+        let expected = expected_tags(&reported);
+        let (found, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            found, expected,
+            "case {name}: expected the resource to report the tags set on it, got {found:?}"
+        );
+
+        // A tag is a key-value pair, so adding the same tags again leaves the resource
+        // carrying each key once with the same value.
+        let again = add_tags(&router, &resource, &added).await;
+        assert_eq!(
+            again.status, 200,
+            "case {name}: a repeated addition is answered too, got {} with {:?}",
+            again.status, again.body
+        );
+        let (after, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            after, expected,
+            "case {name}: a repeated addition must change nothing more, got {after:?}"
+        );
+    }
+
+    // The gateway every share was created on kept its own tag: an addition reaches the one
+    // resource its ARN names and no other.
+    let (host_tags, _) = all_tags(&router, &host, None).await;
+    assert_eq!(
+        host_tags,
+        expected_tags(&[tag("role", "host")]),
+        "case the host gateway: an addition elsewhere must leave its tags alone, got \
+         {host_tags:?}"
+    );
+}
+
+/// RULE: an addition is refused for the ARNs a reading is refused for — a missing resource
+/// of the kind the ARN spells, or a malformed parameter for a tapepool ARN naming no pool
+/// and for a value naming no taggable resource of this service — and a refused addition
+/// writes nothing.
+#[tokio::test]
+async fn add_tags_to_resource_refuses_an_arn_that_names_no_stored_resource() {
+    let router = emulator();
+    let kept_tags = vec![tag("team", "backup"), tag("env", "prod")];
+    let gateway = activate_gateway(&router, "addition-kept-gw", &kept_tags).await;
+    let share = create_share(&router, &gateway, "addition-kept-token", &kept_tags).await;
+    let pool = create_pool(&router, "addition-kept-pool", &kept_tags).await;
+
+    // A pool created and deleted a moment ago: the record is gone, so its ARN names no
+    // pool any more.
+    let deleted = create_pool(&router, "addition-deleted-pool", &kept_tags).await;
+    let removed = call(&router, "DeleteTapePool", json!({ "PoolARN": &deleted })).await;
+    assert_eq!(
+        removed.status, 200,
+        "the delete that sets up the deleted-pool row must succeed, got {} with {:?}",
+        removed.status, removed.body
+    );
+
+    for (case, resource_arn, refused) in &missing_resources(&deleted) {
+        let answer = add_tags(&router, resource_arn, &[tag("owner", "storage")]).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected HTTP 400 from AddTagsToResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_GATEWAY_REQUEST,
+            "case {case}: expected the modelled client error, got {:?}",
+            answer.body
+        );
+        assert_refused(&answer, case, *refused, resource_arn);
+        assert!(
+            answer.body["ResourceARN"].as_str().is_none(),
+            "case {case}: a refusal reports no resource, got {:?}",
+            answer.body
+        );
+    }
+
+    // A value that names no taggable resource of this service at all.
+    for (case, resource_arn) in &malformed_resources() {
+        let answer = add_tags(&router, resource_arn, &[tag("owner", "storage")]).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected HTTP 400 from AddTagsToResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.storage_gateway_error_code(),
+            INVALID_PARAMETERS,
+            "case {case}: expected error.errorCode {INVALID_PARAMETERS:?}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            format!("{INVALID_RESOURCE_PREFIX}{resource_arn}"),
+            "case {case}: expected the supplied value quoted back, got {:?}",
+            answer.message()
+        );
+    }
+
+    // A tag set past the published maximum of tags per resource: refused, and the resource
+    // keeps exactly the tags it carried. The maximum comes from `AddTagsToResource`'s own
+    // documentation ("You can create a maximum of 50 tags for each resource").
+    let past_the_maximum: Vec<Value> = (0..=MAX_TAGS_PER_RESOURCE)
+        .map(|index| tag(&format!("over-{index:03}"), "v"))
+        .collect();
+    let answer = add_tags(&router, &gateway, &past_the_maximum).await;
+    assert_eq!(
+        answer.status, 400,
+        "case a tag set past the maximum: expected HTTP 400 from AddTagsToResource, got {} \
+         with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.storage_gateway_error_code(),
+        INVALID_PARAMETERS,
+        "case a tag set past the maximum: expected error.errorCode {INVALID_PARAMETERS:?}, \
+         got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        format!("You can create a maximum of {MAX_TAGS_PER_RESOURCE} tags for each resource."),
+        "case a tag set past the maximum: expected the maximum stated, got {:?}",
+        answer.message()
+    );
+
+    // Every refusal wrote nothing: each stored resource still carries both its tags.
+    for (case, resource) in [
+        ("the kept gateway", &gateway),
+        ("the kept file share", &share),
+        ("the kept tape pool", &pool),
+    ] {
+        let (reported, _) = all_tags(&router, resource, None).await;
+        assert_eq!(
+            reported,
+            expected_tags(&kept_tags),
+            "case {case}: a refused addition must leave the stored tags alone, got \
              {reported:?}"
         );
     }

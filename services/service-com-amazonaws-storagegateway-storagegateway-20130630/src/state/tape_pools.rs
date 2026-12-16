@@ -14,7 +14,9 @@
 use std::time::SystemTime;
 
 use super::{
-    resource_not_found, ComAmazonawsStoragegatewayStoragegateway20130630State, ARN_NAMESPACE,
+    invalid_gateway_request, resource_not_found,
+    ComAmazonawsStoragegatewayStoragegateway20130630State, ARN_NAMESPACE,
+    ERROR_CODE_INVALID_PARAMETERS,
 };
 use crate::ops::types::{InvalidGatewayRequestException, PoolInfo, Tag};
 
@@ -116,7 +118,8 @@ pub fn tape_pool_arn(region: &str, pool_id: &str) -> String {
     )
 }
 
-/// The `ErrorCode` a refusal names when a pool ARN names no custom tape pool.
+/// The `ErrorCode` a refusal names when a `PoolARN` — a member that names a
+/// custom tape pool and nothing else — names no stored pool.
 ///
 /// The `ErrorCode` enum this service ships lists a `<Resource>NotFound` member
 /// per resource kind (`GatewayNotFound`, `VolumeNotFound`, `SnapshotNotFound`,
@@ -127,7 +130,29 @@ pub fn tape_pool_arn(region: &str, pool_id: &str) -> String {
 /// [`super::ERROR_CODE_INVALID_PARAMETERS`].
 pub const ERROR_CODE_POOL_NOT_FOUND: &str = "PoolNotFound";
 
-/// The refusal for a pool ARN that names no custom tape pool.
+/// The refusal for a `PoolARN` that names no custom tape pool.
 pub fn tape_pool_not_found() -> InvalidGatewayRequestException {
     resource_not_found(ERROR_CODE_POOL_NOT_FOUND, "pool")
+}
+
+/// The fixed half of the refusal a member that accepts ANY taggable resource states for a
+/// tapepool ARN naming no pool: everything after the value the request supplied.
+const NOT_A_VALID_TAPE_POOL_SUFFIX: &str = " is not a valid tape pool";
+
+/// The refusal a `ResourceARN` member — one that accepts any of this service's taggable
+/// resource kinds — states when the tapepool ARN it carries names no stored custom tape
+/// pool: the value is not one that member accepts, so it is a malformed parameter and the
+/// supplied ARN is quoted back.
+///
+/// This is NOT [`tape_pool_not_found`], and the difference is the member: a `PoolARN` names
+/// a pool and nothing else, so a pool it does not resolve is that kind's missing resource,
+/// while a `ResourceARN` is resolved to whichever kind the ARN spells and a tapepool ARN
+/// that resolves to no pool leaves that member holding a value naming no resource — the
+/// generic [`super::ERROR_CODE_INVALID_PARAMETERS`], told apart from a kind's own
+/// `<Resource>NotFound` by `error.errorCode` exactly as [`super::resource_arn`] describes.
+pub fn invalid_tape_pool(resource_arn: &str) -> InvalidGatewayRequestException {
+    invalid_gateway_request(
+        ERROR_CODE_INVALID_PARAMETERS,
+        format!("{resource_arn}{NOT_A_VALID_TAPE_POOL_SUFFIX}"),
+    )
 }

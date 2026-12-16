@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AddTagsToResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AddTagsToResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Puts the tags the request carries on the resource its `ResourceARN` names in
+//! [`crate::state`], one entry per key-value pair, so a later reading of that resource's
+//! tags ([`crate::ops::list_tags_for_resource`]) reports them.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AddTagsToResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A tag is a key-value PAIR and a key names at most one value on a resource, so a key the
+//! resource already carries takes the value this call brought and a key it does not carry
+//! is added; every other tag it carries stays.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +151,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AddTagsToResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AddTagsToResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AddTagsToResource"))
+        // AWS decides authorization at the IAM layer, ahead of the service looking at the
+        // request's own input, so a caller whose identity-based policies do not allow this
+        // action on the resource the request NAMES is refused before the store is reached —
+        // whether or not a resource answers to that ARN, and leaving its tags alone.
+        if let Some(denied) = crate::service::authorization::denied_on(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+        ) {
+            return Err(denied);
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AddTagsToResourceErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the storage gateway store is unavailable".to_string()),
+                    error: None,
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // "Adds one or more tags to the specified resource": the resource type inside the
+        // ARN says which resource is being tagged, and the pairs the request carried are
+        // stored on that one record, where a reading of its tags then finds them. An ARN
+        // naming no stored resource of a type this service tags, or no taggable resource of
+        // this service at all, states its own refusal there and nothing is written.
+        if let Err(refusal) = store.add_tags(&input.resource_arn, &input.tags) {
+            return Err(
+                AddTagsToResourceErrorModeled::InvalidGatewayRequestException(refusal).into(),
+            );
+        }
+
+        Ok(AddTagsToResourceOutput {
+            // "The Amazon Resource Name (ARN) of the resource you want to add tags to" —
+            // the resource this call changed, as the request named it.
+            resource_arn: Some(input.resource_arn),
+        })
     }
 }
