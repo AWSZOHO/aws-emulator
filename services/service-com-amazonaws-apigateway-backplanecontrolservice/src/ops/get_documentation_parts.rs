@@ -461,15 +461,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .map(|(order, _)| order.cursor())
             .collect();
-        // A cursor names the POINT the collection carries on AT — the address of the
-        // first part the previous page did not report — so the page begins at it whether
-        // or not a part sits exactly there, and a cursor the collection has been walked
-        // past is the end of the collection and the page that holds nothing.
+        // A cursor names the POSITION the page it came from REACHED — the address of the
+        // last part that page reported — so this page carries on after it, and the cursor of
+        // the collection's last element is the end of the collection and the page that holds
+        // nothing.
+        //
+        // WHY this listing resolves its cursor by ORDER rather than against the sequence, which
+        // is what every other `position`/`limit` collection of this service does
+        // (`crate::state::page_of`, where a cursor naming no element is refused): a
+        // documentation part is addressed by the API ENTITY it documents rather than by an
+        // identifier, and that address is one the CALLER composes out of the location members
+        // (`<type>:<name>:<path>:<method>:<statusCode>`). A caller may therefore name a point
+        // the collection holds no part at — the entity it is about to document, one whose part
+        // it has just deleted — and the window past such a point is the page of parts after it,
+        // which is what a walk of the collection continues at; refusing it would make a cursor
+        // stop resolving because a part moved or was deleted between two pages of one walk
+        // (`crate::collection_page_envelope`, `crate::documentation_parts`, which pin that
+        // reading).
         let start = match input.position.as_deref() {
             None => 0,
             Some(cursor) => {
-                let resume_at = cursor_order(cursor);
-                ordered.partition_point(|(candidate, _)| *candidate < resume_at)
+                let resume_after = cursor_order(cursor);
+                ordered.partition_point(|(candidate, _)| *candidate <= resume_after)
             }
         };
         let page = crate::state::Page::cut(&cursors, start, input.limit);

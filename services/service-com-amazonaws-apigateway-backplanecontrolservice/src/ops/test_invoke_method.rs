@@ -33,7 +33,9 @@
 //! no API key and no end-caller identity to authorize, and the authorizer half of a
 //! simulated call is its own operation (`TestInvokeAuthorizer`). `clientCertificateId` is
 //! likewise unused — the certificate is what API Gateway presents on the HTTPS request to a
-//! backend, and no backend is called — and is reported in the execution log as such.
+//! backend, and no backend is called — and the execution log states no step about it: the log
+//! carries the steps API Gateway itself records, in its own wording, and no sentence of this
+//! emulator's own composition.
 //!
 //! What this operation invokes is the method's INTEGRATION, so a method carrying none
 //! leaves the call nothing to invoke: that is a precondition of the operation, refused on
@@ -641,19 +643,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "Method request body before transformations",
             input.body.as_deref().unwrap_or_default().as_bytes(),
         ));
-        let stage_variables = simulated_request::map_names(input.stage_variables.as_ref());
-        if !stage_variables.is_empty() {
-            log.line(format!(
-                "Stage variables: [{}]",
-                stage_variables.join(", ")
-            ));
-        }
-        if let Some(certificate) = input.client_certificate_id.as_deref() {
-            log.line(format!(
-                "Client certificate {certificate} is not presented: a simulated invocation \
-                 makes no HTTPS request to a backend"
-            ));
-        }
+        // Neither `stageVariables` nor `clientCertificateId` writes a line: an execution log
+        // states the steps API Gateway itself records for the invocation, in its own wording,
+        // and a sentence of this emulator's own composition is not one of them — a client
+        // reading the log, or a parser keyed on API Gateway's lines, is told what the gateway
+        // did and nothing else. The stage variables are what the integration's configuration is
+        // RESOLVED AGAINST rather than a step of the execution, and the certificate is what API
+        // Gateway presents on the HTTPS request to a backend, so an invocation that reached no
+        // backend has no step to state about it.
 
         // The stage variables the caller asked to simulate are what the integration's
         // configuration is read against: `stageVariables` is "a key-value map of stage

@@ -203,10 +203,10 @@ async fn get_base_path_mappings_pages_through_creation_order_on_position_and_lim
             .chain(created.iter().map(Some))
             .enumerate()
         {
-            // No cursor starts at the first record; a cursor is the base path of the
-            // first record the previous page did NOT hand out — the key a mapping is
-            // stored and addressed under — so its page resumes AT that record.
-            let start = index.saturating_sub(1);
+            // No cursor starts at the first record; a cursor is the base path of the LAST
+            // record the page it came from reported — the key a mapping is stored and
+            // addressed under — so its page resumes AFTER that record.
+            let start = index;
             let expected: Vec<String> = created
                 .iter()
                 .skip(start)
@@ -224,11 +224,14 @@ async fn get_base_path_mappings_pages_through_creation_order_on_position_and_lim
                 expected,
                 "case {case}: expected the page {expected:?}, got {body:?}"
             );
-            // The cursor a page hands back names the first record it did NOT report, and
-            // a page the collection holds nothing after hands back none: that is where the
-            // collection ends.
+            // The cursor a page hands back names the last record it reported, and a page the
+            // collection holds nothing after hands back none: that is where the collection
+            // ends.
             let consumed = start.saturating_add(expected.len());
-            let handed_back = created.get(consumed).map(String::as_str);
+            let handed_back = expected
+                .last()
+                .map(String::as_str)
+                .filter(|_| consumed < created.len());
             assert_eq!(
                 body["position"].as_str(),
                 handed_back,

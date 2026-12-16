@@ -257,12 +257,11 @@ async fn get_usage_plans_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // Crossed with every cursor the collection hands out: a page resumes AT the position
-    // its cursor names — the cursor a page hands back names the first plan the page did NOT
-    // report — so the page is the sequence from there on, and a cursor is handed back only
-    // while the sequence holds more. The cursors are read off a one-at-a-time walk, because
-    // a `position` is a continuation token this service mints rather than a plan id a caller
-    // reads off the page.
+    // Crossed with every cursor the collection hands out: a cursor names the position the
+    // page it came from REACHED — the id of the last plan that page reported — so a page
+    // resumes AFTER it, and a cursor is handed back only while the sequence holds more. The
+    // cursors are read off a one-at-a-time walk, so every cursor the collection hands out is
+    // checked.
     let mut cursors: Vec<(usize, String)> = Vec::new();
     let mut reported = 0usize;
     let mut position: Option<String> = None;
@@ -290,9 +289,10 @@ async fn get_usage_plans_pages_through_creation_order_on_position_and_limit() {
     );
     for (start, cursor) in &cursors {
         let case = format!("GetUsagePlans(position=<the cursor of index {start}>, limit=2)");
-        assert!(
-            created.iter().all(|id| !cursor.contains(id.as_str())),
-            "case {case}: a cursor spells no plan's id, got {cursor:?}"
+        assert_eq!(
+            created.get(start.saturating_sub(1)).map(String::as_str),
+            Some(cursor.as_str()),
+            "case {case}: a cursor is the id of the last plan the page reported, got {cursor:?}"
         );
         let body = listed(&gateway, &format!("position={cursor}&limit=2")).await;
         let page = listed_ids(&body, &case);
@@ -315,15 +315,10 @@ async fn get_usage_plans_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // A value this service did not issue as a cursor names no position: a bad request
-    // rather than an empty page — a plan's own id and a plan's name among them.
-    let own_id = created[1].clone();
-    for cursor in [
-        "nosuchcursor",
-        "0000000000",
-        "collection-plan-a",
-        own_id.as_str(),
-    ] {
+    // A value naming no plan of the collection names no position: a bad request rather than
+    // an empty page — a plan's NAME among them, which is not what the collection is walked
+    // by.
+    for cursor in ["nosuchcursor", "0000000000", "collection-plan-a"] {
         let answer = list_plans(&gateway, &format!("position={cursor}")).await;
         assert_failure(
             &answer,

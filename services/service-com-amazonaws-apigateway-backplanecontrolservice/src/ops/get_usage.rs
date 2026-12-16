@@ -219,23 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // keys have usage data in the interval.
         //
         // The usage data is paged over the KEYS it is indexed by — the same set, so a page
-        // walks only keys the report carries. `position` and `limit` walk it here;
-        // `minted_page_of` applies the documented default and maximum page size, hands back
-        // this store's own continuation token rather than a key's id, and refuses a cursor
-        // naming no reported key of this plan.
+        // walks only keys the report carries. `position` and `limit` walk it here; `page_of`
+        // applies the documented default and maximum page size, reports the id of the page's
+        // last key as its cursor, and refuses a cursor naming no reported key of this plan.
         let reported: Vec<String> = selected
             .into_iter()
             .filter(|key_id| {
                 store.holds_usage_data(&input.usage_plan_id, key_id, from, through)
             })
             .collect();
-        let page = crate::state::minted_page_of(
-            &store.page_token_key(),
-            &crate::state::listing_scope(Self::NAME, &[&input.usage_plan_id]),
-            &reported,
-            input.position.as_deref(),
-            input.limit,
-        )
+        let page = crate::state::page_of(&reported, input.position.as_deref(), input.limit)
             .map_err(|message| {
                 GetUsageErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),

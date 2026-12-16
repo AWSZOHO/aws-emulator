@@ -277,12 +277,11 @@ async fn get_vpc_links_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // Crossed with every cursor the collection hands out: a page resumes AT the position
-    // its cursor names — the cursor a page hands back names the first link the page did NOT
-    // report — so the page is the sequence from there on, and a cursor is handed back only
-    // while the sequence holds more. The cursors are read off a one-at-a-time walk, because
-    // a `position` is a continuation token this service mints rather than a link id a caller
-    // reads off the page.
+    // Crossed with every cursor the collection hands out: a cursor names the position the
+    // page it came from REACHED — the id of the last link that page reported — so a page
+    // resumes AFTER it, and a cursor is handed back only while the sequence holds more. The
+    // cursors are read off a one-at-a-time walk, so every cursor the collection can hand out
+    // is checked rather than the first one.
     let mut cursors: Vec<(usize, String)> = Vec::new();
     let mut reported = 0usize;
     let mut position: Option<String> = None;
@@ -310,9 +309,11 @@ async fn get_vpc_links_pages_through_creation_order_on_position_and_limit() {
     );
     for (start, cursor) in &cursors {
         let case = format!("GetVpcLinks(position=<the cursor of index {start}>, limit=2)");
-        assert!(
-            created.iter().all(|id| !cursor.contains(id.as_str())),
-            "case {case}: a cursor spells no link's id, got {cursor:?}"
+        assert_eq!(
+            Some(cursor.as_str()),
+            created.get(start.saturating_sub(1)).map(String::as_str),
+            "case {case}: a cursor is the id of the last link the page reported, got \
+             {cursor:?}"
         );
         let body = listed(&gateway, &format!("position={cursor}&limit=2")).await;
         let page = listed_ids(&body, &case);
@@ -335,17 +336,10 @@ async fn get_vpc_links_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // A value this service did not issue as a cursor names no position: a bad request
-    // rather than an empty page — an unminted id, an id of another form, a link's NAME,
-    // and a link's own id, since the cursor is the service's token rather than an
-    // identifier a caller holds.
-    let own_id = created[1].clone();
-    for cursor in [
-        "nosuchcursor",
-        "0000000000",
-        "collection-link-a",
-        own_id.as_str(),
-    ] {
+    // A value naming no link of this collection names no position: a bad request rather than
+    // an empty page — an id no link carries, an id of another form, and a link's NAME, which
+    // is not what the collection is walked by.
+    for cursor in ["nosuchcursor", "0000000000", "collection-link-a"] {
         let answer = list_links(&gateway, &format!("position={cursor}")).await;
         assert_failure(
             &answer,

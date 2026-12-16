@@ -225,10 +225,11 @@ async fn limit_and_position_walk_the_collection_exactly_once() {
             match next {
                 None => break,
                 Some(cursor) => {
-                    assert!(
-                        expected.iter().all(|id| !cursor.contains(id.as_str())),
-                        "case {case}: the next position is this service's own cursor and \
-                         spells no authorizer's id, got {cursor:?}"
+                    assert_eq!(
+                        seen.last().map(String::as_str),
+                        Some(cursor.as_str()),
+                        "case {case}: the next position is the id of the last authorizer the \
+                         page reported, got {cursor:?}"
                     );
                     position = Some(cursor);
                 }
@@ -297,13 +298,11 @@ async fn a_position_naming_nothing_in_this_apis_sequence_is_refused() {
     let (other, other_ids) = api_with_authorizers(&gateway, "authorizer-cursor-other", 1).await;
 
     // Rows differ along the form of the cursor: one of an id's own form that no
-    // authorizer carries, one that IS the id of an authorizer of this API (an identifier is
-    // not a cursor: the cursor is a token this service mints for the walk), one that names
-    // an authorizer of ANOTHER API, one of a form no id takes, and one far longer than an
-    // id.
+    // authorizer carries, one that names an authorizer of ANOTHER API, one of a form no id
+    // takes, and one far longer than an id. None of them names an element of the sequence
+    // being walked.
     for (case, cursor) in [
         ("a cursor no authorizer carries", "zzzzzzzzzz".to_string()),
-        ("the id of an authorizer of this API", ids[0].clone()),
         ("a cursor from another API", other_ids[0].clone()),
         ("a cursor of a form no id takes", "NOT-AN-ID".to_string()),
         ("a cursor far longer than an id", "q".repeat(64)),
@@ -316,9 +315,9 @@ async fn a_position_naming_nothing_in_this_apis_sequence_is_refused() {
         );
     }
 
-    // A cursor this API's own listing handed out is served, and resumes the page AT the
-    // position it names. The cursors are read off a one-at-a-time walk, because a cursor is
-    // this service's token and not a value a caller can spell.
+    // A cursor this API's own listing handed out is served, and resumes the page AFTER the
+    // authorizer it names. The cursors are read off a one-at-a-time walk, so every cursor the
+    // collection hands out is checked.
     let mut index = 0usize;
     let mut cursor = String::new();
     loop {
@@ -341,7 +340,8 @@ async fn a_position_naming_nothing_in_this_apis_sequence_is_refused() {
         assert_eq!(
             listed,
             ids[index..].to_vec(),
-            "case {case}: the page resumes at the cursor, expected {:?}, got {listed:?}",
+            "case {case}: the page resumes after the authorizer the cursor names, expected \
+             {:?}, got {listed:?}",
             &ids[index..]
         );
         cursor = next;

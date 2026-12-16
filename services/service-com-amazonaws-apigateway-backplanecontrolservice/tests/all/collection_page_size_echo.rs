@@ -223,10 +223,12 @@ async fn a_size_past_the_published_maximum_is_stated_as_the_maximum_that_was_ser
                 body["position"]
             )
         });
-        assert!(
-            keys.iter().all(|id| !cursor.contains(id.as_str())),
-            "case {case}: the cursor is this service's own token and spells no key's id, \
-             got {cursor:?}"
+        assert_eq!(
+            keys.get(usize::try_from(MAX_PAGE_LIMIT).unwrap_or_default().saturating_sub(1))
+                .map(String::as_str),
+            Some(cursor),
+            "case {case}: the cursor is the id of the last key the page reported, got \
+             {cursor:?}"
         );
         let resumed = page(
             &gateway,

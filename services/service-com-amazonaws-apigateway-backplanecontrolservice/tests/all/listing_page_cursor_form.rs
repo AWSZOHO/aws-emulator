@@ -10,25 +10,22 @@
 //! rather than standing a second emulator up another way.
 //!
 //! The RULE under test, over a SET of collections rather than one recorded call: a listing's
-//! `position` is the cursor the collection being walked is ordered by, in the form the
-//! SERVICE issues it.
+//! `position` is "the current pagination position in the paged result set" — the position of
+//! the page's LAST element, which is the identifier every other operation of that collection
+//! addresses that element by — and a request carrying it resumes AFTER that element, so a
+//! caller can resume a walk from an element it already holds.
 //!
-//! * A collection ordered by the identifiers this service MINTED for its records hands back
-//!   a continuation token of its own: it names the position the next page resumes at, spells
-//!   no record of the collection, and no value a caller assembled — a record's own id among
-//!   them — resumes a walk, because an identifier the service assigned is not a cursor. A
-//!   token is bound to the listing that issued it, so neither another operation's listing nor
-//!   the same operation's listing of ANOTHER parent's collection resumes on it. The rows span
-//!   the account's api keys, its rest apis and its client certificates, and the resources of
-//!   one api, so the rule is asserted on an account-level collection and on a collection held
-//!   inside a parent alike.
-//! * A collection ordered by an ADDRESS the caller composed — a model's name — hands that
-//!   address back, which is what the caller already holds and what every other operation of
-//!   that collection addresses the element by.
+//! A value naming no element of the sequence being walked names no position, so it is refused
+//! rather than read as some insertion point in it: that covers a value a caller assembled, one
+//! taken from another operation's listing, and one taken from the same operation's listing of
+//! ANOTHER parent's collection.
 //!
-//! What each collection is cursored by is a property of the collection, so each row states
-//! it; the walk, the refusals and the stability of a cursor are asserted the same way for
-//! every row.
+//! The rows span what the rule generalises over — the kind of identity a collection's elements
+//! carry: an account record's ten-character id (the account's api keys, its rest apis, its
+//! usage plans and its client certificates), a sub-resource's six-character id (the resources
+//! of one api) and an address the caller composed (a model's name). So the rule is asserted on
+//! an account-level collection and on a collection held inside a parent alike, and on both
+//! kinds of element identity.
 
 use serde_json::{json, Value};
 
@@ -44,8 +41,8 @@ const COUNT: usize = 4;
 /// nothing of the request.
 const INVALID_POSITION: &str = "Invalid position parameter";
 
-/// One collection under test: how it is listed, the identity of each element in the order
-/// the collection reports them, and whether its cursor IS that identity.
+/// One collection under test: how it is listed, and the identity of each element in the order
+/// the collection reports them.
 struct Collection {
     /// The operation that lists it, which every case names.
     listing: &'static str,
@@ -55,10 +52,6 @@ struct Collection {
     identity: &'static str,
     /// Every element's identity, in the order the collection reports them.
     elements: Vec<String>,
-    /// `true` where the cursor is the element's own address — a name or a location the
-    /// caller composed — and `false` where the collection is walked by an identifier this
-    /// service minted and the cursor is a token of the service's own.
-    cursor_is_the_elements_address: bool,
 }
 
 /// A create, asserting the modelled 201 and answering the created record.
@@ -120,7 +113,6 @@ async fn api_keys(gateway: &Gateway) -> Collection {
         uri: "/apikeys".to_string(),
         identity: "id",
         elements,
-        cursor_is_the_elements_address: false,
     }
 }
 
@@ -136,7 +128,28 @@ async fn rest_apis(gateway: &Gateway) -> Collection {
         uri: "/restapis".to_string(),
         identity: "id",
         elements,
-        cursor_is_the_elements_address: false,
+    }
+}
+
+/// The account's usage plans, stood up with [`COUNT`] plans.
+async fn usage_plans(gateway: &Gateway) -> Collection {
+    let mut elements = Vec::with_capacity(COUNT);
+    for index in 0..COUNT {
+        let case = format!("CreateUsagePlan(#{index})");
+        let body = created(
+            gateway,
+            "/usageplans",
+            json!({ "name": format!("cursor-plan-{index}") }),
+            &case,
+        )
+        .await;
+        elements.push(string_member(&body, "id", &case));
+    }
+    Collection {
+        listing: "GetUsagePlans",
+        uri: "/usageplans".to_string(),
+        identity: "id",
+        elements,
     }
 }
 
@@ -159,7 +172,6 @@ async fn client_certificates(gateway: &Gateway) -> Collection {
         uri: "/clientcertificates".to_string(),
         identity: "clientCertificateId",
         elements,
-        cursor_is_the_elements_address: false,
     }
 }
 
@@ -187,12 +199,12 @@ async fn resources(gateway: &Gateway) -> Collection {
         uri: format!("/restapis/{api}/resources"),
         identity: "id",
         elements,
-        cursor_is_the_elements_address: false,
     }
 }
 
 /// The models of ONE api: the models an api is created with, plus [`COUNT`] of this suite's
-/// own — the contrast row, whose cursor is the NAME the caller gave each model.
+/// own — the contrast row, whose elements are identified by the NAME the caller gave each
+/// model rather than by an identifier this service minted.
 async fn models(gateway: &Gateway) -> Collection {
     let (api, _root) = create_api(gateway, "cursor-models").await;
     let uri = format!("/restapis/{api}/models");
@@ -216,7 +228,6 @@ async fn models(gateway: &Gateway) -> Collection {
         uri,
         identity: "name",
         elements: Vec::new(),
-        cursor_is_the_elements_address: true,
     };
     let body = listed(gateway, &collection, "limit=500", "GetModels(all)").await;
     let elements = reported(&body, &collection, "GetModels(all)");
@@ -234,6 +245,7 @@ async fn collections() -> Vec<(Gateway, Collection)> {
     for stand_up in [
         "GetApiKeys",
         "GetRestApis",
+        "GetUsagePlans",
         "GetClientCertificates",
         "GetResources",
         "GetModels",
@@ -242,6 +254,7 @@ async fn collections() -> Vec<(Gateway, Collection)> {
         let collection = match stand_up {
             "GetApiKeys" => api_keys(&gateway).await,
             "GetRestApis" => rest_apis(&gateway).await,
+            "GetUsagePlans" => usage_plans(&gateway).await,
             "GetClientCertificates" => client_certificates(&gateway).await,
             "GetResources" => resources(&gateway).await,
             "GetModels" => models(&gateway).await,
@@ -253,11 +266,10 @@ async fn collections() -> Vec<(Gateway, Collection)> {
 }
 
 /// The cursors `collection` hands out, read off a one-at-a-time walk: `(the number of
-/// elements reported before it, the cursor)`.
+/// elements reported before the page that follows, the cursor)`.
 ///
-/// This is the only way to hold the cursor of a position for a collection walked by minted
-/// identifiers, and it reads the same for one walked by the element's own address — so one
-/// helper serves every row.
+/// A cursor is read off the page that handed it back rather than spelled by this suite, so
+/// the same helper serves every row whatever identifies its elements.
 async fn cursors(gateway: &Gateway, collection: &Collection) -> Vec<(usize, String)> {
     let case = format!("{}(limit=1, the cursors it hands out)", collection.listing);
     let mut handed_out: Vec<(usize, String)> = Vec::new();
@@ -293,7 +305,7 @@ async fn cursors(gateway: &Gateway, collection: &Collection) -> Vec<(usize, Stri
 }
 
 #[tokio::test]
-async fn a_cursor_names_the_position_the_next_page_resumes_at() {
+async fn a_cursor_names_the_position_the_next_page_resumes_after() {
     for (gateway, collection) in collections().await {
         let total = collection.elements.len();
         let handed_out = cursors(&gateway, &collection).await;
@@ -309,9 +321,9 @@ async fn a_cursor_names_the_position_the_next_page_resumes_at() {
                 "{}(position=<the cursor of position {start}>, limit=2)",
                 collection.listing
             );
-            // The page resumes AT the position the cursor names, and carries on at the
-            // cursor of the position it stopped at — the same value whichever page hands it
-            // out, since a cursor is a function of the position and not of the read.
+            // The page resumes AFTER the element the cursor names, and reaches the cursor of
+            // the element it stopped at — the same value whichever page hands it out, since a
+            // cursor is the element's own identity and not a function of the read.
             let body = listed(&gateway, &collection, &format!("position={cursor}&limit=2"), &case)
                 .await;
             let page = reported(&body, &collection, &case);
@@ -337,7 +349,7 @@ async fn a_cursor_names_the_position_the_next_page_resumes_at() {
 }
 
 #[tokio::test]
-async fn a_minted_cursor_spells_no_record_and_an_address_cursor_spells_its_element() {
+async fn a_cursor_is_the_identity_of_the_last_element_its_page_reported() {
     for (gateway, collection) in collections().await {
         let handed_out = cursors(&gateway, &collection).await;
         for (start, cursor) in &handed_out {
@@ -345,52 +357,36 @@ async fn a_minted_cursor_spells_no_record_and_an_address_cursor_spells_its_eleme
                 "{}(the cursor of position {start})",
                 collection.listing
             );
-            if collection.cursor_is_the_elements_address {
-                assert_eq!(
-                    cursor, &collection.elements[*start],
-                    "case {case}: a collection addressed by the caller hands that address \
-                     back, expected {:?}, got {cursor:?}",
-                    collection.elements[*start]
-                );
-            } else {
-                assert!(
-                    collection
-                        .elements
-                        .iter()
-                        .all(|element| !cursor.contains(element.as_str())),
-                    "case {case}: a cursor of the service's own spells no record of the \
-                     collection {:?}, got {cursor:?}",
-                    collection.elements
-                );
-            }
+            assert_eq!(
+                Some(cursor.as_str()),
+                collection
+                    .elements
+                    .get(start.saturating_sub(1))
+                    .map(String::as_str),
+                "case {case}: a cursor is the identity of the last element the page reported, \
+                 expected {:?}, got {cursor:?}",
+                collection.elements.get(start.saturating_sub(1))
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn a_value_the_listing_did_not_issue_as_a_cursor_names_no_position() {
+async fn a_value_naming_no_element_of_the_collection_names_no_position() {
     for (gateway, collection) in collections().await {
         let handed_out = cursors(&gateway, &collection).await;
-        let (position, minted) = handed_out[0].clone();
-        // Rows differ along the form of the value a caller could send: a word, a value of a
-        // minted id's shape, a minted cursor with its last character dropped, and — for a
-        // collection walked by minted identifiers — the identity of the element the cursor
-        // names, which is the value the collection must NOT accept, because an identifier
-        // this service assigned is not a cursor.
-        let mut refused: Vec<(String, String)> = vec![
+        let (_, minted) = handed_out[0].clone();
+        // Rows differ along the form of the value a caller could send: a word, a value of an
+        // element identifier's shape, and a cursor with its last character dropped — none of
+        // them names an element of the sequence being walked.
+        let refused: Vec<(String, String)> = vec![
             ("a word no cursor takes".to_string(), "nosuchcursor".to_string()),
             ("a value of an id's shape".to_string(), "0000000000".to_string()),
             (
-                "a minted cursor with its last character dropped".to_string(),
+                "a cursor with its last character dropped".to_string(),
                 minted[..minted.len() - 1].to_string(),
             ),
         ];
-        if !collection.cursor_is_the_elements_address {
-            refused.push((
-                format!("the identity of the element at position {position}"),
-                collection.elements[position].clone(),
-            ));
-        }
         for (row, value) in refused {
             let case = format!("{}({row})", collection.listing);
             let answer = page(&gateway, &collection, &format!("position={value}")).await;
@@ -406,9 +402,9 @@ async fn a_value_the_listing_did_not_issue_as_a_cursor_names_no_position() {
 }
 
 #[tokio::test]
-async fn a_cursor_resumes_only_the_listing_that_issued_it() {
+async fn a_cursor_resumes_only_the_listing_whose_element_it_names() {
     // Two collections of the account, each walked by identifiers this service minted: a
-    // cursor one of them issued names a position in that collection alone, so the other
+    // cursor one of them handed out names an element of that collection alone, so the other
     // refuses it rather than resuming its own walk somewhere.
     let gateway = Gateway::new();
     let keys = api_keys(&gateway).await;
@@ -418,8 +414,8 @@ async fn a_cursor_resumes_only_the_listing_that_issued_it() {
     let api_cursor = cursors(&gateway, &apis).await[0].1.clone();
 
     for (collection, foreign, row) in [
-        (&keys, &api_cursor, "a cursor GetRestApis issued"),
-        (&apis, &key_cursor, "a cursor GetApiKeys issued"),
+        (&keys, &api_cursor, "a cursor GetRestApis handed out"),
+        (&apis, &key_cursor, "a cursor GetApiKeys handed out"),
     ] {
         let case = format!("{}({row})", collection.listing);
         let answer = page(&gateway, collection, &format!("position={foreign}")).await;
@@ -448,7 +444,7 @@ async fn a_cursor_resumes_only_the_listing_that_issued_it() {
 }
 
 #[tokio::test]
-async fn a_cursor_resumes_only_the_parents_collection_it_was_issued_for() {
+async fn a_cursor_resumes_only_the_parents_collection_whose_element_it_names() {
     // The SAME operation over two parents: a collection held inside one api is not the one
     // held inside another, so a cursor issued for one names no position in the other even
     // though both sequences are of ids of the same kind.

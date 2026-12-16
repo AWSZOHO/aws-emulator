@@ -188,6 +188,33 @@ async fn a_simulated_invocation_states_the_services_line_set_with_its_header_map
             headers: "{Accept=application/json, Authorization=[TRUNCATED], \
                       X-Amz-Security-Token=[TRUNCATED], x-api-key=[TRUNCATED]}",
         },
+        Row {
+            // `clientCertificateId` is "a ClientCertificate identifier to use in the test
+            // invocation", which API Gateway would present on the HTTPS request to a backend:
+            // a simulated invocation of a `MOCK` integration reaches no backend, so the log
+            // states no step about it — the line set is the service's own and carries no
+            // sentence this emulator composed.
+            case: "a request naming a client certificate",
+            path_part: "certificate",
+            verb: "GET",
+            request: json!({
+                "pathWithQueryString": "/certificate",
+                "clientCertificateId": "ab12cd",
+            }),
+            headers: "{}",
+        },
+        Row {
+            // The same for the stage variables a caller asks to simulate: they are what the
+            // integration's configuration is resolved against, not a step of the execution.
+            case: "a request naming stage variables",
+            path_part: "variables",
+            verb: "GET",
+            request: json!({
+                "pathWithQueryString": "/variables",
+                "stageVariables": { "backend": "analytics" },
+            }),
+            headers: "{}",
+        },
     ];
 
     let gateway = Gateway::new();

@@ -1,62 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! One `position`/`limit` page of a collection of this control plane, and the CURSOR a
-//! page hands back for the walk to carry on at.
+//! page hands back for the walk to carry on after.
 //!
-//! A collection is walked in the order of whatever NAMES its elements, and the cursor a page
-//! hands back names where the next one resumes. Which value that is follows from where the
-//! name came from:
+//! ONE reading for every collection of this control plane, whatever names its elements — an
+//! identifier this service minted for a record (an api key, a rest api, a usage plan, a vpc
+//! link, a client certificate, an api's resources, deployments, authorizers and request
+//! validators, a plan's metered keys) or an address the caller composed (a model's name, a base
+//! path, a domain name, a documentation version, the location a documentation part documents):
 //!
-//! * a collection walked by an identifier THIS SERVICE minted for each record — the account's
-//!   api keys, rest apis, usage plans, vpc links and client certificates, an api's resources,
-//!   deployments, authorizers and request validators, a plan's metered keys — hands back a
-//!   continuation TOKEN of this store's ([`minted_page_of`]): a short opaque word of the width
-//!   and the alphabet this control plane writes an identifier in ([`position_token`]), derived
-//!   from the authenticator over the position it names, which is computed under a secret the
-//!   store draws from the system's randomness when it is created
-//!   ([`::service_common::page_tokens::PageTokenKey`], the workspace's one reading of a page
-//!   token). An identifier this service assigned to a record is not a value a caller reads out
-//!   of a cursor, and a value no store minted names no position at all, so it is refused
-//!   ([`INVALID_POSITION`]) rather than read as some insertion point in the
-//!   sequence — whether a caller assembled it, another store minted it (another emulator
-//!   process, a restarted one), or another listing of this service did, including the same
-//!   operation's listing of ANOTHER parent's collection ([`listing_scope`]);
-//! * a collection walked by an ADDRESS the caller composed — a model's name, a base path, a
-//!   domain name, a documentation version, the location a documentation part documents —
-//!   hands that address back ([`page_of`], and [`Page::cut`] applied to the locations by
-//!   `crate::ops::get_documentation_parts`), which is the cursor AWS's own answer carries for
-//!   them: the caller already holds the address, and it is what every other operation of that
-//!   collection addresses the element by.
+//! > The `position` a page reports is "the current pagination position in the paged result
+//! > set" — the position of the page's LAST element, which is the identifier every other
+//! > operation of that collection addresses that element by — and a request carrying it
+//! > resumes AFTER that element. A page the collection holds nothing after reports no
+//! > position at all, which is what ends a walk.
+//!
+//! That is what lets a caller resume a walk from an element it already holds, and what a
+//! client reading a cursor reads: the element the page ended at. A value naming no element of
+//! the sequence being walked names no position, so it is refused ([`INVALID_POSITION`]) rather
+//! than read as some insertion point in it.
 
 use super::*;
-
-pub use ::service_common::page_tokens::{PageTokenKey, AUTHENTICATOR_BYTES};
-
-/// What separates the SCOPE a token was minted for from the cursor inside it: a control
-/// character, which no identifier, name, base path or domain name a cursor of this service
-/// is spelled with can carry.
-const SCOPE_SEPARATOR: char = '\u{1e}';
-
-/// What separates the parts of a scope from each other, for the same reason.
-const SCOPE_PART_SEPARATOR: char = '\u{1f}';
-
-/// The SCOPE a listing's cursors are bound to: the operation that minted them, then the
-/// parts of the request that decide WHICH collection is being walked.
-///
-/// A cursor is honoured only against the scope it was minted for, so the continuation of one
-/// listing can never resume another: `within` names the parent whose collection this is (the
-/// rest api of a resource, model or deployment listing, the usage plan of a metered-key or
-/// usage report), and is empty for a collection of the ACCOUNT. Two collections that hold
-/// the same identifiers — the api keys of the account and the api keys one usage plan meters
-/// — are therefore scoped apart rather than resuming each other's walks.
-pub fn listing_scope(operation: &str, within: &[&str]) -> String {
-    let mut scope = String::from(operation);
-    for part in within {
-        scope.push(SCOPE_PART_SEPARATOR);
-        scope.push_str(part);
-    }
-    scope
-}
 
 /// One page of an ordered cursor sequence, as a `position`/`limit` paginated collection
 /// reports it.
@@ -64,9 +28,9 @@ pub fn listing_scope(operation: &str, within: &[&str]) -> String {
 pub struct Page {
     /// The cursors on this page, in the sequence's own order.
     pub ids: Vec<String>,
-    /// The `position` this answer reports: the cursor of the first element AFTER this
-    /// page, which is where the next page RESUMES. Absent once nothing follows the page,
-    /// and that absence is what ends a walk of the collection.
+    /// The `position` this answer reports: the cursor of the page's LAST element, which is
+    /// where the next page resumes AFTER. Absent once nothing follows the page, and that
+    /// absence is what ends a walk of the collection.
     pub next_position: Option<String>,
     /// The page size the service APPLIED to cut this page, for a request that asked for
     /// one: the size it asked for, held inside the range the member publishes. Absent
@@ -88,11 +52,11 @@ impl Page {
         let end = start.saturating_add(window).min(ordered.len());
         let ids = ordered[start..end].to_vec();
         Self {
-            // The cursor a client sends back names where to CARRY ON, so it is the first
-            // element the page did not report and the page that follows begins AT it. A
-            // page the sequence holds nothing after reports no cursor at all, which is
-            // what tells a caller the collection has ended.
-            next_position: ordered.get(end).cloned(),
+            // The cursor a client sends back names the position this page REACHED, so it is
+            // the page's own last element and the page that follows carries on after it. A
+            // page the sequence holds nothing after reports no cursor at all, which is what
+            // tells a caller the collection has ended.
+            next_position: ids.last().filter(|_| end < ordered.len()).cloned(),
             ids,
             // The page was cut to `size`, so that — and not the number the request
             // carried — is the size this page HAS, whichever end of the published range
@@ -141,110 +105,24 @@ impl Page {
     }
 }
 
-/// How wide a `position` of this control plane is: the width an identifier of a record of the
-/// ACCOUNT is written at ([`identifier::ACCOUNT_RECORD_ID_LEN`]) — one short word in the same
-/// lowercase-alphanumeric alphabet, which is what every other cursor of this service is (a
-/// model's name, a base path, a documentation location) and what a client carries back in a
-/// query string with nothing to escape.
-const POSITION_CHARS: usize = identifier::ACCOUNT_RECORD_ID_LEN;
-
-/// The `position` a listing in `scope` hands back to carry on AT `cursor`.
+/// Cut the page a caller asked for out of `ordered`, a stable sequence of the cursors its
+/// elements are addressed by, and report the `position` the page reached.
 ///
-/// The token is derived from the AUTHENTICATOR over the scoped cursor and from nothing else —
-/// the position it names is recovered by [`minted_page_of`] matching it against the sequence
-/// being walked ([`position_names`]), so the cursor travels in no part of the token and a
-/// caller holding one reads no record of this store out of it.
+/// `position` is the cursor the previous page of this listing handed back — it names that
+/// page's LAST element, so this one begins after it; `None` begins at the first element.
 ///
-/// Its SPELLING is this control plane's own: [`POSITION_CHARS`] characters of the
-/// lowercase-alphanumeric alphabet it writes an identifier in ([`identifier::base36_word`]),
-/// so a cursor is one short opaque word of the service's own alphabet — the width and the
-/// character class of the other cursors this service hands back, and not the width of
-/// whatever digest the authenticator behind it is computed with.
-pub fn position_token(key: &PageTokenKey, scope: &str, cursor: &str) -> String {
-    let minted = key.mint(&format!("{scope}{SCOPE_SEPARATOR}{cursor}"));
-    // Taken from the AUTHENTICATOR alone: `mint` puts it ahead of the cursor, so a token
-    // spelled out of its leading bytes carries no part of the position it names.
-    identifier::base36_word(&minted[..AUTHENTICATOR_BYTES], POSITION_CHARS)
-}
-
-/// Whether `token` is the one this store minted for `cursor` in `scope`.
-///
-/// The only way a position is resolved: a token names a position exactly when the sequence
-/// being walked holds the element it was minted for, so a value a caller assembled, one
-/// another store minted (another emulator process, a restarted one) and one minted for
-/// another listing of this one all name no position at all.
-///
-/// The token this store WOULD hand back for `cursor` is minted again and compared with the
-/// one the caller sent, in constant time, so a refusal tells the caller nothing about how
-/// much of its value matched and a position cannot be narrowed one character at a time. A
-/// caller cannot derive a token of its own either: the secret the authenticator behind it is
-/// computed under is this store's and travels nowhere, and the token's own width leaves a
-/// space of 36^[`POSITION_CHARS`] words to guess at — ample for a cursor that is scoped to one
-/// listing and names a position only while that listing still holds the element.
-pub fn position_names(key: &PageTokenKey, scope: &str, cursor: &str, token: &str) -> bool {
-    let minted = position_token(key, scope, cursor);
-    bool::from(::subtle::ConstantTimeEq::ct_eq(
-        minted.as_bytes(),
-        token.as_bytes(),
-    ))
-}
-
-/// Cut the page a caller asked for out of `ordered`, a stable sequence of cursors, and mint
-/// the `position` the next page resumes at.
-///
-/// For the collections of this service walked in the order of the identifiers it MINTED for
-/// their records: what the answer reports is a token of this store's
-/// ([`position_token`]), because an identifier this service assigned to a record is not a
-/// value a caller reads out of a continuation token. A collection walked in the order of an
-/// address the CALLER composed — a model's name, a mapping's base path, a domain name, a
-/// documentation version, the location a documentation part documents — is paged by
-/// [`page_of`] and its cursor is that address.
-///
-/// `position` is the token the previous page of this listing handed back — it names the
-/// first element that page did not report, so this one begins AT it; `None` begins at the
-/// first element.
-///
-/// `Err` carries [`INVALID_POSITION`] for a value that names no position: one this store did
-/// not mint for `scope` ([`position_names`]), and one it minted whose element the sequence no
-/// longer holds. Either must be told to the caller rather than served an arbitrary page.
+/// `Err` carries [`INVALID_POSITION`] for an unresolvable cursor: a `position` naming no
+/// element of the sequence, which the caller must be told about rather than served an
+/// arbitrary page. That covers a value a caller assembled, one whose element the collection no
+/// longer holds, and one taken from another collection — none of them names a position in the
+/// sequence being walked. The ONE collection of this service that resolves its cursor
+/// otherwise is `crate::ops::get_documentation_parts`, whose elements are addressed by a
+/// location the CALLER composes rather than by an identifier, and whose header states that
+/// reading.
 ///
 /// Resolving a cursor costs one pass over `ordered`, which every collection of this service
 /// bounds server-side (a store's growth bound, e.g. [`MAX_API_KEYS`]), so the work a request
 /// can ask for here does not grow with anything the request carries.
-pub fn minted_page_of(
-    key: &PageTokenKey,
-    scope: &str,
-    ordered: &[String],
-    position: Option<&str>,
-    limit: Option<i32>,
-) -> Result<Page, String> {
-    let start = match position {
-        None => 0,
-        Some(token) => ordered
-            .iter()
-            .position(|cursor| position_names(key, scope, cursor, token))
-            .ok_or_else(|| INVALID_POSITION.to_string())?,
-    };
-    let mut page = Page::cut(ordered, start, limit);
-    page.next_position = page
-        .next_position
-        .as_deref()
-        .map(|cursor| position_token(key, scope, cursor));
-    Ok(page)
-}
-
-/// Cut the page a caller asked for out of `ordered`, a stable sequence of cursors each of
-/// which is the ADDRESS its element is named by.
-///
-/// `position` is the cursor the collection carries on AT — the first element the previous
-/// page did not report — so the page begins at it; `None` begins at the first element. For
-/// the collections of this service a caller addresses an element of by a name or a path it
-/// composed itself, which is the cursor AWS's own answer carries for them; a collection
-/// walked by a minted identifier is paged by [`minted_page_of`].
-///
-/// `Err` carries [`INVALID_POSITION`] for an unresolvable cursor: a `position` naming no
-/// element of the sequence, which the caller must be told about rather than served an
-/// arbitrary page.
 pub fn page_of(
     ordered: &[String],
     position: Option<&str>,
@@ -255,164 +133,129 @@ pub fn page_of(
         Some(cursor) => ordered
             .iter()
             .position(|id| id == cursor)
+            .map(|at| at.saturating_add(1))
             .ok_or_else(|| INVALID_POSITION.to_string())?,
     };
     Ok(Page::cut(ordered, start, limit))
 }
 
-/// The `BadRequestException` message for a `position` this service did not issue for the
-/// collection being listed.
+/// The `BadRequestException` message for a `position` naming no element of the collection
+/// being listed.
 ///
 /// A fixed sentence naming the member that is wrong, which quotes the rejected cursor back
 /// nowhere. One copy for every `position`/`limit` collection, so an unusable cursor is
 /// refused the same way whichever listing took it.
 pub const INVALID_POSITION: &str = "Invalid position parameter";
 
-impl ComAmazonawsApigatewayBackplanecontrolserviceState {
-    /// The secret THIS store's page cursors are authenticated under.
-    ///
-    /// Handed back by value (the key is `Copy`), so a paginated read takes it off the store
-    /// and goes on to borrow the records it is about to report in the same call.
-    pub fn page_token_key(&self) -> PageTokenKey {
-        self.page_tokens
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A minted position is a short opaque word of the width and the alphabet this control
-    /// plane writes an identifier in, whatever the cursor it names looks like.
-    #[test]
-    fn a_minted_position_is_spelled_like_an_identifier_of_this_control_plane() {
-        let key = PageTokenKey::new();
-        // The scopes a cursor of this service is minted under — an account collection and a
-        // collection inside one parent — crossed with the forms a cursor takes: a minted
-        // account-record id, a sub-resource id, a caller-composed domain name, a base path,
-        // the documented `(none)` base path, the empty cursor and one far longer than any id.
-        let long = "p".repeat(300);
-        let scopes = [
-            listing_scope("GetApiKeys", &[]),
-            listing_scope("GetUsagePlanKeys", &["m54nh4kei0"]),
-        ];
-        for scope in &scopes {
-            for cursor in [
-                "m54nh4kei0",
-                "abc123",
-                "api.example.com",
-                "orders-v2",
-                "(none)",
-                "",
-                long.as_str(),
-            ] {
-                let token = position_token(&key, scope, cursor);
-                assert_eq!(
-                    token.chars().count(),
-                    POSITION_CHARS,
-                    "case {scope:?}/{cursor:?}: expected a position of {POSITION_CHARS} \
-                     characters, got {token:?}"
-                );
-                assert!(
-                    token
-                        .chars()
-                        .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit()),
-                    "case {scope:?}/{cursor:?}: expected a lowercase alphanumeric position, \
-                     got {token:?}"
-                );
-                assert_eq!(
-                    token,
-                    position_token(&key, scope, cursor),
-                    "case {scope:?}/{cursor:?}: expected the same position twice, got {token:?}"
-                );
-            }
-        }
-        // Two different elements of one listing are named by two different positions, so a
-        // walk advances on the token rather than on its shape.
-        let scope = &scopes[0];
-        let first = position_token(&key, scope, "m54nh4kei0");
-        let second = position_token(&key, scope, "m54nh4kei1");
-        assert_ne!(
-            first, second,
-            "two elements of one listing must not share a position, got {first:?}"
-        );
+    /// A sequence of `count` cursors, spelled the way this control plane spells an identifier.
+    fn sequence(count: usize) -> Vec<String> {
+        (0..count).map(|at| format!("element{at:02}")).collect()
     }
 
-    /// A token names the position it was minted for, and names none under another key,
-    /// another listing or another element; and it carries no part of the cursor.
+    /// RULE: the `position` a page reports is its LAST element's own cursor, and only the page
+    /// the collection carries on after reports one.
     #[test]
-    fn a_position_is_named_only_by_the_token_its_own_listing_minted() {
-        let key = PageTokenKey::new();
-        let another_store = PageTokenKey::new();
-        let scope = listing_scope("GetApiKeys", &[]);
-        // The scopes a cursor of this service is bound to besides its own: another
-        // operation, and the SAME operation over another parent's collection.
-        let other_scopes = [
-            listing_scope("GetUsagePlanKeys", &[]),
-            listing_scope("GetApiKeys", &["m54nh4kei0"]),
-            listing_scope("GetUsagePlanKeys", &["plan-a"]),
-            listing_scope("GetUsagePlanKeys", &["plan-b"]),
+    fn a_page_reports_the_cursor_of_its_last_element() {
+        // The rows span what the rule generalises over: the size of the collection, the page
+        // size asked for (none, one, several, the whole collection, more than it holds), and
+        // where the page falls in the sequence.
+        let cases: &[(&str, usize, Option<i32>)] = &[
+            ("one element, no size asked for", 1, None),
+            ("one element, one at a time", 1, Some(1)),
+            ("several elements, one at a time", 5, Some(1)),
+            ("several elements, two at a time", 5, Some(2)),
+            ("several elements, the whole collection", 5, Some(5)),
+            ("several elements, more than it holds", 5, Some(500)),
+            ("the empty collection", 0, Some(1)),
         ];
-        // The forms a cursor of this service takes: a minted record id, a sub-resource id,
-        // a caller-supplied domain name, a base path and the empty position.
-        for cursor in ["m54nh4kei0", "abc123", "api.example.com", "(none)", ""] {
-            let token = position_token(&key, &scope, cursor);
-            assert!(
-                position_names(&key, &scope, cursor, &token),
-                "case {cursor:?}: a minted token must name its own position"
+        for (case, count, limit) in cases {
+            let ordered = sequence(*count);
+            let page = Page::cut(&ordered, 0, *limit);
+            let expected = if page.ids.len() < ordered.len() {
+                page.ids.last().cloned()
+            } else {
+                None
+            };
+            assert_eq!(
+                page.next_position, expected,
+                "case {case:?}: expected the cursor of the page's last element {expected:?}, \
+                 got {:?}",
+                page.next_position
             );
-            for other in &other_scopes {
-                assert!(
-                    !position_names(&key, other, cursor, &token),
-                    "case {cursor:?}: a token minted for {scope:?} must name no position in \
-                     {other:?}"
+        }
+    }
+
+    /// RULE: a walk resumes AFTER the element the cursor names, so every element is reported
+    /// exactly once and the walk ends where the collection does.
+    #[test]
+    fn a_walk_resumes_after_the_element_its_cursor_names() {
+        // The rows span the collection size crossed with the page size, so a walk is driven
+        // one element at a time, in windows that divide the sequence and in windows that do
+        // not.
+        for count in [0usize, 1, 2, 5, 7] {
+            let ordered = sequence(count);
+            for size in [1i32, 2, 3, 500] {
+                let case = format!("{count} element(s), {size} at a time");
+                let mut walked: Vec<String> = Vec::new();
+                let mut position: Option<String> = None;
+                loop {
+                    let page = page_of(&ordered, position.as_deref(), Some(size))
+                        .unwrap_or_else(|message| {
+                            panic!("case {case}: expected a page, got {message:?}")
+                        });
+                    walked.extend(page.ids.iter().cloned());
+                    match page.next_position.clone() {
+                        None => break,
+                        Some(cursor) => {
+                            assert_eq!(
+                                Some(&cursor),
+                                page.ids.last(),
+                                "case {case}: expected the page's last element as its cursor, \
+                                 got {cursor:?}"
+                            );
+                            position = Some(cursor);
+                        }
+                    }
+                }
+                assert_eq!(
+                    walked, ordered,
+                    "case {case}: expected every element exactly once in order, got {walked:?}"
                 );
             }
-            assert!(
-                !position_names(&another_store, &scope, cursor, &token),
-                "case {cursor:?}: another store's key must not name a position for this token"
-            );
-            assert!(
-                !position_names(&key, &scope, "another-element", &token),
-                "case {cursor:?}: the token must name no other element"
-            );
-            assert!(
-                cursor.is_empty() || !token.contains(cursor),
-                "case {cursor:?}: the token must not carry the cursor in the clear, got \
-                 {token:?}"
-            );
         }
+    }
 
-        // Two parents' listings of the same operation hold the same cursor and still do not
-        // resume each other: the parent is part of the scope a token is bound to.
-        let metered = "m54nh4kei0";
-        let plan_a = position_token(&key, &listing_scope("GetUsagePlanKeys", &["plan-a"]), metered);
-        assert!(
-            !position_names(
-                &key,
-                &listing_scope("GetUsagePlanKeys", &["plan-b"]),
-                metered,
-                &plan_a
-            ),
-            "case a key metered by two plans: one plan's cursor must name no position in the \
-             other's listing"
-        );
-
-        // Values a caller could assemble, none of which this store minted.
-        let minted = position_token(&key, &scope, "m54nh4kei0");
-        for (case, forged) in [
-            ("the record id itself", "m54nh4kei0".to_string()),
-            ("not a token's spelling", "!!!".to_string()),
-            ("empty", String::new()),
-            (
-                "a minted token with a character dropped",
-                minted[..minted.len() - 2].to_string(),
-            ),
+    /// RULE: a `position` naming no element of the sequence names no position at all.
+    #[test]
+    fn a_position_naming_no_element_is_refused() {
+        let ordered = sequence(3);
+        // The forms a value a caller could send takes: one no element of this collection
+        // carries, the empty position, a cursor of another collection, and an element's cursor
+        // with a character dropped.
+        for (case, cursor) in [
+            ("a word no element carries", "nosuchelement"),
+            ("the empty position", ""),
+            ("another collection's cursor", "m54nh4kei0"),
+            ("an element's cursor cut short", "element0"),
         ] {
-            assert!(
-                !position_names(&key, &scope, "m54nh4kei0", &forged),
-                "case {case:?}: a value this store did not mint must name no position"
+            let refused = page_of(&ordered, Some(cursor), None);
+            assert_eq!(
+                refused.err(),
+                Some(INVALID_POSITION.to_string()),
+                "case {case:?}: expected {INVALID_POSITION:?} for {cursor:?}"
             );
         }
+        // The last element's own cursor names the position after it: the page that holds
+        // nothing, which is how a walk ends rather than a refusal.
+        let ended = page_of(&ordered, ordered.last().map(String::as_str), None)
+            .expect("the last element names a position");
+        assert!(
+            ended.ids.is_empty() && ended.next_position.is_none(),
+            "case the last element's cursor: expected the empty final page, got {ended:?}"
+        );
     }
 }

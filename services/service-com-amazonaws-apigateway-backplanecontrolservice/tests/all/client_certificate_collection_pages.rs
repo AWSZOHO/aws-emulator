@@ -141,8 +141,8 @@ async fn a_page_of_the_accounts_certificates_is_cut_to_the_size_the_request_aske
              {ids:?}"
         );
         // A cursor is handed back exactly while the collection holds a certificate the page
-        // did NOT report, and it is this service's own token: it spells no certificate id,
-        // and resuming at it reports the records the page stopped before.
+        // did NOT report, and it names the LAST certificate the page reported: resuming at it
+        // reports the records the page stopped before.
         let remaining = generated.get(held).is_some();
         let cursor = body["position"].as_str().map(str::to_owned);
         assert_eq!(
@@ -152,9 +152,11 @@ async fn a_page_of_the_accounts_certificates_is_cut_to_the_size_the_request_aske
             body["position"]
         );
         if let Some(cursor) = &cursor {
-            assert!(
-                generated.iter().all(|id| !cursor.contains(id.as_str())),
-                "case {case}: a cursor spells no certificate's id, got {cursor:?}"
+            assert_eq!(
+                generated.get(held.saturating_sub(1)).map(String::as_str),
+                Some(cursor.as_str()),
+                "case {case}: a cursor is the id of the last certificate the page reported, \
+                 got {cursor:?}"
             );
             let resumed = page(&gateway, &format!("?position={cursor}&limit=500"), &case).await;
             let rest = reported_ids(&resumed, &case);

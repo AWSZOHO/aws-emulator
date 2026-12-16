@@ -36,15 +36,10 @@
 //!   a reader then writes under such an address is `/{stage}/{resource-path}`, which this data
 //!   plane resolves by the STAGE the path names on the emulator's own endpoint (`super::resolve`)
 //!   and host-style on the api's own `execute-api` host, where the api travels in the leading
-//!   label;
-//! * and the one artifact that states the api's own endpoint whatever address the request
-//!   reached ([`AnnouncedInvokeAddress::own_execute_api_endpoint`]): the ONE Server Object of an
-//!   exported 3.0 document, which is the url AWS's own export carries there and which this data
-//!   plane claims host-style — an exported definition is diffed against, re-imported from and
-//!   generated against definitions of the same API taken elsewhere
-//!   (`crate::ops::get_export::server_object` states that whole reading; the contents of an
-//!   exported definition are recorded behavior, the model documenting only that the payload IS
-//!   the definition).
+//!   label. BOTH dialects of an exported definition state it that way
+//!   (`crate::ops::get_export::server_object`), so the two cannot disagree about where the
+//!   stage lives; the contents of an exported definition are recorded behavior, the model
+//!   documenting only that the payload IS the definition.
 
 use super::{EMULATOR_PATH_NAMESPACE, EXECUTE_API_LABEL};
 
@@ -64,21 +59,6 @@ pub struct AnnouncedInvokeAddress {
 }
 
 impl AnnouncedInvokeAddress {
-    /// The api's OWN default invoke endpoint: `{api-id}.execute-api.{region}.amazonaws.com`
-    /// ([`execute_api_host`]) with no path prefix at all, because the whole path space of that
-    /// host is this one api's invoke path.
-    ///
-    /// The address an exported 3.0 definition's ONE Server Object states, whatever address the
-    /// request that asked for the export reached (`crate::ops::get_export::server_object`): a
-    /// host this data plane claims host-style, and the url AWS's own export carries there.
-    #[must_use]
-    pub fn own_execute_api_endpoint(api_id: &str, region: &str) -> Self {
-        Self {
-            host: execute_api_host(api_id, region),
-            path_prefix: String::new(),
-        }
-    }
-
     /// The invoke URL of `stage_name`: the host, the api's own prefix and the stage, which is
     /// the URL a generated client calls.
     #[must_use]
@@ -116,9 +96,8 @@ impl AnnouncedInvokeAddress {
     ///
     /// An associated function over a HOST rather than a method, because an address that names
     /// the api in its [`Self::path_prefix`] cannot be advertised this way at all: a caller
-    /// states which host the artifact carries ([`Self::own_execute_api_endpoint`] for an
-    /// exported 3.0 document, [`Self::host`] for the 2.0 dialect's own member) rather than
-    /// having a prefix silently dropped.
+    /// states which host the artifact carries ([`Self::host`], the address the stage is
+    /// announced at) rather than having a prefix silently dropped.
     #[must_use]
     pub fn advertised_url(host: &str, scheme: &str, template: &str) -> String {
         format!("{scheme}://{host}/{template}")

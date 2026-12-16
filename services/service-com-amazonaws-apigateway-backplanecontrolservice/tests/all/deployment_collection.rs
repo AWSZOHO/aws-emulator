@@ -278,10 +278,9 @@ async fn get_deployments_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // A cursor names the first deployment the previous page did NOT hand out, so a page
-    // requested at one lists the collection FROM that deployment on. The cursors are read
-    // off a one-at-a-time walk, because a `position` is a continuation token this service
-    // mints for the walk rather than a deployment id a caller reads off the page.
+    // A cursor names the LAST deployment the page it came from reported, so a page requested
+    // at one lists the collection from AFTER that deployment on. The cursors are read off a
+    // one-at-a-time walk, so every cursor the collection hands out is checked.
     let mut index = 0usize;
     let mut cursor: Option<String> = None;
     loop {
@@ -300,9 +299,11 @@ async fn get_deployments_pages_through_creation_order_on_position_and_limit() {
         let Some(next) = answer.body["position"].as_str().map(str::to_owned) else {
             break;
         };
-        assert!(
-            created.iter().all(|id| !next.contains(id.as_str())),
-            "case {case}: a cursor spells no deployment's id, got {next:?}"
+        assert_eq!(
+            created.get(index.saturating_sub(1)).map(String::as_str),
+            Some(next.as_str()),
+            "case {case}: a cursor is the id of the last deployment the page reported, got \
+             {next:?}"
         );
         let case = format!("position=<the cursor of index {index}>");
         let answer = get_deployments(&gateway, &api, &format!("?position={next}")).await;
@@ -325,11 +326,9 @@ async fn get_deployments_pages_through_creation_order_on_position_and_limit() {
         "case GetDeployments(limit=1): the walk must reach every deployment of {created:?}"
     );
 
-    // A value this service did not issue as a cursor names no position, so it is a bad
-    // request rather than an empty page — a deployment's own id among them, since the
-    // cursor is the service's token and not an identifier a caller holds.
-    let own_id = created[1].clone();
-    for cursor in ["nosuchcursor", "0123456789", "ZZZZZZ", own_id.as_str()] {
+    // A value naming no deployment of this API names no position, so it is a bad request
+    // rather than an empty page.
+    for cursor in ["nosuchcursor", "0123456789", "ZZZZZZ"] {
         assert_failure(
             &get_deployments(&gateway, &api, &format!("?position={cursor}")).await,
             400,

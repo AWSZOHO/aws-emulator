@@ -281,12 +281,11 @@ async fn get_usage_plan_keys_pages_through_the_added_order_on_position_and_limit
         );
     }
 
-    // Crossed with every cursor the collection hands out: a page resumes AT the position
-    // its cursor names — the cursor a page hands back names the first key the page did NOT
-    // report — so the page is the sequence from there on, and a cursor is handed back only
-    // while the sequence holds more. The cursors are read off a one-at-a-time walk, because
-    // a `position` is a continuation token this service mints rather than a key id a caller
-    // reads off the page.
+    // Crossed with every cursor the collection hands out: a cursor names the position the
+    // page it came from REACHED — the id of the last key that page reported — so a page
+    // resumes AFTER it, and a cursor is handed back only while the sequence holds more. The
+    // cursors are read off a one-at-a-time walk, so every cursor the collection hands out is
+    // checked.
     let mut cursors: Vec<(usize, String)> = Vec::new();
     let mut reported = 0usize;
     let mut position: Option<String> = None;
@@ -314,9 +313,10 @@ async fn get_usage_plan_keys_pages_through_the_added_order_on_position_and_limit
     );
     for (start, cursor) in &cursors {
         let case = format!("GetUsagePlanKeys(position=<the cursor of index {start}>, limit=2)");
-        assert!(
-            added.iter().all(|id| !cursor.contains(id.as_str())),
-            "case {case}: a cursor spells no key's id, got {cursor:?}"
+        assert_eq!(
+            added.get(start.saturating_sub(1)).map(String::as_str),
+            Some(cursor.as_str()),
+            "case {case}: a cursor is the id of the last key the page reported, got {cursor:?}"
         );
         let body = listed(&gateway, &plan, &format!("position={cursor}&limit=2")).await;
         let page = listed_ids(&body, &case);
@@ -339,9 +339,9 @@ async fn get_usage_plan_keys_pages_through_the_added_order_on_position_and_limit
         );
     }
 
-    // A value this service did not issue as a cursor names no position: a bad request
-    // rather than an empty page — one never minted, one id-shaped, a key id of THIS
-    // plan's own collection, and a key id of ANOTHER plan's.
+    // A value naming no metered key of THIS plan names no position: a bad request rather
+    // than an empty page — a value no key carries, an id-shaped one, and the id of a key
+    // metered by ANOTHER plan, which is no element of this collection.
     let other = bare_plan(&gateway, "key-collection-paging-other").await;
     let stranger = string_member(
         &create_key(&gateway, "a key of another plan", json!({ "name": "stranger" })).await,
@@ -349,13 +349,7 @@ async fn get_usage_plan_keys_pages_through_the_added_order_on_position_and_limit
         "a key of another plan",
     );
     meter_key(&gateway, &other, &stranger).await;
-    let own = added[1].clone();
-    for cursor in [
-        "nosuchcursor",
-        "0000000000",
-        own.as_str(),
-        stranger.as_str(),
-    ] {
+    for cursor in ["nosuchcursor", "0000000000", stranger.as_str()] {
         let answer = list_keys(&gateway, &plan, &format!("position={cursor}")).await;
         assert_failure(
             &answer,

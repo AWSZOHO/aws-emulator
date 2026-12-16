@@ -97,7 +97,7 @@ fn mapping_listing(domain_name: &str, query: &str) -> String {
 async fn member_at_every_read(gateway: &Gateway, domain_name: &str, created: &[String], case: &str) {
     for size in PAGE_SIZES {
         // No cursor starts at the first element; a cursor is the base path of an element the
-        // sequence holds, which is where its page resumes.
+        // sequence holds, and its page resumes AFTER that element.
         for cursor in std::iter::once(None).chain(created.iter().map(Some)) {
             let query = match cursor {
                 None => size.to_string(),
@@ -124,7 +124,8 @@ async fn member_at_every_read(gateway: &Gateway, domain_name: &str, created: &[S
                 Some(base_path) => created
                     .iter()
                     .position(|held| held == base_path)
-                    .unwrap_or_else(|| panic!("case {case}: the cursor names a created mapping")),
+                    .unwrap_or_else(|| panic!("case {case}: the cursor names a created mapping"))
+                    .saturating_add(1),
             };
             let expected: Vec<String> = created
                 .iter()

@@ -16,8 +16,8 @@
 //!   key in it: renaming, describing, enabling or disabling a key leaves it where it was;
 //! * it reports one `position`/`limit` page of that sequence at a time, over page sizes
 //!   across the documented range (default 25, maximum 500), each published bound and one
-//!   past each, crossed with every cursor the collection hands out, and a value this
-//!   service did not issue as a cursor — a key's own id and its value among them — is a bad
+//!   past each, crossed with every cursor the collection hands out — each of which is the id
+//!   of the last key its page reported — and a value naming no key of the collection is a bad
 //!   request rather than an empty page;
 //! * `includeValues` decides whether the page carries each key's secret value, exactly as
 //!   `includeValue` does for a single key's read;
@@ -117,10 +117,10 @@ fn key_table() -> Vec<(&'static str, Value)> {
 /// The cursor that resumes the collection at each index past its first key, read off a walk
 /// of the collection itself.
 ///
-/// A `position` is a continuation token this service mints for the walk — not a value a
-/// caller can spell — so the only way to hold the cursor of an index is to be handed it by
-/// the page that stopped there. Answers `(index, cursor)` for every index a cursor resumes
-/// at, the whole set of cursors the collection hands out.
+/// A `position` names the position the page that handed it back REACHED, so the only way to
+/// hold the cursor of an index is to be handed it by the page that stopped there. Answers
+/// `(index, cursor)` for every index a cursor resumes at, the whole set of cursors the
+/// collection hands out.
 async fn resume_cursors(gateway: &Gateway, query: &str) -> Vec<(usize, String)> {
     let mut cursors: Vec<(usize, String)> = Vec::new();
     let mut reported = 0usize;
@@ -384,12 +384,10 @@ async fn get_api_keys_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // Crossed with every cursor the collection hands out: a page resumes AT the position
-    // its cursor names — the cursor a page hands back names the first key the page did NOT
-    // report — so the page is the sequence from there on, a cursor is handed back only
-    // while the sequence holds more, and the cursor of one position is the same value
-    // whichever page hands it out. The cursor itself is opaque: it spells no id of the
-    // collection it walks.
+    // Crossed with every cursor the collection hands out: a cursor names the position the
+    // page it came from REACHED — the id of the last key that page reported — so a page
+    // resumes AFTER it, a cursor is handed back only while the sequence holds more, and the
+    // cursor of one position is the same value whichever page hands it out.
     let cursors = resume_cursors(&gateway, "").await;
     assert_eq!(
         cursors.len(),
@@ -399,12 +397,11 @@ async fn get_api_keys_pages_through_creation_order_on_position_and_limit() {
     );
     for (start, cursor) in &cursors {
         let case = format!("GetApiKeys(position=<the cursor of index {start}>, limit=2)");
-        for id in &ids {
-            assert!(
-                !cursor.contains(id.as_str()),
-                "case {case}: a cursor must spell no key's id, got {cursor:?}"
-            );
-        }
+        assert_eq!(
+            Some(cursor.as_str()),
+            ids.get(start.saturating_sub(1)).map(String::as_str),
+            "case {case}: a cursor is the id of the last key the page reported, got {cursor:?}"
+        );
         let body = listed(&gateway, &format!("position={cursor}&limit=2")).await;
         let page = listed_ids(&body, &case);
         let end = (start + 2).min(total);
@@ -426,18 +423,16 @@ async fn get_api_keys_pages_through_creation_order_on_position_and_limit() {
         );
     }
 
-    // A value this service did not issue as a cursor names no position, so it is a bad
-    // request rather than an empty page: a word, a value of an id's shape, a key's own id
-    // and a key's VALUE are each refused, because a cursor is this service's own token and
-    // not something a caller reads off the records it was served.
+    // A value naming no key of this collection names no position, so it is a bad request
+    // rather than an empty page: a word, a value of an id's shape, a key's VALUE — which is
+    // not what the collection is walked by — and a cursor with a character dropped are each
+    // refused.
     let value = created[0].1.clone();
-    let id = ids[2].clone();
     let truncated = cursors[0].1[..cursors[0].1.len() - 1].to_string();
     for cursor in [
         "nosuchcursor",
         "0000000000",
         value.as_str(),
-        id.as_str(),
         truncated.as_str(),
     ] {
         let answer = list_keys(&gateway, &format!("position={cursor}")).await;

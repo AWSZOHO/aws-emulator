@@ -75,11 +75,6 @@ pub struct ComAmazonawsApigatewayBackplanecontrolserviceState {
     /// The account-level settings `UpdateAccount` writes and `GetAccount` reports.
     /// There is exactly one per account, so it is a field rather than a map.
     pub account: AccountEntry,
-    /// The secret the `position` cursor every paginated listing of this store hands back is
-    /// authenticated under, drawn from the system's randomness when the store is created
-    /// and never reported ([`position_token`], [`minted_page_of`]). Read through
-    /// [`ComAmazonawsApigatewayBackplanecontrolserviceState::page_token_key`].
-    pub page_tokens: PageTokenKey,
     /// The token bucket each API key that has invoked a stage is metered against, keyed
     /// by [`metering_key`]: one bucket per `(usage plan, API key)` pair, because a usage
     /// plan's throttle is the request rate it admits FOR EACH of its keys
@@ -4780,7 +4775,7 @@ pub use serving_emulator::*;
 mod stage_references;
 
 /// One `position`/`limit` PAGE of a collection of this control plane, and the cursor a page
-/// hands back for the walk to carry on at; re-exported whole, so a handler still reaches
+/// hands back for the walk to carry on after; re-exported whole, so a handler still reaches
 /// each name as `crate::state::…`.
 mod pages;
 pub use pages::*;

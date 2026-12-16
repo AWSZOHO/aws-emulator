@@ -574,10 +574,10 @@ async fn get_domain_names_pages_through_creation_order_on_position_and_limit() {
             .chain(created.iter().map(Some))
             .enumerate()
         {
-            // No cursor starts at the first record; a cursor is the key of the first
-            // record the previous page did NOT hand out, so its page resumes AT that one.
-            // A non-private record's key is its domain name.
-            let start = index.saturating_sub(1);
+            // No cursor starts at the first record; a cursor is the key of the LAST record
+            // the page it came from reported, so its page resumes AFTER that one. A
+            // non-private record's key is its domain name.
+            let start = index;
             let expected: Vec<String> = created.iter().skip(start).take(effective).cloned().collect();
             let query = match cursor {
                 None => format!("limit={limit}"),

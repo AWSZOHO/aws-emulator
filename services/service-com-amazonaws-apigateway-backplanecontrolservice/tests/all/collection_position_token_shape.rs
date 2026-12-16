@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the SHAPE of the `position` continuation token a paginated
-//! collection of this control plane hands back.
+//! End-to-end tests for the `position` a paginated collection of this control plane hands
+//! back, and for the one thing that follows from WHAT it is: a caller can resume a walk from
+//! an element it already holds.
 //!
 //! The rule:
 //!
-//! > The `position` a paginated listing of this control plane reports is a short opaque word
-//! > of the width and the lowercase-alphanumeric alphabet this service writes an identifier
-//! > in, whatever the collection and whatever names its elements — not the width of the
-//! > digest behind it — and the only values a listing resumes at are the tokens that same
-//! > listing minted, so a word of that shape which the service did not mint is refused.
+//! > The `position` a paginated listing reports is the position of the page's LAST element —
+//! > the identifier every other operation of that collection addresses that element by — so a
+//! > caller holding an element's identifier, from the answer that created it or from its own
+//! > read, can send that identifier as a `position` and be served the collection from after
+//! > that element on, without having walked there.
 //!
-//! `position` is a public, client-visible cursor: an SDK paginator, a CLI
-//! `--starting-token` and a stored cursor carry it, and a client that persists,
-//! length-bounds or format-checks it behaves differently against a token of another shape.
+//! `position` is a public, client-visible cursor: an SDK paginator, a CLI `--starting-token`,
+//! a cursor persisted across processes and a client resuming from a record it already holds
+//! all carry it, and each of them reads a different answer out of a value of another class.
 //!
 //! Every case drives the real wire path — a `restJson1` HTTP request through the
 //! multi-service router into the mounted service — so what is asserted is what a client
 //! sees. [`Gateway`], `create_api`, `page_items` and `string_member` are this crate's one
 //! wire-test harness, reused from `rest_api_lifecycle`.
 //!
-//! The rows span what the rule generalises over: four collections of three kinds of element
+//! The rows span what the rule generalises over: four collections of two kinds of element
 //! identifier — an account record's ten-character id (`GetApiKeys`, the recorded case, and
 //! `GetRestApis`, `GetUsagePlans`) and a sub-resource's six-character id (`GetResources`) —
-//! each walked one element at a time, so every cursor the collection ever hands out is
-//! checked rather than the first one.
+//! each resumed from EVERY element it holds rather than from the first one, and the page that
+//! follows read at two sizes. The cursor a listing hands out of its own accord is the subject
+//! of `crate::listing_page_cursor_form`, which spans the same rule over the collections walked
+//! by an address the caller composed as well.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_apigateway_backplanecontrolservice::state::identifier::ACCOUNT_RECORD_ID_LEN;
 
 use crate::rest_api_lifecycle::{create_api, page_items, string_member, Answer, Gateway};
 
@@ -39,8 +41,8 @@ const COLLECTIONS: &[&str] = &[
     "GetResources",
 ];
 
-/// How many elements each collection is stood up with: enough that a walk of one at a time
-/// hands out several cursors rather than only the first.
+/// How many elements each collection is stood up with: enough that a resume from an element
+/// in the middle of the sequence leaves elements on both sides of it.
 const COUNT: usize = 4;
 
 /// One collection stood up with [`COUNT`] elements: the listing's URI and the identifier of
@@ -63,6 +65,9 @@ async fn created(gateway: &Gateway, uri: &str, request: Value, case: &str) -> Va
 
 /// Create [`COUNT`] elements of `collection` on a fresh emulator and answer the listing they
 /// are read back through.
+///
+/// Each element's identifier is taken from the answer that CREATED it — which is exactly what
+/// a caller holds when it resumes a walk from a record it already knows.
 async fn stand_up(gateway: &Gateway, collection: &str) -> Listing {
     match collection {
         "GetApiKeys" => {
@@ -152,135 +157,87 @@ async fn page(gateway: &Gateway, listing: &Listing, query: &str, case: &str) -> 
     answer
 }
 
-/// Every `position` a one-at-a-time walk of `listing` hands out, in the order it hands them
-/// out — which is every cursor the collection can ever report.
-async fn cursors_of(gateway: &Gateway, listing: &Listing, case: &str) -> Vec<String> {
-    let mut cursors = Vec::new();
-    let mut walked = 0usize;
-    let mut cursor: Option<String> = None;
-    for _round in 0..=COUNT {
-        let query = match &cursor {
-            None => "limit=1".to_string(),
-            Some(position) => format!("limit=1&position={position}"),
-        };
-        let answer = page(gateway, listing, &query, case).await;
-        walked += page_items(&answer.body, case).len();
-        match answer.body["position"].as_str().map(str::to_owned) {
-            None => break,
-            Some(next) => {
-                cursors.push(next.clone());
-                cursor = Some(next);
+/// The identifier of every element on `body`, in page order. Every collection this suite
+/// drives identifies its elements by `id`.
+fn reported(body: &Value, case: &str) -> Vec<String> {
+    page_items(body, case)
+        .iter()
+        .map(|item| string_member(item, "id", case))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_caller_resumes_a_walk_from_an_element_it_already_holds() {
+    for collection in COLLECTIONS {
+        let gateway = Gateway::new();
+        let listing = stand_up(&gateway, collection).await;
+        let total = listing.element_ids.len();
+        // Every element of the collection is sent as a `position`, crossed with the page
+        // sizes a resumed read is cut at: the collection carries on AFTER the element the
+        // caller named, whichever element that is.
+        for (index, held) in listing.element_ids.iter().enumerate() {
+            for size in [2usize, 500] {
+                let case =
+                    format!("{collection}(position=<the id of element {index}>, limit={size})");
+                let answer = page(
+                    &gateway,
+                    &listing,
+                    &format!("position={held}&limit={size}"),
+                    &case,
+                )
+                .await;
+                let start = index.saturating_add(1);
+                let end = start.saturating_add(size).min(total);
+                let expected = listing.element_ids[start.min(total)..end].to_vec();
+                assert_eq!(
+                    reported(&answer.body, &case),
+                    expected,
+                    "case {case}: expected the collection from after the element the caller \
+                     holds, {expected:?}, got {:?}",
+                    answer.body
+                );
+                // The page reports the cursor of its OWN last element, so a caller that
+                // resumed from a record it held carries on the same way a walk does.
+                let carries_on = end < total;
+                assert_eq!(
+                    answer.body["position"].as_str(),
+                    expected.last().map(String::as_str).filter(|_| carries_on),
+                    "case {case}: expected the cursor of the page's last element, got {:?}",
+                    answer.body["position"]
+                );
             }
         }
     }
-    assert_eq!(
-        walked,
-        listing.element_ids.len(),
-        "case {case}: the walk must report every element exactly once, got {walked} of {}",
-        listing.element_ids.len()
-    );
-    assert_eq!(
-        cursors.len(),
-        listing.element_ids.len() - 1,
-        "case {case}: a walk of one at a time hands out a cursor for every element but the \
-         first, got {cursors:?}"
-    );
-    cursors
 }
 
 #[tokio::test]
-async fn a_reported_position_is_a_short_opaque_identifier_shaped_word() {
+async fn a_value_naming_no_element_of_the_collection_is_refused() {
+    // Values a caller might send that name no element of the sequence being walked: a word of
+    // an identifier's own shape that nothing carries, an element's identifier with its last
+    // character dropped, a digest, and a value of no identifier's spelling. Each is a bad
+    // request rather than an arbitrary page.
     for collection in COLLECTIONS {
         let gateway = Gateway::new();
         let listing = stand_up(&gateway, collection).await;
-        let case = format!("{collection}(a walk of one at a time)");
-        for (index, cursor) in cursors_of(&gateway, &listing, &case).await.iter().enumerate() {
-            // The width and the alphabet an identifier of a record of this control plane is
-            // written at: a short lowercase-alphanumeric word a client carries back in a
-            // query string, not a digest's worth of characters.
-            assert_eq!(
-                cursor.chars().count(),
-                ACCOUNT_RECORD_ID_LEN,
-                "case {case}: cursor {index} must be {ACCOUNT_RECORD_ID_LEN} characters wide, \
-                 got {cursor:?}"
-            );
-            assert!(
-                cursor
-                    .chars()
-                    .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit()),
-                "case {case}: cursor {index} must be lowercase alphanumeric, got {cursor:?}"
-            );
-            // Opaque: a caller reads no element of the collection out of it.
-            assert!(
-                listing
-                    .element_ids
-                    .iter()
-                    .all(|element| !cursor.contains(element.as_str())),
-                "case {case}: cursor {index} must spell no element of the collection, got \
-                 {cursor:?} among {:?}",
-                listing.element_ids
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_reported_position_resumes_the_walk_it_was_handed_out_by() {
-    for collection in COLLECTIONS {
-        let gateway = Gateway::new();
-        let listing = stand_up(&gateway, collection).await;
-        let case = format!("{collection}(resuming at each cursor)");
-        let cursors = cursors_of(&gateway, &listing, &case).await;
-        // Each cursor names the element the page it came from did not report, so a listing
-        // resumed at it begins AT that element: the token is a usable cursor and not only a
-        // value of the right shape.
-        for (index, cursor) in cursors.iter().enumerate() {
-            let answer = page(&gateway, &listing, &format!("position={cursor}"), &case).await;
-            let items = page_items(&answer.body, &case);
-            let reported: Vec<String> = items
-                .iter()
-                .map(|item| string_member(item, "id", &case))
-                .collect();
-            assert_eq!(
-                reported,
-                listing.element_ids[index + 1..].to_vec(),
-                "case {case}: resuming at cursor {index} must report the elements from \
-                 {index} + 1 on, got {reported:?}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_word_of_a_positions_shape_this_service_did_not_mint_names_no_position() {
-    // Values of exactly the shape a minted position has, and values of other shapes a client
-    // might send: none was minted by the listing being resumed, so each is a bad request
-    // rather than an arbitrary page.
-    for collection in COLLECTIONS {
-        let gateway = Gateway::new();
-        let listing = stand_up(&gateway, collection).await;
-        let minted = cursors_of(&gateway, &listing, collection).await;
-        let first = minted.first().cloned().unwrap_or_default();
-        let shuffled: String = first.chars().rev().collect();
+        let first = listing.element_ids[0].clone();
         let forged: Vec<(String, String)> = vec![
             (
-                "a word of a position's own shape".to_string(),
+                "a word of an identifier's own shape".to_string(),
                 "a1b2c3d4e5".to_string(),
             ),
-            ("a minted position reversed".to_string(), shuffled),
             (
-                "a minted position with its last character dropped".to_string(),
-                first.chars().take(first.len() - 1).collect(),
+                "an element's identifier reversed".to_string(),
+                first.chars().rev().collect(),
             ),
             (
-                "the identifier of an element".to_string(),
-                listing.element_ids[1].clone(),
+                "an element's identifier with its last character dropped".to_string(),
+                first.chars().take(first.len() - 1).collect(),
             ),
             (
                 "a 64-character hexadecimal digest".to_string(),
                 "a".repeat(64),
             ),
-            ("not a position's spelling".to_string(), "!!!".to_string()),
+            ("not an identifier's spelling".to_string(), "!!!".to_string()),
         ];
         for (what, cursor) in forged {
             let case = format!("{collection}(position={cursor:?}: {what})");
@@ -289,8 +246,7 @@ async fn a_word_of_a_positions_shape_this_service_did_not_mint_names_no_position
                 .await;
             assert_eq!(
                 answer.status, 400,
-                "case {case}: expected 400 for a position this service did not mint, got {} \
-                 with {:?}",
+                "case {case}: expected 400 for a position naming no element, got {} with {:?}",
                 answer.status, answer.body
             );
             assert_eq!(

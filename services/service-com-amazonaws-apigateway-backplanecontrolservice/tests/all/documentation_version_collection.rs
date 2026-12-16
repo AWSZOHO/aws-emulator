@@ -245,8 +245,8 @@ async fn get_documentation_versions_pages_through_creation_order_on_position_and
         );
     }
 
-    // A cursor is the identifier of the first snapshot the previous page did NOT hand
-    // out, so a page requested at one lists creation order FROM that snapshot on.
+    // A cursor is the identifier of the LAST snapshot the page it came from reported, so a
+    // page requested at one lists creation order from AFTER that snapshot on.
     for (index, cursor) in created.iter().enumerate() {
         let case = format!("position={cursor}");
         let answer = get_versions(&gateway, &api, &format!("?position={cursor}")).await;
@@ -257,8 +257,8 @@ async fn get_documentation_versions_pages_through_creation_order_on_position_and
         );
         assert_eq!(
             reported_versions(&answer.body, &case),
-            created[index..].to_vec(),
-            "case {case}: expected creation order from the cursor on, got {:?}",
+            created[index.saturating_add(1)..].to_vec(),
+            "case {case}: expected creation order from after the cursor on, got {:?}",
             answer.body
         );
     }
@@ -300,8 +300,8 @@ async fn a_collection_past_the_default_page_size_is_cut_at_that_default() {
     );
     assert_eq!(
         first.body["position"].as_str(),
-        Some(created[25].as_str()),
-        "case default page: expected the 26th identifier — the one the page did not report \
+        Some(created[24].as_str()),
+        "case default page: expected the 25th identifier — the last one the page reported \
          — as the cursor of the page, got {:?}",
         first.body["position"]
     );

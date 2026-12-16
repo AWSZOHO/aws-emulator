@@ -90,10 +90,9 @@ pub fn drawn_distinct_ids(width: usize, count: usize) -> Vec<String> {
 /// so a value this service DERIVED and then puts on the wire is written the way the
 /// identifiers it assigns are written rather than in a second spelling of its own.
 ///
-/// For a value computed from bytes the service already holds: the continuation token a
-/// paginated listing hands back ([`super::position_token`]). Never for an id a record is
-/// addressed by — such an id is DRAWN ([`drawn_id`]), because what names a record must not be
-/// a function of anything else.
+/// For a value computed from bytes the service already holds, rather than for an id a record
+/// is addressed by — such an id is DRAWN ([`drawn_id`]), because what names a record must not
+/// be a function of anything else.
 ///
 /// `width` is bounded by the slice handed in: fewer bytes spell a shorter word, so a caller
 /// that needs the full width hands in at least that many bytes.

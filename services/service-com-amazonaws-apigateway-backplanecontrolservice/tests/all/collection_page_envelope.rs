@@ -12,12 +12,10 @@
 //!
 //! The rules these cases assert, each over a SET of inputs rather than one call:
 //!
-//! * a page reports the cursor the collection CARRIES ON AT — the first element the page
-//!   did not report — and the page that follows begins at that element, so a walk hands
-//!   back every element exactly once; the cursor is the element's own ADDRESS for a
-//!   collection a caller addresses an element of by a name or a location it composed, and a
-//!   continuation token of the service's own — spelling no element of the collection — for
-//!   one walked by an identifier this service minted;
+//! * a page reports the cursor the collection REACHED — the LAST element the page reported,
+//!   which is the identifier every other operation of that collection addresses that element
+//!   by — and the page that follows carries on after that element, so a walk hands back every
+//!   element exactly once;
 //! * a page the collection holds nothing after reports no cursor, which is what ends a
 //!   walk, and no echoed page size either; a page it does hold something after echoes the
 //!   page size it was CUT to — the requested size held inside the published range — and
@@ -28,8 +26,8 @@
 //! * the documentation-part collection is ordered by the ADDRESS of the API entity each
 //!   part documents, which is the address its cursor spells.
 //!
-//! The rows span four collections of three different cursor kinds — a minted resource id
-//! (`GetRestApis`, `GetApiKeys`), a caller-chosen name (`GetModels`) and a composite
+//! The rows span four collections of three different element identities — a minted resource
+//! id (`GetRestApis`, `GetApiKeys`), a caller-chosen name (`GetModels`) and a composite
 //! location (`GetDocumentationParts`) — crossed with the page sizes the `limit` member
 //! publishes, each published bound and one past each.
 
@@ -48,17 +46,11 @@ const COLLECTIONS: &[&str] = &[
     "GetDocumentationParts",
 ];
 
-/// One collection stood up with `count` elements: the listing's URI, the cursor of
-/// each element in the order the collection reports them, and whether the collection's
-/// cursor IS that element's own address.
+/// One collection stood up with `count` elements: the listing's URI and the cursor of
+/// each element in the order the collection reports them.
 struct Listing {
     uri: String,
     cursors: Vec<String>,
-    /// `true` where a page hands back the ADDRESS of the element it carries on at — a
-    /// model's name, a documentation part's location, which a caller already holds — and
-    /// `false` where the collection is walked by an identifier THIS SERVICE minted, for
-    /// which a page hands back a continuation token of its own instead.
-    cursor_is_the_elements_address: bool,
 }
 
 impl Listing {
@@ -91,7 +83,6 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
             Listing {
                 uri: "/restapis".to_string(),
                 cursors,
-                cursor_is_the_elements_address: false,
             }
         }
         "GetApiKeys" => {
@@ -110,7 +101,6 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
             Listing {
                 uri: "/apikeys".to_string(),
                 cursors,
-                cursor_is_the_elements_address: false,
             }
         }
         "GetModels" => {
@@ -147,7 +137,6 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
             Listing {
                 uri: format!("/restapis/{api}/models"),
                 cursors,
-                cursor_is_the_elements_address: true,
             }
         }
         "GetDocumentationParts" => {
@@ -181,7 +170,6 @@ async fn stand_up(gateway: &Gateway, collection: &str, count: usize) -> Listing 
                 // collection of exactly that many, the empty one included.
                 uri: format!("/restapis/{api}/documentation/parts?type=QUERY_PARAMETER"),
                 cursors,
-                cursor_is_the_elements_address: true,
             }
         }
         other => panic!("case {other}: this suite drives no such collection"),
@@ -210,13 +198,14 @@ async fn page(gateway: &Gateway, listing: &Listing, query: &str, case: &str) -> 
     answer
 }
 
-/// The cursor that resumes `listing` at `index`, read off a one-at-a-time walk of it.
+/// The cursor that resumes `listing` after the element at `index`, read off a one-at-a-time
+/// walk of it.
 ///
-/// A collection walked by a minted identifier hands back a continuation token of the
-/// service's own, so the only way to hold the cursor of a position is to be handed it by the
-/// page that stopped there; a collection walked by the element's own address hands that
-/// address back, and this reads it off the same walk — so one helper serves both, and a case
-/// states the position it resumes at rather than a value it spelled itself.
+/// A page reports the cursor of its own last element, so the only way to hold the cursor of a
+/// position is to be handed it by the page that stopped there — which reads the same whether
+/// the collection is walked by an identifier this service minted or by the element's own
+/// address, so one helper serves both and a case states the position it resumes after rather
+/// than a value it spelled itself.
 async fn cursor_at(gateway: &Gateway, listing: &Listing, index: usize, case: &str) -> String {
     let mut reported = 0usize;
     let mut cursor: Option<String> = None;
@@ -228,7 +217,7 @@ async fn cursor_at(gateway: &Gateway, listing: &Listing, index: usize, case: &st
         let answer = page(gateway, listing, &query, case).await;
         reported += page_items(&answer.body, case).len();
         let Some(next) = answer.body["position"].as_str().map(str::to_owned) else {
-            panic!("case {case}: the collection hands out no cursor resuming at {index}")
+            panic!("case {case}: the collection hands out no cursor resuming after {index}")
         };
         cursor = Some(next.clone());
         if reported == index {
@@ -289,10 +278,9 @@ async fn a_page_reports_the_cursor_the_collection_carries_on_at_and_echoes_the_s
                 let taken = items.len();
                 walked.extend(listing.cursors[walked.len()..walked.len() + taken].to_vec());
                 // A cursor is reported exactly while the collection CARRIES ON — it names
-                // the first element this page did not report, and nothing once the walk
-                // reached the end. A collection walked by the element's own address hands
-                // that address back; one walked by a minted identifier hands back a token of
-                // the service's own, which spells no element of the collection.
+                // the LAST element this page reported, and nothing once the walk reached the
+                // end, whether the collection is walked by an identifier this service minted
+                // or by the element's own address.
                 let carries_on = listing.cursors.get(walked.len());
                 assert_eq!(
                     reported.is_some(),
@@ -300,23 +288,13 @@ async fn a_page_reports_the_cursor_the_collection_carries_on_at_and_echoes_the_s
                     "case {case}: round {round} reports a cursor exactly while the collection \
                      carries on, got {reported:?}"
                 );
-                if let (Some(reported), Some(carries_on)) = (reported.as_deref(), carries_on) {
-                    if listing.cursor_is_the_elements_address {
-                        assert_eq!(
-                            reported, carries_on,
-                            "case {case}: round {round} reports the address it carries on at, \
-                             got {reported:?}"
-                        );
-                    } else {
-                        assert!(
-                            listing
-                                .cursors
-                                .iter()
-                                .all(|element| !reported.contains(element.as_str())),
-                            "case {case}: round {round} reports a cursor of the service's own, \
-                             which spells no element, got {reported:?}"
-                        );
-                    }
+                if let Some(reported) = reported.as_deref() {
+                    assert_eq!(
+                        Some(reported),
+                        walked.last().map(String::as_str),
+                        "case {case}: round {round} reports the cursor of its own last \
+                         element, got {reported:?}"
+                    );
                 }
                 // The echoed page size travels with that cursor: a page the collection
                 // carries on after states the size it was cut to, and the page that ends
@@ -385,16 +363,18 @@ async fn a_collection_that_holds_nothing_reports_the_empty_page_member() {
         );
 
         // A collection that HOLDS elements, walked to its last one, ends the walk there:
-        // the last page reports the last element and no cursor at all.
+        // the page after the second-to-last element reports the last element and no cursor at
+        // all.
         let gateway = Gateway::new();
         let listing = stand_up(&gateway, collection, 3).await;
-        let case = format!("{collection}(position=<the cursor of the last element>)");
+        let case = format!("{collection}(position=<the cursor of the second-to-last element>)");
         let last = cursor_at(&gateway, &listing, 2, &case).await;
         let answer = page(&gateway, &listing, &format!("position={last}&limit=2"), &case).await;
         assert_eq!(
             page_items(&answer.body, &case).len(),
             1,
-            "case {case}: the page beginning at the last element holds it alone, got {:?}",
+            "case {case}: the page after the second-to-last element holds the last one alone, \
+             got {:?}",
             answer.body
         );
         assert!(
@@ -558,9 +538,11 @@ async fn documentation_parts_are_ordered_by_the_entity_each_documents_and_cursor
         );
         assert_eq!(
             reported.as_deref(),
-            expected.get(walked.len()).copied(),
-            "case {case}: the cursor a page reports is the location of the part it carries \
-             on at, got {reported:?}"
+            expected
+                .get(walked.len())
+                .and(walked.last().map(String::as_str)),
+            "case {case}: the cursor a page reports is the location of the last part it \
+             reported, got {reported:?}"
         );
         match reported {
             None => break,

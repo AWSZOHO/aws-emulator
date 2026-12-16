@@ -14,16 +14,15 @@
 //!
 //! > 1. Every invoke address this emulator publishes for a deployed stage is an address this
 //! >    emulator SERVES the stage at, and a request to it reaches the method the stage
-//! >    deployed. WHICH address each artifact states follows what a reader of that artifact
-//! >    does with the value: a Swagger 2.0 document's `host` is "the host (name or ip) serving
-//! >    the API", a bare authority a client dials AS GIVEN beside the stage's own `basePath`,
-//! >    so it is the endpoint that client REACHED this emulator at (and one of AWS's own
-//! >    `execute-api` hosts only for a client that addressed one of AWS's own hosts); the ONE
-//! >    templated server URL of an OpenAPI 3.0 document, whose `{basePath}` variable stands
-//! >    where the stage goes, is the api's own default `execute-api` endpoint — the url AWS's
-//! >    own export carries there, which a definition diffed against, re-imported from or
-//! >    generated against an export taken elsewhere has to agree with. This data plane claims
-//! >    both addressings, so a request to either published address is served.
+//! >    deployed. Both artifacts of a stage state that one authority, because a reader of
+//! >    either dials the value as it stands: a Swagger 2.0 document's `host` is "the host (name
+//! >    or ip) serving the API", a bare authority beside the stage's own `basePath`, and the
+//! >    ONE templated server URL of an OpenAPI 3.0 document, whose `{basePath}` variable stands
+//! >    where the stage goes, carries the same authority with nothing of this emulator's own
+//! >    addressing under it. That authority is the endpoint the reading client REACHED this
+//! >    emulator at, and one of AWS's own `execute-api` hosts only for a client that addressed
+//! >    one of AWS's own hosts. This data plane claims both addressings, so a request to either
+//! >    published address is served.
 //! > 2. A request to a `COGNITO_USER_POOLS`-gated method presenting a token that a pool the
 //! >    authorizer trusts signed and whose own `exp` has elapsed is refused `401` with the
 //! >    sentence AWS words an expired token with, `{"message":"The incoming token has
@@ -483,10 +482,6 @@ struct PublishedAddress {
     artifact: &'static str,
     /// The base URL, `{scheme}://{host}{path}`, with no trailing slash.
     base_url: String,
-    /// Whether the authority is the api's OWN default `execute-api` endpoint whatever address
-    /// the reading client reached — which is what an exported 3.0 document's Server Object
-    /// states — rather than the address that client reached.
-    own_default_endpoint: bool,
 }
 
 /// The export document of the stage in `dialect`, as the JSON file a caller downloads, read
@@ -515,13 +510,12 @@ async fn export(
 /// A 3.0 document carries ONE server URL whose `{basePath}` variable stands where the stage
 /// goes, and a 2.0 document the `host` a client dials beside the stage's own `basePath`
 /// ("`{host}{basePath}` is the address a client of this document calls"), so resolving each
-/// gives the same kind of value: the base URL of the deployed stage. WHICH authority each
-/// carries follows the member: the 2.0 `host` is a bare authority a client dials as given, so
-/// it is the address this emulator ANNOUNCES for the stage — the endpoint the reading client
-/// reached, and the api's own `execute-api` host for a client that addressed one of AWS's own
-/// hosts — while the 3.0 Server Object states the api's own default `execute-api` endpoint,
-/// the url AWS's own export carries there. This data plane claims both addressings, so both
-/// are served.
+/// gives the same kind of value: the base URL of the deployed stage. BOTH carry the same
+/// authority — the address this emulator ANNOUNCES for the stage, which is the endpoint the
+/// reading client reached, and the api's own `execute-api` host for a client that addressed one
+/// of AWS's own hosts — because an exported definition is dialled as it stands by every client,
+/// generator and importer built from it. This data plane claims both addressings, so both are
+/// served.
 async fn published_addresses(
     router: &MultiServiceRouter,
     endpoint: &str,
@@ -553,12 +547,10 @@ async fn published_addresses(
         PublishedAddress {
             artifact: "the oas30 export's server URL",
             base_url: templated.replace("{basePath}", &base_path),
-            own_default_endpoint: true,
         },
         PublishedAddress {
             artifact: "the swagger export's host and basePath",
             base_url: format!("{INVOKE_SCHEME}{host}{swagger_base}"),
-            own_default_endpoint: false,
         },
     ]
 }
@@ -665,18 +657,17 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
         let addresses = published_addresses(&router, endpoint.host, &api_id).await;
         for published in &addresses {
             let case = format!("{} via {}", endpoint.case, published.artifact);
-            // 1. The address names the authority its own artifact states: the api's own
-            //    default invoke endpoint for the 3.0 Server Object, whatever address the
-            //    reading client reached, and for the 2.0 `host` the endpoint that client
-            //    reached — one of AWS's own hosts there only for a client that addressed one.
-            //    Both are addressings this data plane claims.
+            // 1. The address names the authority this emulator ANSWERS the stage at: the
+            //    endpoint the reading client reached, and one of AWS's own hosts only for a
+            //    client that addressed one — the api's own default invoke endpoint, which this
+            //    data plane claims host-style. Both artifacts state it, because both are
+            //    dialled as they stand.
             let own_default = format!("{api_id}.execute-api.{REGION}.{AWS_HOST_SUFFIX}");
-            let expected_authority =
-                if published.own_default_endpoint || !endpoint.own_endpoint {
-                    own_default
-                } else {
-                    endpoint.host.to_string()
-                };
+            let expected_authority = if endpoint.own_endpoint {
+                endpoint.host.to_string()
+            } else {
+                own_default
+            };
             let authority = published
                 .base_url
                 .strip_prefix(INVOKE_SCHEME)
@@ -688,7 +679,7 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
                  got {:?}",
                 published.base_url
             );
-            if endpoint.own_endpoint && !published.own_default_endpoint {
+            if endpoint.own_endpoint {
                 assert!(
                     !authority.ends_with(AWS_HOST_SUFFIX),
                     "case {case:?}: a client that reached the emulator's own endpoint must not \
@@ -747,13 +738,12 @@ async fn an_expired_pool_token_is_refused_in_its_own_sentence_at_the_published_a
     let sub = as_str("the pool's identity token", &claims, "sub");
     // The address a customer of this emulator is handed, which is where every row below is
     // sent: the one a client DIALS AS GIVEN, which is the endpoint the reading client reached
-    // (the 2.0 export's `host` beside the stage's `basePath`).
+    // (every artifact of the stage states it).
     let endpoint = "127.0.0.1:9297";
     let api_id = gated_stage(&router, endpoint, "expired-token-api", &pool.arn).await;
     let published = published_addresses(&router, endpoint, &api_id).await;
     let dialled_as_given = published
-        .iter()
-        .find(|address| !address.own_default_endpoint)
+        .first()
         .expect("an artifact of the stage publishes the address the reading client reached");
     let base_url = dialled_as_given.base_url.clone();
     assert_eq!(
