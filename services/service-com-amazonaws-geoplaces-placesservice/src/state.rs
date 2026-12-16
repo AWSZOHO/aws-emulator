@@ -2483,13 +2483,23 @@ impl PlaceRecord {
     /// component does not match the corresponding address component. Scored like
     /// [`PlaceRecord::text_score`]: a component matched in full counts 1, an
     /// abbreviated one counts half.
-    pub fn component_score(&self, components: &[(&str, String)]) -> Option<f64> {
+    ///
+    /// The components are matched against the address the request's political view
+    /// attributes to this place ([`PlaceRecord::address_in`]) — the very address
+    /// the response reports — so a structured query naming a component selects the
+    /// records whose REPORTED address holds it.
+    pub fn component_score(
+        &self,
+        components: &[(&str, String)],
+        political_view: Option<&str>,
+    ) -> Option<f64> {
         if components.is_empty() {
             return None;
         }
+        let address = self.address_in(political_view);
         let mut matched = 0.0;
         for (component, value) in components {
-            matched += self.address.component_affinity(component, value)?;
+            matched += address.component_affinity(component, value)?;
         }
         Some(matched / components.len() as f64)
     }
@@ -2508,12 +2518,22 @@ impl PlaceRecord {
     /// QueryText"): a component recognized in full scores 1, one recognized from a
     /// leading part of a word scores half, and a component the query never named is
     /// absent, which `MatchScore`'s modeled default reports as 0.
+    ///
+    /// The address components are the ones of the address this request's political
+    /// view attributes to the place ([`PlaceRecord::address_in`]), so the match a
+    /// result explains is the match against the address that result reports. The
+    /// `overall` score is NOT resolved that way: it is how much of the query the
+    /// record answered at all, scored against the terms the record is indexed by
+    /// ([`index_terms`]), which are the text the record REPORTS under its default
+    /// attribution and hold no alternative attribution by design.
     pub fn explain_match(
         &self,
         overall: f64,
         query: &QueryTokens<'_>,
         components: &[(&'static str, String)],
+        political_view: Option<&str>,
     ) -> MatchExplanation {
+        let address = self.address_in(political_view);
         let mut explanation = MatchExplanation {
             overall,
             ..MatchExplanation::default()
@@ -2535,8 +2555,7 @@ impl PlaceRecord {
                 });
             }
             for component in ADDRESS_COMPONENTS {
-                let best = self
-                    .address
+                let best = address
                     .component_texts(component)
                     .into_iter()
                     .filter_map(|text| locate(query, &text))
@@ -2554,7 +2573,7 @@ impl PlaceRecord {
             }
         }
         for (component, value) in components {
-            let Some(score) = self.address.component_affinity(component, value) else {
+            let Some(score) = address.component_affinity(component, value) else {
                 continue;
             };
             // The span a supplied component is parsed at points into the value
@@ -3699,18 +3718,26 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
             .collect()
     }
 
-    /// Every record a structured query matches, in no particular order.
-    pub fn component_candidates(&self, components: &[(&str, String)]) -> Vec<Scored> {
+    /// Every record a structured query matches, in no particular order, matched
+    /// under the political view the request's results are served in
+    /// ([`PlaceRecord::component_score`]).
+    pub fn component_candidates(
+        &self,
+        components: &[(&str, String)],
+        political_view: Option<&str>,
+    ) -> Vec<Scored> {
         self.places
             .iter()
             .enumerate()
             .filter_map(|(index, place)| {
-                place.component_score(components).map(|score| Scored {
-                    index,
-                    score,
-                    name_score: 0.0,
-                    distance: 0,
-                })
+                place
+                    .component_score(components, political_view)
+                    .map(|score| Scored {
+                        index,
+                        score,
+                        name_score: 0.0,
+                        distance: 0,
+                    })
             })
             .collect()
     }

@@ -281,27 +281,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|(_, value)| !value.trim().is_empty())
             .collect();
 
-        // Candidates: records matching the text, the components, or — when both are
-        // given — both.
-        let mut candidates = Vec::new();
-        if let Some(query_text) = query_text {
-            candidates = state.text_candidates(query_text);
-        }
-        if !components.is_empty() {
-            let by_component = state.component_candidates(&components);
-            candidates = if query_text.is_none() {
-                by_component
-            } else {
-                crate::state::ComAmazonawsGeoplacesPlacesserviceState::intersect(
-                    &candidates,
-                    &by_component,
-                )
-            };
-        }
-
         // The view a result is ATTRIBUTED under is resolved before the records are
-        // narrowed: it decides which country each record is in, so a filter on the
-        // countries results must be in is read against it.
+        // SELECTED: it decides which address each record carries, so both the
+        // structured components a query matches on and a filter on the countries
+        // results must be in are read against it.
         let political_view = match crate::state::resolve_political_view(
             input.political_view.as_deref(),
         ) {
@@ -311,6 +294,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let view = political_view.as_deref();
+
+        // Candidates: records matching the text, the components, or — when both are
+        // given — both.
+        let mut candidates = Vec::new();
+        if let Some(query_text) = query_text {
+            candidates = state.text_candidates(query_text);
+        }
+        if !components.is_empty() {
+            let by_component = state.component_candidates(&components, view);
+            candidates = if query_text.is_none() {
+                by_component
+            } else {
+                crate::state::ComAmazonawsGeoplacesPlacesserviceState::intersect(
+                    &candidates,
+                    &by_component,
+                )
+            };
+        }
 
         if let Some(filter) = input.filter.as_ref() {
             if let Some(countries) = crate::state::non_empty(filter.include_countries.as_deref()) {
@@ -426,7 +427,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `AdditionalFeatures` (whose enum is TimeZone | Access |
                 // SecondaryAddresses | Intersections), so both are reported for
                 // every result the query matched.
-                let explanation = place.explain_match(candidate.score, &query, &components);
+                let explanation =
+                    place.explain_match(candidate.score, &query, &components, view);
                 let naming =
                     crate::state::AddressNaming::requested(address_names_mode, &explanation);
                 GeocodeResultItem {
