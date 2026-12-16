@@ -38,10 +38,6 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/mcp-exec";
 /// A deployment package as `Code.ZipFile` carries it: base64 in a `restJson1` JSON body.
 const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 
-/// Past the 500 ms the gateway, its target and the Lambda function each take to leave
-/// their transient status, so one wait settles all three.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
-
 /// The sentence a gateway reports every failed tool invocation with, carrying nothing of
 /// the failure behind it.
 const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry later.";
@@ -340,7 +336,7 @@ fn parts(method: &str, host: &str, uri: &str) -> http::request::Parts {
 #[tokio::test]
 async fn exactly_one_service_claims_the_published_gateway_endpoint() {
     let router = router();
-    let (_, url) = create_gateway(&router, "claimgateway").await;
+    let (gateway_id, url) = create_gateway(&router, "claimgateway").await;
     let (host, _) = split_url(&url);
     let (control, data, lambda) = services();
 
@@ -413,7 +409,8 @@ async fn exactly_one_service_claims_the_published_gateway_endpoint() {
     // And through the router itself: the published endpoint answers the MCP exchange, not
     // a routing refusal — once the `CREATING` -> `READY` transition the create owed the
     // gateway has fallen due, because an endpoint is reachable only from `READY` onwards.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The transition is the clock's, so this waits for that CONDITION.
+    await_gateway_ready(&router, &gateway_id).await;
     let (status, answer) = mcp(
         &router,
         &url,

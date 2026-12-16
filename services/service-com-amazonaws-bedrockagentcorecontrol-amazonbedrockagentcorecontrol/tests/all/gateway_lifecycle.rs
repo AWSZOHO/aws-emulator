@@ -32,7 +32,7 @@ const ACCOUNT: &str = "000000000000";
 
 /// The settle span `src/state.rs` gives the `CREATING` -> `READY` transition, plus slack,
 /// so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 /// A role ARN inside `RoleArn`'s pattern `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/GatewayRole";

@@ -26,7 +26,7 @@ const REGION: &str = "us-east-1";
 
 /// The settle span `src/state.rs` gives a target's `CREATING` -> `READY` transition, plus
 /// slack, so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 /// The `TargetStatus` values a target settles into, and the poll that waits for one, are
 /// the crate's one reading of a target's clock-owed transition

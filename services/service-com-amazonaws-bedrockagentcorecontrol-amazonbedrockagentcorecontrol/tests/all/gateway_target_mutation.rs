@@ -52,7 +52,7 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/GatewayRole";
 
 /// The settle span `src/state.rs` gives a gateway's and a target's
 /// `CREATING`/`UPDATING` -> `READY` transition, plus slack, so a row can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 /// How long a row waits for a clock-owed transition at the most, and how long it pauses
 /// between two reads while it waits: the wait is for the CONDITION, so a host slower than

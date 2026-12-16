@@ -4170,37 +4170,39 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 /// terminal one, and how long a gateway whose deletion was accepted stays
 /// readable in `DELETING` before the clock owes its removal.
 ///
-/// AWS documents no duration for any of these transitions, so the span is
-/// chosen. What it is chosen against is what a CLIENT can observe of it, which
-/// bounds it from BOTH sides:
+/// AWS documents no duration for any of these transitions, so the span is the
+/// one this emulator gives every transition its clock owes: three seconds from
+/// the call that arms it, whatever the recorded service took. What that span has
+/// to carry is the OBSERVABILITY of the transient status, and it carries it for
+/// as long as a client keeps working:
 ///
 /// * it is still owed when the call that armed it ANSWERS, so a caller that
 ///   mutates the gateway — or one of its children — in the same breath as the
 ///   create meets the transient status and the state refusal that goes with it
-///   ([`gateway_status_conflict`], [`gateway_target_status_conflict`]);
-/// * it does not outlive the OTHER work that caller does before it comes back to
-///   the gateway, so the next WRITE that caller makes — a change of the gateway's
-///   own configuration, or a target, a rule or a rate limit on it — is served
-///   rather than refused for a wait this emulator invented and nothing outside it
-///   knows about. Against this emulator that half-dozen calls is tens of
-///   milliseconds, not the hundreds a remote endpoint takes, so the span has to
-///   be read in calls rather than copied off a remote service's latency.
+///   ([`gateway_status_conflict`], [`gateway_target_status_conflict`],
+///   [`gateway_rules::refusal_for_gateway_rule_write`]);
+/// * it is still owed through the calls that caller goes on to make, because the
+///   recorded service answers a whole sequence of them — the create of a target
+///   or a rule on the gateway, the read of one, and the DELETE of one — while
+///   the gateway it addresses is still coming up. A window that closed within a
+///   call or two of the create would serve those calls from a settled gateway
+///   instead, which turns a refusal that names the gateway's status into a
+///   report about the child the request named, and a child nothing could create
+///   on a gateway that is not up reads back as absent rather than as blocked.
 ///
-/// Between those two bounds the span is sized against the CALLS a client makes,
-/// because that is the only thing either bound is expressed in: the lower bound
-/// is one call (the mutation issued in the same breath as the create), while the
-/// upper bound is the half-dozen a client spends setting a role up for the
-/// gateway and reading the gateway back before it comes back to write to it, so
-/// this span is a small multiple of a single round trip to this endpoint and an
-/// order of magnitude below the sequence it must not outlive. No status gate of
-/// this service decides a DELETE, so no deletion a client asks for turns on how
-/// much of this span has run. It is no wait a caller has to sleep out, and each resource
-/// family of this service chooses its own ([`RUNTIME_SETTLE_DELAY`],
-/// [`MEMORY_SETTLE_DELAY`], [`REGISTRY_SETTLE_DELAY`]).
+/// So the span is not measured in round trips to this endpoint: it is the whole
+/// of the emulator's clock span, long enough that a client doing other work
+/// still finds the gateway coming up and short enough to stay a transition that
+/// client reaches by POLLING the resource rather than a wait it has to sleep
+/// out. No status gate of this service decides the GATEWAY's own deletion, so
+/// that one deletion does not turn on how much of this span has run. Each other
+/// resource family of this service chooses its own
+/// ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
+/// [`REGISTRY_SETTLE_DELAY`]).
 ///
 /// It is stored as a due instant and never slept on
 /// ([`GatewayRecord::status_at`]), so no handler blocks on it.
-pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(25);
+pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_secs(3);
 
 /// The ARN resource type of a capacity provider: `CapacityProviderArn` is
 /// `arn:aws…:bedrock-agentcore:…:capacity-provider/{capacityProviderId}`

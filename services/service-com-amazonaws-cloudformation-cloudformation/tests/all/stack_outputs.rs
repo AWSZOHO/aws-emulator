@@ -19,7 +19,8 @@
 //! whose one output is `!Ref` of the topic) is the first row.
 
 use crate::harness::{
-    call, create_stack, member, router, wait_for_the_transition, xml_text, xml_unescape, REGION,
+    call, create_stack, member, router, settled_stack, wait_for_the_transition, xml_text,
+    xml_unescape, REGION,
 };
 use crate::stack_lifecycle::{acknowledging_iam, describe_stack, expected_status, ACCOUNT_ID};
 use service_com_amazonaws_cloudformation_cloudformation::state::template::MAX_OUTPUTS_PER_TEMPLATE;
@@ -1334,14 +1335,11 @@ async fn declared_outputs_are_evaluated_and_reported_by_describe_stacks() {
             "case {:?}: expected CreateStack to succeed, got {status_code} {body}",
             case.case
         );
-        wait_for_the_transition().await;
-
-        let (status_code, body) = describe_stack(&router, case.stack_name).await;
-        assert_eq!(
-            status_code, 200,
-            "case {:?}: expected DescribeStacks to succeed, got {status_code} {body}",
-            case.case
-        );
+        // A stack reaches its terminal status at an instant this service records, and a
+        // resource of it reaches its own when the service that owns it says so, so the row
+        // waits for the CONDITION — a status that is no longer an operation in flight —
+        // rather than for a span of its own.
+        let body = settled_stack(case.case, &router, REGION, case.stack_name).await;
         assert_eq!(
             xml_text(&body, "StackStatus").as_deref(),
             Some(status::CREATE_COMPLETE),

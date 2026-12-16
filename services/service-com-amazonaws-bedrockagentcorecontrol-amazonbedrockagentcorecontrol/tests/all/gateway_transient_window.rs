@@ -14,11 +14,12 @@
 //!   state refusal keyed on it, is observable to the caller that mutates the gateway in the
 //!   same breath as its own create. That half is pinned where it is observable, through the
 //!   wire: `tests/all/gateway_target_status_precedes_the_target_lookup.rs`;
-//! * it is over before the client that armed it comes back to the gateway after doing other
-//!   work — bounded by [`MAX_TRANSIENT_WINDOW`] — so that client's next visit is SERVED from
-//!   the settled status rather than refused for a wait nothing outside this emulator knows
-//!   about; and it stays a transition a client waits out by POLLING the resource rather than
-//!   an open-ended one.
+//! * it outlives the other work that caller goes on to do — bounded by
+//!   [`MAX_TRANSIENT_WINDOW`] — so the whole sequence of calls a client makes on a gateway it
+//!   has just created, child creates, child reads and child deletes alike, meets the status
+//!   the gateway is actually in, which is what
+//!   `tests/all/gateway_children_wait_out_the_parent.rs` drives; and it stays a transition a
+//!   client waits out by POLLING the resource rather than an open-ended one.
 //!
 //! A change of the gateway's own CONFIGURATION is keyed on the status that due instant
 //! implies, so while the window lasts it is refused and the gateway is left to finish. The
@@ -51,18 +52,17 @@ const REGION: &str = "us-east-1";
 /// The longest window a gateway-family transition may still have to run when the call that
 /// armed it answers — so, the longest span the service may arm.
 ///
-/// What bounds it is the client, not a figure AWS publishes: the recorded service ANSWERS the
-/// delete a client issues after it has gone off to set a role up for its gateway and read the
-/// gateway back, so the window must be over by the time such a client comes back — of the
-/// order of a REQUEST to this endpoint, not of the handful of calls a client makes in
-/// between. Against this emulator that handful of calls is tens of milliseconds, so the bound
-/// is well inside it: a span that had to be measured in hundreds of milliseconds would swallow
-/// the whole of that sequence. It is a transition a client reaches by polling, not a wait it
-/// has to sleep out.
+/// What bounds it is that the transition stays one a client reaches by POLLING the resource:
+/// a span of seconds is waited out by looking again, a span of minutes is not. It is NOT
+/// bounded by the handful of calls a client makes after the create, because the recorded
+/// service answers that whole sequence — a child created on the gateway, a child read, a
+/// child deleted — while the gateway is still coming up, which is exactly what the state
+/// refusals of the target and rule families report. A window that closed inside those calls
+/// would hide every one of them.
 ///
 /// The bound is compared against the instant the arming call was ANSWERED, so a host slower
 /// than this one only loosens it: only a span the service itself arms too wide can fail it.
-const MAX_TRANSIENT_WINDOW: Duration = Duration::from_millis(50);
+const MAX_TRANSIENT_WINDOW: Duration = Duration::from_secs(3);
 
 /// How long the clock-driven round trip keeps looking for the condition it waits on. The
 /// transition is the clock's, so the wait is for the CONDITION; the deadline is generous

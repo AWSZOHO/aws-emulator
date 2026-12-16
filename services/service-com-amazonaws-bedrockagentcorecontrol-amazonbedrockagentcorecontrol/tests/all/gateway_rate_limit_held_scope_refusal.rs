@@ -41,7 +41,7 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/GatewayRole";
 
 /// The settle span `src/state.rs` gives the gateway family's clock-owed transitions, plus
 /// slack, so a row starts from a gateway that has settled.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

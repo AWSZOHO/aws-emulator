@@ -41,10 +41,6 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 /// The region every request here is signed for.
 const REGION: &str = "us-east-1";
 
-/// The settle span `src/state.rs` gives the `CREATING` -> `READY` transition, plus slack,
-/// so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
-
 /// A role ARN inside `RoleArn`'s pattern `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AgentCoreRole";
 
@@ -282,7 +278,9 @@ async fn a_gateway_takes_a_target_only_once_it_reports_ready() {
 async fn a_targets_own_transient_status_does_not_gate_the_next_target() {
     let router = router();
     let gateway_id = create_gateway(&router, "targetstatus").await;
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The transition is the clock's, so the wait is for that CONDITION rather than for a span
+    // of this test's own choosing.
+    gateway_ready(&router, &gateway_id).await;
 
     for (case, mut body) in target_bodies() {
         body["name"] = json!(format!("{}-two", text(&body, "name")));
@@ -454,7 +452,7 @@ async fn a_resource_that_is_not_there_is_refused_in_this_services_words() {
     // A gateway that IS there, settled, so the rows that address a target of an existing
     // gateway are missing only the target.
     let gateway_id = create_gateway(&router, "notfoundgate").await;
-    tokio::time::sleep(PAST_SETTLE).await;
+    gateway_ready(&router, &gateway_id).await;
 
     let update_body = gateway_body("notfoundgate");
     let (_, target_body) = &target_bodies()[0];

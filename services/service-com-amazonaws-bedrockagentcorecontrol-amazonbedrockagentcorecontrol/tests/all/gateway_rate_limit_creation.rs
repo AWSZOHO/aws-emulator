@@ -44,7 +44,7 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/GatewayRole";
 
 /// The settle span `src/state.rs` gives the gateway family's clock-owed transitions, plus
 /// slack, so a row can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 /// A `clientToken` inside `ClientToken`'s 33..256 length and its pattern
 /// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`.

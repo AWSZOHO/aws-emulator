@@ -12,9 +12,10 @@
 //!
 //! That is what makes the window a SCHEDULE rather than a count of a caller's visits, and it
 //! is why the window's SIZE is what decides whether a client's next visit is served: because
-//! looking neither shortens nor extends the wait, the span the service arms has to be over by
-//! the time a client that went off to do other work comes back to the gateway — which is the
-//! bound every armed window is held to in `tests/all/gateway_transient_window.rs`.
+//! looking neither shortens nor extends the wait, the span the service arms has to still be
+//! running while a client that went off to do other work keeps calling on the gateway —
+//! which is the bound every armed window is held to in
+//! `tests/all/gateway_transient_window.rs`.
 //!
 //! The harness (the router, the wire helpers, the stored-record reader and the held due
 //! instant) is the one that suite already owns; this file adds the rows that pin the

@@ -69,7 +69,7 @@ const POLICY_ENGINE_ARN: &str =
 /// The settle span `src/state.rs` gives a gateway's `CREATING`/`UPDATING` -> `READY`
 /// transition and the removal it owes an accepted deletion, plus slack, so a row can wait
 /// the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+const PAST_SETTLE: Duration = Duration::from_millis(3_300);
 
 /// A `gatewayIdentifier` inside `GatewayIdentifier`'s pattern
 /// `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$` that no row ever creates.
