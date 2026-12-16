@@ -526,9 +526,11 @@ async fn an_onboarding_association_is_readable_once_the_clock_has_made_it_due() 
     }
 }
 
-/// A `NextToken` this service did not mint — or one it minted for ANOTHER
-/// vendor's page — names no boundary in this vendor's policies, and is refused
-/// as invalid input rather than resumed from.
+/// A `NextToken` this service did not mint — one it minted for ANOTHER vendor's
+/// page, or any value that is no store key of this vendor's range (the bare
+/// vendor prefix, or a tail the modelled `FirewallPolicyId` cannot carry) —
+/// names no boundary in this vendor's policies, and is refused as invalid input
+/// rather than resumed from.
 #[tokio::test]
 async fn refuses_a_next_token_it_did_not_mint_for_this_vendor() {
     let (router, _engine) = seeded().await;
@@ -579,6 +581,43 @@ async fn refuses_a_next_token_it_did_not_mint_for_this_vendor() {
         (
             "a bare policy id rather than a store key",
             state::encode_key_token("global-1"),
+        ),
+        (
+            // The vendor's bare prefix is where the FIRST page already starts,
+            // so it is no boundary at all — accepting it would serve page one
+            // while telling the caller it resumed.
+            "the bare vendor prefix",
+            state::encode_key_token(&state::third_party_firewall_policy_key_prefix(
+                primary_vendor(),
+            )),
+        ),
+        (
+            // `%` is outside the modelled `FirewallPolicyId` pattern
+            // (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`), so no key of this vendor's
+            // range carries that tail: it names a position BETWEEN keys.
+            "a prefix-matching tail outside the id's pattern",
+            state::encode_key_token(&format!(
+                "{}%%%",
+                state::third_party_firewall_policy_key_prefix(primary_vendor())
+            )),
+        ),
+        (
+            // The key separator is in neither segment the writer joins, so a
+            // second one is no key of this range either.
+            "a prefix-matching tail carrying the key separator",
+            state::encode_key_token(&format!(
+                "{}a#b",
+                state::third_party_firewall_policy_key_prefix(primary_vendor())
+            )),
+        ),
+        (
+            // One past the published maximum length of `FirewallPolicyId`
+            // (1..1024), which no stored id can reach.
+            "a prefix-matching tail one past the id's maximum length",
+            state::encode_key_token(&state::third_party_firewall_policy_key(
+                primary_vendor(),
+                &"x".repeat(1025),
+            )),
         ),
     ];
 

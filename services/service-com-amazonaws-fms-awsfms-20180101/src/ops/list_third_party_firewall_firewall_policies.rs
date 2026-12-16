@@ -30,8 +30,10 @@
 //! items: ThirdPartyFirewallFirewallPolicies, pageSize: MaxResults)`: at most `MaxResults`
 //! policies per page, and a `NextToken` ONLY when a policy of that vendor remains after
 //! the page. The token is opaque and carries the store key the next page starts at, so it
-//! round-trips into the next page without a server-side cursor, and a token minted for
-//! another vendor's page is refused rather than resumed from.
+//! round-trips into the next page without a server-side cursor, and a value that is
+//! no key of that vendor's range — a token minted for another vendor's page, the
+//! vendor's bare prefix, or a tail the vendor's id member cannot carry — is refused
+//! rather than resumed from.
 //!
 //! A REPORTING operation: the single write it makes is materialising the association
 //! transition the CLOCK had already made due, which was owed whether or not anybody
@@ -236,14 +238,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A token this service did not mint, or one minted for ANOTHER vendor's
-        // page, names no boundary in this vendor's policies: every key of this
-        // vendor's range carries the vendor's prefix.
+        // A token this service did not mint, one minted for ANOTHER vendor's
+        // page, or one that decodes to a value of no key's shape names no
+        // boundary in this vendor's policies: a boundary of this page is a store
+        // key of this vendor's range, which
+        // [`crate::state::decode_third_party_firewall_policy_page_token`] is what
+        // decides — the vendor's prefix AND a tail the vendor's id member can
+        // carry, so neither the bare prefix (which is no boundary but where the
+        // first page starts) nor a position between keys is resumed from.
         let prefix =
             crate::state::third_party_firewall_policy_key_prefix(&input.third_party_firewall);
         let start = match input.next_token.as_deref() {
             Some(token) => {
-                match crate::state::decode_key_token(token).filter(|key| key.starts_with(&prefix)) {
+                match crate::state::decode_third_party_firewall_policy_page_token(
+                    &input.third_party_firewall,
+                    token,
+                ) {
                     Some(start) => Some(start),
                     None => {
                         return Err(

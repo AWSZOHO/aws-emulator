@@ -27,6 +27,13 @@ pub use management_account::*;
 mod organization_roster;
 pub use organization_roster::*;
 
+/// The shape a page boundary of ONE third-party firewall vendor's firewall
+/// policies has, and the decoder that holds a `NextToken` to it: one concern of
+/// this store's own, in its own file, re-exported so a handler reaches it as
+/// `crate::state::…` like everything else here.
+mod third_party_firewall_policy_page;
+pub use third_party_firewall_policy_page::*;
+
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,
@@ -4528,20 +4535,20 @@ fn in_region(uri: &str, region: &str) -> bool {
     parse_arn(uri).is_some_and(|arn| arn_in_region(&arn, region))
 }
 
-/// Whether `value` can be carried by the model's `ResourceName`
-/// (`com.amazonaws.fms#ResourceName`: length 1..128, pattern
-/// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`) — so a resource whose owning service lets
-/// it carry a longer or otherwise unrepresentable name is reported WITHOUT a
-/// `Name` rather than with one the model cannot hold.
+/// Whether `value` can be carried by a string shape of this model whose pattern
+/// is `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` and whose length runs from 1 to
+/// `max_chars` — the shape all but one of this service's string members share,
+/// differing only in that bound ([`is_resource_name`] for `ResourceName`'s 128,
+/// [`is_firewall_policy_id`] for `FirewallPolicyId`'s 1024).
 ///
 /// The character classes are `char`'s own, which APPROXIMATE the pattern's
 /// Unicode classes: `is_alphabetic` is a superset of `\p{L}` (it also admits
 /// Other_Alphabetic marks), `is_numeric` of `\p{N}`, and
 /// `is_whitespace() && !is_control()` of `\p{Z}`. The approximation is on the
-/// permissive side and decides only whether `Name` is reported or omitted, never
-/// whether a resource is discovered.
-fn is_resource_name(value: &str) -> bool {
-    (1..=128).contains(&value.chars().count())
+/// permissive side, so a value it rejects is one the member certainly cannot
+/// carry.
+fn is_pattern_text(value: &str, max_chars: usize) -> bool {
+    (1..=max_chars).contains(&value.chars().count())
         && value.chars().all(|c| {
             c.is_alphabetic()
                 || c.is_numeric()
@@ -4551,6 +4558,18 @@ fn is_resource_name(value: &str) -> bool {
                 || (c.is_whitespace() && !c.is_control())
                 || matches!(c, '_' | '.' | ':' | '/' | '=' | '+' | '-' | '@')
         })
+}
+
+/// Whether `value` can be carried by the model's `ResourceName`
+/// (`com.amazonaws.fms#ResourceName`: length 1..128, pattern
+/// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`) — so a resource whose owning service lets
+/// it carry a longer or otherwise unrepresentable name is reported WITHOUT a
+/// `Name` rather than with one the model cannot hold.
+///
+/// The reading of that pattern is [`is_pattern_text`]'s, which this member's
+/// published length bound is all that distinguishes.
+fn is_resource_name(value: &str) -> bool {
+    is_pattern_text(value, 128)
 }
 
 /// The resources Amazon EC2 holds of `resource_type`, read from the EC2
