@@ -1440,12 +1440,24 @@ fn opaque_id(seed: &str, len: usize) -> String {
 // Output shapes, rebuilt from the records
 // ---------------------------------------------------------------------------
 
-/// A `SystemTime` as the modelled timestamp type.
+/// A `SystemTime` as the modelled timestamp type, at the MILLISECOND resolution an instant
+/// this service reports carries.
+///
+/// Every instant in this service's model targets `TimestampType`, a plain timestamp with no
+/// `@timestampFormat`, so the protocol writes it as an epoch-seconds NUMBER — a form whose
+/// fractional part is exactly as wide as the value handed to it. The instants this service
+/// publishes carry at most a millisecond, so the host clock's finer reading is truncated here,
+/// at the one place a stored instant becomes a reported one: a client that parses the member
+/// into a millisecond-resolution date type, re-serializes it and compares it with the server's
+/// copy then gets back the number it was sent, rather than one carrying digits below the
+/// resolution the service reports at.
 pub fn timestamp_of(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    ::aws_smithy_types::DateTime::from_millis(
+        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+    )
 }
 
 /// The `ScalableTarget` a `Describe` returns for a stored record.

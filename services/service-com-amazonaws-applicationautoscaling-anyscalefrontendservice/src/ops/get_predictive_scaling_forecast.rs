@@ -229,17 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (predictive_config, min_capacity, max_capacity) = {
             let state = state.lock();
             // This operation models no `ObjectNotFoundException`, so a policy that is not
-            // there — or is not a predictive one — is a validation failure: there is no
-            // predictive scaling policy by that name to forecast.
+            // there — or is not a predictive one — is a validation failure, and the SAME one:
+            // either way no predictive scaling policy answers to the name the request named,
+            // which is all the refusal reports ([`not_a_predictive_policy`]).
             let Some(record) = state.policies.get(&key) else {
-                return Err(validation(format!(
-                    "No predictive scaling policy found for service namespace: {}, resource ID: \
-                     {}, scalable dimension: {}, policy name: {}",
-                    key.target.service_namespace,
-                    key.target.resource_id,
-                    key.target.scalable_dimension,
-                    key.policy_name
-                )));
+                return Err(not_a_predictive_policy(&key.policy_name));
             };
             if record.policy_type != PREDICTIVE_SCALING {
                 return Err(not_a_predictive_policy(&key.policy_name));
@@ -668,8 +662,8 @@ impl HourlyProfile {
 }
 
 /// The refusal for a request whose `PolicyName` names no predictive scaling policy of this
-/// scalable target: one of another policy type, or one that carries no predictive scaling
-/// configuration to forecast from.
+/// scalable target: no policy at all, one of another policy type, or one that carries no
+/// predictive scaling configuration to forecast from.
 ///
 /// The refusal reports only what the REQUEST asked for — that no predictive scaling policy
 /// answers to the name it named — followed by the remediation the caller can act on. What is

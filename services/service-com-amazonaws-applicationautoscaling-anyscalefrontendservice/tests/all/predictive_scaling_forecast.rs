@@ -700,6 +700,70 @@ async fn a_forecast_refusal_for_a_policy_of_another_type_reports_only_the_reques
 }
 
 #[tokio::test]
+async fn a_forecast_refusal_for_a_name_that_names_no_policy_reports_only_that_name() {
+    let emulator = Emulator::empty();
+    let target = emulator.given_target(DIMENSION, 1, 20).await;
+    // One predictive policy IS stored on the target, under another name: the refusal below is
+    // about the name the request named, not about whether the target has a forecast at all.
+    put_predictive_policy(&emulator, &target, metric_pair_configuration()).await;
+
+    // Names no policy of this target answers to: a plain one, one carrying the punctuation the
+    // model's `PolicyName` pattern (^\p{Print}+$) admits, the shortest and the longest the
+    // length constraint (1-256) admits.
+    let rows: Vec<(&str, String)> = vec![
+        ("a name no policy was put under", "absent".to_string()),
+        ("a punctuated name", "night shift (v2)".to_string()),
+        ("the shortest name the model admits", "p".to_string()),
+        (
+            "the longest name the model admits",
+            "p".repeat(256),
+        ),
+    ];
+
+    for (case, policy_name) in rows {
+        let mut request = target.clone();
+        request["PolicyName"] = json!(policy_name);
+        request["StartTime"] = json!(now_secs());
+        request["EndTime"] = json!(now_secs() + INTERVAL);
+        let (status, body) = emulator
+            .call("GetPredictiveScalingForecast", request)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body:?}"
+        );
+        let expected = format!(
+            "No predictive scaling policy with the name {policy_name} found. Verify the policy \
+             name and try again."
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        // The refusal reports what the request ASKED FOR and nothing else: not the target the
+        // name was looked up under, nor what is stored under another name instead.
+        for leaked in [
+            target["ServiceNamespace"].as_str().unwrap_or_default(),
+            target["ResourceId"].as_str().unwrap_or_default(),
+            target["ScalableDimension"].as_str().unwrap_or_default(),
+            POLICY,
+        ] {
+            assert!(
+                !message.contains(leaked),
+                "case {case:?}: expected the refusal to report nothing but the requested name, \
+                 got {leaked:?} in {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_forecast_is_refused_for_a_policy_that_is_not_predictive() {
     let emulator = Emulator::empty();
     let target = emulator.given_target(DIMENSION, 1, 20).await;
