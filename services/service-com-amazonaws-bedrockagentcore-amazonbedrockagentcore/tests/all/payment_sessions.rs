@@ -1211,7 +1211,7 @@ const SECOND_GHOST_MANAGER_ARN: &str =
     "arn:aws:bedrock-agentcore:us-east-1:123456789012:payment-manager/nosuchmanager-0a1b2c3d4e";
 
 /// Connector ids of the modelled `PaymentConnectorId` form (length 12..211, pattern
-/// `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`, source: smithy_query query="operation"
+/// `^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$`, source: smithy_query query="operation"
 /// operation="CreatePaymentInstrument"). A payment connector is no component's resource in
 /// this emulator, so these are the caller's own values.
 const CONNECTOR: &str = "connector-0123456789";

@@ -53,7 +53,7 @@
 //!   @idempotencyToken) — A unique, case-sensitive identifier that you provide to ensure the
 //!   idempotency of the request.
 //! * `paymentConnectorId` (PaymentConnectorId, len 12..211, pattern
-//!   ^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$) **required** — The ID of the payment connector to
+//!   ^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$) **required** — The ID of the payment connector to
 //!   use for this instrument.
 //! * `paymentInstrumentDetails` (PaymentInstrumentDetails) **required** — The details of the
 //!   payment instrument.

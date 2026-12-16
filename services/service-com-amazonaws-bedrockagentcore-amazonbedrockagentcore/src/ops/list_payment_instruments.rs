@@ -52,7 +52,7 @@
 //! * `nextToken` (NextToken, len 1..2048, pattern ^\S*$) — Token for pagination to retrieve
 //!   the next set of results.
 //! * `paymentConnectorId` (PaymentConnectorId, len 12..211, pattern
-//!   ^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$) — The ID of the payment connector to filter by.
+//!   ^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$) — The ID of the payment connector to filter by.
 //! * `paymentManagerArn` (PaymentManagerArn, len 66..2048, pattern
 //!   ^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z
 //!   …) **required** — The ARN of the payment manager that owns the payment instruments.

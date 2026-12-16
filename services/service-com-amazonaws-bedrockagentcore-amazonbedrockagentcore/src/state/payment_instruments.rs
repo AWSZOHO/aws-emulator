@@ -47,9 +47,12 @@ pub const MAX_PAYMENT_INSTRUMENTS: usize = 256;
 /// The most `CreatePaymentInstrument` `clientToken` records this emulator retains.
 pub const MAX_PAYMENT_INSTRUMENT_IDEMPOTENCY_RECORDS: usize = 1_000;
 
-/// The prefix every `paymentInstrumentId` carries, fixed by `PaymentInstrumentId`'s pattern
-/// `^payment-instrument-[0-9a-zA-Z-]{15}$` (source: smithy_query query="shape"
-/// shape="PaymentInstrumentId").
+/// The prefix every `paymentInstrumentId` this emulator MINTS carries, fixed by the prefixed
+/// alternative of `PaymentInstrumentId`'s pattern
+/// `^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$` (source:
+/// smithy_query query="shape" shape="PaymentInstrumentId"). The shape's other alternative is
+/// a single fixed id, which names the AWS billing rail rather than an instrument a create
+/// makes, so nothing here mints it.
 pub const PAYMENT_INSTRUMENT_ID_PREFIX: &str = "payment-instrument-";
 
 /// `PaymentInstrumentStatus` for an instrument whose linking has been started and not yet
@@ -313,8 +316,9 @@ impl PaymentInstrumentRecord {
 
 /// Mint a `paymentInstrumentId` for an instrument created at `created_at`.
 ///
-/// `PaymentInstrumentId` is `^payment-instrument-[0-9a-zA-Z-]{15}$` with length exactly 34,
-/// so the id is the prefix the shape fixes followed by fifteen characters: the creation
+/// `PaymentInstrumentId`'s prefixed alternative is `payment-instrument-[0-9a-zA-Z-]{15}`, which
+/// is 34 characters long (the minimum of the shape's 34..35 length), so the id is the prefix
+/// that alternative fixes followed by fifteen characters: the creation
 /// instant in epoch milliseconds (its low 32 bits, eight lowercase hex digits) and the
 /// engine-wide sequence (its low 28 bits, seven more), which keeps two instruments created
 /// inside the same millisecond apart — the form [`super::mint_payment_session_id`] uses for

@@ -60,24 +60,24 @@
 //!   idempotency of the request.
 //! * `paymentInput` (PaymentInput) **required** — The payment input details specific to the
 //!   payment type.
-//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..34, pattern
-//!   ^payment-instrument-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment instrument
-//!   to use.
+//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..35, pattern
+//!   ^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$)
+//!   **required** — The ID of the payment instrument to use.
 //! * `paymentManagerArn` (PaymentManagerArn, len 66..2048, pattern
 //!   ^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z
 //!   …) **required** — The ARN of the payment manager.
 //! * `paymentSessionId` (PaymentSessionId, len 31..31, pattern
 //!   ^payment-session-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment session.
-//! * `paymentType` (PaymentType, one of: CRYPTO_X402 | MPP) **required** — The type of
-//!   payment to process.
+//! * `paymentType` (PaymentType, one of: AWS_BILLING_X402 | CRYPTO_X402 | MPP) **required** —
+//!   The type of payment to process.
 //! * `userId` (UserId, len ..120) — The user ID associated with this payment.
 //!
 //! ## Output
 //!
 //! * `createdAt` (DateTimestamp) **required** — The timestamp when the payment was created.
-//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..34, pattern
-//!   ^payment-instrument-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment instrument
-//!   used.
+//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..35, pattern
+//!   ^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$)
+//!   **required** — The ID of the payment instrument used.
 //! * `paymentManagerArn` (PaymentManagerArn, len 66..2048, pattern
 //!   ^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z
 //!   …) **required** — The ARN of the payment manager.
@@ -85,8 +85,8 @@
 //!   the payment type.
 //! * `paymentSessionId` (PaymentSessionId, len 31..31, pattern
 //!   ^payment-session-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment session used.
-//! * `paymentType` (PaymentType, one of: CRYPTO_X402 | MPP) **required** — The type of
-//!   payment processed.
+//! * `paymentType` (PaymentType, one of: AWS_BILLING_X402 | CRYPTO_X402 | MPP) **required** —
+//!   The type of payment processed.
 //! * `processPaymentId` (ProcessPaymentId, len 36..36, pattern
 //!   ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$)
 //!   **required** — The unique identifier of the processed payment.

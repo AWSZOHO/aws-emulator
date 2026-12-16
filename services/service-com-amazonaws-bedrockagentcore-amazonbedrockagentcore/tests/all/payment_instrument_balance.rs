@@ -553,6 +553,226 @@ async fn a_balance_read_under_a_manager_the_account_does_not_hold_is_denied() {
     );
 }
 
+/// A prefixed id one character below the 34 `PaymentInstrumentId`'s length admits.
+const PREFIXED_ID_BELOW_MINIMUM: &str = "payment-instrument-00000000ghost1";
+
+/// A prefixed id at the 35 that length admits, which the pattern's prefixed alternative does
+/// not: that alternative fixes fifteen characters after the prefix, so 35 is one too many.
+const PREFIXED_ID_AT_MAXIMUM: &str = "payment-instrument-00000000ghost123";
+
+/// A prefixed id one character past that maximum.
+const PREFIXED_ID_PAST_MAXIMUM: &str = "payment-instrument-00000000ghost1234";
+
+/// The AWS billing instrument misspelled in its last segment: the right length, and a value
+/// the pattern's second alternative does not admit.
+const BILLING_ID_WRONG_VERSION: &str = "aws.agentcorepayments.awsbilling.v2";
+
+/// The same id with its first segment in upper case, which that alternative does not admit
+/// either.
+const BILLING_ID_UPPER_CASE: &str = "AWS.agentcorepayments.awsbilling.v1";
+
+/// `PaymentInstrumentId`'s `@pattern` as a refusal of this service quotes it: the whole-value
+/// expression without the anchors it is wrapped in.
+const INSTRUMENT_ID_PATTERN: &str =
+    "(payment-instrument-[0-9a-zA-Z-]{15}|aws\\.agentcorepayments\\.awsbilling\\.v1)";
+
+/// The wire error code a boundary refusal of this service carries.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The member a balance read carries the instrument id in.
+const INSTRUMENT_ID_MEMBER: &str = "paymentInstrumentId";
+
+/// An instrument id the shape admits reaches the handler, which answers on what this plane
+/// holds; an id outside the shape never gets that far and is refused 400 `ValidationException`
+/// naming the member and the requirement, with the submitted value withheld.
+///
+/// Rows differ along which alternative of `PaymentInstrumentId`'s pattern the id spells and
+/// where in its length range it sits: the minted prefixed form at the 34 the minimum admits,
+/// the fixed AWS billing instrument at the 35 the maximum admits, one character below that
+/// minimum, one past that maximum, a prefixed id of the maximum length the pattern does not
+/// admit, and the billing id misspelled in its last segment and in its case (length 34..35,
+/// pattern `^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$`,
+/// source: `smithy_query(query="shape", shape="PaymentInstrumentId")`).
+#[tokio::test]
+async fn an_instrument_id_outside_the_modelled_shape_is_refused_before_anything_is_looked_up() {
+    let Fixture {
+        router, manager, ..
+    } = emulator().await;
+    let held = create_instrument(&router, &manager, CONNECTOR, "ETHEREUM").await;
+
+    // The ids the shape admits: each carries a length the range holds, so the row probes the
+    // pattern's alternatives rather than the bounds.
+    for (case, id, expected) in [
+        ("the instrument this plane holds", held.as_str(), 200),
+        (
+            "a minted form at the length minimum",
+            GHOST_INSTRUMENT_ID,
+            404,
+        ),
+        (
+            "a minted form over the character class",
+            MIXED_GHOST_INSTRUMENT_ID,
+            404,
+        ),
+        (
+            "the AWS billing instrument at the length maximum",
+            BILLING_INSTRUMENT_ID,
+            404,
+        ),
+    ] {
+        assert!(
+            (34..=35).contains(&id.len()),
+            "case {case:?}: the row must carry a length the shape admits, got {}",
+            id.len()
+        );
+        let (status, body) = balance(&router, &manager, CONNECTOR, id, "BASE", None, None).await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: an id the shape admits must reach the handler, expected HTTP \
+             {expected}, got {status} with {body:?}"
+        );
+    }
+
+    // (case, the id submitted, the requirement the refusal states)
+    let refused = [
+        (
+            "one character below the length minimum",
+            PREFIXED_ID_BELOW_MINIMUM,
+            "Member must have length greater than or equal to 34".to_string(),
+        ),
+        (
+            "a prefixed id at the length maximum, which its pattern does not admit",
+            PREFIXED_ID_AT_MAXIMUM,
+            format!("Member must satisfy regular expression pattern: {INSTRUMENT_ID_PATTERN}"),
+        ),
+        (
+            "one character past the length maximum",
+            PREFIXED_ID_PAST_MAXIMUM,
+            "Member must have length less than or equal to 35".to_string(),
+        ),
+        (
+            "the AWS billing instrument misspelled",
+            BILLING_ID_WRONG_VERSION,
+            format!("Member must satisfy regular expression pattern: {INSTRUMENT_ID_PATTERN}"),
+        ),
+        (
+            "the AWS billing instrument in upper case",
+            BILLING_ID_UPPER_CASE,
+            format!("Member must satisfy regular expression pattern: {INSTRUMENT_ID_PATTERN}"),
+        ),
+    ];
+
+    for (case, id, requirement) in refused {
+        let (status, body) = balance(&router, &manager, CONNECTOR, id, "BASE", None, None).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALIDATION_EXCEPTION,
+            "case {case:?}: expected {VALIDATION_EXCEPTION}, got {body:?}"
+        );
+        let stated = message(&body);
+        assert!(
+            stated.contains(&format!(
+                "Value at '{INSTRUMENT_ID_MEMBER}' failed to satisfy constraint"
+            )),
+            "case {case:?}: the refusal must name the member at fault, got {stated:?}"
+        );
+        assert!(
+            stated.contains(&requirement),
+            "case {case:?}: expected the requirement {requirement:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(id),
+            "case {case:?}: the refusal must withhold the submitted value, got {stated:?}"
+        );
+    }
+}
+
+/// A `PaymentConnectorId` carrying the `_` its character class admits is served end to end: the
+/// create takes it, the listing reports the instrument under it, and the balance read resolves
+/// the instrument on it — while the same instrument read on the other connector is the plane's
+/// 404, so the connector is matched and not merely carried.
+///
+/// The rows differ along the connector id spelled (`PaymentConnectorId` is length 12..211,
+/// pattern `^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$`, source: `smithy_query(query="shape",
+/// shape="PaymentConnectorId")`).
+#[tokio::test]
+async fn an_instrument_on_a_connector_id_over_the_whole_character_class_answers_a_balance_read() {
+    /// A connector id over the `_` and `-` the character class admits.
+    const UNDERSCORE_CONNECTOR: &str = "my_wallets-0a1b2c3d4e";
+
+    let Fixture {
+        router, manager, ..
+    } = emulator().await;
+
+    let mut created: Vec<(&str, &str, String)> = Vec::new();
+    for (case, connector) in [
+        ("a connector id of letters and digits", CONNECTOR),
+        ("a connector id carrying an underscore", UNDERSCORE_CONNECTOR),
+    ] {
+        assert!(
+            (12..=211).contains(&connector.len()),
+            "case {case:?}: the row must carry a length the shape admits, got {}",
+            connector.len()
+        );
+        let instrument = create_instrument(&router, &manager, connector, "SOLANA").await;
+        created.push((case, connector, instrument));
+    }
+
+    let (status, listed) = list_instruments(&router, &manager).await;
+    assert_eq!(
+        status, 200,
+        "the listing must report the instruments created, got {status} with {listed:?}"
+    );
+
+    for (case, connector, instrument) in &created {
+        let reported = listed["paymentInstruments"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .find(|summary| summary["paymentInstrumentId"].as_str() == Some(instrument.as_str()));
+        assert_eq!(
+            reported.map(|summary| summary["paymentConnectorId"].as_str()),
+            Some(Some(*connector)),
+            "case {case:?}: the listing must report the instrument under the connector it was \
+             created on, got {listed:?}"
+        );
+
+        let (status, body) =
+            balance(&router, &manager, connector, instrument, "SOLANA", None, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body:?}"
+        );
+        assert_eq!(
+            body["paymentInstrumentId"].as_str(),
+            Some(instrument.as_str()),
+            "case {case:?}: expected the instrument read on, got {body:?}"
+        );
+    }
+
+    // The connector is part of what resolves an instrument: each instrument read on the other
+    // row's connector addresses nothing.
+    for (case, _, instrument) in &created {
+        let other = created
+            .iter()
+            .find(|(_, _, held)| held != instrument)
+            .map(|(_, connector, _)| *connector)
+            .expect("the table carries two rows");
+        let (status, body) =
+            balance(&router, &manager, other, instrument, "SOLANA", None, None).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: an instrument read on another connector must be the plane's 404, got \
+             {status} with {body:?}"
+        );
+    }
+}
+
 /// `DeletePaymentManager`: `DELETE /payments/managers/{paymentManagerId}`, answering 202.
 async fn delete_payment_manager(
     router: &MultiServiceRouter,

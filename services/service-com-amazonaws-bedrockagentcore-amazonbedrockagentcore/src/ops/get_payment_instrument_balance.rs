@@ -76,11 +76,11 @@
 //!   SOLANA_DEVNET) **required** — The specific blockchain chain to query balance on.
 //!   Required because balances are chain-specific.
 //! * `paymentConnectorId` (PaymentConnectorId, len 12..211, pattern
-//!   ^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$) **required** — The ID of the payment connector
+//!   ^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$) **required** — The ID of the payment connector
 //!   associated with this instrument.
-//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..34, pattern
-//!   ^payment-instrument-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment instrument
-//!   to query balance for.
+//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..35, pattern
+//!   ^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$)
+//!   **required** — The ID of the payment instrument to query balance for.
 //! * `paymentManagerArn` (PaymentManagerArn, len 66..2048, pattern
 //!   ^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z
 //!   …) **required** — The ARN of the payment manager that owns this payment instrument.
@@ -90,8 +90,9 @@
 //!
 //! ## Output
 //!
-//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..34, pattern
-//!   ^payment-instrument-[0-9a-zA-Z-]{15}$) **required** — The ID of the payment instrument.
+//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..35, pattern
+//!   ^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$)
+//!   **required** — The ID of the payment instrument.
 //! * `tokenBalance` (TokenBalance) **required** — The balance of the supported token on the
 //!   requested chain.
 //!

@@ -55,11 +55,11 @@
 //! ## Input
 //!
 //! * `paymentConnectorId` (PaymentConnectorId, len 12..211, pattern
-//!   ^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$) **required** — The payment connector ID. Must
+//!   ^([0-9a-z_][-]?){1,100}-[0-9a-z]{10}$) **required** — The payment connector ID. Must
 //!   match the instrument's paymentConnectorId.
-//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..34, pattern
-//!   ^payment-instrument-[0-9a-zA-Z-]{15}$) **required** — The payment instrument ID to
-//!   delete.
+//! * `paymentInstrumentId` (PaymentInstrumentId, len 34..35, pattern
+//!   ^(payment-instrument-[0-9a-zA-Z-]{15}|aws\.agentcorepayments\.awsbilling\.v1)$)
+//!   **required** — The payment instrument ID to delete.
 //! * `paymentManagerArn` (PaymentManagerArn, len 66..2048, pattern
 //!   ^arn:(aws|aws-[a-z0-9-]+):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:payment-manager/[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?-[a-z
 //!   …) **required** — The payment manager ARN. Must match the instrument's
