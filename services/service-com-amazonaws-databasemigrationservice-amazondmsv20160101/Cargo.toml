@@ -41,6 +41,14 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # writes each table's rows as a full-load object at the target — and a premigration
 # assessment run resolves its result location by writing DMS's own access probe into it.
 aws-sdk-s3 = { version = "1", default-features = false }
+# The X.509 reader `ImportCertificate` takes an imported certificate's own validity window,
+# signature algorithm and key length off the material with (`src/state/certificates.rs`).
+# Nothing here decodes a certificate by hand; the `pem` feature is the RFC 7468 framing the
+# `CertificatePem` member carries the material in.
+x509-cert = { version = "0.2", features = ["pem"] }
+# The RSA public-key container inside that certificate's `SubjectPublicKeyInfo`, which the
+# key length is the modulus' bit count of.
+pkcs1 = "0.7"
 # `iam_role::role_is_unassumable`: the ONE reading of a caller-supplied role ARN against
 # the account's IAM records, which `CreateEndpoint` resolves `ServiceAccessRoleArn`
 # through. `arn::region_label` is the one reading of a caller-supplied Region as a Region
@@ -72,6 +80,15 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # them on the same engine.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# Mints the real X.509 certificates the certificate suite imports, so what `ImportCertificate`
+# reports is read off material a generator produced rather than off a fixture written here.
+rcgen = "0.13"
+# The date-time type rcgen takes a validity bound in, converted from the `SystemTime`s a case
+# states the window with.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+# Generates the RSA key pair rcgen's own backend cannot, so a case can import a certificate
+# whose key is RSA beside the elliptic-curve ones.
+aws-lc-rs = "1"
 
 [lints]
 workspace = true

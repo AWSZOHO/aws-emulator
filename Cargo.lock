@@ -15241,6 +15241,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-lc-rs",
  "aws-sdk-ec2",
  "aws-sdk-iam",
  "aws-sdk-s3",
@@ -15251,6 +15252,8 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "pkcs1",
+ "rcgen",
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -15258,8 +15261,10 @@ dependencies = [
  "service-com-amazonaws-s3-amazons3",
  "service-common",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

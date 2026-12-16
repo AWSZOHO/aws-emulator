@@ -34,6 +34,11 @@ pub mod filters;
 /// `ReplicationTaskAssessmentRun` goes through.
 pub mod assessment_runs;
 
+/// The SSL certificates the account holds: the record `ImportCertificate` persists,
+/// `DescribeCertificates` reports and `DeleteCertificate` takes off the account, plus the
+/// one reading of the X.509 material a certificate's own members are taken from.
+pub mod certificates;
+
 /// The data migrations the account holds: the record `CreateDataMigration` persists and
 /// `DescribeDataMigrations` reports, which moves the data of ONE migration project.
 pub mod data_migrations;
@@ -103,6 +108,14 @@ pub use assessment_runs::{
     ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING, INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE,
     INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS, RESULT_ENCRYPTION_MODES,
     RESULT_ENCRYPTION_SSE_KMS,
+};
+pub use certificates::{
+    certificate_identifier_in_use_message, certificate_in_use_message, certificate_material,
+    certificate_not_found_message, certificate_page_size, CertificateMaterial, CertificateRecord,
+    CERTIFICATE_FILTERS, CERTIFICATE_MATERIAL_AMBIGUOUS_MESSAGE,
+    CERTIFICATE_MATERIAL_REQUIRED_MESSAGE, CERTIFICATE_RESOURCE_TYPE,
+    DEFAULT_CERTIFICATE_MAX_RECORDS, INVALID_CERTIFICATE_PEM_MESSAGE, MAX_CERTIFICATES,
+    NO_CERTIFICATE_MATCHES_MESSAGE,
 };
 pub use connection_attributes::{
     check_connection_attributes, connection_attribute_names, endpoint_setting_names,
@@ -1315,6 +1328,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// `ModifyEventSubscription` and `DeleteEventSubscription` address one by — so a name
     /// names at most one subscription of the account.
     pub event_subscriptions: BTreeMap<String, EventSubscriptionRecord>,
+    /// Every SSL certificate this emulator holds, keyed by ARN. `ImportCertificate` is the
+    /// operation that persists one, `DescribeCertificates` the one that reports them and
+    /// `DeleteCertificate` the one that takes one off the account, so every operation that
+    /// resolves a `CertificateArn` reads the one place certificates are held.
+    pub certificates: BTreeMap<String, CertificateRecord>,
     /// Every premigration assessment run this emulator holds, keyed by ARN.
     /// `StartReplicationTaskAssessmentRun` is the operation that persists one and
     /// `DescribeReplicationTaskAssessmentRuns` the one that reports them, so every
@@ -1543,6 +1561,17 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         records
     }
 
+    /// The certificates this emulator holds, oldest first.
+    ///
+    /// A certificate carries a creation sequence for the same reason an endpoint does: two
+    /// readings of an unchanged account have to list the same certificates in the same
+    /// order, which is what a paged describe resumes against.
+    pub fn ordered_certificates(&self) -> Vec<&CertificateRecord> {
+        let mut records: Vec<&CertificateRecord> = self.certificates.values().collect();
+        records.sort_by_key(|record| record.sequence);
+        records
+    }
+
     /// The event subscriptions this emulator holds, oldest first.
     ///
     /// A subscription carries a creation sequence for the same reason an endpoint does: two
@@ -1589,6 +1618,9 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             return Some(&record.tags);
         }
         if let Some(record) = self.assessment_runs.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.certificates.get(arn) {
             return Some(&record.tags);
         }
         // The two resources held under their own identifier rather than their ARN: a
@@ -1639,6 +1671,9 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             return Some(&mut record.tags);
         }
         if let Some(record) = self.assessment_runs.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.certificates.get_mut(arn) {
             return Some(&mut record.tags);
         }
         // The two resources held under their own identifier rather than their ARN, as
