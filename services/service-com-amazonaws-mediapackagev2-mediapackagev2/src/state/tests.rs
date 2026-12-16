@@ -342,6 +342,50 @@ fn an_arn_pattern_matches_the_way_iam_resource_patterns_do() {
     }
 }
 
+/// An action pattern takes the same wildcards a resource pattern does and is compared
+/// without regard to case, so adding a `*` to a name can only widen what it covers and
+/// the case a document spells an action in never decides anything.
+#[test]
+fn an_action_pattern_matches_the_way_iam_action_patterns_do() {
+    let action = "mediapackagev2:GetObject";
+    for pattern in [
+        action,
+        // Case is not part of an action comparison, with or without a wildcard.
+        "mediapackagev2:getobject",
+        "MEDIAPACKAGEV2:GETOBJECT",
+        "mediapackagev2:getobject*",
+        "MEDIAPACKAGEV2:GETOBJECT*",
+        // `*` is any run of characters, anywhere in the pattern, and `?` is exactly one.
+        "mediapackagev2:get*",
+        "mediapackagev2:*object",
+        "mediapackagev2:?etobject",
+        "mediapackagev2:*",
+        "*",
+    ] {
+        assert!(
+            action_name_matches(pattern, action),
+            "case {pattern:?}: expected it to cover {action}"
+        );
+    }
+    for pattern in [
+        // Anchored at both ends: neither a longer nor a shorter name covers it.
+        "mediapackagev2:getobjects",
+        "mediapackagev2:getobjec",
+        "mediapackagev2:getobjectx*",
+        // `?` stands for exactly one character, so it covers neither none nor many.
+        "mediapackagev2:getobject?",
+        "mediapackagev2:?",
+        // Another action, and another service's.
+        "mediapackagev2:getheadobject*",
+        "s3:*",
+    ] {
+        assert!(
+            !action_name_matches(pattern, action),
+            "case {pattern:?}: expected it NOT to cover {action}"
+        );
+    }
+}
+
 #[test]
 fn an_anonymous_grant_needs_an_effect_an_action_a_principal_and_a_reachable_resource() {
     let arn = "arn:aws:mediapackagev2:us-west-2:000000000000:channelGroup/g/channel/c\

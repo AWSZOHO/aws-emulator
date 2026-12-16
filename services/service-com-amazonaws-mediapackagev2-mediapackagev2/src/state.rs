@@ -2667,7 +2667,8 @@ fn statement_excludes_anonymous_request(
         || statement_excludes_resource(statement, resource)
 }
 
-/// Whether the statement's `Action` names actions and none of them is `action`.
+/// Whether the statement's `Action` names actions and none of those patterns covers
+/// `action` ([`action_name_matches`]).
 fn statement_excludes_action(statement: &::serde_json::Value, action: &str) -> bool {
     statement
         .get("Action")
@@ -2763,39 +2764,15 @@ fn declared_names(declared: &::serde_json::Value) -> Option<Vec<&str>> {
 /// Whether an IAM resource pattern matches `value`.
 ///
 /// IAM resource patterns take two wildcards: `*` for any run of characters (including
-/// none) and `?` for exactly one. The match is anchored at both ends, and `*` backtracks,
-/// so a pattern with several of them matches the way IAM's does.
+/// none) and `?` for exactly one, anywhere in the pattern, and the match is anchored at
+/// both ends. A resource ARN is compared character for character, so the match is
+/// case-sensitive.
 fn arn_pattern_matches(pattern: &str, value: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let value: Vec<char> = value.chars().collect();
-    let (mut at_pattern, mut at_value) = (0usize, 0usize);
-    // Where the most recent `*` was, and how much of the value it had consumed, so a
-    // failed match can give it one more character and try again.
-    let mut star: Option<(usize, usize)> = None;
-    while at_value < value.len() {
-        let literal = at_pattern < pattern.len()
-            && (pattern[at_pattern] == '?' || pattern[at_pattern] == value[at_value]);
-        if literal {
-            at_pattern += 1;
-            at_value += 1;
-        } else if at_pattern < pattern.len() && pattern[at_pattern] == '*' {
-            star = Some((at_pattern, at_value));
-            at_pattern += 1;
-        } else if let Some((star_pattern, star_value)) = star {
-            at_pattern = star_pattern + 1;
-            at_value = star_value + 1;
-            star = Some((star_pattern, star_value + 1));
-        } else {
-            return false;
-        }
-    }
-    // The value is exhausted, so what is left of the pattern may only be wildcards that
-    // match nothing.
-    pattern[at_pattern..].iter().all(|glob| *glob == '*')
+    ::service_common::iam_authorization::wildcard_match(pattern, value, true)
 }
 
-/// Whether a statement's `Action` covers `action`, honouring the `*` wildcard IAM allows
-/// both on its own and as a trailing one (`service:*`).
+/// Whether a statement's `Action` covers `action`, under the wildcards IAM allows in an
+/// action pattern ([`action_name_matches`]).
 fn statement_names_action(statement: &::serde_json::Value, action: &str) -> bool {
     statement
         .get("Action")
@@ -2803,13 +2780,14 @@ fn statement_names_action(statement: &::serde_json::Value, action: &str) -> bool
         .is_some_and(|names| names.iter().any(|name| action_name_matches(name, action)))
 }
 
-/// Whether one declared action name covers `action`, honouring the `*` wildcard IAM
-/// allows both on its own and as a trailing one (`service:*`).
+/// Whether one declared action name covers `action`.
+///
+/// An action pattern takes the same two wildcards a resource pattern does — `*` for any
+/// run of characters (including none) and `?` for exactly one, anywhere in the pattern —
+/// and IAM compares an action name without regard to case, so a pattern that spells the
+/// action in another case covers it whether or not it also carries a wildcard.
 fn action_name_matches(name: &str, action: &str) -> bool {
-    match name.strip_suffix('*') {
-        Some(prefix) => action.starts_with(prefix),
-        None => name.eq_ignore_ascii_case(action),
-    }
+    ::service_common::iam_authorization::wildcard_match(name, action, false)
 }
 
 /// Whether a statement's `Principal` names everyone — the only principal an anonymous

@@ -44,7 +44,11 @@ const CDN_ROLE: &str = "arn:aws:iam::123456789012:role/cdn";
 /// against. Source: the egress seam reads the action from the request's method
 /// (`crate::service::egress_action`) — `mediapackagev2:GetObject` for a `GET` and
 /// `mediapackagev2:GetHeadObject` for a `HEAD`.
-const METHODS: &[(&str, &str)] = &[
+///
+/// `pub(crate)` because it is the ONE such pairing this crate's egress suites drive:
+/// `policy_action_patterns` reads the same two methods from here rather than carrying a
+/// second copy of them.
+pub(crate) const METHODS: &[(&str, &str)] = &[
     ("GET", "mediapackagev2:GetObject"),
     ("HEAD", "mediapackagev2:GetHeadObject"),
 ];
@@ -319,7 +323,10 @@ fn policy_with(deny: Value, action: &str) -> String {
 }
 
 /// The published URL of an endpoint's one HLS manifest.
-fn manifest_url(created: &Value) -> String {
+///
+/// `pub(crate)` with [`METHODS`] and [`other_action_for`]: the one reader of a created
+/// endpoint's manifest URL this crate's egress suites share.
+pub(crate) fn manifest_url(created: &Value) -> String {
     created
         .get("HlsManifests")
         .and_then(Value::as_array)
@@ -370,7 +377,7 @@ async fn fixtures(emulator: &Emulator) -> (String, String, String) {
 }
 
 /// The other action of the pair [`METHODS`] holds — the one this request does NOT need.
-fn other_action_for(action: &str) -> &'static str {
+pub(crate) fn other_action_for(action: &str) -> &'static str {
     METHODS
         .iter()
         .map(|(_method, candidate)| *candidate)
