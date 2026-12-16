@@ -48,3 +48,44 @@ Actual (emulator): no response at all; the run hangs to the cap. The 60 s value 
 4. Isolate the second wait: build a SigV4-signed POST policy form for the same bucket with success_action_status=201 and send a multipart/form-data POST (fields in order key, …, file) to the bucket URL WITH a client-side timeout set, so the hang is observable rather than blocking.
    Expected: HTTP 201 (or a 307 naming <Endpoint>), then HeadObject reporting the posted ContentLength.
 5. With both legs answering, confirm the form creation's event carries detail.reason 'POST Object', is withheld from the PutObject-scoped rule's queue over a hold of 3x the measured latency (queue depth 0), and that a subsequent PutObject still reaches the PutObject-scoped rule carrying only its own key.
+
+## Resolution
+
+Neither seam this report names holds a request or a delivery open. Both legs were driven end to
+end against this checkout:
+
+* in process, the whole scenario — the bucket, the `EventBridgeConfiguration` written and read
+  back, two reason-scoped rules with queue targets, a `PutObject`, a signed browser-form `POST`,
+  the read-back and both deliveries — completes in 0.42 s
+  (`core/router/tests/all/s3_form_post_upload_routes_by_event_bridge_reason`);
+* on the emulator a customer STARTS — the built binary, its own port, request authentication on,
+  reached over TLS, with the form carrying no `Authorization` header at all — the same scenario is
+  one leg of a seven-leg suite that finishes in 45.6 s
+  (`core/router/tests/all/s3_form_post_reason_rules_on_a_started_emulator`, run from
+  `cfn_deployed_pipeline_on_a_started_emulator`).
+
+So the form `POST` answers the `success_action_status` its policy admits, the object reads back,
+and each creation publishes ONE `Object Created` envelope whose `detail.reason` is the API that
+created it — `PutObject` for the `PUT` and `POST Object` for the form upload — which the rule
+pinning that reason receives and the rule pinning the other does not.
+
+What the replayed check diverges on is its OWN wall clock, as the three earlier reports of this
+same replay key also found. Its `_drain` helper polls with `WaitTimeSeconds=5`, and ten of its
+twelve receives are polls that are empty by construction — the queue each positive beat drains
+before and after its envelope, plus the two negative windows, which are empty against AWS too.
+That is about 50 s of waiting Amazon SQS is obliged to honour ("the duration (in seconds) for
+which the call waits for a message to arrive in the queue before returning",
+`ReceiveMessageRequest$WaitTimeSeconds`), beside the check's own `max(3L, 15 s)` quiet hold,
+against the replay harness's 60 s cap, while the check's own declared budget is 900 s. Nothing
+the emulator answers shortens those windows: a long poll here returns as soon as a send signals
+an arrival and otherwise exactly at the wait it was asked for, and the whole
+S3 -> EventBridge -> SQS hand-over arrives in about 12 ms.
+
+What this commit adds is the coverage that was missing for the member the check asserts and no
+suite pinned: the POSTED LENGTH, read back the way the check reads it.
+`services/service-com-amazonaws-s3-amazons3/tests/all/post_object_stored_length.rs` holds one
+EventBridge-enabled bucket's form uploads against `HeadObject`'s `Content-Length`, `GetObject`'s
+own bytes and the creation envelope's `detail.object.size`, over five payloads — none at all, one
+byte, bytes carrying CRLF line ends, bytes whose lines open with the two hyphens a part delimiter
+opens with, and a multi-kibibyte file — each submitted with `key` first and the file last, which
+is the field order the replayed check writes.
