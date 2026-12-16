@@ -42,6 +42,14 @@ pub struct StateTest<'a> {
     /// iterations that failed during the Map state invocation", which is what the
     /// state's tolerated-failure threshold is weighed against.
     pub map_iteration_failures: Option<u64>,
+    /// `stateConfiguration.mapItemReaderData`: "The data read by ItemReader in
+    /// Distributed Map states as found in its original source".
+    ///
+    /// A `Map` state that declares an `ItemReader` iterates a DATASET rather than its own
+    /// input, and this member is that dataset's own bytes: the request supplies what the
+    /// reader read, so the state's iterations are derived from it and nothing is read for
+    /// them.
+    pub map_item_reader_data: Option<&'a str>,
     /// `stateConfiguration.retrierRetryCount`: "The number of retry attempts that
     /// have occurred for the state's Retry that applies to the mocked error", which
     /// is what decides whether the state's failure is still RETRIABLE.
@@ -506,17 +514,24 @@ impl Interpreter<'_> {
     /// [`Interpreter::batched_items`]), so what the stages report is the documents this
     /// state's iterations would be handed.
     ///
-    /// Nothing is RUN for them and nothing fails for them: the iteration itself is the
-    /// invocation the request's `mock` stands in for, so a state whose items are not
-    /// its own input to derive — one whose `ItemReader` names a dataset, one whose
-    /// `ItemsPath` points at no array, one whose template cannot be rendered — reports
-    /// the stages it has and no more, rather than failing for a stage nothing was
-    /// iterated at.
+    /// A state whose items are a DATASET its `ItemReader` names derives them from the
+    /// data the request supplied for that reader — "the data read by ItemReader in
+    /// Distributed Map states as found in its original source"
+    /// ([`StateTest::map_item_reader_data`]) — read as that reader's own `ReaderConfig`
+    /// says the dataset is written ([`Interpreter::supplied_dataset_items`]). The data
+    /// IS what the read delivered, so nothing is read for it.
+    ///
+    /// Nothing is RUN for the items and nothing fails for them: the iteration itself is
+    /// the invocation the request's `mock` stands in for, so a state whose items are not
+    /// there to derive — one whose `ItemReader` names a dataset the request supplied
+    /// none of, one whose `ItemsPath` points at no array, one whose template cannot be
+    /// rendered — reports the stages it has and no more, rather than failing for a stage
+    /// nothing was iterated at.
     ///
     /// `afterItemsPointer` is reported for none of them: an `ItemsPointer` selects the
-    /// array to iterate inside the dataset an `ItemReader` names, and reading that
-    /// dataset is part of the invocation the request's `mock` stands in for, so no
-    /// stage of this report resolves one.
+    /// array to iterate inside the dataset an `ItemReader` names, and that selection is
+    /// part of the read the data stands for rather than a stage of the state's own data
+    /// flow.
     fn map_inspection(
         &mut self,
         test: &StateTest<'_>,
@@ -526,15 +541,21 @@ impl Interpreter<'_> {
         inspection: &mut Inspection,
     ) -> MapBounds {
         let state = test.state;
-        // The bounds the state DECLARES are the ones it is reported under: a bound the
-        // definition leaves out names no value for this state, so nothing is reported
-        // for it.
+        // A tolerated-failure threshold is reported as the state DECLARES it: the member
+        // the definition leaves out names no threshold for this state, so nothing is
+        // reported for it.
         let tolerated_count = self.declared_bound(state, language, "ToleratedFailureCount", effective, context);
         let tolerated_percentage =
             self.declared_bound(state, language, "ToleratedFailurePercentage", effective, context);
-        inspection.max_concurrency = self
-            .declared_bound(state, language, "MaxConcurrency", effective, context)
-            .map(reported_bound);
+        // "The max concurrency of the Map state" is the concurrency the state RUNS
+        // under, which every `Map` state has whether or not it writes the member down:
+        // "MaxConcurrency ... its default value is 0, which places no limit on
+        // parallelism", so a definition that declares none is reported at that default
+        // rather than at no value at all.
+        inspection.max_concurrency = Some(reported_bound(
+            self.declared_bound(state, language, "MaxConcurrency", effective, context)
+                .unwrap_or(UNLIMITED_CONCURRENCY),
+        ));
         inspection.tolerated_failure_count = tolerated_count.map(reported_bound);
         inspection.tolerated_failure_percentage = tolerated_percentage.map(|share| share as f32);
         let mut bounds = MapBounds {
@@ -550,19 +571,28 @@ impl Interpreter<'_> {
             tolerant: tolerated_count.is_some() || tolerated_percentage.is_some(),
         };
         // "ItemReader — specifies a dataset and its location": a state that declares
-        // one iterates THAT dataset rather than anything its own input carries, and
-        // reading it is part of the invocation the mock stands in for, so no stage of
-        // its items is derived here.
-        if state.contains_key("ItemReader") {
-            return bounds;
-        }
-        let Ok(items) = self.map_items(test.name, state, language, effective, context) else {
+        // one iterates THAT dataset rather than anything its own input carries, so its
+        // items are the ones the DATA the request supplied for that reader holds. A
+        // state given no such data has nothing read and nothing to derive, the read
+        // being part of the invocation the mock stands in for.
+        let reader = state.get("ItemReader");
+        let derived = match reader {
+            Some(reader) => {
+                let Some(data) = test.map_item_reader_data else {
+                    return bounds;
+                };
+                self.supplied_dataset_items(test.name, reader, language, data, effective, context)
+            }
+            None => self.map_items(test.name, state, language, effective, context),
+        };
+        let Ok(items) = derived else {
             return bounds;
         };
         // "The effective input after the ItemsPath filter is applied. Not populated
         // when the QueryLanguage is JSONata" — and a state whose items are its own
-        // `Items` member passes them through no such filter at all.
-        if language != JSONATA && !state.contains_key("Items") {
+        // `Items` member, or the dataset its `ItemReader` names, passes them through no
+        // such filter at all.
+        if language != JSONATA && !state.contains_key("Items") && reader.is_none() {
             inspection.after_items_path = self.listed(&items);
         }
         // "An array containing the inputs for each Map iteration, transformed by the
@@ -1016,6 +1046,11 @@ const MAP_STATE_TYPE: &str = "Map";
 /// the rule rather than either of them.
 pub(super) const MAP_ITERATION_FAILURES_PAST_ITERATIONS: &str =
     "Map iteration failure count must be less than or equal to the number of Map iterations";
+
+/// The figure `MaxConcurrency` carries when a `Map` state declares none: "MaxConcurrency
+/// … its default value is 0, which places no limit on parallelism", so the state runs
+/// under that default and reports it.
+const UNLIMITED_CONCURRENCY: f64 = 0.0;
 
 /// `number` as the modelled 32-bit integer an inspection bound is reported through.
 ///

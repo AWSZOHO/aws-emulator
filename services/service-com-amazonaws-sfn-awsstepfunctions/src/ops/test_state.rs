@@ -562,6 +562,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "mock.result",
                 input.mock.as_ref().and_then(|mock| mock.result.as_deref()),
             ),
+            (
+                "stateConfiguration.mapItemReaderData",
+                input
+                    .state_configuration
+                    .as_ref()
+                    .and_then(|configuration| configuration.map_item_reader_data.as_deref()),
+            ),
         ] {
             let Some(value) = value else {
                 continue;
@@ -847,6 +854,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|configuration| configuration.map_iteration_failure_count)
             .and_then(|count| u64::try_from(count).ok());
 
+        // "The data read by ItemReader in Distributed Map states as found in its
+        // original source": a `Map` state that declares an `ItemReader` iterates a
+        // DATASET rather than its own input, and this member IS that dataset — so the
+        // state's iterations are derived from it, read as the reader's own
+        // `ReaderConfig` says the dataset is written, and nothing is read for them.
+        let map_item_reader_data = input
+            .state_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.map_item_reader_data.clone());
+
         // "The name of the state from which an error originates when an error is
         // mocked for a Map or Parallel state": the state it names has to be one the
         // submitted definition declares, so a name no state of it carries is refused
@@ -935,6 +952,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     mock: mock.as_ref(),
                     mock_result: mock_result.as_deref(),
                     map_iteration_failures,
+                    map_item_reader_data: map_item_reader_data.as_deref(),
                     retries_taken,
                     variables: variables.as_ref(),
                     definition_language: definition_language.as_ref(),

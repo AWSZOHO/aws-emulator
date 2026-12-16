@@ -670,10 +670,52 @@ impl Reader {
     /// Asked BEFORE the items are built, so a dataset holding more than the reader
     /// delivers is never materialised past the bound.
     fn limit(&self) -> usize {
-        match self.max_items {
-            0 => MAX_ITEMS,
-            declared => declared.min(MAX_ITEMS),
-        }
+        delivered_limit(self.max_items)
+    }
+}
+
+/// How many items a reader whose `MaxItems` resolved to `max_items` may deliver at
+/// most: that figure under this emulator's own ceiling, and the ceiling alone for the
+/// member's own default of `0` ("every item the dataset holds").
+fn delivered_limit(max_items: usize) -> usize {
+    match max_items {
+        0 => MAX_ITEMS,
+        declared => declared.min(MAX_ITEMS),
+    }
+}
+
+/// The items DATA a caller supplied for this `reader` holds, with nothing read for it.
+///
+/// The dataset is in hand, so neither its location nor the call that would have
+/// delivered it bears on what its items are: only how the reader's own `ReaderConfig`
+/// says that data is WRITTEN decides them — a `CSV` dataset's rows (the member's own
+/// default), the elements of a `JSON` dataset's array (or of the array its
+/// `ItemsPointer` selects inside the document), or a `JSONL` dataset's lines. A reader
+/// whose `Resource` names the LISTING of a bucket holds "a JSON array of Amazon S3
+/// object metadata items" instead, which is the form such data is read in.
+///
+/// `max_items` is what `MaxItems` (or `MaxItemsPath`) resolved to, bounding how many
+/// items the data delivers exactly as it bounds a dataset that was read.
+pub fn supplied_items(
+    state: &str,
+    reader: &Value,
+    data: &str,
+    max_items: usize,
+) -> Result<Vec<Value>, Failed> {
+    let empty = Map::new();
+    let members = reader.as_object().unwrap_or(&empty);
+    let config = members
+        .get("ReaderConfig")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let limit = delivered_limit(max_items);
+    if members.get("Resource").and_then(Value::as_str) == Some(LIST_OBJECTS_RESOURCE) {
+        return elements(state, data, None, limit);
+    }
+    match input_type(state, config)? {
+        InputType::Csv => rows(state, data, &csv_reading(state, config)?, limit),
+        InputType::Json => elements(state, data, items_pointer(state, config)?.as_deref(), limit),
+        InputType::JsonLines => lines(state, data, limit),
     }
 }
 

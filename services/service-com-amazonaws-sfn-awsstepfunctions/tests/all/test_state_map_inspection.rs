@@ -10,9 +10,11 @@
 //! 1. a `Map` state's `inspectionData` carries the stages its items pass through —
 //!    `afterItemsPath` (the effective input after the `ItemsPath` filter),
 //!    `afterItemSelector` (the input each iteration is handed), `afterItemBatcher` (the
-//!    batches a declared `ItemBatcher` groups them into) — and the bounds the state
-//!    DECLARES (`maxConcurrency`, `toleratedFailureCount`, `toleratedFailurePercentage`);
-//!    a state of any other type, and a bound the definition leaves out, carry none;
+//!    batches a declared `ItemBatcher` groups them into) — the concurrency it runs under
+//!    (`maxConcurrency`, the language's own default of `0` for a definition declaring
+//!    none) and the failure thresholds it DECLARES (`toleratedFailureCount`,
+//!    `toleratedFailurePercentage`); a state of any other type carries none of them, and
+//!    so does a threshold the definition leaves out;
 //! 2. a `Map` state whose failed-iteration count goes PAST the tolerated-failure
 //!    threshold it declared fails with `States.ExceedToleratedFailureThreshold` and the
 //!    service's fixed sentence for the breach, superseding whatever the iterations
@@ -185,7 +187,10 @@ async fn a_map_state_reports_its_iteration_stages_and_the_bounds_it_declares() {
                 ("afterItemBatcher", None),
             ],
             bounds: vec![
-                ("maxConcurrency", None),
+                // "MaxConcurrency … its default value is 0, which places no limit on
+                // parallelism": the state runs under that default, which is what the
+                // concurrency of a state declaring none is.
+                ("maxConcurrency", Some(0.0)),
                 ("toleratedFailureCount", None),
                 ("toleratedFailurePercentage", None),
             ],
@@ -199,7 +204,7 @@ async fn a_map_state_reports_its_iteration_stages_and_the_bounds_it_declares() {
                 ("afterItemsPath", None),
                 ("afterItemSelector", Some(r#"[{"n":1}, {"n":2}]"#)),
             ],
-            bounds: vec![("maxConcurrency", None)],
+            bounds: vec![("maxConcurrency", Some(0.0))],
         },
         MapStageCase {
             case: "an ItemBatcher groups the selected items into the batches iterated",

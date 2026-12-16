@@ -18,7 +18,8 @@
 //! member and the requirement and states no value at all.
 //!
 //! The rows span what the rule generalises over: which member carries the payload (a
-//! top-level one, and the mocked result nested inside its own structure), and HOW the value
+//! top-level one, and the mocked result and the Distributed-Map item reader's data nested
+//! inside their own structures), and HOW the value
 //! sits against the bound — inside it, exactly on it, one byte past it, and the two cases a
 //! character count cannot tell apart from those (a multi-byte document of fewer CHARACTERS
 //! than the bound whose UTF-8 encoding is past it, and one whose encoding is inside it).
@@ -96,6 +97,13 @@ fn request(member: &str, document: &str) -> Value {
             "context": document,
             "mock": { "result": r#"{"Payload":{"sum":1}}"#, "fieldValidationMode": "NONE" },
         }),
+        // "The data read by ItemReader in Distributed Map states as found in its original
+        // source", nested in the tested state's configuration: the document is padding
+        // rather than a dataset, and what the row is about is the SIZE of it.
+        "stateConfiguration.mapItemReaderData" => json!({
+            "definition": STATE,
+            "stateConfiguration": { "mapItemReaderData": document },
+        }),
         other => {
             let mut body = json!({ "definition": STATE });
             body[other] = json!(document);
@@ -110,7 +118,13 @@ fn request(member: &str, document: &str) -> Value {
 async fn a_tested_states_documents_are_bounded_by_their_size_in_utf8_bytes() {
     let emulator = Emulator::new();
 
-    for member in ["input", "variables", "context", "mock.result"] {
+    for member in [
+        "input",
+        "variables",
+        "context",
+        "mock.result",
+        "stateConfiguration.mapItemReaderData",
+    ] {
         // (case, the document, accepted?)
         let documents: Vec<(String, String, bool)> = vec![
             (

@@ -3300,20 +3300,48 @@ impl Interpreter<'_> {
             Some(template) => self.render_selector(language, template, effective, context)?,
             None => Value::Object(Map::new()),
         };
-        // "MaxItems — limits the number of data items passed", and `MaxItemsPath` reads
-        // that figure from the state's input instead: one member of the reader's
-        // `ReaderConfig`, resolved the same way every other numeric member of a state
-        // is.
+        let max_items = self.reader_max_items(reader, language, effective, context)?;
+        let dataset = super::super::item_reader::read(name, reader, &parameters, max_items)
+            .map_err(reported)?;
+        dataset.items(name, self.tasks).map_err(reported)
+    }
+
+    /// The items the DATA a caller supplied for a `Map` state's `ItemReader` holds,
+    /// with nothing read for it.
+    ///
+    /// The dataset is in hand, so its location is not resolved and no call is made for
+    /// it: how the reader's own `ReaderConfig` says the data is written is what decides
+    /// its items ([`super::super::item_reader::supplied_items`]), under the same
+    /// `MaxItems` bound a dataset that WAS read is delivered under.
+    pub(super) fn supplied_dataset_items(
+        &self,
+        name: &str,
+        reader: &Value,
+        language: &'static str,
+        data: &str,
+        effective: &Value,
+        context: &Value,
+    ) -> Result<Vec<Value>, Failure> {
+        let max_items = self.reader_max_items(reader, language, effective, context)?;
+        super::super::item_reader::supplied_items(name, reader, data, max_items).map_err(reported)
+    }
+
+    /// "MaxItems — limits the number of data items passed", and `MaxItemsPath` reads
+    /// that figure from the state's input instead: one member of the reader's
+    /// `ReaderConfig`, resolved the same way every other numeric member of a state is.
+    fn reader_max_items(
+        &self,
+        reader: &Value,
+        language: &'static str,
+        effective: &Value,
+        context: &Value,
+    ) -> Result<usize, Failure> {
         let empty = Map::new();
         let config = reader
             .get("ReaderConfig")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
-        let max_items =
-            self.number_member(config, language, "MaxItems", effective, context, 0.0)? as usize;
-        let dataset = super::super::item_reader::read(name, reader, &parameters, max_items)
-            .map_err(reported)?;
-        dataset.items(name, self.tasks).map_err(reported)
+        Ok(self.number_member(config, language, "MaxItems", effective, context, 0.0)? as usize)
     }
 
     /// Write the results of the Map Run `map_run_arn` where the state's `ResultWriter`
