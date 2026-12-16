@@ -393,8 +393,15 @@ impl ShellSession {
         let Some(filter) = Filter::read(name, arguments) else {
             return self.config.statuses.could_not_run;
         };
+        // The file operand is read as the BYTES it holds, which is what a file of a machine's
+        // storage holds: the utilities whose answer follows from those bytes compute over them
+        // ([`super::posix_shell_text_filters::Filter::perform_over`]), so a file an object
+        // transfer left digests to the object's own digest. Standard input is read the same
+        // way, since the FILE a redirection names is the same file a named operand is; a
+        // here-document and the stage before this command in a pipeline carry this session's
+        // own text, so their bytes are that text's.
         let (label, input) = match filter.file() {
-            Some(path) => match self.read_path(path) {
+            Some(path) => match self.read_path_bytes(path) {
                 Some(held) => (path.to_string(), held),
                 None => {
                     let _ = self.write_stderr(
@@ -404,12 +411,12 @@ impl ShellSession {
                     return self.config.statuses.failure;
                 }
             },
-            None => match self.read_standard_input(name, redirections) {
+            None => match self.read_standard_input_bytes(name, redirections) {
                 Ok(input) => (STANDARD_INPUT_LABEL.to_string(), input),
                 Err(status) => return status,
             },
         };
-        let written = match filter.perform(&label, &input) {
+        let written = match filter.perform_over(&label, &input) {
             Ok(performed) => performed,
             // An input the utility cannot compute over: what it writes about it goes to
             // standard error, and nothing is written to standard output.

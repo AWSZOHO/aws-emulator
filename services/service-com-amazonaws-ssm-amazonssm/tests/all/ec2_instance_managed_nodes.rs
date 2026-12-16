@@ -292,6 +292,22 @@ impl Emulator {
         body: &str,
         content_type: &str,
     ) -> (u16, String) {
+        let (status, answered) = self
+            .s3_bytes(method, path, body.as_bytes(), content_type)
+            .await;
+        (status, String::from_utf8_lossy(&answered).to_string())
+    }
+
+    /// [`Self::s3`] carrying the payload's own BYTES and answering the response's own bytes —
+    /// for a case whose object is no text at all, which a `String` could not carry through this
+    /// seam unchanged.
+    pub(crate) async fn s3_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> (u16, Vec<u8>) {
         let host = format!("s3.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method(method)
@@ -299,11 +315,11 @@ impl Emulator {
             .header("host", host)
             .header("content-type", content_type)
             .header("authorization", authorization("s3", REGION))
-            .body(Bytes::from(body.to_owned()))
+            .body(Bytes::copy_from_slice(body))
             .expect("a well-formed request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        (status, String::from_utf8_lossy(response.body()).to_string())
+        (status, response.body().to_vec())
     }
 
     /// One Amazon S3 `HEAD` of `path`: the status, the `Content-Length` the object reports and

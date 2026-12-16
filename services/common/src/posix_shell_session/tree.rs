@@ -68,29 +68,60 @@ impl ShellSession {
     /// command after it in the same pipeline reads nothing rather than the same bytes twice.
     /// There is no terminal behind this: a command with neither reads nothing at all.
     pub(super) fn standard_input(&mut self, redirections: &Redirections) -> Option<String> {
+        // ONE reading of what standard input carries ([`Self::standard_input_bytes`]), as the
+        // TEXT those bytes spell: a session's streams carry text, so this is what a command
+        // reading them is handed.
+        self.standard_input_bytes(redirections)
+            .map(|held| String::from_utf8_lossy(&held).into_owned())
+    }
+
+    /// [`Self::standard_input`] as the BYTES it carries, for a utility whose answer follows from
+    /// those bytes ([`super::posix_shell_text_filters::Filter::perform_over`]).
+    ///
+    /// The FILE an input redirection names is read as the bytes it holds — `sha256sum < FILE`
+    /// reads the same file `sha256sum FILE` does — while a here-document and the stage before
+    /// this command in a pipeline carry this session's own text, so their bytes are that text's.
+    pub(super) fn standard_input_bytes(
+        &mut self,
+        redirections: &Redirections,
+    ) -> Option<Vec<u8>> {
         // The text a here-document or here-string carries IS the input, and it is the
         // command's own: nothing of the tree is read for it.
         if let Some(text) = redirections.input_text.clone() {
-            return Some(text);
+            return Some(text.into_bytes());
         }
         if let Some(path) = redirections.input.clone() {
-            return self.read_path(&path);
+            return self.read_path_bytes(&path);
         }
-        self.piped_input.take()
+        self.piped_input.take().map(String::into_bytes)
     }
 
     /// [`Self::standard_input`] for the utilities that READ it, with the status to answer when
-    /// there is nothing to read: the utility's own failure for a file standard input was
-    /// redirected from that the tree holds nothing at — reported on standard error in the
-    /// utility's own wording, as a named file is — and a command that could not run when there
-    /// was no input at all, since there is no terminal behind it here.
+    /// there is nothing to read ([`Self::read_standard_input_bytes`], where those two cases are
+    /// worded), as the text those bytes spell.
     pub(super) fn read_standard_input(
         &mut self,
         name: &str,
         redirections: &Redirections,
     ) -> Result<String, i32> {
+        // ONE reading, and one wording of the two cases there is nothing to read in
+        // ([`Self::read_standard_input_bytes`]), as the text those bytes spell.
+        self.read_standard_input_bytes(name, redirections)
+            .map(|held| String::from_utf8_lossy(&held).into_owned())
+    }
+
+    /// [`Self::read_standard_input`] as the BYTES it carries ([`Self::standard_input_bytes`]):
+    /// the one place the two nothing-to-read cases are worded — the utility's own failure for a
+    /// file standard input was redirected from that the tree holds nothing at, reported on
+    /// standard error in the utility's own wording as a named file is, and a command that could
+    /// not run when there was no input at all.
+    pub(super) fn read_standard_input_bytes(
+        &mut self,
+        name: &str,
+        redirections: &Redirections,
+    ) -> Result<Vec<u8>, i32> {
         let redirected = redirections.input.clone();
-        match self.standard_input(redirections) {
+        match self.standard_input_bytes(redirections) {
             Some(input) => Ok(input),
             None => match redirected {
                 Some(path) => {

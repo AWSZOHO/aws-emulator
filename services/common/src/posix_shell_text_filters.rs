@@ -107,6 +107,15 @@
 //! `base64`) — which is what the images these sessions stand for carry — and POSIX for `wc`,
 //! `cut`, `head`, `tail`, `sort`, `uniq` and `tr`.
 //!
+//! # Bytes, where the answer is of the bytes
+//!
+//! The utilities above divide in two. A DIGEST, the BYTE COUNT, the BASE64 of the input and a
+//! DUMP of it answer about the bytes the input HOLDS, so they are computed over those bytes
+//! ([`Filter::perform_over`]) — a file holding an object a transfer fetched digests to that
+//! object's own digest, whatever is in it. Every other utility here answers in LINES, which are
+//! text, so it is handed the text those bytes spell: a session's streams carry text, so a stage
+//! that would write bytes to the next one has nowhere to put them either way.
+//!
 //! # What is NOT performed
 //!
 //! Only forms whose output follows from the input alone, and ONE input at a time:
@@ -639,33 +648,60 @@ impl Filter {
     /// `Err` is what the utility writes to standard ERROR for an input it cannot compute over,
     /// which is a failed invocation rather than one that wrote nothing.
     pub fn perform(&self, label: &str, input: &str) -> Result<Selection, String> {
+        self.perform_over(label, input.as_bytes())
+    }
+
+    /// [`Self::perform`] over the BYTES the input holds, for an input that is no text at all —
+    /// the file of a machine's storage a transfer left, which holds an object's own bytes
+    /// whatever is in them.
+    ///
+    /// ONE reading of the input per utility, and the split between the two kinds of answer is
+    /// made here and nowhere else: a message digest, the byte count, the Base64 of the input and
+    /// a dump of it answer about the BYTES, so they are computed over them; every other utility
+    /// answers in LINES, which are text, so it is handed the text those bytes spell
+    /// (`lines` below, built only for the arm that reads it).
+    pub fn perform_over(&self, label: &str, input: &[u8]) -> Result<Selection, String> {
+        let lines = || String::from_utf8_lossy(input);
         Ok(match &self.work {
-            Work::Count(count) => {
-                let counted = counted(*count, input);
-                // The count alone for standard input; the count and the file's name for a file
-                // operand, which is the form the utility writes for one.
-                Selection::wrote(match self.file.as_deref() {
-                    Some(_) => format!("{counted} {label}\n"),
-                    None => format!("{counted}\n"),
-                })
-            }
-            Work::Cut(portion) => Selection::wrote(cut_lines(portion, input)),
-            Work::Head(extent) => Selection::wrote(head_of(*extent, input)),
-            Work::Tail(extent) => Selection::wrote(tail_of(*extent, input)),
-            Work::Sort(work) => Selection::wrote(sorted(*work, input)),
-            Work::Uniq(work) => Selection::wrote(uniq_lines(*work, input)),
-            Work::Translate(work) => Selection::wrote(translated(work, input)),
             Work::Digest(digester) => {
                 Selection::wrote(format!("{}  {label}\n", digest_of(*digester, input)))
             }
-            Work::Base64(work) => Selection::wrote(base64_performed(*work, input)?),
-            Work::Grep(work) => grep_performed(work, input)?,
-            Work::Paste(work) => Selection::wrote(pasted(work, input)),
-            Work::Calculate => Selection::wrote(calculated(label, input)?),
-            Work::Dump(work) => Selection::wrote(dumped(*work, input.as_bytes())),
-            Work::Reverse => Selection::wrote(reversed_lines(input)),
-            Work::Edit(script) => Selection::wrote(script.performed(input)?),
+            Work::Dump(work) => Selection::wrote(dumped(*work, input)),
+            // "print the byte counts": the bytes the input HOLDS, and not the characters a text
+            // rendering of them would spell. Its other counts are of those characters, of the
+            // newlines they carry and of the words they spell, which are the text's.
+            Work::Count(Count::Bytes) => Selection::wrote(self.counted_line(label, input.len())),
+            Work::Count(count) => {
+                Selection::wrote(self.counted_line(label, counted(*count, &lines())))
+            }
+            // The ENCODING is of those bytes; a DECODE reads the encoding's own text, which is
+            // Base64 alphabet or the utility's own failure.
+            Work::Base64(work) if !work.decode => {
+                Selection::wrote(base64_encoded_bytes(*work, input))
+            }
+            Work::Base64(work) => Selection::wrote(base64_performed(*work, &lines())?),
+            Work::Cut(portion) => Selection::wrote(cut_lines(portion, &lines())),
+            Work::Head(extent) => Selection::wrote(head_of(*extent, &lines())),
+            Work::Tail(extent) => Selection::wrote(tail_of(*extent, &lines())),
+            Work::Sort(work) => Selection::wrote(sorted(*work, &lines())),
+            Work::Uniq(work) => Selection::wrote(uniq_lines(*work, &lines())),
+            Work::Translate(work) => Selection::wrote(translated(work, &lines())),
+            Work::Grep(work) => grep_performed(work, &lines())?,
+            Work::Paste(work) => Selection::wrote(pasted(work, &lines())),
+            Work::Calculate => Selection::wrote(calculated(label, &lines())?),
+            Work::Reverse => Selection::wrote(reversed_lines(&lines())),
+            Work::Edit(script) => Selection::wrote(script.performed(&lines())?),
         })
+    }
+
+    /// What `wc` writes for the count it made: the count alone for standard input, and the
+    /// count and the file's name for a file operand, which is the form the utility writes for
+    /// one.
+    fn counted_line(&self, label: &str, counted: usize) -> String {
+        match self.file.as_deref() {
+            Some(_) => format!("{counted} {label}\n"),
+            None => format!("{counted}\n"),
+        }
     }
 }
 
@@ -856,7 +892,7 @@ fn base64_performed(work: Base64Work, input: &str) -> Result<String, String> {
     if work.decode {
         return base64_decoded(work, input);
     }
-    Ok(base64_encoded(work, input))
+    Ok(base64_encoded_bytes(work, input.as_bytes()))
 }
 
 /// The Base64 encoding of `input`, wrapped as the invocation asks.
@@ -865,10 +901,14 @@ fn base64_performed(work: Base64Work, input: &str) -> Result<String, String> {
 /// and each is ended by the newline the utility writes; a width of `0` disables the wrapping
 /// and the whole encoding is one line. An EMPTY input encodes to nothing, so nothing is
 /// written for it — not even a line ending.
-fn base64_encoded(work: Base64Work, input: &str) -> String {
+///
+/// The encoding is of the BYTES the input holds, which is what the utility encodes: "base64
+/// encode or decode FILE, or standard input" reads a file as the bytes it holds, so an input
+/// that is no text at all encodes to what a client decodes those same bytes back out of.
+fn base64_encoded_bytes(work: Base64Work, input: &[u8]) -> String {
     use ::base64::Engine as _;
 
-    let encoded = ::base64::engine::general_purpose::STANDARD.encode(input.as_bytes());
+    let encoded = ::base64::engine::general_purpose::STANDARD.encode(input);
     if encoded.is_empty() {
         return String::new();
     }
@@ -2359,10 +2399,15 @@ fn digester_named(name: &str) -> Option<Digester> {
         .map(|(_, digester)| *digester)
 }
 
-/// The lowercase hexadecimal digest of `input` under `digester`'s own algorithm, computed by
-/// the maintained implementation of it rather than by anything written here.
-fn digest_of(digester: Digester, input: &str) -> String {
-    let bytes = input.as_bytes();
+/// The lowercase hexadecimal digest of the BYTES `input` holds under `digester`'s own
+/// algorithm, computed by the maintained implementation of it rather than by anything written
+/// here.
+///
+/// "Print or check SHA256 (256-bit) checksums" is a digest of what the input HOLDS, so an input
+/// whose bytes are no text at all digests to the value a client computes over those same bytes
+/// — never to the digest of a text rendering of them.
+fn digest_of(digester: Digester, input: &[u8]) -> String {
+    let bytes = input;
     match digester {
         Digester::Md5 => {
             let mut hasher = ::md5::Md5::new();
@@ -2905,6 +2950,92 @@ mod tests {
             assert_eq!(
                 written.written, expected,
                 "case {case:?}: expected {expected:?}, got {written:?}"
+            );
+        }
+    }
+
+    /// RULE: a utility whose answer follows from its input's BYTES — a message digest, the byte
+    /// count, the Base64 of them, the dump of them — computes that answer over the bytes the
+    /// input HOLDS, so an input that is no text at all answers exactly what a client computes
+    /// over those same bytes.
+    ///
+    /// The rows differ along what the rule generalises over: what the input holds — a byte
+    /// outside UTF-8 alone, a zero byte between text, a lone continuation byte, the whole byte
+    /// range an object's bytes are drawn from, and that range twice over, which is more than one
+    /// digest block.
+    #[test]
+    fn a_utility_of_the_bytes_answers_over_the_bytes_the_input_holds() {
+        use ::base64::Engine as _;
+
+        // The whole byte range, which is what the bytes of an object are drawn from.
+        let every_byte: Vec<u8> = (0..=u8::MAX).collect();
+        let rows: Vec<(&str, Vec<u8>)> = vec![
+            ("one byte outside UTF-8", vec![0xff]),
+            ("a zero byte between text", b"a\0b".to_vec()),
+            ("a lone continuation byte", vec![b'a', 0x80, b'b']),
+            ("the whole byte range", every_byte.clone()),
+            (
+                "the byte range twice over",
+                [every_byte.as_slice(), every_byte.as_slice()].concat(),
+            ),
+        ];
+        /// The file name every row's input is read from, which the utilities name in what they
+        /// write.
+        const PAYLOAD: &str = "payload.bin";
+        for (case, input) in rows {
+            // What `name` writes for `input`, as the file operand form a script reads a file
+            // of a machine's storage with.
+            let performed = |name: &str, arguments: Vec<String>, input: &[u8]| -> String {
+                let filter = Filter::read(name, &arguments).unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {name} {arguments:?} to be a form this \
+                            module performs")
+                });
+                filter
+                    .perform_over(PAYLOAD, input)
+                    .unwrap_or_else(|refusal| {
+                        panic!("case {case:?}: expected an output, got the refusal {refusal:?}")
+                    })
+                    .written
+            };
+
+            // Every digest of the family is the digest of those bytes, computed here by the
+            // same maintained implementation a client computing it itself would use.
+            for (name, digester) in DIGEST_COMMANDS {
+                let expected = digest_of(digester, &input);
+                let written = performed(name, words(&[PAYLOAD]), &input);
+                assert_eq!(
+                    written,
+                    format!("{expected}  {PAYLOAD}\n"),
+                    "case {case:?}: expected {name} to digest the {} bytes the input holds, got \
+                     {written:?}",
+                    input.len()
+                );
+            }
+
+            // `wc -c` counts the bytes it holds, not the characters a text rendering of them
+            // would spell.
+            let counted = performed("wc", words(&["-c", PAYLOAD]), &input);
+            assert_eq!(
+                counted,
+                format!("{} {PAYLOAD}\n", input.len()),
+                "case {case:?}: expected the byte count of the input, got {counted:?}"
+            );
+
+            // The Base64 is what a decoder reads those same bytes back out of.
+            let encoded = performed("base64", words(&["-w0", PAYLOAD]), &input);
+            assert_eq!(
+                encoded.trim_end_matches('\n'),
+                ::base64::engine::general_purpose::STANDARD.encode(&input),
+                "case {case:?}: expected the encoding of the input's own bytes, got {encoded:?}"
+            );
+
+            // And the dump names every byte of it: the count it writes is the input's own.
+            let dumped = performed(DUMP_COMMAND, words(&["-An", "-tx1", "-v", PAYLOAD]), &input);
+            let written: Vec<&str> = dumped.split_whitespace().collect();
+            assert_eq!(
+                written.len(),
+                input.len(),
+                "case {case:?}: expected one unit per byte of the input, got {dumped:?}"
             );
         }
     }
