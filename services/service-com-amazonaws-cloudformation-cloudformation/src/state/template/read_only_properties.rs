@@ -117,7 +117,10 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     // A VPC LINK publishes the `VpcLinkId` `CreateVpcLink` answered; what a declaration states
     // is the link's name, description, tags and the load balancers it reaches. A DOCUMENTATION
     // PART publishes the `DocumentationPartId` `CreateDocumentationPart` answered; what a
-    // declaration states is the api, the location inside it and the content.
+    // declaration states is the api, the location inside it and the content. That part id is the
+    // one read-only property of these types this emulator records the type's own handler
+    // REFUSING a declaration for ([`REFUSED_READ_ONLY_PROPERTIES`]), so it stays in the document
+    // for that refusal to be made of.
     ReadOnlyProperties {
         resource_type: super::APIGATEWAY_VPC_LINK,
         read_only: &["VpcLinkId"],
@@ -569,7 +572,9 @@ mod tests {
     /// value (text, a number, an intrinsic), a declaration carrying nothing else, and the two
     /// types that STATE one of those names as a settable property of their own — a method's
     /// `AuthorizerId`, which names the authorizer the method uses, and a stage's
-    /// `DeploymentId`, which names the snapshot it serves.
+    /// `DeploymentId`, which names the snapshot it serves. The one of these types whose own
+    /// handler REFUSES the declaration instead of ignoring the identifier is a documentation
+    /// part, which `a_read_only_property_a_handler_refuses_is_kept_for_that_refusal` covers.
     #[test]
     fn an_api_gateway_assigned_identifier_is_left_out_of_the_deployed_document() {
         use crate::state::provisioning::apigateway_rest_api::{APIGATEWAY_METHOD, APIGATEWAY_STAGE};
@@ -739,6 +744,18 @@ mod tests {
                 super::super::APPSYNC_API_KEY,
                 json!({"ApiId": "anapiid", "ApiKey": "da2-x", "Arn": "arn:aws:appsync:::x"}),
                 json!({"ApiId": "anapiid"}),
+            ),
+            (
+                "a documentation part carrying that id as something other than text",
+                super::super::APIGATEWAY_DOCUMENTATION_PART,
+                json!({"RestApiId": "a1b2c3", "DocumentationPartId": {"Ref": "Other"}}),
+                json!({"RestApiId": "a1b2c3", "DocumentationPartId": {"Ref": "Other"}}),
+            ),
+            (
+                "a documentation part carrying none of it",
+                super::super::APIGATEWAY_DOCUMENTATION_PART,
+                json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"}}),
+                json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"}}),
             ),
         ];
         for (case, resource_type, declared, handled) in rows {

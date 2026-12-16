@@ -870,6 +870,7 @@ mod tests {
     fn a_read_only_property_the_handler_refuses_fails_the_resource() {
         let queue = crate::state::template::SQS_QUEUE;
         let api_key = crate::state::template::APPSYNC_API_KEY;
+        let part = crate::state::template::APIGATEWAY_DOCUMENTATION_PART;
         // (case, resource type, the declaration, the property the handler must name).
         let cases: &[(&str, &str, Value, Option<&str>)] = &[
             (
@@ -911,6 +912,33 @@ mod tests {
                 api_key,
                 ::serde_json::json!({"ApiId": "anapiid", "ApiKeyId": 7}),
                 Some("ApiKeyId"),
+            ),
+            (
+                "a documentation part stating the id API Gateway assigns it",
+                part,
+                ::serde_json::json!({
+                    "RestApiId": "a1b2c3d4e5",
+                    "Location": {"Type": "API"},
+                    "Properties": "{\"description\":\"the api\"}",
+                    "DocumentationPartId": "p9k2m1",
+                }),
+                Some("DocumentationPartId"),
+            ),
+            (
+                "a documentation part stating that id as something other than text",
+                part,
+                ::serde_json::json!({"RestApiId": "a1b2c3d4e5", "DocumentationPartId": 7}),
+                Some("DocumentationPartId"),
+            ),
+            (
+                "a documentation part stating only what its create takes",
+                part,
+                ::serde_json::json!({
+                    "RestApiId": "a1b2c3d4e5",
+                    "Location": {"Type": "API"},
+                    "Properties": "{\"description\":\"the api\"}",
+                }),
+                None,
             ),
             (
                 "an api key stating only what its create takes",
