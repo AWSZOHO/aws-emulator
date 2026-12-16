@@ -23,13 +23,16 @@
 //!   recovers the data key;
 //! * framed content, one frame, because a verification code is far shorter than a frame.
 //!
-//! Under this message format version every initialization vector is DERIVED rather than
-//! carried: the header authenticates under an all-zero one ([`header_nonce`]) and each frame
-//! encrypts under its own sequence number ([`frame_nonce`]), so neither the header
-//! authentication nor a frame holds an IV field of its own. A message that carried one would
-//! not be the published format at all: a reader of that format takes the field after a
-//! frame's sequence number as the content length, so twelve bytes nothing declares make every
-//! field behind them read as something else and the code unreadable.
+//! Under this message format version the HEADER's initialization vector is not carried: the
+//! header authenticates under an all-zero one ([`header_nonce`]), so the header's
+//! authentication is its tag alone. A frame of the body, in contrast, CARRIES its own
+//! initialization vector, between the frame's sequence number and its content length, for
+//! every message format version and every framed body; the value this writer puts there is
+//! the deterministic one this suite derives from the sequence number ([`frame_iv`]), but the
+//! field itself is part of the published layout. A message that left it out would not be the
+//! published format at all: a reader of that format takes the twelve bytes after a frame's
+//! sequence number as the IV, so a frame short of them makes the content length and every
+//! field behind it read as something else and the code unreadable.
 //!
 //! The two directions are each other's inverse ([`seal`] and [`parse`] + [`Message::open`]),
 //! which is what the round-trip tests below pin; nothing else in this crate reads a message.
@@ -151,12 +154,20 @@ fn content_cipher(key: &[u8]) -> Result<LessSafeKey, MessageFault> {
 }
 
 /// The initialization vector of the frame numbered `sequence`: the sequence number itself,
-/// as a big-endian integer of the IV's own width, so no two frames of one message share one
-/// and a reader derives it from the frame's own sequence number rather than reading it.
-fn frame_nonce(sequence: u32) -> Nonce {
+/// as a big-endian integer of the IV's own width, so no two frames of one message share one.
+///
+/// A committing suite derives it this way rather than drawing it, which is what lets a writer
+/// compute it; it travels in the frame all the same, because the reader of this format takes
+/// it from the bytes it reads rather than from the suite ([`seal`], [`parse`]).
+fn frame_iv(sequence: u32) -> [u8; NONCE_LEN] {
     let mut iv = [0_u8; NONCE_LEN];
     iv[NONCE_LEN - 8..].copy_from_slice(&u64::from(sequence).to_be_bytes());
-    Nonce::assume_unique_for_key(iv)
+    iv
+}
+
+/// The initialization vector of the frame numbered `sequence`, as a nonce.
+fn frame_nonce(sequence: u32) -> Nonce {
+    Nonce::assume_unique_for_key(frame_iv(sequence))
 }
 
 /// The initialization vector the header's own authentication uses, which is fixed because a
@@ -242,8 +253,10 @@ pub fn seal(
     message.extend_from_slice(header_tag.as_ref());
     message.extend_from_slice(&FINAL_FRAME_MARKER.to_be_bytes());
     message.extend_from_slice(&FIRST_FRAME.to_be_bytes());
-    // No IV travels with the frame: under this message format version it is derived from the
-    // sequence number just read, so the content length follows the sequence number directly.
+    // Every frame of a framed body carries the initialization vector its content is encrypted
+    // under, right after its sequence number and before the content length a final frame
+    // declares.
+    message.extend_from_slice(&frame_iv(FIRST_FRAME));
     message.extend_from_slice(
         &u32::try_from(plaintext.len())
             .map_err(|_| MessageFault("the message is too long to frame".to_string()))?
@@ -278,6 +291,8 @@ pub struct Message {
     content_length: usize,
     /// The sequence number of that frame.
     sequence: u32,
+    /// The initialization vector that frame carries, which its content is encrypted under.
+    iv: [u8; NONCE_LEN],
 }
 
 /// A cursor over the bytes of a message being read.
@@ -370,7 +385,7 @@ pub fn parse(bytes: &[u8]) -> Result<Message, MessageFault> {
             "a framed body is required, got content type {content_type}"
         )));
     }
-    let _frame_length = reader.be_u32()?;
+    let frame_length = reader.be_u32()? as usize;
     let mut commitment = [0_u8; MESSAGE_ID_LENGTH];
     commitment.copy_from_slice(reader.take(MESSAGE_ID_LENGTH)?);
     let header = bytes
@@ -385,9 +400,18 @@ pub fn parse(bytes: &[u8]) -> Result<Message, MessageFault> {
         ));
     }
     let sequence = reader.be_u32()?;
+    let iv: [u8; NONCE_LEN] = reader.take(NONCE_LEN)?.try_into().map_err(|_| truncated())?;
     let content_length = reader.be_u32()? as usize;
+    // A frame carries at most the content the header's frame length declares, which is what
+    // the field is for: a frame claiming more is not a frame of this message.
+    if content_length > frame_length {
+        return Err(MessageFault(format!(
+            "the frame declares {content_length} bytes of content, past the {frame_length} \
+             bytes a frame of this message holds"
+        )));
+    }
     let frame = reader.rest().to_vec();
-    if frame.len() != content_length + TAG_LENGTH {
+    if frame.len().checked_sub(TAG_LENGTH) != Some(content_length) {
         return Err(MessageFault(format!(
             "the frame declares {content_length} bytes of content, and carries {}",
             frame.len().saturating_sub(TAG_LENGTH)
@@ -404,6 +428,7 @@ pub fn parse(bytes: &[u8]) -> Result<Message, MessageFault> {
         frame,
         content_length,
         sequence,
+        iv,
     })
 }
 
@@ -433,7 +458,7 @@ impl Message {
         let mut frame = self.frame.clone();
         let content = cipher
             .open_in_place(
-                frame_nonce(self.sequence),
+                Nonce::assume_unique_for_key(self.iv),
                 Aad::from(frame_aad(&self.message_id, self.sequence, self.content_length)),
                 &mut frame,
             )
@@ -523,10 +548,10 @@ mod tests {
         );
     }
 
-    /// RULE: every field of a written message sits where the message format declares it, and
-    /// the body carries NO initialization vector: under this format version the IV is derived
-    /// from the frame's own sequence number, so the field a reader finds after that sequence
-    /// number is the frame's content length.
+    /// RULE: every field of a written message sits where the message format declares it, and a
+    /// frame of the body CARRIES its own initialization vector: the twelve bytes a reader
+    /// finds after the frame's sequence number are that IV, and the content length follows
+    /// them.
     ///
     /// Walked here by an independent reader — offsets computed from the lengths the header
     /// itself declares, not from [`parse`] — so a message with a field this format does not
@@ -628,13 +653,20 @@ mod tests {
                 be_u32(&written, at)
             );
             at += 4;
-            // The field after the sequence number is the content length: no IV is carried,
-            // because this format version derives it from that sequence number.
+            // The field after the sequence number is the frame's own initialization vector,
+            // and the content length follows it.
+            assert_eq!(
+                &written[at..at + NONCE_LEN],
+                &frame_iv(FIRST_FRAME),
+                "case {case:?}: expected the frame to carry its initialization vector after \
+                 its sequence number, got {:?}",
+                &written[at..at + NONCE_LEN]
+            );
+            at += NONCE_LEN;
             assert_eq!(
                 be_u32(&written, at) as usize,
                 content.len(),
-                "case {case:?}: expected the content length right after the sequence number, \
-                 got {}",
+                "case {case:?}: expected the content length right after the frame's IV, got {}",
                 be_u32(&written, at)
             );
             at += 4;
@@ -644,6 +676,73 @@ mod tests {
                 "case {case:?}: expected the message to end after its content and tag, got {} \
                  bytes",
                 written.len()
+            );
+        }
+    }
+
+    /// RULE: a frame's content is recovered under the initialization vector the FRAME
+    /// CARRIES, which is what a client of this format reads off the wire — it is handed the
+    /// bytes and the data key, and nothing tells it how the writer chose that value.
+    ///
+    /// Read here by an independent reader that walks the tail of a final frame backwards from
+    /// the end of the message — the content and its tag, the content length, the IV, the
+    /// sequence number — so a frame missing the IV field cannot pass. The rows span what the
+    /// layout generalises over: how long the content is and whether it is text at all.
+    #[test]
+    fn a_frame_opens_under_the_initialization_vector_it_carries() {
+        let rows: [(&str, &[u8]); 4] = [
+            ("a six-digit code", b"123456"),
+            ("an eight-digit code", b"87654321"),
+            ("one byte", b"7"),
+            ("bytes that are not text", &[0, 159, 146, 150]),
+        ];
+        for (index, (case, content)) in rows.into_iter().enumerate() {
+            let seed = (index as u8).wrapping_add(20);
+            let key_bytes = data_key(seed);
+            let id = message_id(seed);
+            let written = seal(&key_bytes, b"wrapped", "alias/key", &id, content)
+                .unwrap_or_else(|fault| panic!("case {case:?}: a message is written: {fault}"));
+
+            let content_at = written.len() - content.len() - TAG_LENGTH;
+            let length_at = content_at - 4;
+            let iv_at = length_at - NONCE_LEN;
+            let sequence_at = iv_at - 4;
+            let declared = u32::from_be_bytes(
+                written[length_at..content_at]
+                    .try_into()
+                    .unwrap_or_default(),
+            ) as usize;
+            assert_eq!(
+                declared,
+                content.len(),
+                "case {case:?}: expected the frame to declare its content length, got {declared}"
+            );
+            let sequence = u32::from_be_bytes(
+                written[sequence_at..iv_at].try_into().unwrap_or_default(),
+            );
+            let mut iv = [0_u8; NONCE_LEN];
+            iv.copy_from_slice(&written[iv_at..length_at]);
+
+            let (content_key, _) = derived_keys(&id, &key_bytes)
+                .unwrap_or_else(|fault| panic!("case {case:?}: the content key derives: {fault}"));
+            let mut frame = written[content_at..].to_vec();
+            let opened = content_cipher(&content_key)
+                .and_then(|cipher| {
+                    cipher
+                        .open_in_place(
+                            Nonce::assume_unique_for_key(iv),
+                            Aad::from(frame_aad(&id, sequence, declared)),
+                            &mut frame,
+                        )
+                        .map(|opened| opened.to_vec())
+                        .map_err(|_| MessageFault("the frame is not authentic".to_string()))
+                })
+                .unwrap_or_else(|fault| {
+                    panic!("case {case:?}: the frame opens under the IV it carries: {fault}")
+                });
+            assert_eq!(
+                opened, content,
+                "case {case:?}: expected the content that was written, got {opened:?}"
             );
         }
     }

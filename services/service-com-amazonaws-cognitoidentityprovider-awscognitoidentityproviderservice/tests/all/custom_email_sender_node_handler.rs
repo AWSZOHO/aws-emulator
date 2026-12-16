@@ -389,9 +389,7 @@ async function decryptCode(encoded) {{
     const headerTag = take(TAG_BYTES);
     u32();                              // the final-frame marker
     const sequence = u32();
-    // The frame carries no IV: this message format derives it from the sequence number.
-    const iv = Buffer.alloc(NONCE_BYTES);
-    iv.writeUInt32BE(sequence, NONCE_BYTES - 4);
+    const iv = take(NONCE_BYTES);       // the IV this frame's content is encrypted under
     const contentLength = u32();
     const frame = Buffer.from(message.subarray(at));
 

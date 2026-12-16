@@ -481,8 +481,11 @@ async fn opened_by_a_reader_of_the_format(
     at += 4;
     let sequence = be_u32(case, &bytes, at);
     at += 4;
-    // No IV travels with the frame under this message format version: the field behind the
-    // sequence number is the frame's content length, and the IV is that sequence number.
+    // The frame carries the initialization vector its content is encrypted under, between its
+    // sequence number and the content length a final frame declares.
+    let mut iv = [0_u8; NONCE_LEN];
+    iv.copy_from_slice(&bytes[at..at + NONCE_LEN]);
+    at += NONCE_LEN;
     let content_length = be_u32(case, &bytes, at) as usize;
     at += 4;
     let frame = bytes[at..].to_vec();
@@ -543,8 +546,6 @@ async fn opened_by_a_reader_of_the_format(
         )
         .unwrap_or_else(|_| panic!("case {case:?}: the header authenticates under the content key"));
 
-    let mut iv = [0_u8; NONCE_LEN];
-    iv[NONCE_LEN - 4..].copy_from_slice(&sequence.to_be_bytes());
     let mut aad = message_id.clone();
     aad.extend_from_slice(FINAL_FRAME_LABEL);
     aad.extend_from_slice(&sequence.to_be_bytes());
@@ -556,7 +557,9 @@ async fn opened_by_a_reader_of_the_format(
             Aad::from(&aad),
             &mut opened,
         )
-        .unwrap_or_else(|_| panic!("case {case:?}: the frame opens under the derived key and IV"));
+        .unwrap_or_else(|_| {
+            panic!("case {case:?}: the frame opens under the derived key and the IV it carries")
+        });
     String::from_utf8(content.to_vec())
         .unwrap_or_else(|error| panic!("case {case:?}: the code is text ({error})"))
 }
