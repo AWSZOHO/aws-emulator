@@ -20,10 +20,12 @@
 //!    coming back as one saturated literal for every token of every document.
 //! 2. `DetectTargetedSentiment` reports `GroupScore`, "the confidence that all the
 //!    entities mentioned in the group relate to the same entity". A mention alone in
-//!    its group makes no such claim and is reported at 1; a group two or more mentions
-//!    share rests on the coreference links that put them there, and that claim is only
-//!    as good as the weakest of them, so EVERY mention of such a group — the one that
-//!    opened it included — is reported with what a link's own evidence leaves.
+//!    its group claims that the document says nothing further about its entity, which a
+//!    mention the analysis never placed always leaves open, so it is reported as a
+//!    confidence below 1; a group two or more mentions share rests on the coreference
+//!    links that put them there, and that claim is only as good as the weakest of them,
+//!    so EVERY mention of such a group — the one that opened it included — is reported
+//!    with what a link's own evidence leaves, below the group of one.
 
 use serde_json::{json, Value};
 
@@ -256,9 +258,9 @@ async fn mentions(comprehend: &Comprehend, case: &str, text: &str) -> Vec<Mentio
             );
             let group_score = mention["GroupScore"].as_f64().unwrap_or(f64::NAN);
             assert!(
-                group_score > 0.0 && group_score <= 1.0,
-                "case {case:?}: expected a GroupScore in (0, 1], got {group_score} in \
-                 {mention}"
+                group_score > 0.0 && group_score < 1.0,
+                "case {case:?}: a grouping is a claim the document leaves open, so \
+                 expected a GroupScore in (0, 1), got {group_score} in {mention}"
             );
             read.push(Mention {
                 text: mention["Text"].as_str().unwrap_or_default().to_string(),
@@ -334,14 +336,17 @@ async fn a_mentions_group_confidence_is_the_claim_its_links_hold() {
         );
 
         if *size == 1 {
-            // A group of one claims only that its single mention relates to the entity
-            // that mention names: no coreference link had to be believed for it, and the
-            // group holds no other mention that could turn out to name something else.
-            // Nothing is left open, so it is reported as the certainty it is.
-            assert_eq!(
-                mention.group_score, 1.0,
-                "case {case:?}: a group of one rests on no link at all, so expected a \
-                 GroupScore of 1, got {}",
+            // A group of one claims that its single mention is the whole of what the
+            // document says about the entity it names. No coreference link had to be
+            // believed for that, so it is the weaker claim and is reported above a group
+            // a link holds together — but the document always leaves it open that a
+            // mention the analysis never placed belongs in the group, so it is a
+            // confidence and not a certainty.
+            assert!(
+                mention.group_score > 0.0 && mention.group_score < 1.0,
+                "case {case:?}: a group of one claims the document mentions its entity \
+                 once, which the document leaves open, so expected a GroupScore inside \
+                 (0, 1), got {}",
                 mention.group_score
             );
             opened.push((case, *size, mention.group_score));

@@ -24,10 +24,11 @@
 //! 3. Every `TargetedSentimentMention` is a span of the submitted document: its offsets
 //!    delimit exactly its own `Text`, its `Type` classifies THAT span, each occurrence
 //!    the extractor finds is its own mention of the group, `GroupScore` is the
-//!    grouping's own confidence (and a certainty for a group of one, which no link
-//!    holds together), and the four `SentimentScore` members are ONE normalised
-//!    distribution for that mention, concentrated on the sentiment reported with it and
-//!    with no member a share handed out of another's value.
+//!    grouping's own confidence (and never a certainty, not even for a group of one,
+//!    whose claim a mention the analysis never placed leaves open), and the four
+//!    `SentimentScore` members are ONE normalised distribution for that mention,
+//!    concentrated on the sentiment reported with it and with no member a share handed
+//!    out of another's value.
 
 use serde_json::{json, Value};
 
@@ -570,19 +571,21 @@ async fn every_mention_is_the_span_the_extractor_found_in_the_document() {
                  TargetedSentimentEntityType does not name"
             );
             // GroupScore is the confidence that every mention of the group names one
-            // entity: a group ONE mention holds is held together by no link at all, so
-            // there is nothing to doubt about it.
+            // entity: a group ONE mention holds is held together by no link, so it is
+            // the weaker claim — but a mention of the same entity the analysis never
+            // placed would belong in that group, so it is no certainty either.
             if *group_size == 1 {
-                assert_eq!(
-                    *group_score, 1.0,
-                    "case {case:?}: {mention:?} is the whole of its group, so expected a \
-                     GroupScore of 1, got {group_score}"
+                assert!(
+                    *group_score > 0.0 && *group_score < 1.0,
+                    "case {case:?}: {mention:?} is the whole of its group, a claim the \
+                     document leaves open, so expected a GroupScore in (0, 1), got \
+                     {group_score}"
                 );
             } else {
                 assert!(
-                    *group_score > 0.0 && *group_score <= 1.0,
+                    *group_score > 0.0 && *group_score < 1.0,
                     "case {case:?}: expected {mention:?} in a group of {group_size} to \
-                     carry a GroupScore in (0, 1], got {group_score}"
+                     carry a GroupScore in (0, 1), got {group_score}"
                 );
             }
 

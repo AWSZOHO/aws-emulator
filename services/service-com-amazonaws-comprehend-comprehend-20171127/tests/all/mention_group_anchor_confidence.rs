@@ -6,13 +6,14 @@
 //! request.
 //!
 //! The rule: the member reports what the group CLAIMS, read of the mention it is reported
-//! on. A group that holds one mention claims that this mention relates to the entity this
-//! mention names: no co-reference link had to be believed for that, and the group holds
-//! no other mention that could turn out to name something else, so nothing is left open
-//! and the member is the certainty 1. A group SEVERAL mentions share claims more than
-//! that — each of them relates to one entity, which rests on the links that put them
-//! there — so every mention of such a group, the one that opened it included, is reported
-//! with what a link's own evidence leaves, strictly below that certainty.
+//! on. A group that holds one mention claims that this mention is the whole of what the
+//! document says about the entity it names: no co-reference link had to be believed for
+//! that, so it is the weaker claim — but a mention of the same entity the analysis never
+//! placed would belong in that group, which the document always leaves open, so the member
+//! is a confidence strictly below 1 and never a certainty. A group SEVERAL mentions share
+//! claims more than that — each of them relates to one entity, which rests on the links
+//! that put them there — so every mention of such a group, the one that opened it
+//! included, is reported with what a link's own evidence leaves, below the group of one.
 //!
 //! The rule is a rule about the group, not about one document, so it is asserted over a
 //! table of documents differing along what it generalises over — which rule placed the
@@ -130,30 +131,21 @@ fn group_scores(case: &str, at: &str, group: &[Value]) -> Vec<f64> {
         .collect()
 }
 
-/// Assert the rule of ONE reported group, whatever document it came from: a group of one
-/// reports the certainty its claim is, and a group of several reports every one of its
-/// mentions below that certainty.
+/// Assert the rule of ONE reported group, whatever document it came from: every mention
+/// of it reports a grouping claim the document leaves open, so every value is a
+/// confidence inside (0, 1) — a group of one included.
 fn assert_group_rule(case: &str, at: &str, group: &[Value]) {
     let scores = group_scores(case, at, group);
     assert!(
         !scores.is_empty(),
         "case {case:?}: {at}: a reported entity holds at least one mention"
     );
-    if scores.len() == 1 {
-        assert_eq!(
-            scores[0], 1.0,
-            "case {case:?}: {at}: a group of one rests on no co-reference link, so \
-             expected a GroupScore of 1, got {}",
-            scores[0]
-        );
-        return;
-    }
     for (position, score) in scores.iter().enumerate() {
         assert!(
             *score > 0.0 && *score < 1.0,
-            "case {case:?}: {at}: a group of {} mentions claims they relate to one \
-             entity, so expected mention {position} inside (0, 1), got {score} across \
-             {scores:?}",
+            "case {case:?}: {at}: a group of {} mention(s) claims they are the mentions \
+             of one entity, which the document leaves open, so expected mention \
+             {position} inside (0, 1), got {score} across {scores:?}",
             scores.len()
         );
     }
@@ -173,10 +165,10 @@ fn opened_by<'a>(case: &str, groups: &'a [Vec<Value>], opening: &str) -> &'a Vec
 }
 
 #[tokio::test]
-async fn a_group_of_one_is_the_certainty_its_claim_is_and_a_shared_group_is_not() {
+async fn a_group_of_one_claims_less_than_a_shared_group_and_neither_is_certain() {
     let comprehend = Comprehend::new();
-    // Per case, what the named group reports of the mention that opened it: the certainty
-    // of a group of one, or the claim a group several mentions share rests on.
+    // Per case, what the named group reports of the mention that opened it: the claim of a
+    // group of one, or the claim a group several mentions share rests on.
     let mut reported: Vec<(&str, usize, f64)> = Vec::new();
 
     for (case, text, opening, size) in GROUPINGS {
@@ -186,8 +178,8 @@ async fn a_group_of_one_is_the_certainty_its_claim_is_and_a_shared_group_is_not(
         let groups = groups_of(case, "Entities", &output);
 
         // The rule holds of every group the document yields, not only of the one the row
-        // names: a document mentioning several entities once each reports the certainty
-        // for each of them.
+        // names: a document mentioning several entities once each reports the claim of
+        // each of them.
         for (position, group) in groups.iter().enumerate() {
             assert_group_rule(case, &format!("Entities[{position}]"), group);
         }
@@ -202,8 +194,8 @@ async fn a_group_of_one_is_the_certainty_its_claim_is_and_a_shared_group_is_not(
         reported.push((case, *size, scores[0]));
     }
 
-    // Groups of one are reported at the certainty, and every group a link holds together
-    // below it — so a caller gating on the member can tell the two apart.
+    // Groups of one are reported above every group a link holds together — so a caller
+    // gating on the member can tell the weaker claim from the stronger one.
     let lone: Vec<&(&str, usize, f64)> = reported.iter().filter(|(_, size, _)| *size == 1).collect();
     let shared: Vec<&(&str, usize, f64)> = reported.iter().filter(|(_, size, _)| *size > 1).collect();
     assert!(
@@ -285,6 +277,138 @@ async fn the_batch_fan_out_reports_each_documents_groups_by_the_same_rule() {
             result["Entities"], single["Entities"],
             "case {case:?}: expected {at}.Entities to be what DetectTargetedSentiment \
              reports for the same document, got {result} against {single}"
+        );
+    }
+}
+
+/// `(case, document, the mentions whose own group is read, in the order the document
+/// writes them)`.
+///
+/// Every row writes each of these mentions ONCE, so each of them anchors a group of one:
+/// the kind of group whose claim — that the document says nothing further about that
+/// entity — is the one a member reported as a constant certainty cannot distinguish. The
+/// rows differ along what the claim is read off: how MANY such groups the document holds,
+/// how long and how distinctive each mention's own form is, what kind of thing it names
+/// (a name, a company with a legal-form designator, a determiner-headed common noun, a
+/// numeral), and the material the rest of the document writes around it.
+type LoneGroupRow = (&'static str, &'static str, &'static [&'static str]);
+
+const LONE_GROUPS: &[LoneGroupRow] = &[
+    (
+        "two entities of one document, each named once",
+        "Acme refunded the fee. Northwind Traders Limited shipped the parcel.",
+        &["Acme", "Northwind Traders Limited"],
+    ),
+    (
+        "the same short name among other material",
+        "The courier told us that Acme had already closed for the evening.",
+        &["Acme"],
+    ),
+    (
+        "a figure and a determiner-headed common noun",
+        "The invoice total was 1,250 in the end.",
+        &["1,250", "invoice"],
+    ),
+    (
+        "a company with a legal-form designator",
+        "Initech Inc. shipped a release.",
+        &["Initech Inc"],
+    ),
+];
+
+/// The `GroupScore` reported on the mention `wanted`, whose group holds it alone.
+fn lone_group_score(case: &str, groups: &[Vec<Value>], wanted: &str) -> f64 {
+    let group = opened_by(case, groups, wanted);
+    assert_eq!(
+        group.len(),
+        1,
+        "case {case:?}: the row writes {wanted:?} once, so expected its group to hold it \
+         alone, got {group:?}"
+    );
+    group_scores(case, wanted, group)[0]
+}
+
+/// The claim a group of ONE makes is read off the document like every other confidence
+/// this service reports, so it is never the literal certainty 1 and never one literal
+/// shared by unrelated groups: `GroupScore` says that the mention it is reported on is
+/// the whole of what this document says about that entity, and a mention of the same
+/// entity the analysis never placed would belong in the group.
+#[tokio::test]
+async fn a_lone_groups_claim_is_read_off_its_own_mention_in_its_own_document() {
+    let comprehend = Comprehend::new();
+    let mut read: Vec<(&str, &str, f64)> = Vec::new();
+
+    for (case, text, wanted) in LONE_GROUPS {
+        let output = comprehend
+            .ok("DetectTargetedSentiment", &document(text))
+            .await;
+        let groups = groups_of(case, "Entities", &output);
+        let mut of_this_document: Vec<f64> = Vec::new();
+        for mention in *wanted {
+            let score = lone_group_score(case, &groups, mention);
+            assert!(
+                score > 0.0 && score < 1.0,
+                "case {case:?}: the group of {mention:?} claims the document mentions its \
+                 entity once, which a mention the analysis never placed leaves open, so \
+                 expected a GroupScore inside (0, 1), got {score}"
+            );
+            of_this_document.push(score);
+            read.push((case, mention, score));
+        }
+        // Two groups of one in ONE document are two different claims about two different
+        // spans, so they are reported apart rather than sharing the value a constant
+        // would give both.
+        assert_eq!(
+            crate::batch_inference_calibration::distinct(of_this_document.iter().copied()),
+            of_this_document.len(),
+            "case {case:?}: expected one claim per group rather than one shared value, \
+             got {of_this_document:?} for {wanted:?}"
+        );
+    }
+
+    let score_in = |wanted_case: &str, wanted_mention: &str| -> f64 {
+        read.iter()
+            .find(|(case, mention, _)| *case == wanted_case && *mention == wanted_mention)
+            .map(|(_, _, score)| *score)
+            .unwrap_or_else(|| {
+                panic!("no group read for {wanted_mention:?} of case {wanted_case:?} in {read:?}")
+            })
+    };
+
+    // The claim follows the mention's OWN form: the longer the form the document spells
+    // out, the more a further mention of that entity would have had to agree with and the
+    // less room the analysis had to miss one, so the long name of the first row is
+    // reported above the short one standing beside it.
+    const TWO_ENTITIES: &str = "two entities of one document, each named once";
+    assert!(
+        score_in(TWO_ENTITIES, "Northwind Traders Limited") > score_in(TWO_ENTITIES, "Acme"),
+        "expected the group of the longer, fully spelled-out name above the group of the \
+         short one in the same document, got {} against {}",
+        score_in(TWO_ENTITIES, "Northwind Traders Limited"),
+        score_in(TWO_ENTITIES, "Acme")
+    );
+
+    // And it is read in the DOCUMENT the mention stands in: the same name written among
+    // other material is read there, so its claim is that document's own rather than one
+    // value the name carries wherever it appears.
+    const SAME_NAME_AGAIN: &str = "the same short name among other material";
+    assert!(
+        (score_in(TWO_ENTITIES, "Acme") - score_in(SAME_NAME_AGAIN, "Acme")).abs()
+            > f64::EPSILON,
+        "expected the same name read in two documents to be read in each of them, got {} \
+         against {}",
+        score_in(TWO_ENTITIES, "Acme"),
+        score_in(SAME_NAME_AGAIN, "Acme")
+    );
+
+    // No group of this table is reported as a certainty, whichever rule placed its
+    // mention: that is the whole difference between a member read off the document and
+    // one standing for the shape of the answer.
+    for (case, mention, score) in &read {
+        assert!(
+            (score - 1.0).abs() > f64::EPSILON,
+            "case {case:?}: {mention:?} is reported at exactly 1, which is a literal \
+             certainty and not a confidence the document left"
         );
     }
 }

@@ -24,9 +24,10 @@
 //!    catch-all for a name no member applies to.
 //! 4. A mention's `GroupScore` is the confidence of a grouping claim, so it follows the
 //!    mention and the links behind it — a group SEVERAL mentions share rests on the
-//!    coreference links that put them there and is reported below a certainty, while a
-//!    group of ONE claims only that its single mention relates to the entity that mention
-//!    names, which rests on no link at all.
+//!    coreference links that put them there, while a group of ONE claims that its single
+//!    mention is the whole of what the document says about that entity, which rests on no
+//!    link at all and is therefore the weaker claim. Neither is a certainty: a mention of
+//!    the entity the analysis never placed always leaves the membership open.
 
 use serde_json::{json, Value};
 
@@ -533,13 +534,14 @@ async fn a_mention_group_confidence_follows_the_claim_it_makes() {
             let group_score = mention["GroupScore"].as_f64().unwrap_or(f64::NAN);
             // A group several mentions share rests on the links that put them there, so
             // every mention of it is reported as a confidence; a group of one rests on
-            // no link and reports the certainty that its mention relates to its own
-            // entity.
+            // no link, which is the weaker claim, but the document still leaves it open
+            // that a mention the analysis never placed belongs in the group.
             if *size == 1 {
-                assert_eq!(
-                    group_score, 1.0,
-                    "case {case:?}: a group of one rests on no link at all, so expected a \
-                     GroupScore of 1, got {group_score} in {mention}"
+                assert!(
+                    group_score > 0.0 && group_score < 1.0,
+                    "case {case:?}: a group of one claims the document mentions its \
+                     entity once, which the document leaves open, so expected a \
+                     GroupScore inside (0, 1), got {group_score} in {mention}"
                 );
             } else {
                 assert!(
