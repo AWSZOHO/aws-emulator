@@ -3871,6 +3871,46 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         format!("dial-{sequence:012}")
     }
 
+    /// The request the campaign `campaign` names still has pending under
+    /// `client_token` at `now`, when it has one.
+    ///
+    /// The ONE place a submitted `clientToken` is resolved to the request it was
+    /// taken for, so every caller asking "has this token's request already been
+    /// taken?" — [`Self::take_outbound_request`] and the batch handler's own
+    /// idempotency check alike — gets one answer. A request past its
+    /// `expirationTime` is no longer one of the campaign's pending requests, so its
+    /// token resolves to nothing ([`StoredOutboundRequest::is_expired_at`]), exactly
+    /// as [`StoredCampaign::pending_outbound_requests`] counts it.
+    ///
+    /// A pure read of the stored buffer, so asking writes nothing.
+    pub fn pending_outbound_request(
+        &self,
+        campaign: CampaignRef<'_>,
+        client_token: &str,
+        now: SystemTime,
+    ) -> Option<&StoredOutboundRequest> {
+        self.campaign(campaign.region, campaign.id)?
+            .outbound_requests
+            .get(client_token)
+            .filter(|request| !request.is_expired_at(now))
+    }
+
+    /// The profile outbound request the campaign `campaign` names still has pending
+    /// under `client_token` at `now`, when it has one — the profile buffer's own
+    /// copy of [`Self::pending_outbound_request`], decided by the same rule on
+    /// [`StoredProfileOutboundRequest::is_expired_at`], and likewise a pure read.
+    pub fn pending_profile_outbound_request(
+        &self,
+        campaign: CampaignRef<'_>,
+        client_token: &str,
+        now: SystemTime,
+    ) -> Option<&StoredProfileOutboundRequest> {
+        self.campaign(campaign.region, campaign.id)?
+            .profile_outbound_requests
+            .get(client_token)
+            .filter(|request| !request.is_expired_at(now))
+    }
+
     /// Take the outbound request submitted under `client_token` into the buffer of
     /// the campaign `campaign` names, and report what became of it (see
     /// [`OutboundRequestOutcome`]). `None` when that campaign's region stores no
@@ -3878,11 +3918,14 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///
     /// A `client_token` the campaign has already taken stores nothing and reports
     /// the id it was given then, which is what makes a repeated batch idempotent.
+    /// That lookup ([`Self::pending_outbound_request`]) is made BEFORE any refusal
+    /// this submission's own values would earn, so a repeat is never answered with a
+    /// failure describing a request the campaign still holds and will still dial.
     ///
-    /// `expires_at` is weighed against `now` first: a request whose expiration has
+    /// Past it, `expires_at` is weighed against `now`: a request whose expiration has
     /// already passed can never be dialled, so it is not taken at all, mints no id
     /// and occupies no slot. The expiries the clock already owes the campaign's
-    /// buffer are materialised at the same instant
+    /// buffer are materialised first
     /// ([`StoredCampaign::expire_outbound_requests`]), so a slot and a `clientToken`
     /// are both held only while their request is still pending.
     ///
@@ -3901,11 +3944,17 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         {
             let stored = self.campaign_mut(campaign.region, campaign.id)?;
             stored.expire_outbound_requests(now);
+        }
+        // The token is resolved FIRST: a repeated batch is answered with the id the
+        // campaign gave the request it still holds, whatever this submission's own
+        // values would otherwise earn it.
+        if let Some(taken) = self.pending_outbound_request(campaign, client_token, now) {
+            return Some(OutboundRequestOutcome::Taken(taken.id.clone()));
+        }
+        {
+            let stored = self.campaign_mut(campaign.region, campaign.id)?;
             if deadline_passed(expires_at, now) {
                 return Some(OutboundRequestOutcome::Expired);
-            }
-            if let Some(taken) = stored.outbound_requests.get(client_token) {
-                return Some(OutboundRequestOutcome::Taken(taken.id.clone()));
             }
             if stored.outbound_requests.len() >= MAX_OUTBOUND_REQUESTS_PER_CAMPAIGN {
                 return Some(OutboundRequestOutcome::BufferFull);
@@ -3947,9 +3996,10 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// Decided exactly as [`Self::take_outbound_request`] decides a dial request, on
     /// the buffer of profile requests: a `client_token` the campaign has already taken
     /// stores nothing and reports the id it was given then (what makes a repeated batch
-    /// idempotent), an `expires_at` the clock has passed is not taken at all, mints no
-    /// id and occupies no slot, and the expiries the clock already owes the buffer are
-    /// materialised at the same instant
+    /// idempotent), which is resolved BEFORE any refusal this submission's own values
+    /// would earn; past it, an `expires_at` the clock has passed is not taken at all,
+    /// mints no id and occupies no slot, and the expiries the clock already owes the
+    /// buffer are materialised first
     /// ([`StoredCampaign::expire_profile_outbound_requests`]).
     ///
     /// `expires_at` is optional, as `ProfileOutboundRequest$expirationTime` is: a
@@ -3970,11 +4020,16 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         {
             let stored = self.campaign_mut(campaign.region, campaign.id)?;
             stored.expire_profile_outbound_requests(now);
+        }
+        // The token is resolved FIRST, as it is for a dial request: a repeated batch is
+        // answered with the id the campaign gave the request it still holds.
+        if let Some(taken) = self.pending_profile_outbound_request(campaign, client_token, now) {
+            return Some(OutboundRequestOutcome::Taken(taken.id.clone()));
+        }
+        {
+            let stored = self.campaign_mut(campaign.region, campaign.id)?;
             if expires_at.is_some_and(|expires_at| deadline_passed(expires_at, now)) {
                 return Some(OutboundRequestOutcome::Expired);
-            }
-            if let Some(taken) = stored.profile_outbound_requests.get(client_token) {
-                return Some(OutboundRequestOutcome::Taken(taken.id.clone()));
             }
             if stored.profile_outbound_requests.len() >= MAX_OUTBOUND_REQUESTS_PER_CAMPAIGN {
                 return Some(OutboundRequestOutcome::BufferFull);

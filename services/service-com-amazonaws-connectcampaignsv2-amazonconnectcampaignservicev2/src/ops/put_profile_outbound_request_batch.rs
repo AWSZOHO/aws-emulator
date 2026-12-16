@@ -12,14 +12,15 @@
 //! in how each words its not-found refusal.
 //!
 //! Each request of the batch is then reported on its own, as the response's two lists
-//! say: one whose `expirationTime` the clock has already passed fails with
-//! `InvalidInput`, one past the campaign's buffer ceiling
+//! say: the `clientToken` is resolved against the campaign's buffer FIRST, since the
+//! call is idempotent, as the model's documentation says ("This API is idempotent") — a
+//! `clientToken` whose request the campaign still has pending is answered with the id it
+//! was given then, and stores nothing further, whatever a fresh submission of those same
+//! values would earn. Past that lookup, one whose `expirationTime` the clock has already
+//! passed fails with `InvalidInput`, one past the campaign's buffer ceiling
 //! (`crate::state::MAX_OUTBOUND_REQUESTS_PER_CAMPAIGN`) with `Conflict`, and anything
 //! else is taken under a minted `ProfileOutboundRequestId`. `expirationTime` is
-//! optional here, so a request that carries none never expires. The call is idempotent,
-//! as the model's documentation says ("This API is idempotent"): a `clientToken` whose
-//! request the campaign still has pending is answered with the id it was given then,
-//! and stores nothing further.
+//! optional here, so a request that carries none never expires.
 //!
 //! ## Shape of an operation
 //!

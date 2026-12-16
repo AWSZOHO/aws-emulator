@@ -16,15 +16,17 @@
 //! operation's refusal body is double-encoded in (`crate::service::validation`).
 //!
 //! Each request of the batch is then reported on its own, as the response's two lists
-//! say: a request for a channel subtype the campaign is not configured for, or one
-//! whose `expirationTime` the clock has already passed, fails with `InvalidInput`, one
+//! say: the `clientToken` is resolved against the campaign's buffer FIRST, since the
+//! call is idempotent, as the model's documentation says ("This API is idempotent") —
+//! a `clientToken` whose request the campaign still has pending is answered with the id
+//! it was given then, and stores nothing further, whatever a fresh submission of those
+//! same values would earn, and a token whose request has expired holds nothing, since
+//! an expired request is no longer in the campaign's buffer. Past that lookup, a
+//! request for a channel subtype the campaign is not configured for, or one whose
+//! `expirationTime` the clock has already passed, fails with `InvalidInput`, one
 //! past the campaign's buffer ceiling
 //! (`crate::state::MAX_OUTBOUND_REQUESTS_PER_CAMPAIGN`) with `BufferLimitExceeded`, and
-//! anything else is taken under a minted `DialRequestId`. The call is idempotent, as
-//! the model's documentation says ("This API is idempotent"): a `clientToken` whose
-//! request the campaign still has pending is answered with the id it was given then,
-//! and stores nothing further — a token whose request has expired holds nothing, since
-//! an expired request is no longer in the campaign's buffer.
+//! anything else is taken under a minted `DialRequestId`.
 //!
 //! ## Shape of an operation
 //!
@@ -277,6 +279,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut successful_requests = Vec::new();
         let mut failed_requests = Vec::new();
         for request in &input.outbound_requests {
+            let campaign = crate::state::CampaignRef {
+                region: &region,
+                id: &input.id,
+            };
+            // The call is idempotent, so the `clientToken` is resolved against the
+            // campaign's buffer BEFORE any of the per-request refusals below: a token
+            // whose request the campaign still has pending is answered with the id that
+            // request was given, since reporting its submission as a failure would
+            // describe a request the campaign keeps and will still dial. Resolved
+            // through the store's one token lookup
+            // (`crate::state::...::pending_outbound_request`), the same one
+            // `take_outbound_request` makes, so the two cannot disagree about which
+            // tokens are pending; a pure read, so a repeat stores nothing further.
+            if let Some(taken) =
+                store.pending_outbound_request(campaign, &request.client_token, now)
+            {
+                successful_requests.push(SuccessfulRequest {
+                    client_token: Some(request.client_token.clone()),
+                    id: Some(taken.id.clone()),
+                });
+                continue;
+            }
             // A campaign dials only the channels its `channelSubtypeConfig`
             // configures; a request for any other channel is one this campaign
             // cannot serve. The channel a request asks for is the union's own member,
@@ -305,10 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // keeps it even though no modelled member of this operation's output
             // carries it back.
             let outcome = store.take_outbound_request(
-                crate::state::CampaignRef {
-                    region: &region,
-                    id: &input.id,
-                },
+                campaign,
                 &request.client_token,
                 &request.channel_subtype_parameters,
                 // A `date-time` instant is kept to the millisecond, as every member of
