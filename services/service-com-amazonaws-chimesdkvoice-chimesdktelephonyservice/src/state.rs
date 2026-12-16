@@ -35,7 +35,7 @@
 //! binds those two routes over the SAME account setting, so the record lives in the
 //! family's shared store ([`phone_number_settings`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ::aws_smithy_types::DateTime;
 
@@ -98,6 +98,14 @@ pub use voice_tone_analysis::{
 mod phone_number_settings;
 
 pub use phone_number_settings::phone_number_settings;
+
+/// WHY a Voice Connector GROUP id resolves to no stored group — the two misses a group
+/// lookup can report, and the bounded record of removed ids that tells them apart.
+mod voice_connector_group_absence;
+
+pub use voice_connector_group_absence::{
+    VoiceConnectorGroupAbsence, MAX_DELETED_VOICE_CONNECTOR_GROUP_IDS,
+};
 
 /// Every AWS Region a Voice Connector may be created in — the catalog
 /// `ListAvailableVoiceConnectorRegions` reports.
@@ -270,7 +278,7 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
     ))
 }
 
-// The three sentences a Voice Connector GROUP's not-found refusal is worded with.
+// The sentences a Voice Connector GROUP's not-found refusal is worded with.
 //
 // A group id that resolves to nothing is refused by the three operations that take one in
 // their URI label — the read, the update and the delete — and each of them words the
@@ -278,53 +286,88 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
 // (`NotFoundException`) and the `Code` ([`NOT_FOUND_CODE`]), and differ in the phrase that
 // names the id, in its capitalisation and in whether the id is quoted. So the sentence
 // belongs to the OPERATION rather than to the resource: one helper per operation below,
-// each the one place that operation's wording is written, all three built through
+// each the one place that operation's wording is written, all of them built through
 // [`not_found`] so the code they carry still cannot drift apart.
 //
-// The fixed halves are the ones the wire answered each of these three operations with,
-// recorded in the `chime-sdk-voice-voice-connector-group-not-found-and-list`,
-// `chime-sdk-voice-voice-connector-group-validation-and-not-found` and
+// One operation can also word the two MISSES differently, which is what
+// [`VoiceConnectorGroupAbsence`] carries: an id this account held a group under until a
+// delete removed it is not reported with the sentence an id it never held one under is. The
+// read and the update each state both; the delete states the one sentence recorded for it.
+//
+// The fixed halves are the ones the wire answered each of these operations with, recorded in
+// the `chime-sdk-voice-voice-connector-group-not-found-and-list`,
+// `chime-sdk-voice-voice-connector-group-validation-and-not-found`,
+// `chime-sdk-voice-voice-connector-group-member-lifecycle` and
 // `chime-sdk-voice-voice-connector-group-update-membership-then-delete` traces of the
 // `simparity-wire-aws-v1` corpus; the only variable part of each is the id the request's
 // URI label carried.
 
 /// `NotFoundException`'s payload for a READ of a group id that names no stored group:
-/// `GetVoiceConnectorGroup`'s own sentence, which names the id by the input member's prose
-/// words (`GetVoiceConnectorGroupRequest$VoiceConnectorGroupId`, "The Voice Connector group
-/// ID") lower-cased, with no colon, and quotes it.
+/// `GetVoiceConnectorGroup`'s own sentence, which quotes the id and introduces it by the
+/// label the condition in [`VoiceConnectorGroupAbsence`] carries.
 ///
-/// This is the ONE place the read's sentence is written, and it is stated for EVERY id that
-/// resolves to no stored group: an id nothing ever minted and an id a delete has removed are
-/// the same miss to a lookup, so neither the id's form nor the way it came to be absent
-/// changes the wording. A `simparity-behavioral-aws-v1` check of the same operation asserts
-/// the id labelled `Id:` instead; the sentence below is the one the recorded HTTP answer of
-/// this operation carries, and nothing in the request or in the store tells the two
-/// conditions apart, so the read states one sentence rather than branching on which
-/// recording a caller resembles.
-pub fn get_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
-    not_found(format!(
-        "Could not find VoiceConnectorGroup for voice connector group id \
-         '{voice_connector_group_id}'"
-    ))
+/// This is the ONE place the read's sentence is written. The read words the two conditions
+/// differently: a group the account HELD and a delete removed is reported with the id
+/// labelled `Id` and a colon, while an id no group of this account was ever minted under is
+/// reported with the id named by the input member's prose words
+/// (`GetVoiceConnectorGroupRequest$VoiceConnectorGroupId`, "The Voice Connector group ID")
+/// lower-cased and with no colon. Both halves are recorded answers of THIS operation to THIS
+/// status and class: the `simparity-wire-aws-v1` traces that read a group their own earlier
+/// step deleted (`chime-sdk-voice-voice-connector-group-member-lifecycle`,
+/// `chime-sdk-voice-voice-connector-group-update-membership-then-delete`) and the
+/// `simparity-behavioral-aws-v1` check that reads a group back after deleting it carry the
+/// labelled form, and the traces that read an id no step of theirs ever created
+/// (`chime-sdk-voice-voice-connector-group-not-found-and-list`,
+/// `chime-sdk-voice-voice-connector-group-validation-and-not-found`) carry the prose form.
+/// The id is the request's in both, and the status (404) and the `Code` are the same either
+/// way, so the sentence is the only part that reports which of the two misses it was. The
+/// store's record of the id is what the service can observe of that difference: the id's own
+/// FORM is not, because a caller may name any `\S` string and the ids this store mints are
+/// nothing a caller chooses.
+pub fn get_voice_connector_group_not_found(
+    voice_connector_group_id: &str,
+    absence: VoiceConnectorGroupAbsence,
+) -> NotFoundException {
+    not_found(match absence {
+        VoiceConnectorGroupAbsence::Deleted => {
+            format!("Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'")
+        }
+        VoiceConnectorGroupAbsence::NeverHeld => format!(
+            "Could not find VoiceConnectorGroup for voice connector group id \
+             '{voice_connector_group_id}'"
+        ),
+    })
 }
 
 /// `NotFoundException`'s payload for an UPDATE of a group id that names no stored group:
-/// `UpdateVoiceConnectorGroup`'s own sentence, which appends the id BARE — no label, no colon
-/// and no quotes — after the resource spelled as one word.
+/// `UpdateVoiceConnectorGroup`'s own sentence, worded for the miss the store reports.
 ///
-/// This is the ONE place the update's sentence is written, and it is stated for EVERY id that
-/// resolves to no stored group: an id nothing ever minted and an id a delete has removed are
-/// the same miss to a lookup, so neither the id's form nor the way it came to be absent
-/// changes the wording. The fixed text below is the one the WIRE answers this operation with
-/// (the `chime-sdk-voice-voice-connector-group-not-found-and-list` and
-/// `chime-sdk-voice-voice-connector-group-validation-and-not-found` recordings of the
-/// `simparity-wire-aws-v1` corpus); the id the request's URI label carried is its only
-/// variable part, and it is the same bare form this service's termination-credential refusals
-/// use ([`list_voice_connector_termination_credentials_not_found`]).
-pub fn update_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
-    not_found(format!(
-        "Could not find VoiceConnectorGroup for {voice_connector_group_id}"
-    ))
+/// This is the ONE place the update's sentence is written, and like the read's it words the
+/// two misses apart: an id a group was HELD under until a delete removed it carries the label
+/// `Id` — mixed case, no colon — before the id in single quotes, while an id no group of this
+/// account was ever minted under carries the id BARE, with no label, no colon and no quotes,
+/// after the resource spelled as one word. Both halves are recorded answers of THIS operation
+/// to THIS status and class: the update of a group a step of its own fixture had deleted
+/// carries the labelled form (`chime-sdk-voice-voice-connector-group-update-membership-then-delete`
+/// of the `simparity-wire-aws-v1` corpus, and the behavioral check that updates a group it
+/// deleted), and the update of an id no step of its fixture ever created carries the bare form
+/// (`chime-sdk-voice-voice-connector-group-not-found-and-list` and
+/// `chime-sdk-voice-voice-connector-group-validation-and-not-found` of the same corpus) — the
+/// bare form this service's termination-credential refusals use as well
+/// ([`list_voice_connector_termination_credentials_not_found`]). The id the request's URI
+/// label carried is the only variable part of either.
+pub fn update_voice_connector_group_not_found(
+    voice_connector_group_id: &str,
+    absence: VoiceConnectorGroupAbsence,
+) -> NotFoundException {
+    not_found(match absence {
+        VoiceConnectorGroupAbsence::Deleted => {
+            format!("Could not find VoiceConnectorGroup for Id '{voice_connector_group_id}'")
+        }
+        VoiceConnectorGroupAbsence::NeverHeld => {
+            format!("Could not find VoiceConnectorGroup for {voice_connector_group_id}")
+        }
+    })
 }
 
 /// `NotFoundException`'s payload for a DELETE of a group id that names no stored group:
@@ -715,6 +758,19 @@ pub struct ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
     /// Counter the minted group ids are derived from, the counterpart of
     /// [`Self::next_connector_seq`] for [`Self::mint_voice_connector_group_id`].
     pub next_group_seq: u64,
+    /// Every `VoiceConnectorGroupId` this account HELD a group under and an accepted
+    /// `DeleteVoiceConnectorGroup` has since removed.
+    ///
+    /// Beside `voice_connector_groups` rather than inside it, because that map holds the
+    /// groups that EXIST: an entry here is the record that one once did, which is what tells
+    /// a later lookup's miss apart from a miss on an id no create of this account ever
+    /// minted ([`Self::voice_connector_group_absence`]). Written ONLY by
+    /// [`Self::remove_voice_connector_group`], which bounds it
+    /// ([`MAX_DELETED_VOICE_CONNECTOR_GROUP_IDS`]) — hence private to this module, so no
+    /// handler can record an id past that ceiling. Kept in id order, which is the order an
+    /// entry gives way in; nothing else reads it, so a removed group is still absent from
+    /// every read, listing and reference check.
+    deleted_voice_connector_group_ids: BTreeSet<String>,
     /// Every started voice tone analysis task, keyed by its minted
     /// `VoiceToneAnalysisTaskId`. Beside the connectors rather than inside them, for the
     /// reason [`voice_tone_analysis`] gives: a task is a resource of its own, addressed by

@@ -27,6 +27,13 @@
 //! last case drives an identifier the EMULATOR minted and a delete then removed, so no row is
 //! the shape of one recorded request.
 //!
+//! One operation's fixed text is not the same for both ways an identifier can fail to resolve:
+//! the group READ and the group UPDATE each report an id the store HELD a group under until a
+//! delete removed it differently from an id it never held one under, which
+//! `crate::voice_connector_group_read_not_found_sentence` and
+//! `crate::voice_connector_group_not_found` are the suites for. Here that only decides which of
+//! those sentences a row expects.
+//!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared engine,
 //! the service, and the router dispatching signed restJson1 requests to it, so routing (the two
 //! POSTs the model separates by the `operation` query literal included), deserialization, the
@@ -74,20 +81,31 @@ fn expected_credentials_delete(voice_connector_id: &str) -> String {
     format!("Could not find Voice Connector: '{voice_connector_id}'")
 }
 
-/// The sentence `GetVoiceConnectorGroup` states: the identifier named by the input member's
-/// prose words, lower-cased, and quoted.
-fn expected_group_read(voice_connector_group_id: &str) -> String {
-    format!(
-        "Could not find VoiceConnectorGroup for voice connector group id \
-         '{voice_connector_group_id}'"
-    )
+/// The sentence `GetVoiceConnectorGroup` states for an id that resolves to no stored group,
+/// which depends on whether the store ever HELD a group under it: an id it held one under
+/// until a delete removed it is labelled `Id` with a colon, and an id it never held one under
+/// is named by the input member's prose words, lower-cased and with no colon. Both are quoted.
+fn expected_group_read(voice_connector_group_id: &str, previously_held: bool) -> String {
+    if previously_held {
+        format!("Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'")
+    } else {
+        format!(
+            "Could not find VoiceConnectorGroup for voice connector group id \
+             '{voice_connector_group_id}'"
+        )
+    }
 }
 
-/// The sentence `UpdateVoiceConnectorGroup` states: the identifier appended bare, with no
-/// label, no colon and no quotes. Taken from the suite that owns this sentence's table
-/// (`crate::voice_connector_group_not_found`), so the two tables cannot drift apart.
-fn expected_group_update(voice_connector_group_id: &str) -> String {
-    crate::voice_connector_group_not_found::expected_update_message(voice_connector_group_id)
+/// The sentence `UpdateVoiceConnectorGroup` states, which like the read's depends on whether
+/// the store ever held a group under the id: labelled `Id` (no colon) and quoted for one a
+/// delete removed, appended bare for one never held. Taken from the suite that owns this
+/// sentence's table (`crate::voice_connector_group_not_found`), so the two tables cannot drift
+/// apart.
+fn expected_group_update(voice_connector_group_id: &str, previously_held: bool) -> String {
+    crate::voice_connector_group_not_found::expected_update_message(
+        voice_connector_group_id,
+        previously_held,
+    )
 }
 
 /// The sentence `DeleteVoiceConnectorGroup` states: the identifier labelled `ID` in upper case,
@@ -141,21 +159,27 @@ fn credentials_refusals(
 }
 
 /// The three group operations against one group id, each with the sentence worded for it.
-fn group_refusals(voice_connector_group_id: &str, update_body: Value) -> Vec<Refusal> {
+/// `previously_held` says whether the store once held a group under the id, which is what the
+/// read's wording turns on.
+fn group_refusals(
+    voice_connector_group_id: &str,
+    update_body: Value,
+    previously_held: bool,
+) -> Vec<Refusal> {
     vec![
         Refusal {
             operation: "the group read",
             method: "GET",
             path: group_path(voice_connector_group_id),
             body: None,
-            expected: expected_group_read(voice_connector_group_id),
+            expected: expected_group_read(voice_connector_group_id, previously_held),
         },
         Refusal {
             operation: "the group update",
             method: "PUT",
             path: group_path(voice_connector_group_id),
             body: Some(update_body),
-            expected: expected_group_update(voice_connector_group_id),
+            expected: expected_group_update(voice_connector_group_id, previously_held),
         },
         Refusal {
             operation: "the group delete",
@@ -353,7 +377,7 @@ async fn each_group_operation_states_its_own_not_found_sentence() {
     let updates = update_bodies();
 
     for (index, (id_case, id)) in ABSENT_GROUP_IDS.iter().enumerate() {
-        let rows = group_refusals(id, updates[index % updates.len()].clone());
+        let rows = group_refusals(id, updates[index % updates.len()].clone(), false);
         let mut stated: Vec<String> = Vec::new();
         for refusal in &rows {
             stated.push(assert_refusal(&router, refusal, id_case).await);
@@ -541,6 +565,7 @@ async fn the_sentences_follow_a_minted_resource_a_delete_removed() {
             "Name": "sentence-group-after",
             "VoiceConnectorItems": [{ "VoiceConnectorId": kept_connector, "Priority": 1 }],
         }),
+        true,
     ) {
         assert_refusal(&router, &refusal, "a minted group a delete removed").await;
     }

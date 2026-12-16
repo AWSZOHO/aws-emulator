@@ -198,9 +198,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .voice_connector_groups
             .contains_key(&input.voice_connector_group_id)
         {
+            // Worded for the miss the store reports — a group this account held until a
+            // delete removed it, or an id it never held one under.
             return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
                 crate::state::update_voice_connector_group_not_found(
                     &input.voice_connector_group_id,
+                    store.voice_connector_group_absence(&input.voice_connector_group_id),
                 ),
             )
             .into());
@@ -232,6 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        let absence = store.voice_connector_group_absence(&input.voice_connector_group_id);
         let Some(record) = store
             .voice_connector_groups
             .get_mut(&input.voice_connector_group_id)
@@ -239,6 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
                 crate::state::update_voice_connector_group_not_found(
                     &input.voice_connector_group_id,
+                    absence,
                 ),
             )
             .into());

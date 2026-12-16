@@ -260,10 +260,11 @@ async fn an_update_resolves_the_group_and_its_references() {
             json!(NOT_FOUND_CODE),
             "case {case:?}: expected the {NOT_FOUND_CODE} code, got {body}"
         );
-        // The group UPDATE's own sentence, which labels the id `Id` (no colon) and quotes it:
-        // the three group operations word this refusal differently, and
-        // `crate::voice_connector_group_not_found` pins all three.
-        let expected = crate::voice_connector_group_not_found::expected_update_message(absent_group);
+        // The group UPDATE's own sentence for an id the store never held a group under, which
+        // appends the id bare: the three group operations word this refusal differently, and
+        // `crate::voice_connector_group_not_found` pins all of them.
+        let expected =
+            crate::voice_connector_group_not_found::expected_update_message(absent_group, false);
         assert_eq!(
             body["Message"],
             json!(expected),

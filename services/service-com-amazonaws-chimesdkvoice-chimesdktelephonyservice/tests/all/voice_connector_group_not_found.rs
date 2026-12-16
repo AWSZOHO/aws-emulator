@@ -9,8 +9,10 @@
 //! one's model declares with `@httpError 404`) and the `Code` (`NotFound`, a value of the
 //! model's `ErrorCode` enum), so the `Message` is the only part of the answer that tells a
 //! client WHICH call failed: the read names the id by the input member's prose words
-//! ("voice connector group id") and quotes it, the update appends it bare, and the delete
-//! labels it `ID` in upper case and quotes it.
+//! ("voice connector group id") for an id the store never held a group under and labels it
+//! `Id:` for one a delete removed, the update appends it bare for an id never held and labels
+//! it `Id` (no colon) and quotes it for one a delete removed, and the delete labels it `ID` in
+//! upper case and quotes it.
 //!
 //! The table spans the id forms the modelled `VoiceConnectorGroupId` admits (`NonEmptyString`,
 //! pattern `\S`, `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`): the
@@ -39,23 +41,41 @@ const NOT_FOUND_CLASS: &str = "NotFoundException";
 /// enum (`smithy_query(query="shape", shape="ErrorCode")`).
 const NOT_FOUND_CODE: &str = "NotFound";
 
-/// The sentence the group READ states for an id that resolves to nothing: the id named by the
-/// input member's prose words, lower-cased and quoted.
-fn expected_read_message(voice_connector_group_id: &str) -> String {
-    format!(
-        "Could not find VoiceConnectorGroup for voice connector group id \
-         '{voice_connector_group_id}'"
-    )
+/// The sentence the group READ states for an id that resolves to nothing. It depends on
+/// whether the store ever HELD a group under that id: one it held until a delete removed it is
+/// reported with the id labelled `Id` and a colon, and one it never held is reported with the
+/// id named by the input member's prose words, lower-cased and with no colon. Both quote the
+/// id, and `crate::voice_connector_group_read_not_found_sentence` is the suite that pins the
+/// read's two sentences; here they only decide which one a row expects.
+fn expected_read_message(voice_connector_group_id: &str, previously_held: bool) -> String {
+    if previously_held {
+        format!("Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'")
+    } else {
+        format!(
+            "Could not find VoiceConnectorGroup for voice connector group id \
+             '{voice_connector_group_id}'"
+        )
+    }
 }
 
-/// The fixed half of the sentence the group UPDATE states for a miss. The only variable part
-/// that follows is the id the request's URI label carried, appended bare.
-const UPDATE_MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for ";
+/// The fixed half of the sentence the group UPDATE states for an id the store NEVER held a
+/// group under. The only variable part that follows is the id the request's URI label carried,
+/// appended bare.
+const UPDATE_NEVER_HELD_PREFIX: &str = "Could not find VoiceConnectorGroup for ";
 
-/// The sentence the group UPDATE states for the same miss: its own wording, with the id
-/// appended bare — no label, no colon and no quotes.
-pub fn expected_update_message(voice_connector_group_id: &str) -> String {
-    format!("{UPDATE_MESSAGE_PREFIX}{voice_connector_group_id}")
+/// The fixed half of the sentence the group UPDATE states for an id a delete removed, up to
+/// the opening quote; the id and a closing quote follow.
+const UPDATE_DELETED_PREFIX: &str = "Could not find VoiceConnectorGroup for Id '";
+
+/// The sentence the group UPDATE states for a miss, which like the read's depends on whether
+/// the store ever HELD a group under the id: one it held until a delete removed it is labelled
+/// `Id` (mixed case, no colon) and quoted, and one it never held is appended bare.
+pub fn expected_update_message(voice_connector_group_id: &str, previously_held: bool) -> String {
+    if previously_held {
+        format!("{UPDATE_DELETED_PREFIX}{voice_connector_group_id}'")
+    } else {
+        format!("{UPDATE_NEVER_HELD_PREFIX}{voice_connector_group_id}")
+    }
 }
 
 /// The sentence the group DELETE states for the same miss: its own wording, with the id
@@ -66,10 +86,12 @@ fn expected_delete_message(voice_connector_group_id: &str) -> String {
 
 /// The three calls that resolve a group id, each with the sentence worded for it:
 /// `(case, method, path, body, the sentence)`. `update_body` is what the update carries, so a
-/// row can vary it without varying the expected answer.
+/// row can vary it without varying the expected answer; `previously_held` says whether the
+/// store once held a group under the id, which is what the read's wording turns on.
 fn group_calls(
     voice_connector_group_id: &str,
     update_body: Value,
+    previously_held: bool,
 ) -> Vec<(&'static str, &'static str, String, Option<Value>, String)> {
     let path = format!("/voice-connector-groups/{voice_connector_group_id}");
     vec![
@@ -78,14 +100,14 @@ fn group_calls(
             "GET",
             path.clone(),
             None,
-            expected_read_message(voice_connector_group_id),
+            expected_read_message(voice_connector_group_id, previously_held),
         ),
         (
             "the group update",
             "PUT",
             path.clone(),
             Some(update_body),
-            expected_update_message(voice_connector_group_id),
+            expected_update_message(voice_connector_group_id, previously_held),
         ),
         (
             "the group delete",
@@ -154,7 +176,7 @@ async fn each_group_operation_states_its_own_not_found_sentence() {
 
     for (index, (id_case, id)) in ABSENT_IDS.iter().enumerate() {
         let body = bodies[index % bodies.len()].clone();
-        for (call_case, method, path, request_body, expected) in group_calls(id, body) {
+        for (call_case, method, path, request_body, expected) in group_calls(id, body, false) {
             let case = format!("{call_case} with {id_case}");
             let reply = call(&router, method, &path, request_body.clone()).await;
             assert_eq!(
@@ -209,7 +231,7 @@ async fn the_three_group_operations_state_different_sentences() {
     for (index, (id_case, id)) in ABSENT_IDS.iter().enumerate() {
         let body = bodies[index % bodies.len()].clone();
         let mut stated: Vec<String> = Vec::new();
-        for (call_case, method, path, request_body, _) in group_calls(id, body) {
+        for (call_case, method, path, request_body, _) in group_calls(id, body, false) {
             let case = format!("{call_case} with {id_case}");
             let reply = call(&router, method, &path, request_body).await;
             assert_eq!(
@@ -295,7 +317,7 @@ async fn a_stored_group_is_served_rather_than_refused() {
     // The group is gone, so every one of the three calls states the sentence worded for it,
     // with an id this emulator minted rather than one written by hand.
     let body = json!({ "Name": "group-miss-subject-again", "VoiceConnectorItems": [] });
-    for (call_case, method, call_path, request_body, expected) in group_calls(&id, body) {
+    for (call_case, method, call_path, request_body, expected) in group_calls(&id, body, true) {
         let after_delete = call(&router, method, &call_path, request_body).await;
         assert_eq!(
             after_delete.status,
@@ -313,18 +335,19 @@ async fn a_stored_group_is_served_rather_than_refused() {
     }
 }
 
-/// The UPDATE's sentence is a TEMPLATE: the fixed text `Could not find VoiceConnectorGroup for
-/// `, then the id the request's URI label carried — nothing else. Checked structurally rather
-/// than against a second copy of the string, over every id form above and over an id this
-/// emulator minted and a delete then removed, so an id labelled (`Id`, `ID`), introduced by a
-/// colon or wrapped in quotes fails.
+/// The UPDATE's sentence is a TEMPLATE per miss: for an id the store never held a group under,
+/// the fixed text `Could not find VoiceConnectorGroup for ` and then the id, bare; for an id a
+/// delete removed, `Could not find VoiceConnectorGroup for Id '`, the id and a closing quote.
+/// Checked structurally rather than against a second copy of the string, over every id form
+/// above and over an id this emulator minted and a delete then removed, so a never-held id
+/// labelled or quoted, and a removed id left bare or labelled with a colon, both fail.
 #[tokio::test]
-async fn the_group_update_appends_the_requested_id_bare() {
+async fn the_group_update_words_each_miss_with_its_own_template() {
     let router = emulator();
     let bodies = update_bodies();
 
-    // The hand-written forms, plus one the emulator minted for a group a delete removed: the
-    // sentence is the same for an id nothing ever held and for one that is gone.
+    // The hand-written forms, which no group was ever held under, plus one the emulator minted
+    // for a group a delete removed: the two misses are worded apart.
     let created = call(
         &router,
         "POST",
@@ -366,13 +389,17 @@ async fn the_group_update_appends_the_requested_id_bare() {
         String::from_utf8_lossy(&deleted.body)
     );
 
-    let mut rows: Vec<(String, String)> = ABSENT_IDS
+    let mut rows: Vec<(String, String, bool)> = ABSENT_IDS
         .iter()
-        .map(|(id_case, id)| ((*id_case).to_string(), (*id).to_string()))
+        .map(|(id_case, id)| ((*id_case).to_string(), (*id).to_string(), false))
         .collect();
-    rows.push(("an id this emulator minted, then deleted".to_string(), minted));
+    rows.push((
+        "an id this emulator minted, then deleted".to_string(),
+        minted,
+        true,
+    ));
 
-    for (index, (id_case, id)) in rows.iter().enumerate() {
+    for (index, (id_case, id, previously_held)) in rows.iter().enumerate() {
         let case = format!("the group update with {id_case}");
         let reply = call(
             &router,
@@ -389,16 +416,18 @@ async fn the_group_update_appends_the_requested_id_bare() {
             String::from_utf8_lossy(&reply.body)
         );
         let message = message_of(&reply, &case);
-        let Some(rest) = message.strip_prefix(UPDATE_MESSAGE_PREFIX) else {
-            panic!(
-                "case {case:?}: expected a sentence starting {UPDATE_MESSAGE_PREFIX:?}, got \
-                 {message:?}"
-            );
+        let (prefix, expected_rest) = if *previously_held {
+            (UPDATE_DELETED_PREFIX, format!("{id}'"))
+        } else {
+            (UPDATE_NEVER_HELD_PREFIX, id.to_string())
+        };
+        let Some(rest) = message.strip_prefix(prefix) else {
+            panic!("case {case:?}: expected a sentence starting {prefix:?}, got {message:?}");
         };
         assert_eq!(
-            rest, id,
-            "case {case:?}: expected the requested id {id:?} appended bare with nothing after \
-             it, got {rest:?}"
+            rest, expected_rest,
+            "case {case:?}: expected {expected_rest:?} after the fixed text {prefix:?}, got \
+             {rest:?}"
         );
     }
 }

@@ -214,9 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        store
-            .voice_connector_groups
-            .remove(&input.voice_connector_group_id);
+        // Taking the group away from the id also records that the account HELD one there:
+        // the record a later refusal of that id reads to report which miss it is.
+        store.remove_voice_connector_group(&input.voice_connector_group_id);
 
         Ok(DeleteVoiceConnectorGroupOutput)
     }

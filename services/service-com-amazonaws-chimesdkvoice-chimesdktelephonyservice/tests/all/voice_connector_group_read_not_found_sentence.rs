@@ -1,26 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the ONE sentence `GetVoiceConnectorGroup` states when the group
-//! id in its URI label resolves to no stored group.
+//! End-to-end HTTP tests for the SENTENCES `GetVoiceConnectorGroup` states when the group id
+//! in its URI label resolves to no stored group.
 //!
-//! The rule pinned here: a read of a group id that names no stored group is refused 404
-//! `NotFoundException` with `Code` `NotFound` and `Message`
-//! `Could not find VoiceConnectorGroup for voice connector group id '<VoiceConnectorGroupId>'`
-//! — the id named by the words the input member's own documentation uses for it, lower-cased,
-//! with no colon, single-quoted — the requested id
-//! its only variable part — whatever the id's form and however it came to be absent. A lookup
-//! that finds nothing finds nothing: an id nothing ever minted, an id a delete removed, and an
-//! id whose group had to be emptied before the delete was accepted are the same miss, so the
-//! answer may not branch on which of them a caller is holding.
+//! The rule pinned here: the read refuses every such id 404 `NotFoundException` with `Code`
+//! `NotFound`, and its `Message` reports WHICH miss it was — an id this account HELD a group
+//! under until a delete removed it is reported with the id labelled `Id` and a colon
+//! (`Could not find VoiceConnectorGroup for Id: '<VoiceConnectorGroupId>'`), and an id no
+//! create of this account ever minted a group under is reported with the id named by the words
+//! the input member's own documentation uses for it, lower-cased and with no colon
+//! (`Could not find VoiceConnectorGroup for voice connector group id
+//! '<VoiceConnectorGroupId>'`). Both sentences quote the id and carry it from the request's URI
+//! label as their ONLY variable part. Which of the two a read states is settled by the store's
+//! record of the id and by nothing else: not by the id's form, not by the request, and not by
+//! what the group once routed to — so every id of one class is reported alike, and reading one
+//! twice states the same sentence both times.
 //!
 //! The rows differ along what the rule generalises over: the id's FORM (the two lengths this
-//! emulator mints, the UUID form the model's id pattern admits, a dashed word, a digits-only
-//! id and the shortest id `NonEmptyString`/`\S` admits —
+//! emulator mints, the UUID form, a dashed word, a digits-only id and the shortest id
+//! `NonEmptyString`/`\S` admits —
 //! `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`), and the HISTORY of
 //! the id (never minted; minted and deleted straight away; minted with one member, refused a
 //! delete, emptied and then deleted; minted with the per-group maximum of members and then
 //! emptied and deleted; and an id whose former member connector was itself deleted
-//! afterwards).
+//! afterwards). One row of each class carries the SAME 21-character form, so the two sentences
+//! cannot be told apart by the shape of the id.
 //!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared engine,
 //! the service, and the router dispatching signed restJson1 requests to it, so routing,
@@ -41,20 +45,54 @@ const NOT_FOUND_CLASS: &str = "NotFoundException";
 /// (`smithy_query(query="shape", shape="ErrorCode")`).
 const NOT_FOUND_CODE: &str = "NotFound";
 
-/// The fixed halves of the read's sentence, kept apart so a case can check that what sits
-/// between them is exactly the id the request asked about.
-const MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for voice connector group id '";
+/// The fixed text the read states for an id this account NEVER held a group under, up to the
+/// opening quote.
+const NEVER_HELD_PREFIX: &str = "Could not find VoiceConnectorGroup for voice connector group id '";
+
+/// The fixed text the read states for an id a group HELD until a delete removed it, up to the
+/// opening quote.
+const DELETED_PREFIX: &str = "Could not find VoiceConnectorGroup for Id: '";
+
+/// What closes either sentence after the id.
 const MESSAGE_SUFFIX: &str = "'";
 
-/// The sentence a read of `voice_connector_group_id` is refused with.
-fn expected_message(voice_connector_group_id: &str) -> String {
-    format!("{MESSAGE_PREFIX}{voice_connector_group_id}{MESSAGE_SUFFIX}")
+/// Which of the two misses a row drives, and so which sentence it expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Absence {
+    /// No create of this account ever minted a group under the id.
+    NeverHeld,
+    /// A group existed under the id and a delete removed it.
+    Deleted,
+}
+
+impl Absence {
+    /// The fixed text the read states for this miss, up to the opening quote.
+    fn prefix(self) -> &'static str {
+        match self {
+            Absence::NeverHeld => NEVER_HELD_PREFIX,
+            Absence::Deleted => DELETED_PREFIX,
+        }
+    }
+}
+
+/// The sentence a read of `voice_connector_group_id` is refused with for this miss.
+fn expected_message(voice_connector_group_id: &str, absence: Absence) -> String {
+    format!(
+        "{}{voice_connector_group_id}{MESSAGE_SUFFIX}",
+        absence.prefix()
+    )
 }
 
 /// Read `id` and assert the whole refusal: the status, the class, the `x-amzn-errortype`
-/// header, the `Code`, the sentence, and that the only thing between the sentence's fixed
-/// halves is the requested id. Hands the sentence back so a case can compare two of them.
-async fn assert_read_is_refused(router: &MultiServiceRouter, case: &str, id: &str) -> String {
+/// header, the `Code`, the sentence worded for `absence`, and that the only thing between that
+/// sentence's fixed halves is the requested id. Hands the sentence back so a case can compare
+/// two of them.
+async fn assert_read_is_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    absence: Absence,
+) -> String {
     let path = format!("/voice-connector-groups/{id}");
     let reply = call(router, "GET", &path, None).await;
     assert_eq!(
@@ -85,13 +123,13 @@ async fn assert_read_is_refused(router: &MultiServiceRouter, case: &str, id: &st
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a Message member, got {body}"))
         .to_string();
-    let expected = expected_message(id);
+    let expected = expected_message(id, absence);
     assert_eq!(
         message, expected,
         "case {case:?}: expected {expected:?}, got {message:?}"
     );
     let slot = message
-        .strip_prefix(MESSAGE_PREFIX)
+        .strip_prefix(absence.prefix())
         .and_then(|rest| rest.strip_suffix(MESSAGE_SUFFIX));
     assert_eq!(
         slot,
@@ -102,7 +140,7 @@ async fn assert_read_is_refused(router: &MultiServiceRouter, case: &str, id: &st
     message
 }
 
-/// Id forms a group id can take that no group in a fresh store holds, as `(case, id)`. The
+/// Id forms a group id can take that no group in a fresh store ever held, as `(case, id)`. The
 /// member is `NonEmptyString` with pattern `\S`
 /// (`smithy_query(query="operation", operation="GetVoiceConnectorGroup")`), so any non-blank
 /// string is well formed.
@@ -209,45 +247,37 @@ async fn absent_after(
     id
 }
 
-/// Every way a group id can resolve to nothing is refused with the SAME sentence, the
-/// requested id its only variable part.
+/// The histories after which a group id names nothing again, as
+/// `(case, members the group held, whether its connectors were deleted afterwards)`. The
+/// per-group maximum is 3 (`DeleteVoiceConnectorGroup`'s documented limit, pinned by
+/// `crate::voice_connector_group_deletion`).
+const DELETED_HISTORIES: [(&str, usize, bool); 4] = [
+    ("minted and deleted with no members", 0, false),
+    ("minted with one member, emptied, deleted", 1, false),
+    (
+        "minted with the per-group maximum, emptied, deleted",
+        3,
+        false,
+    ),
+    (
+        "minted with one member, deleted, then the member deleted",
+        1,
+        true,
+    ),
+];
+
+/// Every id this account never held a group under is refused with the SAME sentence, whatever
+/// the id's form, and the requested id is its only variable part.
 #[tokio::test]
-async fn the_group_read_states_one_sentence_however_the_id_became_absent() {
+async fn an_id_no_group_was_ever_held_under_is_named_by_the_members_prose_words() {
     let router = emulator();
 
     for (case, id) in NEVER_MINTED_IDS {
-        let case = format!("a never-minted id: {case}");
-        let message = assert_read_is_refused(&router, &case, id).await;
-        // A refused read writes nothing, so asking again states the same sentence.
-        let repeated = assert_read_is_refused(&router, &case, id).await;
-        assert_eq!(
-            repeated, message,
-            "case {case:?}: expected a second read to state {message:?}, got {repeated:?}"
-        );
-    }
-
-    // `(case, members the group held, whether its connectors were deleted afterwards)` — the
-    // per-group maximum is 3 (`DeleteVoiceConnectorGroup`'s documented limit, pinned by
-    // `crate::voice_connector_group_deletion`).
-    let histories = [
-        ("minted and deleted with no members", 0, false),
-        ("minted with one member, emptied, deleted", 1, false),
-        (
-            "minted with the per-group maximum, emptied, deleted",
-            3,
-            false,
-        ),
-        (
-            "minted with one member, deleted, then the member deleted",
-            1,
-            true,
-        ),
-    ];
-    for (history, members, drop_connectors) in histories {
-        let case = format!("an id the emulator minted: {history}");
-        let id = absent_after(&router, &case, members, drop_connectors).await;
-        let message = assert_read_is_refused(&router, &case, &id).await;
-        let repeated = assert_read_is_refused(&router, &case, &id).await;
+        let case = format!("a never-held id: {case}");
+        let message = assert_read_is_refused(&router, &case, id, Absence::NeverHeld).await;
+        // A refused read writes nothing, so asking again states the same sentence — and in
+        // particular does not make the id one the store remembers holding.
+        let repeated = assert_read_is_refused(&router, &case, id, Absence::NeverHeld).await;
         assert_eq!(
             repeated, message,
             "case {case:?}: expected a second read to state {message:?}, got {repeated:?}"
@@ -255,42 +285,100 @@ async fn the_group_read_states_one_sentence_however_the_id_became_absent() {
     }
 }
 
-/// The sentence is the id's and nothing else's: two groups that differed in name and in what
-/// they routed to are, once gone, reported with sentences that differ ONLY where their ids do.
+/// Every id a group was HELD under and a delete removed is refused with the SAME sentence,
+/// however the group came to be deleted, and the requested id is its only variable part.
 #[tokio::test]
-async fn two_absent_ids_are_reported_with_the_same_fixed_text() {
+async fn an_id_a_delete_removed_is_labelled_id_however_the_group_was_deleted() {
+    let router = emulator();
+
+    for (history, members, drop_connectors) in DELETED_HISTORIES {
+        let case = format!("an id the emulator minted: {history}");
+        let id = absent_after(&router, &case, members, drop_connectors).await;
+        let message = assert_read_is_refused(&router, &case, &id, Absence::Deleted).await;
+        let repeated = assert_read_is_refused(&router, &case, &id, Absence::Deleted).await;
+        assert_eq!(
+            repeated, message,
+            "case {case:?}: expected a second read to state {message:?}, got {repeated:?}"
+        );
+    }
+}
+
+/// Which sentence a read states follows the STORE's record of the id, not the id's form: a
+/// 21-character id the emulator minted and a delete removed is labelled `Id:`, while a
+/// hand-written id of the very same form, which no create ever minted, is named by the
+/// member's prose words.
+#[tokio::test]
+async fn the_sentence_follows_the_stores_record_of_the_id_and_not_its_form() {
+    let router = emulator();
+
+    let deleted = absent_after(&router, "a minted group a delete removed", 1, false).await;
+    let (never_held_case, never_held) = NEVER_MINTED_IDS
+        .iter()
+        .find(|(_, id)| id.len() == deleted.len())
+        .unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected a never-held row of the minted id's form ({} characters), \
+                 got {NEVER_MINTED_IDS:?}",
+                "one form, two histories",
+                deleted.len()
+            )
+        });
+
+    let deleted_message = assert_read_is_refused(
+        &router,
+        "a minted group a delete removed",
+        &deleted,
+        Absence::Deleted,
+    )
+    .await;
+    let never_held_message = assert_read_is_refused(
+        &router,
+        &format!("a never-held id of {never_held_case}"),
+        never_held,
+        Absence::NeverHeld,
+    )
+    .await;
+    assert_ne!(
+        deleted_message.replace(&deleted, "<id>"),
+        never_held_message.replace(never_held, "<id>"),
+        "case {:?}: expected the two misses to be reported with different fixed text, got \
+         {deleted_message:?} and {never_held_message:?}",
+        "one form, two histories"
+    );
+}
+
+/// Each sentence is a TEMPLATE with the id substituted and nothing else varying: two ids of the
+/// same class, differing in form, in the name their group carried and in what it routed to, are
+/// reported with sentences that differ ONLY where their ids do.
+#[tokio::test]
+async fn each_sentence_is_the_same_fixed_text_with_the_id_substituted() {
     let router = emulator();
 
     let plain = absent_after(&router, "a group that routed nowhere", 0, false).await;
     let populated = absent_after(&router, "a group that routed to two connectors", 2, false).await;
-    let hand_written = NEVER_MINTED_IDS[0].1;
 
-    let plain_message =
-        assert_read_is_refused(&router, "a group that routed nowhere", &plain).await;
-    let populated_message =
-        assert_read_is_refused(&router, "a group that routed to two connectors", &populated).await;
-    let hand_written_message =
-        assert_read_is_refused(&router, "an id nothing ever minted", hand_written).await;
+    let mut rows: Vec<(String, String, Absence)> = vec![
+        (
+            "a group that routed nowhere".to_string(),
+            plain,
+            Absence::Deleted,
+        ),
+        (
+            "a group that routed to two connectors".to_string(),
+            populated,
+            Absence::Deleted,
+        ),
+    ];
+    rows.extend(
+        NEVER_MINTED_IDS
+            .iter()
+            .map(|(case, id)| (format!("a never-held id: {case}"), (*id).to_string(), Absence::NeverHeld)),
+    );
 
-    for (case, message, id) in [
-        (
-            "a group that routed nowhere",
-            &plain_message,
-            plain.as_str(),
-        ),
-        (
-            "a group that routed to two connectors",
-            &populated_message,
-            populated.as_str(),
-        ),
-        (
-            "an id nothing ever minted",
-            &hand_written_message,
-            hand_written,
-        ),
-    ] {
-        let normalised = message.replace(id, "<id>");
-        let template = expected_message("<id>");
+    for (case, id, absence) in rows {
+        let message = assert_read_is_refused(&router, &case, &id, absence).await;
+        let normalised = message.replace(&id, "<id>");
+        let template = expected_message("<id>", absence);
         assert_eq!(
             normalised, template,
             "case {case:?}: expected the fixed text {template:?} with the id substituted, got \
@@ -299,57 +387,32 @@ async fn two_absent_ids_are_reported_with_the_same_fixed_text() {
     }
 }
 
-/// The read's fixed text is the one the wire answers this operation with: the id named by the
-/// words the input member's own documentation uses for it
-/// (`smithy_query(query="operation", operation="GetVoiceConnectorGroup")` documents
-/// `VoiceConnectorGroupId` as "The Voice Connector group ID"), lower-cased, with no colon, and
-/// single-quoted.
-///
-/// Written out here rather than built from [`MESSAGE_PREFIX`], so the sentence itself is
-/// pinned and not merely this suite's own constant; and checked against the SIBLING refusals
-/// of the same resource, whose update and delete word the same miss each in their own way, so
-/// the read's sentence is none of theirs.
+/// Neither of the read's sentences is a sibling's: the update and the delete word the same miss
+/// each in their own way, for both classes of miss.
 #[tokio::test]
-async fn the_read_names_the_id_by_the_input_members_prose_words() {
+async fn the_reads_sentences_are_none_of_the_sibling_operations() {
     let router = emulator();
 
-    // The hand-written id forms, plus an id this emulator minted and a delete removed, so no
-    // row is the shape of one recorded request.
-    let minted = absent_after(&router, "an id minted with one member and deleted", 1, false).await;
-    let mut rows: Vec<(String, String)> = NEVER_MINTED_IDS
+    let deleted = absent_after(&router, "an id minted with one member and deleted", 1, false).await;
+    let mut rows: Vec<(String, String, Absence)> = NEVER_MINTED_IDS
         .iter()
-        .map(|(case, id)| ((*case).to_string(), (*id).to_string()))
+        .map(|(case, id)| {
+            (
+                format!("a never-held id: {case}"),
+                (*id).to_string(),
+                Absence::NeverHeld,
+            )
+        })
         .collect();
     rows.push((
         "an id minted with one member, emptied and deleted".to_string(),
-        minted,
+        deleted,
+        Absence::Deleted,
     ));
 
-    for (case, id) in rows {
+    for (case, id, absence) in rows {
+        let message = assert_read_is_refused(&router, &case, &id, absence).await;
         let path = format!("/voice-connector-groups/{id}");
-        let read = call(&router, "GET", &path, None).await;
-        assert_eq!(
-            read.status,
-            404,
-            "case {case:?}: expected HTTP 404, got {} with body {:?}",
-            read.status,
-            String::from_utf8_lossy(&read.body)
-        );
-        let message = read.json(&case)["Message"]
-            .as_str()
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected a Message member, got {}",
-                    read.json(&case)
-                )
-            })
-            .to_string();
-        let expected =
-            format!("Could not find VoiceConnectorGroup for voice connector group id '{id}'");
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected {expected:?}, got {message:?}"
-        );
 
         for (sibling, method, body) in [
             (

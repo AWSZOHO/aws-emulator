@@ -158,7 +158,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The id's `\S` pattern is modelled, so a blank one never reaches here; an id no
-        // record holds is the 404.
+        // record holds is the 404, worded for the miss the store reports — a group this
+        // account held until a delete removed it, or an id it never held one under.
         let store = state.lock();
         let Some(record) = store
             .voice_connector_groups
@@ -167,6 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(GetVoiceConnectorGroupErrorModeled::NotFoundException(
                 crate::state::get_voice_connector_group_not_found(
                     &input.voice_connector_group_id,
+                    store.voice_connector_group_absence(&input.voice_connector_group_id),
                 ),
             )
             .into());
