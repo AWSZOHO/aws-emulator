@@ -284,20 +284,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // otherwise hold a credential registered to a different relying party than
         // its own.
         if pool_relying_party_id.as_deref() != Some(registration.relying_party_id.as_str()) {
-            return Err(relying_party_mismatch(
-                &registration.relying_party_id,
-                pool_relying_party_id.as_deref(),
-            ));
+            return Err(relying_party_mismatch());
         }
 
         // "Verify that the value of C.origin is an origin expected by the Relying
         // Party" (W3C Web Authentication Level 2 §7.1, step 9): the registration
         // origin's host is the relying party id itself or a subdomain of it.
         if !origin_matches_relying_party(&presented.origin, &registration.relying_party_id) {
-            return Err(origin_not_allowed(
-                &presented.origin,
-                &registration.relying_party_id,
-            ));
+            return Err(origin_not_allowed());
+        }
+
+        // "Verify that the rpIdHash in authData is the SHA-256 hash of the RP ID
+        // expected by the Relying Party" (W3C Web Authentication Level 2 §7.1,
+        // step 13): the authenticator signs over the relying party it MINTED the
+        // credential for, so a response reporting another relying party's hash
+        // presents a credential that belongs to that other relying party — which
+        // is what `WebAuthnRelyingPartyMismatchException` is for, "thrown when
+        // the given passkey credential is associated with a different relying
+        // party ID than the user pool relying party ID" (this service's model).
+        // A response that reports no authenticator data at all names no relying
+        // party, so there is nothing of the kind to contradict.
+        if presented
+            .reported_relying_party_id_hash()
+            .is_some_and(|reported| reported != relying_party_id_hash(&registration.relying_party_id))
+        {
+            return Err(relying_party_mismatch());
         }
 
         // One user holds a bounded number of passkeys, so a response that would
@@ -425,6 +436,38 @@ struct PresentedCredential {
     /// `AuthenticatorAttestationResponseJSON.transports`, the transports the
     /// authenticator reported, in the order it reported them.
     transports: Vec<String>,
+    /// The AUTHENTICATOR DATA the response reported, when it reported any: the
+    /// bytes the authenticator signed over, which open with the `rpIdHash` of
+    /// the relying party the credential was minted for (W3C Web Authentication
+    /// Level 2 §6.1).
+    authenticator_data: Option<Vec<u8>>,
+}
+
+impl PresentedCredential {
+    /// The `rpIdHash` the authenticator reported — the SHA-256 of the relying
+    /// party id the credential was minted for — or `None` for a response that
+    /// reports no authenticator data, and so names no relying party at all.
+    ///
+    /// Authenticator data is `rpIdHash` (32 bytes, a SHA-256 digest) followed by
+    /// the flags, the signature counter and whatever the authenticator appended
+    /// (W3C Web Authentication Level 2 §6.1), so the first [`SHA_256_DIGEST`]
+    /// bytes are the hash and anything shorter carries none.
+    fn reported_relying_party_id_hash(&self) -> Option<[u8; SHA_256_DIGEST]> {
+        let data = self.authenticator_data.as_deref()?;
+        data.get(..SHA_256_DIGEST)?.try_into().ok()
+    }
+}
+
+/// The length of a SHA-256 digest, which is what a relying party id hashes to
+/// (FIPS 180-4).
+const SHA_256_DIGEST: usize = 32;
+
+/// The SHA-256 of `relying_party_id`, which is what a registration's
+/// authenticator data carries as its `rpIdHash` (W3C Web Authentication Level 2
+/// §6.1).
+fn relying_party_id_hash(relying_party_id: &str) -> [u8; SHA_256_DIGEST] {
+    use ::sha2::Digest as _;
+    ::sha2::Sha256::digest(relying_party_id.as_bytes()).into()
 }
 
 impl PresentedCredential {
@@ -488,9 +531,80 @@ impl PresentedCredential {
                 .filter(|attachment| !attachment.is_empty())
                 .map(str::to_string),
             transports: string_list(member(response, "transports")),
+            authenticator_data: reported_authenticator_data(response),
         })
     }
 }
+
+/// The AUTHENTICATOR DATA an attestation `response` reports, or `None` for one
+/// that reports none.
+///
+/// Either member of the JSON form carries it: `authenticatorData`, which the
+/// response reports it in directly, and otherwise the `authData` of the CBOR
+/// `attestationObject` — "a map containing the following keys: … authData" (W3C
+/// Web Authentication Level 2 §6.5), which is the member a registration response
+/// has carried since the first level of the API. Both travel base64url in the
+/// JSON form, as every binary member of a credential response does.
+fn reported_authenticator_data(response: &::aws_smithy_types::Document) -> Option<Vec<u8>> {
+    if let Some(data) =
+        text(member(response, "authenticatorData")).and_then(crate::state::base64_url_decode)
+    {
+        return Some(data);
+    }
+    let attestation_object =
+        crate::state::base64_url_decode(text(member(response, "attestationObject"))?)?;
+    attested_authenticator_data(&attestation_object)
+}
+
+/// The most bytes of attestation object this service reads. Above the largest an
+/// authenticator produces — a statement carrying a certificate chain is a few
+/// kilobytes — and a constant, so the work one registration response draws is
+/// bounded by this service rather than by the document a caller sends.
+const MAX_ATTESTATION_OBJECT_BYTES: usize = 64 * 1024;
+
+/// The deepest nesting this service reads an attestation object at: the object
+/// is a map whose values are a name, a statement map and a byte string (W3C Web
+/// Authentication Level 2 §6.5), so a handful of levels reads every attestation
+/// format, and a document nesting deeper than this is read as none at all rather
+/// than descended into.
+const MAX_ATTESTATION_OBJECT_NESTING: usize = 8;
+
+/// The `authData` of the CBOR `attestationObject` `bytes` encode, or `None` when
+/// they are no CBOR map carrying one — a document past this service's bounds
+/// included, which is the fail-safe direction.
+///
+/// The object is read with the CBOR decoder this workspace already decodes that
+/// encoding with rather than by walking the bytes here, so an attestation object
+/// an authenticator produced — of any attestation format, with its statement in
+/// whatever shape that format defines — is read the way every other reader of
+/// RFC 8949 reads it, under the length and nesting bounds above.
+fn attested_authenticator_data(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() > MAX_ATTESTATION_OBJECT_BYTES {
+        return None;
+    }
+    let decoded = ::ciborium::de::from_reader_with_recursion_limit::<
+        ::ciborium::value::Value,
+        _,
+    >(bytes, MAX_ATTESTATION_OBJECT_NESTING)
+    .ok()?;
+    let ::ciborium::value::Value::Map(members) = decoded else {
+        return None;
+    };
+    members.into_iter().find_map(|(name, value)| {
+        match (name, value) {
+            (::ciborium::value::Value::Text(name), ::ciborium::value::Value::Bytes(data))
+                if name == ATTESTATION_AUTHENTICATOR_DATA =>
+            {
+                Some(data)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The key an attestation object holds its authenticator data under (W3C Web
+/// Authentication Level 2 §6.5).
+const ATTESTATION_AUTHENTICATOR_DATA: &str = "authData";
 
 /// Whether `credential` is a registration-response DOCUMENT at all: a
 /// `RegistrationResponseJSON` is a JSON object (W3C Web Authentication Level 2
@@ -642,49 +756,61 @@ fn challenge_not_found() -> CompleteWebAuthnRegistrationError {
     .into()
 }
 
+/// The sentence a response presented with an access token of another app client
+/// than the one the registration was started on is refused with. Fixed text for
+/// this error class: it names neither the client the token was issued to nor the
+/// one the registration recorded, so every such request is refused with the same
+/// sentence.
+const WEB_AUTHN_CLIENT_MISMATCH_MESSAGE: &str =
+    "Challenge is not issued by the same client as the presented access token";
+
 /// The refusal for a response presented with an access token of another app
 /// client than the one the registration was started on.
 fn client_mismatch() -> CompleteWebAuthnRegistrationError {
     CompleteWebAuthnRegistrationErrorModeled::WebAuthnClientMismatchException(
         WebAuthnClientMismatchException {
-            message: Some(
-                "The access token is for a different client than the one in the original \
-                 StartWebAuthnRegistration request."
-                    .to_string(),
-            ),
+            message: Some(WEB_AUTHN_CLIENT_MISMATCH_MESSAGE.to_string()),
         },
     )
     .into()
 }
 
-/// The refusal for a registration whose relying party is no longer the pool's.
-fn relying_party_mismatch(
-    registered_under: &str,
-    pool_relying_party_id: Option<&str>,
-) -> CompleteWebAuthnRegistrationError {
-    let pool_relying_party_id = pool_relying_party_id.unwrap_or("none");
+/// The sentence a credential belonging to another relying party is refused with:
+/// the modelled error's own account of the class, which "is thrown when the given
+/// passkey credential is associated with a different relying party ID than the
+/// user pool relying party ID" (this service's model). Fixed text, so neither the
+/// relying party the pool is configured with nor the one the credential reports
+/// reaches a caller holding neither.
+const WEB_AUTHN_RELYING_PARTY_MISMATCH_MESSAGE: &str =
+    "The credential is associated with a different relying party ID than the user pool relying \
+     party ID";
+
+/// The refusal for a credential that is not the pool relying party's: a
+/// registration whose relying party is no longer the pool's, and a response whose
+/// authenticator data reports another relying party's `rpIdHash`.
+fn relying_party_mismatch() -> CompleteWebAuthnRegistrationError {
     CompleteWebAuthnRegistrationErrorModeled::WebAuthnRelyingPartyMismatchException(
         WebAuthnRelyingPartyMismatchException {
-            message: Some(format!(
-                "The passkey credential is associated with relying party ID \
-                 {registered_under}, which is not the user pool relying party ID \
-                 {pool_relying_party_id}."
-            )),
+            message: Some(WEB_AUTHN_RELYING_PARTY_MISMATCH_MESSAGE.to_string()),
         },
     )
     .into()
 }
+
+/// The sentence a registration collected at an origin the relying party does not
+/// expect is refused with. Fixed text for this error class: it names neither the
+/// origin the response was collected at nor the relying party the pool is
+/// configured with, so no refusal of this service reports the pool's relying
+/// party to a caller presenting a credential from somewhere else.
+const WEB_AUTHN_ORIGIN_NOT_ALLOWED_MESSAGE: &str = "The origin is not allowed";
 
 /// The refusal for a registration origin that is not the relying party's: the
 /// exception "is thrown when the passkey credential's registration origin does
 /// not align with the user pool relying party id" (this service's model).
-fn origin_not_allowed(origin: &str, relying_party_id: &str) -> CompleteWebAuthnRegistrationError {
+fn origin_not_allowed() -> CompleteWebAuthnRegistrationError {
     CompleteWebAuthnRegistrationErrorModeled::WebAuthnOriginNotAllowedException(
         WebAuthnOriginNotAllowedException {
-            message: Some(format!(
-                "The registration origin {origin} does not align with the user pool \
-                 relying party ID {relying_party_id}."
-            )),
+            message: Some(WEB_AUTHN_ORIGIN_NOT_ALLOWED_MESSAGE.to_string()),
         },
     )
     .into()

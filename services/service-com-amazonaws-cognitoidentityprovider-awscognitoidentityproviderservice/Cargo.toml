@@ -78,6 +78,10 @@ ring = "0.17"
 # A custom sender trigger's event carries the encrypted code as text, so the message is
 # base64-encoded into it (`src/state/lambda_triggers/custom_email.rs`).
 base64 = "0.22"
+# `ciborium`: the attestation object a passkey registration response carries is a CBOR map
+# (`src/ops/complete_web_authn_registration.rs`), read with the RFC 8949 decoder this
+# workspace already decodes that encoding with rather than by walking its bytes here.
+ciborium = "0.2"
 # Constant-time byte comparison, for checking a presented app client secret
 # against the stored one without leaking how much of it matched. `ring`'s own
 # `constant_time::verify_slices_are_equal` is deprecated, which this

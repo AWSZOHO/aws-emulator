@@ -165,6 +165,11 @@ mod request_path;
 /// ([`collection_constraints::stated_clauses`]).
 mod collection_constraints;
 
+/// The `@length` a map's KEY SHAPE declares, which no walk ahead of an operation reports,
+/// applied in front of every operation carrying such a map
+/// ([`map_key_bounds::stated_refusal`]).
+mod map_key_bounds;
+
 /// The `@pattern` expression and the enumerated value SET Amazon Cognito publishes for one
 /// member of one operation, where either is not the text this model declares
 /// ([`published_constraints`]).
@@ -2011,12 +2016,26 @@ where
                 req,
                 &refusing_violations,
             );
+            // The `@length` of a map's KEY, which no walk ahead of an operation reports
+            // ([`map_key_bounds`]): read from the request here, in front of the operation,
+            // so a key outside its shape's bounds is reported before the operation judges
+            // anything about the resource the request names. It is the WHOLE refusal, so it
+            // is stated only for a request the walk refused for nothing else — a request
+            // that also broke a reported member's rule keeps that report, rather than
+            // trading a clause about the member for one about the key.
             let prose = stated_prose(
                 O::NAME,
                 &refusing,
                 &refusing_violations,
                 attribute_ceiling,
-            );
+            )
+            .or_else(|| {
+                refusing_violations
+                    .is_empty()
+                    .then(|| map_key_bounds::stated_refusal::<O>(req))
+                    .flatten()
+                    .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
+            });
             let refused = stated_violations(O::NAME, O::INPUT_SCHEMA, req, refusing);
             // A constraint one of a COLLECTION's elements or values broke is stated at that
             // collection, with the whole set the element or value shape declares

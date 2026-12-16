@@ -3801,6 +3801,25 @@ pub fn rendered_blob_bytes(rendering: &str) -> Option<usize> {
 /// nothing this module can see, and each entry of it renders to more text than it occupied.
 #[must_use]
 pub fn rendered_map_in_key_order(entries: &[(&str, String)]) -> Option<String> {
+    rendered_map_in_key_order_up_to(entries, MAX_RESTORED_ECHO)
+}
+
+/// As [`rendered_map_in_key_order`], with the ceiling the rendering is kept up to stated by
+/// the caller.
+///
+/// For the service whose own clause ceiling is above this module's default
+/// ([`crate::validation::quoted_echo_up_to`] is the leaf half of the same fidelity): a
+/// service whose model declares a member longer than [`MAX_RESTORED_ECHO`] states its
+/// ceiling from that member's declared maximum, so a map carrying one such value — or one
+/// key a little past that maximum — is quoted whole rather than dropped, while the ceiling
+/// stays a MODEL constant and no message is sized by the request. Everything else is
+/// [`rendered_map_in_key_order`]'s: the key order, the measurement made BEFORE anything is
+/// joined, and the `None` past the ceiling that leaves the clause stating no value at all.
+#[must_use]
+pub fn rendered_map_in_key_order_up_to(
+    entries: &[(&str, String)],
+    max_render: usize,
+) -> Option<String> {
     // The braces, plus `<key>=<value>` and `, ` per entry — the same measurement
     // [`rendered_entries`] makes for the walk's own map rendering.
     let mut length = 2;
@@ -3809,7 +3828,7 @@ pub fn rendered_map_in_key_order(entries: &[(&str, String)]) -> Option<String> {
             length += 2; // ", "
         }
         length += key.len() + 1 + value.len();
-        if length > MAX_RESTORED_ECHO {
+        if length > max_render {
             return None;
         }
     }
