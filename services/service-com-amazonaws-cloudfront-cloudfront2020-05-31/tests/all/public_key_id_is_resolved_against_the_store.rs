@@ -10,11 +10,12 @@
 //! value chooses between them: a value that CLAIMS a namespace of this
 //! service's letter mint a public key does not own — another kind's namespace letter, or the
 //! key's own letter over a body of a width no identifier is issued at — or one this account
-//! really HOLDS another kind's record under was issued for that kind and earns the identifier the
-//! route cannot
+//! really HOLDS another LETTER-MINT record under was issued for that kind and earns the identifier
+//! the route cannot
 //! READ; every other value is resolved against the STORE — a value under a letter no kind of this
 //! service issues an identifier under at any width, a UUID of the form the kinds keyed outside
-//! that letter mint carry their identifier in that names no record of this account, a value
+//! that letter mint carry their identifier in, whether or not it names such a record of this
+//! account, a value
 //! outside the identifier alphabet altogether — and the key it holds
 //! none under is the key that is ABSENT. Both sentences echo nothing the request submitted.
 //!
@@ -108,14 +109,14 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
     // of another kind drawn as a UUID, each other
     // namespace this service mints ids in, a value in the public key namespace of no minted
     // id's width, and ids that could have been public keys CloudFront issued. A value written as
-    // another kind of this service has its identifiers issued, and one that really NAMES another
-    // kind's record, are the identifier the route cannot read; everything else is the STORE's to
-    // decide and earns the absent-key sentence.
+    // another kind of the LETTER mint has its identifiers issued, and one that really NAMES
+    // another letter-mint record, are the identifier the route cannot read; everything else is the
+    // STORE's to decide and earns the absent-key sentence, an identifier of the UUID mint included.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key prefix with a body of no minted id's width",

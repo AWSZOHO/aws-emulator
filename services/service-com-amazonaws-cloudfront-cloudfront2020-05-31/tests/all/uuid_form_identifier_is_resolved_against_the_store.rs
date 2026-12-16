@@ -13,9 +13,8 @@
 //! own contract. The field-level encryption profile's routes read the NAMESPACE a value claims,
 //! which a value opening under no namespace letter of this mint claims none of, so they carry
 //! every row through to their store and report the profile that is ABSENT. The public key's
-//! routes read whether the value was written exactly as another KIND has its identifiers issued —
-//! in the token mint or in the UUID form — and whether it NAMES another kind's record; none of
-//! these rows is either, so the STORE answers for
+//! routes read whether the value was written exactly as another KIND has its identifiers issued in
+//! the token mint; none of these rows is, so the STORE answers for
 //! every one of them and each earns the absent-key sentence.
 //!
 //! The half of the rule where the value IS of the UUID form is
@@ -84,7 +83,7 @@ async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                sentence(code, id, false),
+                sentence(code, id),
                 id,
             );
         }

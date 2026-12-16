@@ -16,23 +16,19 @@
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
 //! hex around separators. A value of the UUID form claims NO namespace of the token mint — its
 //! leading character is no namespace letter and the value carries separators the identifier
-//! alphabet does not — so nothing in the VALUE says which kind could have answered to it, and the
-//! recorded answers of these kinds' routes part company there: the field-level encryption
-//! profile's routes read the namespace a value claims and nothing else, so they resolve every such
-//! value against their store and report the profile that is ABSENT, while a public key's routes
-//! read the record the value NAMES beside its form — an id this account really HOLDS another
-//! kind's record under was issued for that record, so no public key could have answered to it and
-//! the route reports the identifier it cannot READ, while a value of that form naming nothing is
-//! resolved against the key store and reported as the key that is absent. The other half of what a
-//! public key route reads is the value written exactly as another kind of this service has an
-//! ENTITY identifier issued — another kind's namespace letter over a body of the issued width —
-//! which no UUID is.
+//! alphabet does not — so nothing in the VALUE says which kind of the token mint could have
+//! answered to it, and neither a public key nor a field-level encryption profile is ever issued
+//! one: both kinds' routes resolve every such value against their own store and report their own
+//! resource as ABSENT, whether or not this account really holds a key group under it. What a
+//! public key route does read beside that is the value written exactly as another kind of this
+//! service has an ENTITY identifier issued — another kind's namespace letter over a body of the
+//! issued width — which no UUID is.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the PROVENANCE of the UUID: one a `CreateKeyGroup` of this account really minted (so the
-//!   value names another kind's record, which is what rules a public key out), and three nobody
-//!   minted, which name nothing and are the key store's to answer for;
+//!   value names another kind's record, which changes no answer of these routes), and three nobody
+//!   minted, which name nothing;
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
@@ -99,22 +95,19 @@ pub(crate) fn issued_for_another_kind(id: &str) -> bool {
 
 /// The sentence the kind behind `code` answers the value `id`, which IS an identifier CloudFront
 /// issued for another of this service's kinds, or could be an identifier of neither form it
-/// issues one in. `names_another_kinds_record` says whether this account really holds a record of
-/// ANOTHER kind under the value.
+/// issues one in.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
 /// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
 /// claims, and a value of the UUID form opens under no namespace letter of the token mint, so they
 /// carry it through to the store and report the profile that is ABSENT. The public key's routes
 /// read whether the value was written as another KIND's ENTITY identifier
-/// ([`issued_for_another_kind`]) and whether it NAMES another kind's record: either is the
-/// identifier they report they cannot READ, and every other value — a UUID naming nothing of this
-/// account included — is the store's to answer for and earns the absent-key sentence.
-pub(crate) fn sentence(code: &str, id: &str, names_another_kinds_record: bool) -> &'static str {
+/// ([`issued_for_another_kind`]), which is the identifier they report they cannot READ, and every
+/// other value — a UUID included, whichever record of this service's OTHER mint it may name — is
+/// the store's to answer for and earns the absent-key sentence.
+pub(crate) fn sentence(code: &str, id: &str) -> &'static str {
     match code {
-        "NoSuchPublicKey" if issued_for_another_kind(id) || names_another_kinds_record => {
-            UNREADABLE_IDENTIFIER
-        }
+        "NoSuchPublicKey" if issued_for_another_kind(id) => UNREADABLE_IDENTIFIER,
         "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
         _ => NO_SUCH_PROFILE,
     }
@@ -304,12 +297,12 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
 }
 
 /// RULE: a value written in the UUID form claims no namespace of the token mint, so nothing in the
-/// VALUE says which kind could have answered to it and what settles it is the record it NAMES: a
-/// public key route reports the identifier it cannot READ for the id of a key group this account
-/// really holds — an identifier that names that group and so was issued for no public key — and
-/// the key that is ABSENT for every value of the form naming nothing of this account, while the
-/// field-level encryption profile's routes, which read the namespace a value claims and nothing
-/// else, report the profile that is ABSENT for every one of them.
+/// VALUE says which kind of that mint could have answered to it — and no public key and no
+/// field-level encryption profile is ever issued an identifier of that other form, so both kinds'
+/// routes resolve every such value against their own store and report their own resource as
+/// ABSENT: the id of a key group this account really holds reads exactly like a UUID nobody was
+/// ever issued, because what the store settles for these routes is whether a record of the
+/// ADDRESSED kind answers to the value, never which resource of another mint does.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();
@@ -346,9 +339,12 @@ async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
         for (operation, code, answer) in address(&router, id, &held).await {
             assert_refusal(
                 &answer,
-                &format!("{operation} with {case} ({id:?})"),
+                &format!(
+                    "{operation} with {case} ({id:?}, a record this account holds: \
+                     {names_another_kinds_record})"
+                ),
                 code,
-                sentence(code, id, names_another_kinds_record),
+                sentence(code, id),
                 id,
             );
         }

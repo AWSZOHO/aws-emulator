@@ -32,9 +32,9 @@ fn id_format_invalid_message_matches_the_constant_form() {
 /// carry their identifier in claims no namespace of that mint — it opens under no namespace
 /// letter and carries separators the identifier alphabet does not — so nothing in the VALUE says
 /// which kind could have answered to it, and a route addressed by a public key `Id` resolves it
-/// against the key store and reports the key that is ABSENT. The one thing the STORE adds is the
-/// record a value really NAMES: a value this account holds another kind's record under was issued
-/// for that record, so no public key was ever issued it and the route reports the identifier it
+/// against the key store and reports the key that is ABSENT, WHETHER OR NOT this account really
+/// holds a record of one of those kinds under it: an identifier of a mint this kind is not drawn
+/// from addresses the public key namespace as a MISS of it, never as an identifier this route
 /// cannot read.
 ///
 /// The rows span what the rule generalises over — the PROVENANCE of the UUID (one a key group of
@@ -82,9 +82,10 @@ fn a_public_key_route_resolves_a_uuid_against_the_key_store() {
     // (case, the `Id` submitted, the sentence the one code carries for it)
     let rows: Vec<(String, String, &str)> = vec![
         (
-            "a key group id this account really holds, which NAMES that group".to_string(),
+            "a key group id this account really holds, of the mint a public key is not drawn from"
+                .to_string(),
             held_group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "the id of a cache policy AWS publishes".to_string(),
@@ -122,8 +123,8 @@ fn a_public_key_route_resolves_a_uuid_against_the_key_store() {
         );
     }
     // Every UUID row really is of that form, so the table drives the rule and not a value that
-    // merely looks like one — the held group's id included, which is of that form too and earns
-    // its sentence from the record it names rather than from its characters.
+    // merely looks like one — the held group's id included, which is of that form too and is the
+    // key store's to answer for exactly like the rows naming nothing.
     for (case, id, _) in &rows {
         if id.contains('-') {
             assert!(
@@ -288,14 +289,16 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 /// namespace of this mint at all — written outside the identifier alphabet, under a letter no kind
 /// of this service issues an identifier under, or as the UUID the kinds keyed outside the letter
 /// mint carry theirs in — says nothing about which kind could have answered to it, so it is the
-/// store's to answer for. Both sentences are fixed text, so neither echoes the submitted value.
+/// store's to answer for, and for a value of a mint this kind is not drawn from that holds even
+/// when this account really holds such a record under it. Both sentences are fixed text, so
+/// neither echoes the submitted value.
 ///
 /// The rows span what the rule generalises over — which kind, if any, the value was written as the
 /// identifier of. Every crossed-kind row is drawn from this crate's OWN allocators rather than
 /// written out, so the table follows the mint instead of restating it: each kind of the shared
 /// `prefix` + body mint, whose form alone says it was issued for that kind, and a kind keyed
 /// OUTSIDE that mint (by a UUID), both as a record this account really holds and as a value nobody
-/// was issued, since for a value of that form what settles the sentence is the record it names. The
+/// was issued, since neither form claims this kind's namespace. The
 /// hand-written rows span the public key's own namespace letter at the issued width and at widths
 /// either side of it, a letter no kind of this service issues an identifier under at three
 /// widths, and values outside the identifier alphabet altogether.
@@ -348,9 +351,8 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
     ];
     // A kind keyed OUTSIDE the letter mint: a key group's id is a UUID, which claims no namespace
     // of this mint for a route to read — so the VALUE says nothing about which kind could have
-    // answered to it and what settles it is the record the value NAMES: a group this account
-    // really holds is the identifier the route cannot read, while the same form naming nothing is
-    // resolved against the key store.
+    // answered to it and the key store is what answers for it, whether or not this account really
+    // holds a group under it.
     let held_group_id = state.allocate_key_group_id();
     let group_etag = state.next_etag();
     state.key_groups.insert(
@@ -438,7 +440,7 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             held_group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a UUID of that same form this account holds no record under".to_string(),

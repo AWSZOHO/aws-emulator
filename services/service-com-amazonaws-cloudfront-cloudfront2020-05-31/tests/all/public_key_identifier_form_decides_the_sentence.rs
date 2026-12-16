@@ -14,13 +14,13 @@
 //! either that the value CLAIMS a namespace of the letter mint a public key does not own —
 //! another kind's namespace letter, or the key's own letter over a body of a width no identifier
 //! is issued at — or that
-//! this account really HOLDS another kind's record under it; each is the identifier the route
+//! this account really HOLDS another LETTER-MINT record under it; each is the identifier the route
 //! reports it cannot READ. Every other value is resolved against the STORE, because WHICH
 //! identifier of a form this kind IS issued in was ever issued is a property of the store, and the
 //! key the account holds none
 //! under is the key reported ABSENT — a UUID of the form the kinds keyed outside the letter mint
-//! carry their identifier in that names no record of this account among them, since it claims no
-//! namespace of this mint for a route to read. Both sentences are
+//! carry their identifier in among them, whether or not it names such a record of this account,
+//! since it claims no namespace of this mint for a route to read. Both sentences are
 //! fixed text: neither echoes the submitted value.
 //!
 //! The rows span what the rule generalises over — the form the submitted value is written in, and
@@ -29,9 +29,9 @@
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
 //!   identifier in: a distribution's entity id and a field-level encryption profile's namespaced
-//!   token — each written as its own kind has an entity identifier issued — and a key group's
-//!   UUID, which claims no namespace of that mint and is ruled out by the record it NAMES: all
-//!   three are the identifier the route cannot read;
+//!   token — each written as its own kind has an entity identifier issued, and so the identifier
+//!   the route cannot read — and a key group's UUID, which claims no namespace of that mint and is
+//!   therefore the key store's to answer for;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted — neither
 //!   a width a key is issued at — that letter at the issued width, a namespace letter no kind of
@@ -213,7 +213,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a distribution id this account really holds".to_string(),

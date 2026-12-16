@@ -27,12 +27,13 @@
 //! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over ONE value whose
 //! characters never change while the records this account holds of another kind do: the id of a
 //! key group is drawn as a UUID, which claims no namespace of the entity mint, so the VALUE alone
-//! says nothing about which kind could have answered to it — and what decides the sentence is the
-//! record the value NAMES. While this account really holds that group the id names it, so no
-//! public key was ever issued it and the route reports the identifier it cannot READ; once the
-//! group is deleted the identical value names nothing, and the key store's miss reports the key
-//! that is ABSENT. A value written as another kind of the letter mint issues its identifiers is
-//! the identifier the route cannot read in both states, because its own characters settle it.
+//! says nothing about which kind could have answered to it — and no public key is ever issued an
+//! identifier of that other mint either, so the key store is what answers for it. While this
+//! account really holds that group and once the group is deleted, the identical value earns the
+//! very same sentence, the key that is ABSENT: a read of the public key namespace does not change
+//! its answer because a resource of another mint came or went. A value written as another kind of
+//! the letter mint issues its identifiers is the identifier the route cannot read in both states,
+//! because its own characters settle it.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
 //! been issued as a public key's and names no record can be written: the public key's own
@@ -300,17 +301,17 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
 }
 
 /// RULE, read over values whose characters never change while the records this account holds of
-/// another kind do: WHICH sentence the one not-found code carries follows what the submitted value
-/// NAMES. A key group's id is drawn as a UUID, the form the kinds keyed outside this service's
-/// letter mint have their identifiers issued in, so while this account HOLDS that group the value
-/// names it and the route reports the identifier it cannot READ — and once the group is deleted the
-/// identical value names nothing and earns the absent-key sentence. The identifier AWS PUBLISHES
-/// for a managed cache policy is of that same form and names no record of this account's own mint,
-/// so it is resolved against the key store in both states; a value written exactly as another kind
+/// another kind do: WHICH sentence the one not-found code carries is settled by the submitted
+/// VALUE and by the records of the LETTER mint it names, never by a record of the OTHER mint this
+/// service keys by a UUID. A key group's id is drawn as that UUID, so it claims no namespace of
+/// the letter mint and no public key was ever issued one of its form: the key store answers for it
+/// with the absent-key sentence while this account HOLDS that group and once the group is deleted
+/// alike. The identifier AWS PUBLISHES for a managed cache policy is of that same form and is
+/// resolved against the key store in both states too; a value written exactly as another kind
 /// of this service's letter mint issues its identifiers is the identifier the route cannot read in
 /// both states, its own characters settling it.
 #[tokio::test]
-async fn the_sentence_follows_what_the_value_names() {
+async fn the_sentence_follows_the_value_rather_than_another_mints_record() {
     let router = emulator();
     let held = hold(&router).await;
 
@@ -366,7 +367,7 @@ async fn the_sentence_follows_what_the_value_names() {
         (
             "the id of a key group of this account",
             crossed.as_str(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
             NO_SUCH_PUBLIC_KEY,
         ),
         (
@@ -407,7 +408,8 @@ async fn the_sentence_follows_what_the_value_names() {
     );
 
     // The identical values, now naming no record of any kind: each earns the sentence its own
-    // characters leave it with, the key group's id among them.
+    // characters left it with before, the key group's id among them — the record's coming and going
+    // changed no answer of this route.
     for (case, id, _, expected) in &rows {
         for (operation, answer) in address(&router, id, &held).await {
             assert_refusal(

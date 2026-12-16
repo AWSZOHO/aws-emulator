@@ -12,7 +12,7 @@
 //! between them. TWO things say a public key was never issued the value: it CLAIMS a namespace of
 //! this service's LETTER mint that a public key does not own — another kind's namespace letter, at
 //! any width, or the public key's own letter over a body of a width no identifier is issued at —
-//! or this account really HOLDS another kind's record under it, which NAMES that record;
+//! or this account really HOLDS another LETTER-MINT record under it, which NAMES that record;
 //! each is the identifier the route reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
 //! because WHICH identifier of a form this kind IS issued in was ever issued is a property of the
@@ -128,11 +128,12 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
         // which claims no namespace of the letter mint — so nothing in the VALUE says which kind
-        // could have answered to it, and what rules a public key out is the record it NAMES.
+        // could have answered to it and no public key was ever issued a value of that other form
+        // either, which makes it the key store's to answer for however live the group is.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.
