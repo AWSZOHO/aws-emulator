@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: dataexchange.cancelled-staged-import-never-lands-in-finalized-revision dataexchange.export-asset-signed-url-serves-imported-bytes dataexchange.list-jobs-entries-agree-with-get-job-after-signed-url-round-trip dataexchange.list-data-grants-entry-agrees-with-get-data-grant
+Issue-Shape-Id: com.amazonaws.dataexchange#DataExchange
+Issue-Key: dataexchange.cancelled-staged-import-never-lands-in-finalized-revision|_refusal#24|AssertionError|raise AssertionError(f"expected StartJob to be refused, but it was accepted: {result!r}")
+Issue-Key: dataexchange.export-asset-signed-url-serves-imported-bytes|run#26|AssertionError|assert exported["State"] == "COMPLETED", (
+Issue-Key: dataexchange.list-jobs-entries-agree-with-get-job-after-signed-url-round-trip|run#31|AssertionError|assert exported["State"] == "COMPLETED", f"export job ended {exported['State']!r}: {exported.get('Errors')!r}"
+Issue-Key: dataexchange.list-data-grants-entry-agrees-with-get-data-grant|run#21|AssertionError|assert got["DataSetId"] != source_id, "the grant's entitled DataSetId equals its owned source data set id"
+Issue-Finder-Service: com.amazonaws.dataexchange#DataExchange
+Issue-Trace-Services: com.amazonaws.dataexchange#DataExchange
+Issue-Commit: 421aa6a1696254e339c3888bf541332a390cb40b
+
+# DataExchange: finalizing a revision beside a WAITING job is accepted, signed-URL imported bytes are unreachable to export jobs, and a data grant's DataSetId repeats its SourceDataSetId
+
+> _Note: this issue was identified against the code base at commit `421aa6a1696254e339c3888bf541332a390cb40b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+UpdateRevision
+
+## Description
+Three distinct root causes in the DataExchange emulator, all reached by the behavioral suite.
+
+Cause 1 of 3: UpdateRevision accepts Finalized=true while the revision still has a job in WAITING. AWS: UpdateRevision (Smithy: PATCH /v1/data-sets/{DataSetId}/revisions/{RevisionId}, Finalized @default false, modeled error ConflictException @httpError 409) refuses the finalize while any job on that revision is still running and answers HTTP 409 ConflictException with message "Cannot set Finalized to true for a Revision with running Jobs." (fixed text, no variable parts), leaving the revision with Finalized=false. Emulator: the PATCH is accepted with HTTP 200 and returns the revision with 'Finalized': True while an IMPORT_ASSET_FROM_SIGNED_URL job created for that revision is still in state WAITING (its upload has been PUT but StartJob has not been called). Why: a client relying on the conflict to detect that staged work is still outstanding finalizes a revision mid-import; a revision that AWS would keep open becomes immutable, and the staged object's fate silently differs from AWS. Fix: UpdateRevision's handler/validation must consult the revision's job state and reject Finalized=true while any job for the revision is WAITING or IN_PROGRESS. Failing check ids: dataexchange.cancelled-staged-import-never-lands-in-finalized-revision.
+
+Cause 2 of 3: bytes imported through a signed upload URL are not retained where export jobs can read them, so EXPORT_ASSET_TO_SIGNED_URL of that asset fails. AWS: after an IMPORT_ASSET_FROM_SIGNED_URL job completes, the asset's bytes are held by the service; a subsequent EXPORT_ASSET_TO_SIGNED_URL job for the same AssetId/RevisionId reaches State COMPLETED with no Errors and its Details.ExportAssetToSignedUrl.SignedUrl serves exactly the imported bytes. Emulator: the import job completes and the asset records the right Size, but the export job settles in State 'ERROR' with Errors=[{'Code': 'RESOURCE_NOT_FOUND_EXCEPTION', 'LimitValue': 0.0, 'Message': 'Resource not found. Unable to find source Amazon S3 object.'}] — the export side looks for a backing S3 object the signed-URL import path never wrote (or wrote under a location the exporter does not resolve). Note that the emulator also emits LimitValue on a not-found job error, where that member belongs to limit-exceeded errors. Why: a round trip that AWS supports (upload via the import signed URL, download via the export signed URL) always fails on the emulator, so no client can retrieve data it imported this way, and the failure appears as a job-level ERROR rather than any request-time refusal. Fix: the signed-URL import job's completion path must persist the uploaded bytes into the asset's backing store under the identity the export job resolves (job state/asset storage), or the export job's source resolution must read that store. Failing check ids: dataexchange.export-asset-signed-url-serves-imported-bytes, dataexchange.list-jobs-entries-agree-with-get-job-after-signed-url-round-trip.
+
+Cause 3 of 3: GetDataGrant returns the source data set id as the grant's entitled DataSetId. AWS: GetDataGrant (Smithy: GET /v1/data-grants/{DataGrantId}) returns both SourceDataSetId (required) — the owned data set the grant was created over — and DataSetId (required, '<p>The ID of the data set associated to the data grant.</p>'). CreateDataGrant provisions an ENTITLED data set for the receiver, so DataSetId is a newly minted id distinct from SourceDataSetId. Emulator: for a grant created with SourceDataSetId=<owned data set>, GetDataGrant answers DataSetId == SourceDataSetId; no separate entitled data set id is minted. Why: a receiver that reads DataSetId to address the entitled data set is handed the sender's OWNED data set id instead, so origin-dependent behavior (e.g. EXPORT_REVISIONS_TO_S3 being valid only for ENTITLED data sets) and access scoping both resolve against the wrong resource. Fix: CreateDataGrant's handler/state must create the entitled data set for the grant and record its id, and GetDataGrant/ListDataGrants must serialize that id in DataSetId while leaving SourceDataSetId as the source. Failing check ids: dataexchange.list-data-grants-entry-agrees-with-get-data-grant.
+
+## Evidence
+Cause 1 — Expected: UpdateRevision(DataSetId, RevisionId, Finalized=True) while an import job for that revision is WAITING -> HTTP 409, Error.Code 'ConflictException', Error.Message 'Cannot set Finalized to true for a Revision with running Jobs.', and GetRevision still reports Finalized=False. Actual: HTTP 200 with the revision body carrying 'Finalized': True (e.g. {... 'DataSetId': '<id>', 'Id': '<revision id>', 'Finalized': True ...}); the check fails with "expected StartJob to be refused, but it was accepted".
+
+Cause 2 — Expected: GetJob on the EXPORT_ASSET_TO_SIGNED_URL job reaches State 'COMPLETED' with no Errors, and the published SignedUrl serves bytes identical (sha256) to those uploaded through the import SignedUrl. Actual: State 'ERROR' with Errors=[{'Code': 'RESOURCE_NOT_FOUND_EXCEPTION', 'LimitValue': 0.0, 'Message': 'Resource not found. Unable to find source Amazon S3 object.'}]. (Fixed text of that message is AWS's not-found job-error wording; here it is emitted for an asset the service itself accepted bytes for.)
+
+Cause 3 — Expected: GetDataGrant DataSetId is a 30-40 alphanumeric id different from the SourceDataSetId supplied to CreateDataGrant. Actual: GetDataGrant DataSetId equals the owned SourceDataSetId; assertion "the grant's entitled DataSetId equals its owned source data set id" fails.
+
+## Steps to Reproduce
+Cause 1: create_data_set(AssetType='S3_SNAPSHOT') -> create_revision -> create_job(Type='IMPORT_ASSET_FROM_SIGNED_URL', Details.ImportAssetFromSignedUrl={AssetName, DataSetId, RevisionId, Md5Hash}) -> PUT the bytes to the returned SignedUrl -> without calling StartJob, call update_revision(DataSetId, RevisionId, Finalized=True). Expect ConflictException; observe HTTP 200 with Finalized=True.
+
+Cause 2: same import, then start_job and poll get_job until COMPLETED; list_revision_assets/get_asset confirm Size == len(body). Then create_job(Type='EXPORT_ASSET_TO_SIGNED_URL', Details.ExportAssetToSignedUrl={AssetId, DataSetId, RevisionId}), start_job, poll get_job. Observe State 'ERROR' with RESOURCE_NOT_FOUND_EXCEPTION instead of COMPLETED.
+
+Cause 3: build a finalized data set with one imported asset, then create_data_grant(Name=..., GrantDistributionScope='NONE', ReceiverPrincipal=<account>, SourceDataSetId=<that data set>, EndsAt=<now+14d>) and call get_data_grant(DataGrantId=<id>). Compare DataSetId with SourceDataSetId: they are equal.
