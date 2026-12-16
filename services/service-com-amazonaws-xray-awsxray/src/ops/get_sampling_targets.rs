@@ -216,6 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::std::collections::BTreeMap::new();
         let mut unprocessed: Vec<UnprocessedStatistics> = Vec::new();
         let mut unprocessed_boost: Vec<UnprocessedStatistics> = Vec::new();
+        // Whether any reported document resolved against the account's sampling
+        // configuration at all, which is what `LastRuleModification` reports the
+        // last change of (see where it is read below).
+        let mut resolved_configuration = false;
 
         // Every reported document is RECORDED first, and the cycle that computes
         // the shares runs afterwards, so a call carrying reports from two
@@ -259,6 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         |held| held.reservoir_quota,
                     )
             });
+            resolved_configuration = true;
             if stored.is_some() {
                 // A report is accumulated into the rule's reporting windows,
                 // and counted in the next division of its pool, for as long as
@@ -341,6 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A rule is boosted only where its configuration says it may be:
             // `SamplingRateBoost` is what "enables temporary sampling rate
             // increases", and a rule carrying none is left at its fixed rate.
+            resolved_configuration = true;
             let Some(configured) = stored.rule.sampling_rate_boost.clone() else {
                 continue;
             };
@@ -380,7 +386,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        let last_rule_modification = crate::state::timestamp_of(store.sampling.rules_modified_at);
+        // "The last time a user changed the sampling rule configuration": the
+        // configuration the reported statistics RESOLVE against, in whole epoch
+        // seconds. A call none of whose documents resolved to a rule — or to a
+        // standing division of one's reservoir — resolves no configuration, so
+        // there is no modification of one to report and the member carries the
+        // epoch origin instead of a reading of this request's clock, which would
+        // tell every poller the rules had just changed.
+        let last_rule_modification = crate::state::whole_second_timestamp_of(
+            if resolved_configuration {
+                store.sampling.rules_modified_at
+            } else {
+                0.0
+            },
+        );
         drop(store);
 
         let mut sampling_target_documents: Vec<SamplingTargetDocument> =

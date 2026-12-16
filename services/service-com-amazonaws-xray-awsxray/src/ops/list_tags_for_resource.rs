@@ -4,13 +4,14 @@
 //!
 //! Answers the tag set the resource an `AmazonResourceName` names holds, read
 //! from that resource's stored record — never from the request that wrote it.
-//! Honours the `@paginated` contract: tags are listed in key order, a
-//! `NextToken` is emitted only when the listing was truncated at
-//! [`TAGS_PAGE_SIZE`], and resuming from that token returns the remainder
-//! exactly once. An ARN naming another region than the request was signed for
-//! is refused with `InvalidRequestException` before any lookup
-//! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region that
-//! names no stored resource is refused with
+//! Tags are listed in key order, and one page carries the whole tag set: a page
+//! holds up to [`TAGS_PAGE_SIZE`] entries, the bound the modelled `TagList`
+//! publishes, which is above the ceiling on the tags one resource holds
+//! ([`crate::state::MAX_TAGS_PER_RESOURCE`]) — so a listing is never truncated
+//! and no `NextToken` is handed out. An ARN naming another region than the
+//! request was signed for is refused with `InvalidRequestException` before any
+//! lookup ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region
+//! that names no stored resource is refused with
 //! `ResourceNotFoundException`, and a token this service did not issue with
 //! `InvalidRequestException`.
 //!
@@ -240,9 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How many `Tag` values one page carries.
+/// How many `Tag` values one page carries: the bound the modelled `TagList`
+/// publishes (`@length(min: 0, max: 200)`,
+/// `smithy_query(query="shape",shape="TagList")`).
 ///
-/// The model declares `ListTagsForResource` `@paginated` but no page size, so
-/// this is the emulator's: a `NextToken` is emitted only when the listing
-/// exceeded it, and resuming from that token returns the remainder.
-pub const TAGS_PAGE_SIZE: usize = 25;
+/// A resource holds at most [`crate::state::MAX_TAGS_PER_RESOURCE`] user tags,
+/// well inside that bound, so every listing fits ONE page: the whole tag set is
+/// answered at once and no `NextToken` is emitted — which is what a caller that
+/// does not page reads, and what a tag-driven decision needs, a half of a tag
+/// set being indistinguishable from the whole of a smaller one.
+pub const TAGS_PAGE_SIZE: usize = 200;

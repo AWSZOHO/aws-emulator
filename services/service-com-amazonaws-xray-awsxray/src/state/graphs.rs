@@ -246,15 +246,25 @@ impl EdgeAccumulator {
     }
 
     /// This edge as the modelled `Edge`, naming the downstream node by its
-    /// `ReferenceId`.
-    fn to_edge(&self, downstream: i32) -> Edge {
+    /// `ReferenceId`. `spans_a_window` says whether the derivation this edge
+    /// belongs to covers a time window, exactly as it does for a node
+    /// ([`NodeAccumulator::to_service`]).
+    fn to_edge(&self, downstream: i32, spans_a_window: bool) -> Edge {
         Edge {
             reference_id: Some(downstream),
-            start_time: self.span.start_time(),
-            end_time: self.span.end_time(),
+            // "The start time of the first segment on the edge" and the end of
+            // its last, reported over the WINDOW the graph was derived for; a
+            // graph selected by trace ids covers none, so an edge of one reports
+            // neither.
+            start_time: spans_a_window.then(|| self.span.start_time()).flatten(),
+            end_time: spans_a_window.then(|| self.span.end_time()).flatten(),
             summary_statistics: Some(self.statistics.edge_statistics()),
             response_time_histogram: histogram(&self.response_times),
-            aliases: None,
+            // "Aliases for the edge": an edge derived from stored segment
+            // documents has none — nothing in a document gives the downstream
+            // node another name — so the list is EMPTY rather than absent,
+            // which is what a reader that iterates it reads.
+            aliases: Some(Vec::new()),
             // `link` describes an asynchronous connection, which a stored
             // segment document does not say it is; an edge derived from a
             // parent/child pair is the synchronous default.
@@ -428,22 +438,42 @@ impl NodeAccumulator {
         if let Some(duration) = segment.duration() {
             self.complete = true;
             self.durations.push(duration);
-            if segment.parent_id.is_none() {
-                self.response_times.push(duration);
-            }
+            // The node's response times cover every request its service
+            // ANSWERED, which is every completed segment it reported — the same
+            // calls its `SummaryStatistics` sums the response time of — rather
+            // than only those that entered the trace at this service.
+            self.response_times.push(duration);
         }
         if self.account_id.is_none() {
             self.account_id = segment.account_id.clone();
         }
     }
 
-    /// This node as the modelled `Service`.
-    fn to_service(&self, key: &NodeKey, reference_ids: &BTreeMap<NodeKey, i32>) -> Service {
+    /// This node as the modelled `Service`. `spans_a_window` says whether the
+    /// derivation this node belongs to covers a time window, which is what
+    /// `StartTime`/`EndTime` report over (see [`service_graph`]).
+    fn to_service(
+        &self,
+        key: &NodeKey,
+        reference_ids: &BTreeMap<NodeKey, i32>,
+        spans_a_window: bool,
+    ) -> Service {
+        // The `client` node is the stand-in for "the clients that sent requests
+        // to a root service": it reported no segment and measured nothing of its
+        // own, so it carries no statistics and no histogram — what is known
+        // about the requests it sent is carried by the EDGE into the service it
+        // called, which is where a reader of those requests looks.
+        let measures = key.inferred_type.as_deref() != Some(SERVICE_TYPE_CLIENT);
         Service {
             reference_id: reference_ids.get(key).copied(),
             name: Some(key.name.clone()),
             names: Some(vec![key.name.clone()]),
-            root: Some(self.root),
+            // "Indicates that the service was the first service to process a
+            // request": the member is a `NullableBoolean` that STATES that of
+            // the root service, and a node that is not the root is left unset
+            // rather than told to carry an asserted negative — so a reader that
+            // tests for the member's presence finds exactly the root.
+            root: self.root.then_some(true),
             account_id: self.account_id.clone(),
             // A node's type is what identifies it beside its name: the type an
             // inferred node was inferred with, the `origin` a reported one's
@@ -464,19 +494,28 @@ impl NodeAccumulator {
                 }
                 .to_string(),
             ),
-            start_time: self.span.start_time(),
-            end_time: self.span.end_time(),
+            // `StartTime`/`EndTime` are "the start time of the first segment
+            // that the service generated" and the end of its last, which a graph
+            // reports over the WINDOW it was derived for; a graph selected by
+            // trace ids covers no window, so a node of one reports neither.
+            start_time: spans_a_window.then(|| self.span.start_time()).flatten(),
+            end_time: spans_a_window.then(|| self.span.end_time()).flatten(),
             edges: Some(
                 self.edges
                     .iter()
                     .filter_map(|(downstream, edge)| {
-                        Some(edge.to_edge(reference_ids.get(downstream).copied()?))
+                        Some(edge.to_edge(
+                            reference_ids.get(downstream).copied()?,
+                            spans_a_window,
+                        ))
                     })
                     .collect(),
             ),
-            summary_statistics: Some(self.statistics.service_statistics()),
-            duration_histogram: histogram(&self.durations),
-            response_time_histogram: histogram(&self.response_times),
+            summary_statistics: measures.then(|| self.statistics.service_statistics()),
+            duration_histogram: measures.then(|| histogram(&self.durations)).flatten(),
+            response_time_histogram: measures
+                .then(|| histogram(&self.response_times))
+                .flatten(),
         }
     }
 }
@@ -534,7 +573,10 @@ fn histogram(values: &[f64]) -> Option<Vec<HistogramEntry>> {
 /// `window` selects which segments take part: `Some((start, end))` keeps the
 /// segments whose `start_time` falls in the half-open interval [start, end) —
 /// the same selection `GetTraceSummaries` makes — and `None` keeps every segment
-/// of every trace handed in, which is what a per-trace graph is.
+/// of every trace handed in, which is what a per-trace graph is. It is also what
+/// says whether a node reports `StartTime`/`EndTime`: those bound the segments a
+/// service generated over the window the graph covers, and a graph selected by
+/// trace ids covers none ([`NodeAccumulator::to_service`]).
 pub fn service_graph<'a>(
     traces: impl IntoIterator<Item = &'a TraceRecord>,
     window: Option<(f64, f64)>,
@@ -712,7 +754,7 @@ pub fn service_graph<'a>(
 
     nodes
         .iter()
-        .map(|(key, node)| node.to_service(key, &reference_ids))
+        .map(|(key, node)| node.to_service(key, &reference_ids, window.is_some()))
         .collect()
 }
 

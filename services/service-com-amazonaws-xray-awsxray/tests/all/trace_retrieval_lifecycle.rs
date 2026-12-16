@@ -482,7 +482,10 @@ async fn a_retrieval_answers_nothing_until_it_completes_and_then_reads_back() {
     let node = |name: &str, root: bool| -> Option<&Value> {
         services.iter().copied().find(|service| {
             service.get("Name").and_then(Value::as_str) == Some(name)
-                && service.get("Root").and_then(Value::as_bool) == Some(root)
+                // `Root` STATES that the service was the first to process the
+                // request and is unset on every other node, so a non-root node
+                // is the one that carries no `Root` at all.
+                && service.get("Root").and_then(Value::as_bool) == root.then_some(true)
         })
     };
     let Some(caller) = node("frontend", true) else {

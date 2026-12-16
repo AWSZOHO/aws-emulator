@@ -26,8 +26,9 @@
 //!   `InvalidRequestException` (400) and stores nothing;
 //! * the published maximum of 50 user-applied tags per resource is reported with
 //!   `TooManyTagsException` (400), never silently exceeded;
-//! * the listing is `@paginated`: a `NextToken` only when it was truncated,
-//!   resuming from it yields the remainder exactly once, and a token this
+//! * the listing answers the resource's WHOLE tag set in one page: a page
+//!   carries up to the modelled `TagList` bound, which is above the
+//!   per-resource ceiling, so no `NextToken` is handed out, and a token this
 //!   service never issued is refused.
 
 use std::collections::BTreeMap;
@@ -740,20 +741,27 @@ async fn the_published_per_resource_tag_cap_is_reported_never_exceeded() {
 }
 
 // =============================================================================
-// 7. The listing's @paginated contract
+// 7. The listing answers the whole tag set in one page
 // =============================================================================
 
 #[tokio::test]
-async fn the_tag_listing_pages_and_resuming_yields_the_remainder_exactly_once() {
+async fn the_tag_listing_answers_the_whole_tag_set_in_one_page() {
     let xray = Xray::new();
-    // Rows differ in the tag count relative to one page: below it, exactly it,
-    // one past it, and several past it.
+    // Rows differ in how many tags the resource carries, from one up to the
+    // published per-resource ceiling: the bound a page carries (the modelled
+    // `TagList` maximum) is above that ceiling, so every row is served complete
+    // and none of them is answered a continuation token.
     for count in [
         1usize,
-        TAGS_PAGE_SIZE,
-        TAGS_PAGE_SIZE + 1,
-        TAGS_PAGE_SIZE + 5,
+        2,
+        25,
+        MAX_TAGS_PER_RESOURCE - 1,
+        MAX_TAGS_PER_RESOURCE,
     ] {
+        assert!(
+            count <= TAGS_PAGE_SIZE,
+            "case {count} tags: the per-resource ceiling must fit one page of {TAGS_PAGE_SIZE}"
+        );
         let arn = create_group(&xray, &format!("paged{count}"), &[]).await;
         let tags: Vec<(String, String)> = (0..count)
             .map(|n| (format!("key{n:03}"), format!("value{n:03}")))
@@ -770,11 +778,10 @@ async fn the_tag_listing_pages_and_resuming_yields_the_remainder_exactly_once() 
             "case {count} tags: the first page must succeed, got {first:?}"
         );
         let page = page_tags(&first);
-        let expected_len = count.min(TAGS_PAGE_SIZE);
         assert_eq!(
             page.len(),
-            expected_len,
-            "case {count} tags: expected {expected_len} on the first page, got {}",
+            count,
+            "case {count} tags: expected every tag on one page, got {}",
             page.len()
         );
         let mut keys: Vec<&str> = page.iter().map(|(key, _)| key.as_str()).collect();
@@ -784,27 +791,16 @@ async fn the_tag_listing_pages_and_resuming_yields_the_remainder_exactly_once() 
             listed, keys,
             "case {count} tags: a page must be in tag-key order, got {listed:?}"
         );
+        assert_eq!(
+            expected_set(&page),
+            expected_set(&tags),
+            "case {count} tags: the one page must carry the stored tag set, got {page:?}"
+        );
 
         let token = first.get("NextToken").as_str().map(str::to_string);
-        if count > TAGS_PAGE_SIZE {
-            assert_eq!(
-                token.as_deref(),
-                Some(tags[TAGS_PAGE_SIZE].0.as_str()),
-                "case {count} tags: a truncated listing must resume at the next key, got {token:?}"
-            );
-        } else {
-            assert!(
-                token.is_none(),
-                "case {count} tags: an untruncated listing must carry no NextToken, got {token:?}"
-            );
-        }
-
-        let got = all_tags(&xray, &arn).await;
-        assert_eq!(
-            got,
-            expected_set(&tags),
-            "case {count} tags: paging through must yield every tag exactly once, got {} of them",
-            got.len()
+        assert!(
+            token.is_none(),
+            "case {count} tags: a complete listing must carry no NextToken, got {token:?}"
         );
     }
 

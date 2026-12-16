@@ -445,7 +445,7 @@ fn assert_node(label: &str, services: &[Value], case: &NodeCase) {
     };
     assert_eq!(
         service.get("Root").and_then(Value::as_bool),
-        Some(case.root),
+        case.root.then_some(true),
         "{label}: {} must report Root {}, got {service:?}",
         case.name,
         case.root
@@ -1456,7 +1456,9 @@ async fn update_group_updates_the_stored_record_and_refuses_a_conflicting_select
             body: json!({"GroupName": "alpha", "FilterExpression": "error = true"}),
             group: "alpha",
             filter: Some("error = true"),
-            insights: None,
+            // The group was created without an insights configuration, which is
+            // reported as one whose flags are false rather than as none at all.
+            insights: Some(false),
         },
         UpdateCase {
             case: "an insights configuration, by GroupARN",

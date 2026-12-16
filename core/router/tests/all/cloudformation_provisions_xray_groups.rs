@@ -39,6 +39,12 @@ use smithy_server_runtime::MultiServiceRouter;
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
 use super::query_wire::{elements, form_encode, opt_element, outputs_of, physical_ids_of};
 
+// The form of the per-group segment of a group ARN
+// (`arn:aws:xray:<region>:<account>:group/<GroupName>/<id>`): the id X-Ray draws per group,
+// which is why no rule in CloudFormation could compute the ARN. X-Ray states the width and the
+// alphabet itself, so this suite reads them from the service rather than restating them.
+use service_com_amazonaws_xray_awsxray::state::{GROUP_ID_ALPHABET, GROUP_ID_LENGTH};
+
 /// How long a stack is given to reach a terminal status, and how long between two looks.
 ///
 /// What is waited for is the CONDITION — the stack out of its `_IN_PROGRESS` statuses — and
@@ -66,11 +72,6 @@ const STACK_TAG_VALUE: &str = "xray-group-suite";
 /// The longest a group's name may be: `CreateGroup$GroupName` is `@length(min: 1, max: 32)`
 /// in X-Ray's own model, which is the bound a name CloudFormation generates has to be inside.
 const GROUP_NAME_MAX: usize = 32;
-
-/// How many hex digits the per-group segment of a group ARN carries
-/// (`arn:aws:xray:<region>:<account>:group/<GroupName>/<12 hex digits>`): the value X-Ray
-/// draws per group, which is why no rule in CloudFormation could compute the ARN.
-const GROUP_ARN_SUFFIX_CHARS: usize = 12;
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
@@ -467,10 +468,10 @@ async fn a_stack_provisions_the_xray_group_its_template_declares() {
         let suffix = physical_id.strip_prefix(&prefix).unwrap_or_default();
         assert!(
             !suffix.is_empty()
-                && suffix.len() == GROUP_ARN_SUFFIX_CHARS
-                && suffix.chars().all(|digit| digit.is_ascii_hexdigit()),
-            "case {case:?}: expected the physical id to be a group ARN {prefix}<{GROUP_ARN_SUFFIX_CHARS} hex>, \
-             got {physical_id:?}"
+                && suffix.chars().count() == GROUP_ID_LENGTH
+                && suffix.chars().all(|character| GROUP_ID_ALPHABET.contains(character)),
+            "case {case:?}: expected the physical id to be a group ARN \
+             {prefix}<{GROUP_ID_LENGTH} characters of {GROUP_ID_ALPHABET}>, got {physical_id:?}"
         );
         assert!(
             !name.is_empty() && name.len() <= GROUP_NAME_MAX,
@@ -536,10 +537,14 @@ async fn a_stack_provisions_the_xray_group_its_template_declares() {
                      {declared}, got {reported}"
                 );
             }
-            None => assert!(
-                reported.get("InsightsConfiguration").is_none_or(Value::is_null),
-                "case {case:?}: expected no InsightsConfiguration on a group that declares none, \
-                 got {reported}"
+            // A group the template declared no insights configuration for is one
+            // whose insights are NOT enabled, which X-Ray reports as two false
+            // flags rather than as an absent member.
+            None => assert_eq!(
+                reported.get("InsightsConfiguration"),
+                Some(&json!({"InsightsEnabled": false, "NotificationsEnabled": false})),
+                "case {case:?}: expected the insights configuration of a group that declares none \
+                 to report both flags false, got {reported}"
             ),
         }
 

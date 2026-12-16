@@ -40,7 +40,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::state::{
-    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX,
+    GROUP_ID_ALPHABET, GROUP_ID_LENGTH, INVALID_ENTITY_MESSAGE_PREFIX,
+    INVALID_SEGMENT_MESSAGE_PREFIX,
 };
 
 // The wire harness lives ONCE, in `xray_wire`. Every item it owns is
@@ -846,31 +847,25 @@ fn assert_group_matches(label: &str, source: &str, group: &Value, case: &GroupCa
         "case {label:?} via {source}: expected FilterExpression {:?}, got {group:?}",
         case.filter
     );
-    match case.insights {
-        Some((insights, notifications)) => {
-            let configuration = group.get("InsightsConfiguration");
-            assert_eq!(
-                configuration
-                    .and_then(|value| value.get("InsightsEnabled"))
-                    .and_then(Value::as_bool),
-                Some(insights),
-                "case {label:?} via {source}: expected InsightsEnabled {insights}, got {configuration:?}"
-            );
-            assert_eq!(
-                configuration
-                    .and_then(|value| value.get("NotificationsEnabled"))
-                    .and_then(Value::as_bool),
-                Some(notifications),
-                "case {label:?} via {source}: expected NotificationsEnabled {notifications}, got {configuration:?}"
-            );
-        }
-        None => assert!(
-            group
-                .get("InsightsConfiguration")
-                .is_none_or(Value::is_null),
-            "case {label:?} via {source}: no InsightsConfiguration was supplied, got {group:?}"
-        ),
-    }
+    // A group created without an `InsightsConfiguration` is one whose insights
+    // are NOT enabled, which is a configuration of two false flags rather than
+    // an absent member: every group reports one.
+    let (insights, notifications) = case.insights.unwrap_or((false, false));
+    let configuration = group.get("InsightsConfiguration");
+    assert_eq!(
+        configuration
+            .and_then(|value| value.get("InsightsEnabled"))
+            .and_then(Value::as_bool),
+        Some(insights),
+        "case {label:?} via {source}: expected InsightsEnabled {insights}, got {configuration:?}"
+    );
+    assert_eq!(
+        configuration
+            .and_then(|value| value.get("NotificationsEnabled"))
+            .and_then(Value::as_bool),
+        Some(notifications),
+        "case {label:?} via {source}: expected NotificationsEnabled {notifications}, got {configuration:?}"
+    );
 }
 
 /// Every `GroupName` `GetGroups` lists, walked across pages.
@@ -893,7 +888,9 @@ async fn all_group_names(xray: &Xray) -> BTreeSet<String> {
     }
 }
 
-/// `arn:aws:xray:<region>:<account>:group/<GroupName>/<12 hex digits>`.
+/// `arn:aws:xray:<region>:<account>:group/<GroupName>/<id>`, where the id is the
+/// published form of a group ARN's id: exactly `GROUP_ID_LENGTH` characters of
+/// `GROUP_ID_ALPHABET` (base32's upper-case letters and digits).
 pub(crate) fn assert_group_arn_shape(label: &str, name: &str, arn: &str) {
     let expected_prefix = format!("arn:aws:xray:us-east-1:000000000000:group/{name}/");
     assert!(
@@ -902,8 +899,11 @@ pub(crate) fn assert_group_arn_shape(label: &str, name: &str, arn: &str) {
     );
     let suffix = &arn[expected_prefix.len()..];
     assert!(
-        suffix.len() == 12 && suffix.chars().all(|c| c.is_ascii_hexdigit()),
-        "case {label:?}: expected a 12-hex-digit group id, got {suffix:?}"
+        suffix.len() == GROUP_ID_LENGTH
+            && suffix.chars().all(|c| GROUP_ID_ALPHABET.contains(c)),
+        "case {label:?}: expected a {GROUP_ID_LENGTH}-character group id drawn from \
+         {GROUP_ID_ALPHABET:?}, got {suffix:?} ({} characters)",
+        suffix.chars().count()
     );
 }
 

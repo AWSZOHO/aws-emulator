@@ -364,12 +364,19 @@ async fn a_reported_rule_is_served_its_stored_rate_and_a_share_only_once_a_cycle
         "targets must be ordered by the priority of the rule each is for, got {served:?}"
     );
 
-    // `LastRuleModification` is when the configuration last changed, which the
-    // creates above moved.
+    // `LastRuleModification` is when the configuration the reported statistics
+    // resolve against last changed, which the creates above moved. It is
+    // reported in WHOLE epoch seconds, so the second the first create fell in is
+    // the earliest value it may carry.
     let modified = answer.get("LastRuleModification").as_f64();
     assert!(
-        modified.is_some_and(|at| at >= before_rules),
-        "LastRuleModification must report the creates (at or after {before_rules}), got {modified:?}"
+        modified.is_some_and(|at| at >= before_rules.floor()),
+        "LastRuleModification must report the creates (at or after {}), got {modified:?}",
+        before_rules.floor()
+    );
+    assert!(
+        modified.is_some_and(|at| at.fract() == 0.0),
+        "LastRuleModification must be whole epoch seconds, got {modified:?}"
     );
 }
 

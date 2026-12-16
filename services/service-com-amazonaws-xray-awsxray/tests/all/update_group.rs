@@ -270,10 +270,13 @@ fn assert_group(
         expected.filter
     );
     let actual_insights = insights_of(group);
+    // A group that was never given an `InsightsConfiguration` is one whose
+    // insights are not enabled, which every read reports as two false flags
+    // rather than as an absent member.
+    let expected_insights = Some(expected.insights.unwrap_or((false, false)));
     assert_eq!(
-        actual_insights, expected.insights,
-        "case {label:?} via {source}: expected InsightsConfiguration {:?}, got {actual_insights:?} in {group:?}",
-        expected.insights
+        actual_insights, expected_insights,
+        "case {label:?} via {source}: expected InsightsConfiguration {expected_insights:?}, got {actual_insights:?} in {group:?}"
     );
 }
 

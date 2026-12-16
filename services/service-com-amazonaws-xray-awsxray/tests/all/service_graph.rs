@@ -204,7 +204,24 @@ fn assert_graph_invariants(case: &str, services: &[Value]) {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        assert_counts(case, &format!("service {name:?}"), service);
+        // The `client` node measured nothing of its own: what is known about the
+        // requests it sent is carried by its EDGE into the root service, so the
+        // node itself carries no statistics and no histogram to count.
+        if service.get("Type").and_then(Value::as_str) == Some("client") {
+            for member in [
+                "SummaryStatistics",
+                "DurationHistogram",
+                "ResponseTimeHistogram",
+            ] {
+                assert!(
+                    service.get(member).is_none_or(Value::is_null),
+                    "case {case:?}: the client node {name:?} measures nothing of its own, so \
+                     {member} must be absent, got {service:?}"
+                );
+            }
+        } else {
+            assert_counts(case, &format!("service {name:?}"), service);
+        }
         for edge in array(service, "Edges") {
             let destination = edge.get("ReferenceId").and_then(Value::as_i64);
             assert!(

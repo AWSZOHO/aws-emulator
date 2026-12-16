@@ -67,8 +67,13 @@ impl StoredSamplingRule {
         rule.attributes = Some(attributes);
         SamplingRuleRecord {
             sampling_rule: Some(rule),
-            created_at: Some(::aws_smithy_types::DateTime::from_secs_f64(self.created_at)),
-            modified_at: Some(::aws_smithy_types::DateTime::from_secs_f64(self.modified_at)),
+            // `CreatedAt` and `ModifiedAt` are reported as WHOLE epoch seconds:
+            // X-Ray carries no fractional component on a sampling rule's own
+            // instants, so the resolution the clock was read at is not part of
+            // the record a client round-trips
+            // ([`crate::state::whole_second_timestamp_of`]).
+            created_at: Some(super::whole_second_timestamp_of(self.created_at)),
+            modified_at: Some(super::whole_second_timestamp_of(self.modified_at)),
         }
     }
 }

@@ -1556,33 +1556,64 @@ pub type GroupKey = (String, String);
 /// reserved name and names must be unique".
 pub const DEFAULT_GROUP_NAME: &str = "Default";
 
-/// `arn:aws:xray:<region>:<account>:group/<GroupName>/<12 hex digits>` — the ONE
-/// place a group ARN's shape is written, so a minted ARN and the reserved
-/// group's derived one cannot drift apart.
+/// `arn:aws:xray:<region>:<account>:group/<GroupName>/<id>` — the ONE place a
+/// group ARN's shape is written, so a minted ARN and the reserved group's
+/// derived one cannot drift apart.
 ///
-/// X-Ray's `GroupARN` is "generated based on the GroupName"; `seed`
-/// distinguishes two ARNs carrying the same name, and is mixed with the name
-/// into the 48-bit suffix (exactly 12 hexadecimal digits) by `std`'s default
-/// hasher, whose algorithm `std` does not promise to keep stable across
-/// releases — so the suffix is an opaque unique id rather than a value to depend
-/// on. No clock enters the value.
+/// X-Ray's `GroupARN` is "generated based on the GroupName", and the id after
+/// the name is written in the form every group ARN carries it in
+/// ([`group_id`]). `seed` distinguishes two ARNs carrying the same name; no
+/// clock enters the value.
 ///
 /// Seed `0` is reserved for the derived [`DEFAULT_GROUP_NAME`] group and
 /// [`ComAmazonawsXrayAwsxrayState::mint_group_arn`] only ever seeds from a
 /// counter it has already advanced past zero, so no minted ARN can collide with
 /// the reserved group's.
 fn group_arn(region: &str, group_name: &str, seed: u64) -> String {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    group_name.hash(&mut hasher);
-    seed.hash(&mut hasher);
-    let suffix = hasher.finish() & 0xffff_ffff_ffff;
     ::emulator_server::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!("group/{group_name}/{suffix:012x}"),
+        &format!(
+            "group/{group_name}/{}",
+            group_id(region, group_name, seed)
+        ),
     )
+}
+
+/// How many characters the id a group ARN carries after the group name has.
+///
+/// The published form of the id, which callers store, compare and pattern-match
+/// the whole ARN by: exactly [`GROUP_ID_LENGTH`] characters of
+/// [`GROUP_ID_ALPHABET`]. It is what base32 encodes 32 opaque bytes to without
+/// padding (ceil(256 / 5)), which is where the width comes from.
+pub const GROUP_ID_LENGTH: usize = 52;
+
+/// The characters the id of a group ARN is written in: base32's upper-case
+/// letters and digits, as `data_encoding::BASE32_NOPAD` writes them.
+pub const GROUP_ID_ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// The id a group's ARN carries after the group name: [`GROUP_ID_LENGTH`]
+/// characters of [`GROUP_ID_ALPHABET`], derived from the region, the name and
+/// `seed`.
+///
+/// DETERMINISTIC in those three and in nothing else, so the ARN a group was
+/// minted with is the ARN every later read of that group answers, and two
+/// groups of one name — one superseding the other, or one per region — carry
+/// different ids. The mixing is SHA-256 from the maintained `sha2` crate and
+/// the alphabet is `data-encoding`'s reading of base32, so neither is
+/// hand-rolled here; the digest's 32 bytes are exactly what the published width
+/// encodes to. Derived from a digest like that the id is an OPAQUE id, not an
+/// unguessable one: nothing may authenticate on it.
+fn group_id(region: &str, group_name: &str, seed: u64) -> String {
+    use ::sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(region.as_bytes());
+    digest.update(b"\0");
+    digest.update(group_name.as_bytes());
+    digest.update(b"\0");
+    digest.update(seed.to_be_bytes());
+    ::data_encoding::BASE32_NOPAD.encode(digest.finalize().as_slice())
 }
 
 /// The resource an ARN of a group names — the prefix of the resource half of
@@ -3042,10 +3073,7 @@ impl GroupRecord {
             group_name: Some(self.group_name.clone()),
             group_arn: Some(self.group_arn.clone()),
             filter_expression: self.filter_expression.clone(),
-            insights_configuration: self
-                .insights_configuration
-                .as_ref()
-                .map(InsightsConfigurationRecord::to_configuration),
+            insights_configuration: Some(self.reported_insights_configuration()),
         }
     }
 
@@ -3055,11 +3083,26 @@ impl GroupRecord {
             group_name: Some(self.group_name.clone()),
             group_arn: Some(self.group_arn.clone()),
             filter_expression: self.filter_expression.clone(),
-            insights_configuration: self
-                .insights_configuration
-                .as_ref()
-                .map(InsightsConfigurationRecord::to_configuration),
+            insights_configuration: Some(self.reported_insights_configuration()),
         }
+    }
+
+    /// The insights configuration a reader of this group is answered.
+    ///
+    /// Every group HAS one: a group created without the member is one whose
+    /// insights are not enabled, which is the configuration
+    /// `{InsightsEnabled: false, NotificationsEnabled: false}` and not an absent
+    /// member — so a client reads back whether insights and notifications are on
+    /// for any group, the reserved one included, instead of a null it has to
+    /// interpret.
+    fn reported_insights_configuration(&self) -> InsightsConfiguration {
+        self.insights_configuration.as_ref().map_or(
+            InsightsConfiguration {
+                insights_enabled: Some(false),
+                notifications_enabled: Some(false),
+            },
+            InsightsConfigurationRecord::to_configuration,
+        )
     }
 }
 
@@ -4029,6 +4072,18 @@ pub fn timestamp_of(seconds: f64) -> ::aws_smithy_types::DateTime {
         seconds.clamp(-MAX_SEGMENT_EPOCH_SECONDS, MAX_SEGMENT_EPOCH_SECONDS)
     };
     ::aws_smithy_types::DateTime::from_secs_f64(bounded)
+}
+
+/// One stored instant as the modelled `Timestamp`, truncated to the whole
+/// second it falls in.
+///
+/// For the members X-Ray reports as whole epoch seconds — the sampling
+/// configuration's own instants, which carry no fractional component on the
+/// wire — so a stored instant read from the crate's one clock
+/// ([`now_epoch_seconds`]) is reported in the unit the member publishes rather
+/// than to the resolution it happened to be read at.
+pub fn whole_second_timestamp_of(seconds: f64) -> ::aws_smithy_types::DateTime {
+    timestamp_of(if seconds.is_nan() { 0.0 } else { seconds.trunc() })
 }
 
 /// The region this request's SigV4 credential scope names, else [`DEFAULT_REGION`].
