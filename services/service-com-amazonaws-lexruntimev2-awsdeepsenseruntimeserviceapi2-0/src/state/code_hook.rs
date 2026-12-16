@@ -1140,11 +1140,14 @@ fn record_step_attributes(
 ///   where it "throws an exception or returns with the `State` field of the
 ///   `Intent` object set to `Failed`", the timeout one "when the fulfillment code
 ///   hook times out". A fulfilment NOTHING RAN came to the successful end: an
-///   intent whose fulfilment hook the bot turned off, or marked not active, hands
-///   the fulfilment to nobody and so has nothing that could have thrown, timed
-///   out or reported a failed intent, which is why the response such a turn plays
-///   is the one authored for success — the same response the turn would play had
-///   a function returned it. Which branch plays is read off the state the intent
+///   intent that enables no fulfilment hook hands the fulfilment to nobody and so
+///   has nothing that could have thrown, timed out or reported a failed intent,
+///   which is why the response such a turn plays is the one authored for success
+///   — the same response the turn would play had a function returned it. A hook
+///   marked not active is not that: the specification is a setting of a hook that
+///   is switched off, so none of it is sent at all
+///   ([`super::bot_model::ModelIntent::post_fulfillment_messages`]). Which branch
+///   plays is read off the state the intent
 ///   ended the turn in either way — "success message - returned if the Lambda
 ///   function completes successfully and the intent state is fulfilled or ready
 ///   fulfillment if the message is present. Failed message - the failed message
@@ -1198,7 +1201,9 @@ fn outcome_response(
 /// service shares: a hook the bot turned off, or marked not active, invokes
 /// nothing, so there is no pass to take and no reply to apply — and the
 /// fulfilment that nothing ran came to the successful end the intent's
-/// `postFulfillmentStatusSpecification` authors its success response for. A turn
+/// `postFulfillmentStatusSpecification` authors its success response for, unless
+/// that specification hangs off a hook `active` switched off, which sends none of
+/// it ([`super::bot_model::ModelIntent::post_fulfillment_messages`]). A turn
 /// carried by the streaming conversation reaches no code-hook pass at all
 /// ([`run_code_hooks`] is the recognitions' leg), so it asks for this directly
 /// and says what the other two encodings of the same utterance say.

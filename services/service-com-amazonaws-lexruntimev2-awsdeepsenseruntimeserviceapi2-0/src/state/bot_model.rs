@@ -220,7 +220,7 @@ impl ModelIntent {
     pub fn fulfillment_by_code_hook(&self) -> bool {
         self.fulfillment
             .as_ref()
-            .is_some_and(|fulfillment| fulfillment.enabled)
+            .is_some_and(|fulfillment| fulfillment.enabled && fulfillment.active)
     }
 
     /// The CONFIRMATION step this intent takes before it is fulfilled, or `None`
@@ -249,14 +249,23 @@ impl ModelIntent {
     /// the two plays is read off the state the intent ended the turn in, and a
     /// dialog that has not reached fulfilment plays neither.
     ///
-    /// Every branch of the specification belongs to a RUN of that function, so
-    /// asking for them at all is reserved to a turn that invoked one
-    /// ([`crate::state::code_hook`]): a hook the bot turned off or marked not
-    /// active runs nothing, and nothing of this is then played.
+    /// The specification is a setting OF the hook — it "provides a setting that
+    /// determines whether the post-fulfillment response is sent to the user"
+    /// (`PostFulfillmentStatusSpecification`) — so it is sent only while that
+    /// hook is in use: `active` "determines whether the fulfillment code hook is
+    /// used. When `active` is false, the code hook doesn't run", and a hook
+    /// switched off that way sends no post-fulfillment response at all, whatever
+    /// the state the dialog left the intent in. A hook the intent does not
+    /// `enable` is a different setting: it asks for no function, so the
+    /// fulfilment nothing ran reached the successful end
+    /// ([`crate::state::code_hook`]).
     pub fn post_fulfillment_messages(&self, intent_state: Option<&str>) -> Vec<Message> {
         let Some(fulfillment) = self.fulfillment.as_ref() else {
             return Vec::new();
         };
+        if !fulfillment.active {
+            return Vec::new();
+        }
         match intent_state {
             Some(INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT) => {
                 fulfillment.success_messages.clone()
@@ -441,11 +450,19 @@ impl ModelConfirmation {
 pub struct ModelFulfillment {
     /// Is the fulfilment a function's — "indicates whether a Lambda function
     /// should be invoked to fulfill a specific intent"
-    /// (`FulfillmentCodeHookSettings$enabled`), beside the `active` flag that
-    /// "determines whether the fulfillment code hook is used"? A hook the bot
-    /// turned off invokes nothing, and the fulfilment is then performed without
-    /// one.
+    /// (`FulfillmentCodeHookSettings$enabled`)? An intent that does not enable
+    /// its hook asks for no function, and the fulfilment is then performed
+    /// without one.
     pub enabled: bool,
+    /// Is the hook IN USE at all — `active`, which "determines whether the
+    /// fulfillment code hook is used. When `active` is false, the code hook
+    /// doesn't run" (`FulfillmentCodeHookSettings$active`)? The member is
+    /// optional, so a hook that omits it is in use. A hook marked not active is
+    /// configured and switched off: it runs nothing AND nothing of the
+    /// specification hung off it is sent
+    /// ([`ModelIntent::post_fulfillment_messages`]), which is what tells it from
+    /// a hook the intent simply does not enable.
+    pub active: bool,
     /// The messages the `postFulfillmentStatusSpecification.successResponse`
     /// plays once the intent's fulfilment has succeeded; empty when none is
     /// authored.
@@ -1073,14 +1090,18 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .map(|response| response_messages(&response.message_groups))
                 .unwrap_or_default(),
             // "enabled — Indicates whether a Lambda function should be invoked
-            // to fulfill a specific intent", beside the same `active` flag the
-            // closing setting carries. The responses the step plays belong to
-            // the intent whether or not that function runs.
+            // to fulfill a specific intent", beside the `active` flag that says
+            // whether the hook is used at all. The two are held apart: what an
+            // intent that enables no function plays is not what a hook switched
+            // off with `active` plays ([`ModelFulfillment`]).
             fulfillment: intent
                 .fulfillment_code_hook
                 .as_ref()
                 .map(|hook| ModelFulfillment {
-                    enabled: hook.enabled && hook.active.unwrap_or(true),
+                    enabled: hook.enabled,
+                    // The member is optional, so an authored hook that omits it
+                    // is in use.
+                    active: hook.active.unwrap_or(true),
                     success_messages: hook
                         .post_fulfillment_status_specification
                         .as_ref()

@@ -14,13 +14,16 @@
 //! > run" — while WHICH function it would be belongs to the addressed alias's
 //! > `botAliasLocaleSettings.codeHookSpecification`. So a dialog that reaches the
 //! > fulfilment of an intent whose hook either flag turned off invokes NOTHING,
-//! > whatever the alias names, and that fulfilment came to the successful end:
-//! > nothing could have thrown, timed out or reported a failed intent, so the turn
-//! > plays the response the intent authored for success
-//! > (`postFulfillmentStatusSpecification.successResponse`), followed by the
-//! > intent's own closing response where it authored one, and the dialog closes.
-//! > A turn of an intent whose hook IS enabled reaches for that alias's function
-//! > instead.
+//! > whatever the alias names, and the dialog closes. What such a turn SAYS is the
+//! > two flags apart: an intent that does not `enable` a function left its hook in
+//! > use and that fulfilment came to the successful end — nothing could have
+//! > thrown, timed out or reported a failed intent — so the turn plays the
+//! > response the intent authored for success
+//! > (`postFulfillmentStatusSpecification.successResponse`), while a hook marked
+//! > not active is not in use at all and sends none of that specification. The
+//! > intent's own closing response is authored outside the specification and
+//! > follows either way. A turn of an intent whose hook IS enabled and active
+//! > reaches for that alias's function instead.
 //!
 //! What the alias names here is a function nothing holds, which is exactly what
 //! makes the rule observable from this crate alone: an invocation that WAS issued
@@ -131,7 +134,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The OTHER flag: "when active is false, the code hook doesn't run",
-            // so a hook the author staged runs no function either.
+            // so a hook the author staged runs no function either — and the
+            // specification hung off that switched-off hook sends nothing, so the
+            // turn answers no message at all.
             case: "a hook the author staged with its active flag false",
             intent: "TellJoke",
             utterance: "tell me a joke",
@@ -145,8 +150,27 @@ fn rows() -> Vec<Row> {
             }),
             closing: false,
             outcome: Outcome::Served {
-                says: &[ON_SUCCESS],
+                says: &[],
                 state: READY_FOR_FULFILLMENT,
+            },
+        },
+        Row {
+            // The staged hook on an intent that has a last word of its own: none of
+            // the switched-off hook's specification is sent, and the closing
+            // response the intent authored OUTSIDE it is the whole of what the turn
+            // says.
+            case: "a staged hook on an intent with a closing response of its own",
+            intent: "RebindLedger",
+            utterance: "rebind the ledger",
+            fulfillment_code_hook: json!({
+                "enabled": true,
+                "active": false,
+                "postFulfillmentStatusSpecification": {"successResponse": response(ON_SUCCESS)},
+            }),
+            closing: true,
+            outcome: Outcome::Served {
+                says: &[CLOSING],
+                state: FULFILLED,
             },
         },
         Row {
@@ -318,11 +342,13 @@ impl Encoding {
 }
 
 /// RULE: a fulfilment code hook either flag turned off invokes NO function,
-/// whatever the addressed alias names, and the fulfilment it leaves undone is the
-/// successful one — the response the intent authored for success plays, its
-/// closing response follows, and the dialog closes.
+/// whatever the addressed alias names — and what such a turn says is the two flags
+/// apart: the fulfilment an intent that enables no function left undone is the
+/// successful one, so the response it authored for success plays, while a hook
+/// marked not active is in use for nothing and sends none of its specification. The
+/// intent's closing response follows either way, and the dialog closes.
 #[tokio::test]
-async fn a_disabled_fulfilment_hook_plays_its_success_response_without_a_function() {
+async fn a_disabled_fulfilment_hook_skips_the_function_and_says_what_its_flags_allow() {
     let emulator = Emulator::new();
     let fixture = Fixture::create(&emulator).await;
 
@@ -386,10 +412,11 @@ async fn a_disabled_fulfilment_hook_plays_its_success_response_without_a_functio
 }
 
 /// RULE, on the THIRD encoding of a turn: a conversation held over the
-/// bidirectional stream takes the same turn, so an intent whose fulfilment hook
-/// is turned off plays there exactly what the two recognitions play — the
-/// response authored for the successful end a fulfilment nothing ran came to,
-/// followed by the intent's own closing response, with the dialog closed.
+/// bidirectional stream takes the same turn, so an intent whose fulfilment hook is
+/// turned off plays there exactly what the two recognitions play — the response
+/// authored for the successful end a fulfilment nothing ran came to where the hook
+/// is still in use, nothing where `active` switched the hook off, and the intent's
+/// own closing response after either, with the dialog closed.
 ///
 /// The row whose hook is ENABLED is not among these: a turn of this stream takes
 /// no code-hook pass at all, so there is no function for it to reach for, and

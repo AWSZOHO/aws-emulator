@@ -22,12 +22,15 @@
 //!    answer that is neither asks the question again while its `maxRetries` allows another ask
 //!    (`smithy_query(query="shape",shape="ConfirmationState")`: Confirmed | Denied | None).
 //! 4. The intent's `postFulfillmentStatusSpecification` plays for the OUTCOME the fulfilment
-//!    reached: the success response for a run that left the intent fulfilled or ready to
-//!    fulfil, the failure response for one that left it failed, and the success response again
-//!    where NO function ran at all — a hook the bot turned off, or marked not active, invokes
-//!    nothing, so nothing could have thrown, timed out or reported a failed intent and the
-//!    fulfilment came to its successful end. A function that answered with messages of its own
-//!    has already said what the turn says.
+//!    reached, while the hook that specification is a setting OF is in use: the success
+//!    response for a run that left the intent fulfilled or ready to fulfil, the failure
+//!    response for one that left it failed, and the success response again where the intent
+//!    enables no function at all, since nothing could have thrown, timed out or reported a
+//!    failed intent. A hook marked not active — `active` "determines whether the fulfillment
+//!    code hook is used. When active is false, the code hook doesn't run" — is switched off
+//!    altogether: it runs nothing and sends none of its post-fulfillment response, so such a
+//!    turn says nothing. A function that answered with messages of its own has already said
+//!    what the turn says.
 //! 5. A dialog code hook that answers `Delegate` — "the next action is determined by Amazon
 //!    Lex V2" (`DialogAction$type`) — hands the next step back, so the dialog engine decides it
 //!    again over the state the function left and carries the turn on into the fulfilment pass;
@@ -804,6 +807,9 @@ async fn an_intent_with_a_confirmation_setting_asks_before_it_is_fulfilled() {
 const FUNCTION_INTENT: &str = "WaterPlants";
 /// See [`FUNCTION_INTENT`].
 const DISABLED_INTENT: &str = "TellJoke";
+/// The intent whose hook IS enabled and is marked not active — configured, switched off.
+/// See [`FUNCTION_INTENT`].
+const STAGED_INTENT: &str = "DustShelves";
 /// See [`FUNCTION_INTENT`].
 const FAILING_INTENT: &str = "LookUpBalance";
 /// The success response each of the three intents authors, and the failure response.
@@ -838,10 +844,13 @@ def handler(event, context):
 }
 
 /// RULE 4: the intent's `postFulfillmentStatusSpecification` plays for the outcome the
-/// fulfilment the turn reached came to — the success response where the run of its fulfilment
-/// function succeeded, the failure response where it failed, nothing where the function has
-/// already said what the turn says, and the SUCCESS response where the bot turned the
-/// fulfilment hook off, since a fulfilment nothing ran is a successful one.
+/// fulfilment the turn reached came to, while the hook it is a setting of is in use — the
+/// success response where the run of its fulfilment function succeeded, the failure response
+/// where it failed, nothing where the function has already said what the turn says, and the
+/// SUCCESS response where the intent enables no function at all, since a fulfilment nothing
+/// ran is a successful one. A hook marked not ACTIVE is switched off rather than unenabled:
+/// its function stays unreached and none of its post-fulfillment response is sent, so the turn
+/// answers no message.
 #[tokio::test]
 async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
     let router = build_router();
@@ -877,10 +886,21 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
         Authored::plain(json!({
             "intentName": DISABLED_INTENT,
             "sampleUtterances": [{"utterance": "tell me a joke"}],
-            // "Determines whether the fulfillment code hook is used. When active is false,
-            // the code hook doesn't run": a hook the bot turned off invokes no function, so
-            // nothing could have thrown, timed out or failed the intent — the fulfilment came
-            // to the successful end the branch below is authored for.
+            // "Indicates whether a Lambda function should be invoked to fulfill a specific
+            // intent": an intent that enables none invokes no function, so nothing could have
+            // thrown, timed out or failed the intent — the fulfilment came to the successful
+            // end the branch below is authored for.
+            "fulfillmentCodeHook": {
+                "enabled": false,
+                "postFulfillmentStatusSpecification": post_fulfillment,
+            },
+        })),
+        Authored::plain(json!({
+            "intentName": STAGED_INTENT,
+            "sampleUtterances": [{"utterance": "dust the shelves"}],
+            // "Determines whether the fulfillment code hook is used. When active is false, the
+            // code hook doesn't run": the hook is configured and switched off, so the function
+            // stays unreached AND the specification hung off that hook sends nothing.
             "fulfillmentCodeHook": {
                 "enabled": true,
                 "active": false,
@@ -892,7 +912,7 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
 
     // (case, utterance, the intent it matches, the state its fulfilment left it in, what the
     //  turn says)
-    let rows: [(&str, &str, &str, &str, Vec<String>); 3] = [
+    let rows: [(&str, &str, &str, &str, Vec<String>); 4] = [
         (
             "a function that said something of its own",
             "water the plants",
@@ -911,11 +931,21 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
             // No function ran, so the fulfilment did not throw, time out or fail: the branch
             // the specification authors for a successful fulfilment is the one that plays,
             // and the intent is left for the caller to fulfil.
-            "an intent whose fulfilment hook the bot turned off",
+            "an intent that enables no fulfilment hook",
             "tell me a joke",
             DISABLED_INTENT,
             "ReadyForFulfillment",
             vec![SUCCESS_RESPONSE.to_string()],
+        ),
+        (
+            // The hook is in the intent and switched off: no function ran (a run would have
+            // left the intent `Fulfilled`), and the specification of a hook that is not in use
+            // sends nothing — the turn answers no message at all.
+            "an intent whose fulfilment hook is enabled and not active",
+            "dust the shelves",
+            STAGED_INTENT,
+            "ReadyForFulfillment",
+            Vec::new(),
         ),
     ];
 

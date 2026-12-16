@@ -1933,6 +1933,7 @@ mod tests {
             closing_messages: Vec::new(),
             fulfillment: Some(ModelFulfillment {
                 enabled: true,
+                active: true,
                 success_messages: Vec::new(),
                 failure_messages: Vec::new(),
                 timeout_messages: Vec::new(),
