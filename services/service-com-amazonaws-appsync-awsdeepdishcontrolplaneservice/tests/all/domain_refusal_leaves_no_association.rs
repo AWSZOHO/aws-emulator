@@ -74,7 +74,11 @@ const UPLOADED_CERTIFICATE_NAME: &str = "appsync-lifecycle-uploaded";
 
 /// This service beside the two that hold certificates for an account, over ONE engine, so the
 /// certificate every create names is the certificate the owning service really holds.
-fn router() -> MultiServiceRouter {
+///
+/// Called by `crate::domain_certificate_rejection_is_terminal`, which repeats the identical
+/// refused create on the same surface, so neither suite holds a second reading of how this
+/// service is mounted beside the services that hold the certificates.
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
