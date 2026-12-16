@@ -1585,6 +1585,314 @@ async fn paginated_listings(emulator: &Emulator, suffix: &str) -> Vec<PagedListi
     ]
 }
 
+/// Which collection a member-presence row drives, and so which reporting operation of this
+/// service answers it and which output member carries the answer.
+#[derive(Debug, Clone, Copy)]
+enum Collection {
+    Instances,
+    Users,
+    Bots,
+    Endpoints,
+    Admins,
+    Tags,
+}
+
+impl Collection {
+    /// The output member this collection is reported in.
+    fn member(self) -> &'static str {
+        match self {
+            Collection::Instances => "AppInstances",
+            Collection::Users => "AppInstanceUsers",
+            Collection::Bots => "AppInstanceBots",
+            Collection::Endpoints => "AppInstanceUserEndpoints",
+            Collection::Admins => "AppInstanceAdmins",
+            Collection::Tags => "Tags",
+        }
+    }
+
+    /// The request that reads this collection back, over the scope `instance` / `user` the
+    /// row built for it. Routes from
+    /// `smithy_query(query="digest")` and this crate's `OPERATIONS.md`.
+    fn request(self, instance: &str, user: &str) -> String {
+        match self {
+            Collection::Instances => "/app-instances".to_string(),
+            Collection::Users => format!(
+                "/app-instance-users?app-instance-arn={}",
+                uri_encode(instance)
+            ),
+            Collection::Bots => format!(
+                "/app-instance-bots?app-instance-arn={}",
+                uri_encode(instance)
+            ),
+            Collection::Endpoints => {
+                format!("/app-instance-users/{}/endpoints", uri_encode(user))
+            }
+            Collection::Admins => format!("/app-instances/{}/admins", uri_encode(instance)),
+            Collection::Tags => format!("/tags?arn={}", uri_encode(instance)),
+        }
+    }
+}
+
+/// One served reading of a collection, as the entries its output member carried — failing
+/// the test unless that member is PRESENT and holds a list, whatever state holds.
+async fn reported_collection(
+    emulator: &Emulator,
+    collection: Collection,
+    instance: &str,
+    user: &str,
+    case: &str,
+) -> Vec<Value> {
+    let member = collection.member();
+    let request = collection.request(instance, user);
+    let (status, body) = emulator.call("GET", &request, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?} ({collection:?}): expected {request} to be served, got {status} {body:?}"
+    );
+    let reported = body.get(member).unwrap_or_else(|| {
+        panic!(
+            "case {case:?} ({collection:?}): expected a {member} member on every served \
+             answer, got {body:?}"
+        )
+    });
+    reported
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?} ({collection:?}): expected {member} to carry a list, got {body:?}"
+            )
+        })
+        .clone()
+}
+
+/// RULE: an operation that REPORTS a collection serializes that output member as PRESENT on
+/// every answer it serves, holding exactly what state holds for the scope it was asked about
+/// — a zero-length list when state holds nothing for it — so "this scope holds none" is a
+/// value a client can read and iterate rather than an unanswered field. A `@length(min: 1)`
+/// bound on the member's modelled target bounds a collection a caller SUBMITS and says
+/// nothing about how an empty report is serialized
+/// (`smithy_query(query="operation",operation="ListTagsForResource,ListAppInstances")`).
+///
+/// The rows span every collection this service reports — the account's app instances, an
+/// instance's users, bots and administrators, a user's endpoints, and a resource's tags —
+/// and each row is driven over how many entries the scope holds (none at all, two) and how it
+/// came to hold none (never filled, filled and emptied again), which is the dimension a
+/// member left out of an empty answer would diverge on.
+#[tokio::test]
+async fn every_reported_collection_carries_its_member_even_when_it_is_empty() {
+    for collection in [
+        Collection::Instances,
+        Collection::Users,
+        Collection::Bots,
+        Collection::Endpoints,
+        Collection::Admins,
+        Collection::Tags,
+    ] {
+        let emulator = Emulator::new();
+        // The scope the listing is asked about. The account-wide listing is asked about a
+        // store holding NO app instance at all, so its own collection starts empty too.
+        let instance = match collection {
+            Collection::Instances => String::new(),
+            _ => emulator.app_instance("member-presence", "tok-mp").await,
+        };
+        let user = match collection {
+            Collection::Endpoints => emulator.user(&instance, "holder", "tok-mp-holder").await,
+            _ => String::new(),
+        };
+
+        let empty = reported_collection(
+            &emulator,
+            collection,
+            &instance,
+            &user,
+            "a scope that never held an entry",
+        )
+        .await;
+        assert!(
+            empty.is_empty(),
+            "case {:?} ({collection:?}): expected a zero-length member over a scope holding \
+             nothing, got {empty:?}",
+            "a scope that never held an entry"
+        );
+
+        // Two entries, so the filled reading cannot be a constant either.
+        let filled: Vec<String> = match collection {
+            Collection::Instances => {
+                let mut arns = Vec::new();
+                for index in 0..2 {
+                    arns.push(
+                        emulator
+                            .app_instance(&format!("mp-{index}"), &format!("tok-mp-i{index}"))
+                            .await,
+                    );
+                }
+                arns
+            }
+            Collection::Users => {
+                let mut arns = Vec::new();
+                for index in 0..2 {
+                    arns.push(
+                        emulator
+                            .user(&instance, &format!("u{index}"), &format!("tok-mp-u{index}"))
+                            .await,
+                    );
+                }
+                arns
+            }
+            Collection::Bots => {
+                let mut arns = Vec::new();
+                for index in 0..2 {
+                    arns.push(
+                        crate::app_instance_bots::bot(
+                            &emulator,
+                            &instance,
+                            &format!("tok-mp-b{index}"),
+                            &format!("bot{index}"),
+                        )
+                        .await,
+                    );
+                }
+                arns
+            }
+            Collection::Endpoints => {
+                for index in 0..2 {
+                    register_endpoint(&emulator, &user, &format!("tok-mp-e{index}"), index).await;
+                }
+                // The endpoint ids are the service's own, so they are read off the answer it
+                // serves rather than assumed by the test.
+                reported_collection(&emulator, collection, &instance, &user, "two endpoints")
+                    .await
+                    .iter()
+                    .map(|endpoint| {
+                        endpoint["EndpointId"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("an endpoint carrying no id: {endpoint:?}"))
+                            .to_string()
+                    })
+                    .collect()
+            }
+            Collection::Admins => {
+                let mut arns = Vec::new();
+                for index in 0..2 {
+                    let identity = emulator
+                        .user(
+                            &instance,
+                            &format!("admin{index}"),
+                            &format!("tok-mp-a{index}"),
+                        )
+                        .await;
+                    promote_admin(&emulator, &instance, &identity).await;
+                    arns.push(identity);
+                }
+                arns
+            }
+            Collection::Tags => {
+                let (status, answer) = emulator
+                    .call(
+                        "POST",
+                        "/tags?operation=tag-resource",
+                        Some(json!({
+                            "ResourceARN": instance,
+                            "Tags": [
+                                { "Key": "env", "Value": "dev" },
+                                { "Key": "team", "Value": "identity" },
+                            ],
+                        })),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 204,
+                    "case {collection:?}: expected the tag write to be served, got {status} \
+                     {answer:?}"
+                );
+                vec!["env".to_string(), "team".to_string()]
+            }
+        };
+
+        let held = reported_collection(
+            &emulator,
+            collection,
+            &instance,
+            &user,
+            "a scope holding two entries",
+        )
+        .await;
+        assert_eq!(
+            held.len(),
+            filled.len(),
+            "case {:?} ({collection:?}): expected the member to report {} entries, got {held:?}",
+            "a scope holding two entries",
+            filled.len()
+        );
+
+        // And emptied again: the same member, present and zero-length, once every entry the
+        // row added is removed.
+        for key in &filled {
+            let (method, path_and_query, body) = match collection {
+                Collection::Instances => (
+                    "DELETE",
+                    format!("/app-instances/{}", uri_encode(key)),
+                    None,
+                ),
+                Collection::Users => (
+                    "DELETE",
+                    format!("/app-instance-users/{}", uri_encode(key)),
+                    None,
+                ),
+                Collection::Bots => (
+                    "DELETE",
+                    format!("/app-instance-bots/{}", uri_encode(key)),
+                    None,
+                ),
+                Collection::Endpoints => (
+                    "DELETE",
+                    format!(
+                        "/app-instance-users/{}/endpoints/{}",
+                        uri_encode(&user),
+                        uri_encode(key)
+                    ),
+                    None,
+                ),
+                Collection::Admins => (
+                    "DELETE",
+                    format!(
+                        "/app-instances/{}/admins/{}",
+                        uri_encode(&instance),
+                        uri_encode(key)
+                    ),
+                    None,
+                ),
+                Collection::Tags => (
+                    "POST",
+                    "/tags?operation=untag-resource".to_string(),
+                    Some(json!({ "ResourceARN": instance, "TagKeys": [key] })),
+                ),
+            };
+            let (status, answer) = emulator.call(method, &path_and_query, body).await;
+            assert_eq!(
+                status, 204,
+                "case {collection:?}: expected {method} {path_and_query} to be served, got \
+                 {status} {answer:?}"
+            );
+        }
+
+        let emptied = reported_collection(
+            &emulator,
+            collection,
+            &instance,
+            &user,
+            "a scope emptied again",
+        )
+        .await;
+        assert!(
+            emptied.is_empty(),
+            "case {:?} ({collection:?}): expected a zero-length member once every entry was \
+             removed, got {emptied:?}",
+            "a scope emptied again"
+        );
+    }
+}
+
 /// The token an UNauthenticated codec renders for a position: hex of the three fields a
 /// caller knows — the version marker, the listing's scope and a cursor it reads off the
 /// page it was handed.

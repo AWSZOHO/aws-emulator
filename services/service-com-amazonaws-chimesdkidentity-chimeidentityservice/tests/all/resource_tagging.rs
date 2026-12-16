@@ -1155,8 +1155,8 @@ async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries()
                  {tag_status} {tag_body:?}"
             );
             // The untag names the one key that write applied, so the resource is left
-            // carrying none and the listing reports that — the `Tags` member left out —
-            // rather than a refusal.
+            // carrying none and the listing reports that — a present, zero-length `Tags`
+            // member — rather than a refusal.
             let (untag_status, untag_body) = &answers[1].1;
             assert_eq!(
                 *untag_status, 204,
