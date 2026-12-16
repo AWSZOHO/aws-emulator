@@ -17,10 +17,23 @@
 //! any call move the record's created time.
 //!
 //! The table below spans that class rather than one operation: every operation of this
-//! service that names a gateway, on both sides of the rule, with the two forms of a
-//! maintenance window and both a set and a cleared bandwidth schedule — and the movement is
-//! asserted against the window of the call, never against a wall-clock wait.
+//! service whose request can name a gateway — read off the handlers and off the model
+//! ([`operations_that_name_a_gateway`], [`operations_the_model_gives_a_gateway_member`]) and
+//! held against the table by
+//! [`the_census_spans_every_operation_that_names_a_gateway`], so an operation this service
+//! gains, and one whose resolution grows a gateway, make the table grow with it — together
+//! with the listing that reports the field of every gateway without naming one in its
+//! request, and with the two forms of a maintenance window and both a set and a cleared
+//! bandwidth schedule. The movement is asserted against the window of the call, never
+//! against a wall-clock wait.
+//!
+//! One call of that class leaves NO field to move or to stand, because it removes the
+//! record ([`Effect::RecordIsRemoved`]), so the table states that side too; the mint —
+//! the only other writer of the field — is pinned on its own by
+//! [`a_minted_record_reports_its_creation_instant_until_a_call_reaches_the_appliance`].
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -29,12 +42,26 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
-use backup_gateway::state::service_state;
+use backup_gateway::state::{service_state, GATEWAY_NOT_FOUND};
 
 use crate::gateway_lifecycle::{
     build_engine, build_router, call, create, epoch_secs, split_last_seen, INSTANT_TOLERANCE_SECS,
 };
 use crate::gateway_server_association::{associate, import};
+use crate::regional_single_resource_scope::arn_members_of_the_model;
+use crate::validation_census_names_every_cause::ops_dir;
+
+/// The host every case imports its hypervisor configuration at — inside the modelled
+/// `@length(min: 3, max: 128)` of `Host`
+/// (`smithy_query(query="shape",shape="Host")`). Named once, because the row that asks the
+/// gateway to reach a hypervisor has to name the host this fixture really holds a
+/// configuration for.
+const IMPORTED_HOST: &str = "198.51.100.90";
+
+/// The one operation of this service that reports a gateway's `LastSeenTime` without naming
+/// a gateway in its request: the listing reports the field of EVERY gateway, so it belongs
+/// to the class the table spans even though it resolves no ARN of its own.
+const REPORTS_EVERY_GATEWAY: &str = "ListGateways";
 
 /// How far back a case moves the stored instant before the call under test, so "the field
 /// moved" and "the field stands where it stood" are both unambiguous without waiting for
@@ -42,14 +69,22 @@ use crate::gateway_server_association::{associate, import};
 const WELL_BEFORE: Duration = Duration::from_secs(3_600);
 
 /// What the stored record carries: the instant the appliance was last heard from, and the
-/// instant the record was created.
-fn stored_times(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> (SystemTime, SystemTime) {
+/// instant the record was created — `None` for an ARN the store holds no record under, which
+/// is what a call that REMOVED the record leaves behind.
+fn stored_times_if_any(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+) -> Option<(SystemTime, SystemTime)> {
     let state = service_state(&**engine).expect("the in-memory engine must expose this state");
     let store = state.lock();
-    let record = store
+    store
         .gateway(arn)
-        .unwrap_or_else(|| panic!("no gateway stored under {arn}"));
-    (record.last_seen_time, record.created_time)
+        .map(|record| (record.last_seen_time, record.created_time))
+}
+
+/// [`stored_times_if_any`] for an ARN a record must be stored under.
+fn stored_times(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> (SystemTime, SystemTime) {
+    stored_times_if_any(engine, arn).unwrap_or_else(|| panic!("no gateway stored under {arn}"))
 }
 
 /// Move the stored `LastSeenTime` of `arn` to `at`, and hand back the instant now on the
@@ -105,8 +140,22 @@ async fn listed_last_seen(router: &MultiServiceRouter, arn: &str) -> f64 {
     split_last_seen(&listed).1
 }
 
-/// One row of the table: an operation that names a gateway, and whether the appliance
-/// carries that call out.
+/// What one call does to the `LastSeenTime` of the record it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Effect {
+    /// The APPLIANCE carries the call out, so the field must move to the instant of the
+    /// call.
+    ApplianceCarriesItOut,
+    /// The call writes the cloud-side record alone, or reports, so the field must stand
+    /// where it stood.
+    CloudRecordAlone,
+    /// The call removes the record, so it leaves no field to move and none to stand: what
+    /// the row pins is that no later read reports one.
+    RecordIsRemoved,
+}
+
+/// One row of the table: an operation whose request can name a gateway, and what that call
+/// does to the field.
 struct Row {
     case: &'static str,
     operation: &'static str,
@@ -114,12 +163,13 @@ struct Row {
     body: fn(&str, &str) -> Value,
     /// Whether the gateway must be associated with that server before the call.
     associated: bool,
-    /// Whether the call reaches the APPLIANCE, so `LastSeenTime` must move to the instant
-    /// of the call. `false` is a call that writes the cloud-side record alone, or a read.
-    reaches_the_appliance: bool,
+    /// Which side of the rule this call falls on.
+    effect: Effect,
 }
 
-/// Every operation of this service that names a gateway, on both sides of the rule.
+/// Every operation of this service that names a gateway, on every side of the rule — held
+/// against the handlers' own class by
+/// [`the_census_spans_every_operation_that_names_a_gateway`].
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -127,7 +177,7 @@ fn rows() -> Vec<Row> {
             operation: "UpdateGatewaySoftwareNow",
             body: |gateway, _| json!({ "GatewayArn": gateway }),
             associated: false,
-            reaches_the_appliance: true,
+            effect: Effect::ApplianceCarriesItOut,
         },
         Row {
             case: "a weekly maintenance window",
@@ -141,7 +191,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             associated: false,
-            reaches_the_appliance: true,
+            effect: Effect::ApplianceCarriesItOut,
         },
         Row {
             case: "a monthly maintenance window",
@@ -155,7 +205,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             associated: false,
-            reaches_the_appliance: true,
+            effect: Effect::ApplianceCarriesItOut,
         },
         Row {
             case: "a bandwidth rate-limit schedule",
@@ -177,7 +227,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             associated: false,
-            reaches_the_appliance: true,
+            effect: Effect::ApplianceCarriesItOut,
         },
         Row {
             case: "a bandwidth rate-limit schedule cleared to no intervals",
@@ -186,7 +236,7 @@ fn rows() -> Vec<Row> {
                 json!({ "GatewayArn": gateway, "BandwidthRateLimitIntervals": [] })
             },
             associated: false,
-            reaches_the_appliance: true,
+            effect: Effect::ApplianceCarriesItOut,
         },
         Row {
             case: "the gateway's display name",
@@ -195,7 +245,7 @@ fn rows() -> Vec<Row> {
                 json!({ "GatewayArn": gateway, "GatewayDisplayName": "gw-renamed" })
             },
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "a tag written on the record",
@@ -207,7 +257,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "a tag removed from the record",
@@ -216,7 +266,7 @@ fn rows() -> Vec<Row> {
                 json!({ "ResourceARN": gateway, "TagKeys": ["env"] })
             },
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "the server the gateway is linked to",
@@ -225,35 +275,71 @@ fn rows() -> Vec<Row> {
                 json!({ "GatewayArn": gateway, "ServerArn": server })
             },
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "the server link cleared",
             operation: "DisassociateGatewayFromServer",
             body: |gateway, _| json!({ "GatewayArn": gateway }),
             associated: true,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "a read of the one record",
             operation: "GetGateway",
             body: |gateway, _| json!({ "GatewayArn": gateway }),
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
         },
         Row {
             case: "a read of the listing",
             operation: "ListGateways",
             body: |_, _| json!({}),
             associated: false,
-            reaches_the_appliance: false,
+            effect: Effect::CloudRecordAlone,
+        },
+        Row {
+            case: "a read of the schedule the appliance throttles its transfers by",
+            operation: "GetBandwidthRateLimitSchedule",
+            body: |gateway, _| json!({ "GatewayArn": gateway }),
+            associated: false,
+            effect: Effect::CloudRecordAlone,
+        },
+        Row {
+            case: "a read of the tags the record carries",
+            operation: "ListTagsForResource",
+            // The third tagging operation names a resource through `ResourceArn`, as the
+            // two rows above name one through `ResourceARN`
+            // (`smithy_query(query="operation",operation="ListTagsForResource,TagResource")`).
+            body: |gateway, _| json!({ "ResourceArn": gateway }),
+            associated: false,
+            effect: Effect::CloudRecordAlone,
+        },
+        Row {
+            case: "a test of the configuration the gateway is asked to reach",
+            operation: "TestHypervisorConfiguration",
+            // `Host` is required and the credentials are optional
+            // (`smithy_query(query="operation",operation="TestHypervisorConfiguration")`);
+            // the host is the one the fixture really imported a configuration at, so the
+            // test PASSES and what the row pins is the answer of a call that passed.
+            body: |gateway, _| json!({ "GatewayArn": gateway, "Host": IMPORTED_HOST }),
+            associated: false,
+            effect: Effect::CloudRecordAlone,
+        },
+        Row {
+            case: "the record itself removed",
+            operation: "DeleteGateway",
+            body: |gateway, _| json!({ "GatewayArn": gateway }),
+            associated: false,
+            effect: Effect::RecordIsRemoved,
         },
     ]
 }
 
 /// A call the APPLIANCE carries out moves `LastSeenTime` to the instant of that call; a call
-/// that writes the cloud-side record alone, and every read, leave it where it stands. The
-/// created time of the record moves for neither.
+/// that writes the cloud-side record alone, and every read, leave it where it stands; and a
+/// call that removes the record leaves no instant for any later read to report. The created
+/// time of the record moves for none of them.
 #[tokio::test]
 async fn only_a_call_the_appliance_carries_out_moves_last_seen_time() {
     for (index, row) in rows().into_iter().enumerate() {
@@ -262,7 +348,7 @@ async fn only_a_call_the_appliance_carries_out_moves_last_seen_time() {
         let engine = build_engine();
         let router = build_router(&engine);
         let gateway_arn = create(&router, &format!("gw-seen-{index}")).await;
-        let server_arn = import(&router, &format!("hv-seen-{index}"), "198.51.100.90").await;
+        let server_arn = import(&router, &format!("hv-seen-{index}"), IMPORTED_HOST).await;
         if row.associated {
             let linked = associate(&router, &gateway_arn, &server_arn).await;
             assert_eq!(
@@ -308,8 +394,37 @@ async fn only_a_call_the_appliance_carries_out_moves_last_seen_time() {
         );
         let answered_at = SystemTime::now();
 
+        // A call that removed the record leaves nothing to compare: what the row pins is
+        // that the record is really gone and that no later read reports an instant for it.
+        if row.effect == Effect::RecordIsRemoved {
+            assert!(
+                stored_times_if_any(&engine, &gateway_arn).is_none(),
+                "case {:?}: {} removes the record, so the store must hold none under \
+                 {gateway_arn}, got {:?}",
+                row.case,
+                row.operation,
+                stored_times_if_any(&engine, &gateway_arn)
+            );
+            // The answer to a read of a record that is gone is this service's one answer
+            // for a resource it holds none of: the modelled `ResourceNotFoundException`
+            // carrying the gateway's own `ErrorCode`, at the status that refusal is given
+            // at (`backup_gateway::state::MissingResource`) — so what the read reports is a
+            // missing record and not an instant.
+            let read = call(&router, "GetGateway", &json!({ "GatewayArn": gateway_arn })).await;
+            assert_eq!(
+                (read.status, read.str_at("/ErrorCode"), read.body.get("Gateway")),
+                (400, Some(GATEWAY_NOT_FOUND), None),
+                "case {:?}: with the record removed, a read must be refused as the missing \
+                 gateway it names rather than report a LastSeenTime, got {} {:?}",
+                row.case,
+                read.status,
+                read.body
+            );
+            continue;
+        }
+
         let (seen, created_after) = stored_times(&engine, &gateway_arn);
-        if row.reaches_the_appliance {
+        if row.effect == Effect::ApplianceCarriesItOut {
             assert!(
                 seen >= requested_at && seen <= answered_at,
                 "case {:?}: {} is carried out by the appliance, so LastSeenTime must move \
@@ -360,7 +475,7 @@ async fn an_appliance_call_never_moves_last_seen_time_backwards() {
 
     for (index, row) in rows()
         .into_iter()
-        .filter(|row| row.reaches_the_appliance)
+        .filter(|row| row.effect == Effect::ApplianceCarriesItOut)
         .enumerate()
     {
         let gateway_arn = create(&router, &format!("gw-ahead-{index}")).await;
@@ -437,4 +552,115 @@ async fn a_minted_record_reports_its_creation_instant_until_a_call_reaches_the_a
          creation instant, got {moved} against {minted} for a trigger at {}",
         epoch_secs(triggered_at)
     );
+}
+
+/// Every operation of this service whose request can name a GATEWAY, read off the handlers
+/// rather than written out beside the table a second time.
+///
+/// An operation names a gateway when it resolves an ARN its request carries against the
+/// gateway kind: that kind alone, or every kind this service mints, which is what the
+/// tagging operations resolve an ARN against (`backup_gateway::state::MintedResource`). The
+/// operation itself is read off its own file's `@op` header, so an operation this service
+/// gains, and one whose resolution grows a gateway, both land in this set without anything
+/// here being updated.
+fn operations_that_name_a_gateway() -> BTreeSet<String> {
+    let directory = ops_dir();
+    let entries = fs::read_dir(&directory).unwrap_or_else(|error| {
+        panic!("the operation directory {directory:?} must be read: {error}")
+    });
+    let mut named = BTreeSet::new();
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|error| panic!("an entry of {directory:?} must be read: {error}"))
+            .path();
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("the handler {path:?} must be readable: {error}"));
+        if !text.contains("MintedResource::Gateway") && !text.contains("MintedResource::EVERY_KIND")
+        {
+            continue;
+        }
+        let operation = text
+            .lines()
+            .find_map(|line| line.trim_end().strip_prefix("//! @op "))
+            .unwrap_or_else(|| {
+                panic!("the handler {path:?} must name the operation it implements in its header")
+            });
+        named.insert(operation.trim().to_string());
+    }
+    assert!(
+        !named.is_empty(),
+        "case the handlers: {directory:?} must hold operations that resolve a gateway ARN"
+    );
+    named
+}
+
+/// The member the MODEL names a gateway with, wherever an operation's input carries one:
+/// the sibling suite that derives the service's ARN members off the model asserts which
+/// shapes carry this service's ARNs at all, so a member spelled this way is a gateway's
+/// (`crate::regional_single_resource_scope::arn_members_of_the_model`).
+const MODELLED_GATEWAY_MEMBER: &str = "GatewayArn";
+
+/// Every operation whose INPUT the model declares a gateway member on — the half of the
+/// class that holds whatever path a handler happens to resolve that ARN by, so a handler
+/// written another way cannot shrink the class unnoticed.
+fn operations_the_model_gives_a_gateway_member() -> BTreeSet<String> {
+    arn_members_of_the_model()
+        .into_iter()
+        .filter(|(_, member)| member == MODELLED_GATEWAY_MEMBER)
+        .map(|(operation, _)| operation)
+        .collect()
+}
+
+/// The census is COMPLETE: the table spans exactly the operations whose request can name a
+/// gateway, beside the listing that reports the field of every gateway without naming one in
+/// its request. So a maintainer reads off the table which calls move the field, which leave
+/// it standing and which leave no field at all — and an operation this service gains, or one
+/// that starts resolving a gateway ARN, fails here until the table carries it.
+///
+/// The class is read off the service twice over: off the handlers, which is what catches an
+/// operation that resolves a gateway ARN through a member the model spells otherwise (the
+/// tagging operations' `ResourceARN`/`ResourceArn`), and off the MODEL, which is what catches
+/// an operation whose own handler resolves its gateway some other way than the handlers
+/// beside it.
+///
+/// The mint is the one further writer of the field and names no gateway in its request, so it
+/// is no row of the table: it is pinned by
+/// [`a_minted_record_reports_its_creation_instant_until_a_call_reaches_the_appliance`].
+#[test]
+fn the_census_spans_every_operation_that_names_a_gateway() {
+    let mut expected = operations_that_name_a_gateway();
+    expected.insert(REPORTS_EVERY_GATEWAY.to_string());
+
+    let covered: BTreeSet<String> = rows()
+        .iter()
+        .map(|row| row.operation.to_string())
+        .collect();
+    assert_eq!(
+        covered, expected,
+        "case the census: the table must span exactly every operation that names a gateway, \
+         got {covered:?} against {expected:?}"
+    );
+
+    let modelled = operations_the_model_gives_a_gateway_member();
+    assert!(
+        !modelled.is_empty() && modelled.is_subset(&covered),
+        "case the modelled class: every operation the model gives a {MODELLED_GATEWAY_MEMBER} \
+         member must have a row, got {modelled:?} against {covered:?}"
+    );
+
+    // Each side of the rule is really driven, so the table is a census of the rule and not a
+    // list of one side's operations.
+    for effect in [
+        Effect::ApplianceCarriesItOut,
+        Effect::CloudRecordAlone,
+        Effect::RecordIsRemoved,
+    ] {
+        assert!(
+            rows().iter().any(|row| row.effect == effect),
+            "case {effect:?}: the table must carry a row on this side of the rule"
+        );
+    }
 }
