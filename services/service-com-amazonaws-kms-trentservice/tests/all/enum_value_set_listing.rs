@@ -109,7 +109,10 @@ const WRAPPING_ALGORITHM_LISTING: &[&str] = &[
 /// The listing a refusal of a signing or verifying call's message type states:
 /// `MessageType` as the model declares it (`smithy_query(query="shape",
 /// shape="MessageType")`), which is neither sorted nor the table order of its values.
-const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
+///
+/// Read by `super::message_type_value_set_order` too, which is about the ORDER this one
+/// listing is stated in, so the values are written once.
+pub(crate) const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
 
 /// One row: a request carrying one value outside an enumerated member's set, and the whole
 /// message the refusal states.
@@ -129,7 +132,8 @@ struct Row {
 }
 
 /// The whole message a refusal of one value outside one enumerated member's set states.
-fn outside_the_value_set(member: &str, value: &str, listing: &[&str]) -> String {
+/// Written once for every suite that asserts one.
+pub(crate) fn outside_the_value_set(member: &str, value: &str, listing: &[&str]) -> String {
     one_violation(&format!(
         "Value '{value}' at '{member}' failed to satisfy constraint: Member must satisfy \
          enum value set: [{}]",
@@ -333,8 +337,9 @@ async fn an_enum_member_is_refused_with_the_published_value_set() {
 }
 
 /// The values a refusal lists for the member it was stated at, or `None` when its message
-/// states no value set at all.
-fn stated_listing(message: &str) -> Option<Vec<String>> {
+/// states no value set at all. Read by every suite that is about a listing, so there is one
+/// copy of how a listing is read off a message.
+pub(crate) fn stated_listing(message: &str) -> Option<Vec<String>> {
     let (_, listed) = message.split_once("Member must satisfy enum value set: [")?;
     let (values, _) = listed.split_once(']')?;
     Some(values.split(", ").map(str::to_string).collect())
