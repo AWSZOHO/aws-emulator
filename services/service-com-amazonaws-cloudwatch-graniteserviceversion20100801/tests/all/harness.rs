@@ -1129,6 +1129,75 @@ pub async fn until_notified(emulator: &Emulator, url: &str) -> Vec<Value> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The fixtures a suite that asserts the IMAGE `GetMetricWidgetImage` answers with needs: the
+// render over the wire, the PNG decoded out of the blob a client receives, and the pixels one
+// colour was painted into. Held here once, so every suite that grades a graph reads the same
+// bytes the same way.
+// ---------------------------------------------------------------------------
+
+/// The first eight bytes of every PNG (the signature in the PNG specification).
+pub const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+
+/// Render `widget` through `GetMetricWidgetImage` and answer the PNG bytes a client receives.
+pub async fn rendered(router: &MultiServiceRouter, case: &str, widget: &Value) -> Vec<u8> {
+    use ::base64::Engine as _;
+
+    let body = ok(
+        router,
+        "GetMetricWidgetImage",
+        &::serde_json::json!({"MetricWidget": widget.to_string()}),
+    )
+    .await;
+    let encoded = body
+        .get("MetricWidgetImage")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: the answer carries no MetricWidgetImage: {body}"));
+    ::base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: MetricWidgetImage must be base64-encoded, got {error}")
+        })
+}
+
+/// The image's dimensions and its RGB pixels, decoded with the maintained PNG decoder.
+pub fn decoded(case: &str, image: &[u8]) -> (u32, u32, Vec<u8>) {
+    assert_eq!(
+        image.get(..PNG_MAGIC.len()),
+        Some(&PNG_MAGIC[..]),
+        "case {case:?}: expected the PNG signature, got {:?}",
+        image.get(..PNG_MAGIC.len())
+    );
+    let mut reader = ::png::Decoder::new(::std::io::Cursor::new(image))
+        .read_info()
+        .unwrap_or_else(|error| panic!("case {case:?}: the image must decode as a PNG, got {error}"));
+    let buffer_size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("case {case:?}: the image must state a buffer size"));
+    let mut pixels = vec![0u8; buffer_size];
+    let info = reader
+        .next_frame(&mut pixels)
+        .unwrap_or_else(|error| panic!("case {case:?}: the image must carry a frame, got {error}"));
+    assert_eq!(
+        info.color_type,
+        ::png::ColorType::Rgb,
+        "case {case:?}: expected an RGB image, got {:?}",
+        info.color_type
+    );
+    pixels.truncate(info.buffer_size());
+    (info.width, info.height, pixels)
+}
+
+/// How many pixels of `pixels` carry exactly `color`.
+pub fn painted(pixels: &[u8], color: [u8; 3]) -> usize {
+    pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel == color)
+        .count()
+}
+
 /// A topic called `name` with a queue of the same name subscribed to it, the queue granting SNS
 /// the send its delivery makes. Answers the topic's ARN and the queue's url.
 pub async fn given_topic_with_subscriber(emulator: &Emulator, name: &str) -> (String, String) {

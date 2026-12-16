@@ -25,6 +25,11 @@
 //! holding different datapoints would be the same picture. A graph too small to hold the
 //! lettering beside a plot is drawn without it rather than drawn over itself.
 //!
+//! The layout DEGRADES with the image rather than being dropped by it ([`frame_of`]): a
+//! definition may name any size at all, down to the grid units a dashboard body carries, so a
+//! graph without room for the margin and the strips around the plot is the plot drawn edge to
+//! edge. What a caller never receives is a blank canvas of the right geometry.
+//!
 //! The legend is the colour swatch of each series beside the label it is legended under, and
 //! the TITLE the definition names is written over the plot: both are the definition's own text,
 //! so two definitions that differ only in them are different images.
@@ -183,6 +188,9 @@ struct Frame {
     instants: i32,
     /// Whether the axes carry their labels.
     lettered: bool,
+    /// Whether the image has a strip under the plot for the legend, which a graph too small to
+    /// hold one beside its plot has not.
+    legended: bool,
 }
 
 /// The entries the legend strip holds, left to right under the plot, in the order the
@@ -193,6 +201,9 @@ struct Frame {
 /// and the text written over it cannot disagree about where an entry sits.
 fn legend_entries<'a>(frame: Frame, series: &'a [PlottedSeries]) -> Vec<LegendEntry<'a>> {
     let mut entries: Vec<LegendEntry<'a>> = Vec::new();
+    if !frame.legended {
+        return entries;
+    }
     let mut at = frame.left;
     for drawn in series {
         let fixed = SWATCH.0
@@ -307,6 +318,12 @@ fn title_height(widget: &MetricWidget) -> i32 {
 /// Where the plot sits in a `width` x `height` image: inside the margin, under the title strip,
 /// less the legend strip when there is a series to legend, and less the room the axis labels
 /// take when the graph is big enough to letter.
+///
+/// The layout DEGRADES with the image rather than being dropped by it: a graph with room for
+/// the labels beside its plot is lettered, one with room for the margin and the strips around
+/// the plot keeps them unlettered, and a graph with room for neither is the plot drawn edge to
+/// edge rather than a blank canvas. Only an image with no inside at all (a single row or column
+/// of pixels) is answered with the background alone.
 fn frame_of(
     (width, height): (u32, u32),
     widget: &MetricWidget,
@@ -332,6 +349,18 @@ fn frame_of(
         bottom: height - 1 - PAD - legend,
         instants: 0,
         lettered: false,
+        legended: true,
+    };
+    // The plot edge to edge: what is left of the layout once the image is too small for the
+    // margin and the strips around the plot.
+    let tight = Frame {
+        left: 0,
+        top: 0,
+        right: width - 1,
+        bottom: height - 1,
+        instants: 0,
+        lettered: false,
+        legended: false,
     };
     let lettered = Frame {
         left: PAD + gutter,
@@ -340,11 +369,14 @@ fn frame_of(
         bottom: height - 1 - PAD - legend - instants,
         instants,
         lettered: true,
+        legended: true,
     };
     if lettered.right - lettered.left >= MIN_LETTERED_SIDE
         && lettered.bottom - lettered.top >= MIN_LETTERED_SIDE
     {
         lettered
+    } else if plain.is_empty() {
+        tight
     } else {
         plain
     }
@@ -506,7 +538,8 @@ fn letter(
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let image_width = width.min(i32::MAX as u32) as i32;
         let column = ((image_width - lettering::text_width(title)) / 2).max(0);
-        canvas.write(title, (column, PAD), theme.text);
+        let row = (frame.top - title_height(widget)).max(0);
+        canvas.write(title, (column, row), theme.text);
     }
 
     // The label of each legend entry, beside its swatch, and the exclamation point over the
