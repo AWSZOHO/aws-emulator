@@ -202,8 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // declares — a replacement may ADD fields, it may not drop (or rename) one. The
         // fields the current schema declares are therefore the ones the replacement is
         // required to carry, and a document that leaves any out is refused naming exactly
-        // those, in the sentence this service words a schema missing required fields with
-        // ([`crate::state::missing_schema_fields_message`]).
+        // those — in the sentence that words THIS class, a replacement removing a column
+        // the dataset already has, and states that deleting a schema field is not
+        // supported ([`crate::state::dropped_schema_fields_message`]). That is a different
+        // refusal from a document not declaring what its dataset TYPE requires, which
+        // `CreateSchema` words with `crate::state::missing_schema_fields_message`.
         //
         // Both field lists are read off stored documents, each at most the 20 000
         // characters the model allows an `AvroSchema`
@@ -230,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|field| !declared.contains(&field.to_ascii_lowercase()))
             .collect();
         if !dropped.is_empty() {
-            return Err(invalid_input(crate::state::missing_schema_fields_message(
+            return Err(invalid_input(crate::state::dropped_schema_fields_message(
                 &dropped,
             )));
         }

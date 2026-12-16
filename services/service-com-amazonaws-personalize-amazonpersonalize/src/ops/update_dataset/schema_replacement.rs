@@ -476,7 +476,31 @@ const REFUSED: &[DropRow] = &[
         after: &[],
         dropped: &["VALUE"],
     },
+    // The dropped names are reported LOWER-CASED however the schema spells them, so a
+    // schema declaring them in mixed or lower case reads the same as one shouting them.
+    DropRow {
+        case: "a Users replacement drops two fields the schema spells in mixed case",
+        slug: "users-drop-mixed-case",
+        dataset_type: "Users",
+        before: &["Locale", "ageBracket", "GENDER"],
+        after: &["GENDER"],
+        dropped: &["Locale", "ageBracket"],
+    },
 ];
+
+/// The refusal a replacement dropping `dropped` answers with: the fixed two-sentence text,
+/// whose one variable part is the bracketed list of the omitted names, lower-cased however
+/// the schema declares them.
+fn dropped_fields_message(dropped: &[&str]) -> String {
+    let names: Vec<String> = dropped
+        .iter()
+        .map(|field| field.to_ascii_lowercase())
+        .collect();
+    format!(
+        "Missing field(s) in new schema: [{}]. Deletion of schema fields is not supported yet.",
+        names.join(", ")
+    )
+}
 
 #[tokio::test]
 async fn a_replacement_that_drops_a_field_is_refused_and_changes_nothing() {
@@ -509,12 +533,11 @@ async fn a_replacement_that_drops_a_field_is_refused_and_changes_nothing() {
             error_code(&body).contains("InvalidInputException"),
             "case {case:?}: expected InvalidInputException, got {body:?}"
         );
-        // The refusal names exactly the fields the replacement left out, in the order the
-        // dataset's current schema declares them.
-        let expected = format!(
-            "Schema is missing required fields: [{}]",
-            row.dropped.join(", ")
-        );
+        // The refusal names exactly the fields the replacement left out, lower-cased and in
+        // the order the dataset's current schema declares them, and says that deleting a
+        // schema field is what is not supported — not that the document is incomplete for
+        // its dataset type.
+        let expected = dropped_fields_message(row.dropped);
         assert_eq!(
             error_message(&body),
             expected,
@@ -777,7 +800,7 @@ async fn successive_replacements_each_become_the_latest_update() {
             "case {case:?}: expected a roll-back past {added} to be refused, got {status} \
              {body:?}"
         );
-        let expected = format!("Schema is missing required fields: [{added}]");
+        let expected = dropped_fields_message(&[added]);
         assert_eq!(
             error_message(&body),
             expected,

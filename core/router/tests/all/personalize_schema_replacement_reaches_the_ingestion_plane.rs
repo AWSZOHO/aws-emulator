@@ -362,7 +362,9 @@ async fn a_replaced_schema_is_the_one_the_next_metadata_put_is_judged_against() 
         (
             400,
             "InvalidInputException",
-            "Schema is missing required fields: [LOYALTY]".to_string()
+            "Missing field(s) in new schema: [loyalty]. Deletion of schema fields is not \
+             supported yet."
+                .to_string()
         ),
         "case {case:?}: expected the drop refused, got {} with body {}",
         rolled_back.status,

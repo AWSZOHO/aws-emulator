@@ -369,6 +369,28 @@ pub fn missing_schema_fields_message(missing: &[&str]) -> String {
     format!("Schema is missing required fields: [{}]", missing.join(", "))
 }
 
+/// What a schema REPLACEMENT that no longer declares a field the dataset's current schema
+/// declares answers, for the names it left out.
+///
+/// A different class from [`missing_schema_fields_message`], which words a document that
+/// does not declare the fields its DATASET TYPE requires: this one refuses an otherwise
+/// well-formed document for removing a column the dataset already has, and its second
+/// sentence is the invariant reason ("Update a dataset to replace its schema with a new or
+/// existing one" — a replacement may only ADD fields). The bracketed, comma-separated list
+/// of the omitted names is the one variable part, and the names are lower-cased however the
+/// schema declares them, so one dropped field reads the same whatever case it is spelled
+/// in.
+pub fn dropped_schema_fields_message(dropped: &[&str]) -> String {
+    let names: Vec<String> = dropped
+        .iter()
+        .map(|field| field.to_ascii_lowercase())
+        .collect();
+    format!(
+        "Missing field(s) in new schema: [{}]. Deletion of schema fields is not supported yet.",
+        names.join(", ")
+    )
+}
+
 /// What a schema delete still referenced by a dataset answers. The whole sentence is
 /// fixed: it names neither the schema nor the datasets holding it, however many there
 /// are, so a caller never learns the referencing ARNs from the refusal.
