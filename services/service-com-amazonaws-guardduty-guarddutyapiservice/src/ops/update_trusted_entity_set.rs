@@ -8,9 +8,10 @@
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set at all — one no create minted, one minted under another detector,
-//! one whose delete has already been accepted and one a delete has taken away for good
-//! — is refused as the MISSING RESOURCE it is, HTTP 404
-//! `ResourceNotFoundException` with the family's own absence wording
+//! one whose delete has already been accepted and one whose retained deleted record a
+//! later delete evicted
+//! — is refused with the family's own absence wording in the client error this
+//! operation models
 //! ([`crate::state::entity_set_not_found`]).
 //!
 //! This is the ONLY file to touch for this operation.
@@ -78,12 +79,11 @@
 //!
 //! ## Errors
 //!
-//! * `BadRequestException` (HTTP 400) — A bad request exception object.
+//! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
+//!   every client rejection this operation answers is carried in, an entity-set id
+//!   that resolves to no record it holds included
+//!   ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
-//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
-//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
-//!   this SERVICE models, and it is what an entity-set id that resolves to no record it
-//!   holds is refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -100,22 +100,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
-// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
-// 404, members `message` and `type` —
-// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
-// resolves to no entity set is refused with, so a caller's not-found branch fires
-// instead of its malformed-request one. What the list decides is which envelope an
-// SDK can unmarshal, not which resources the service holds.
-#[smithy_macros::operation_error(
-    "com.amazonaws.guardduty#UpdateTrustedEntitySet",
-    extra_errors = ["ResourceNotFoundException"]
-)]
+// The list is the model's own: `BadRequestException` (`httpError` 400) and
+// `InternalServerErrorException` (`httpError` 500)
+// (`smithy_query(operation="UpdateTrustedEntitySet")`). An entity-set id that
+// resolves to no record it holds is refused under the client one, which is the
+// envelope an SDK can unmarshal for this call.
+#[smithy_macros::operation_error("com.amazonaws.guardduty#UpdateTrustedEntitySet")]
 #[derive(Debug)]
 pub enum UpdateTrustedEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
-    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -237,18 +231,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An id the detector holds no record for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set a delete took away is that same absence:
-        // its record is gone, so there is nothing for an update to write.
+        // value's form or its owner. A set whose delete has been ACCEPTED is that
+        // same absence ([`crate::state::EntitySetRecord::is_deleting`]): it is no
+        // longer one the detector holds, so there is nothing for an update to write,
+        // and nothing walks a deleted set back into use. Its retained record stays
+        // readable on its own id, which is the read's business and not the update's.
         let Some(set) = detector
             .trusted_entity_sets
             .get(&input.trusted_entity_set_id)
+            .filter(|set| !set.is_deleting())
         else {
-            return Err(
-                UpdateTrustedEntitySetErrorModeled::ResourceNotFoundException(
-                    crate::state::entity_set_not_found(),
-                )
-                .into(),
-            );
+            return Err(crate::state::entity_set_not_found());
         };
 
         // Whether this request changes the set at all is decided HERE, over the

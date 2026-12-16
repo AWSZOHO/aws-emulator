@@ -55,7 +55,7 @@ use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violat
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
-    ENTITY_SET_INACTIVE,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, THREAT_ENTITY_SET_ID_MEMBER,
 };
 
@@ -796,7 +796,8 @@ async fn an_unresolvable_id_is_refused_rather_than_answered() {
 
 /// A set its own delete has taken off the detector is not a set an update may move:
 /// it is no longer one the detector holds, so the update is refused as the same
-/// absence an id no create ever minted earns, and nothing of the set comes back.
+/// absence an id no create ever minted earns, and nothing of the set comes back — the
+/// read goes on reporting the deletion itself and nothing the update asked for.
 /// Asserted on a handful of consecutive attempts, so the refusal is not a phase an
 /// update can wait out.
 #[tokio::test]
@@ -830,15 +831,21 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
                 &set_id,
             );
 
-            // The refused update revived nothing: the id resolves to nothing, so the
-            // read is refused and never reports the name or the location the update
-            // asked for.
+            // The refused update revived nothing: the read reports the deletion the
+            // delete accepted and never the name or the location the update asked
+            // for.
             let (status, body) = get_set(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: read {attempt}"),
-                status,
-                &body,
-                &set_id,
+            assert_eq!(
+                status, 200,
+                "case {case:?}: read {attempt} of a deleted set stays readable, got {status} \
+                 {body:?}"
+            );
+            let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                deletion_statuses.contains(&reported),
+                "case {case:?}: read {attempt} must report one of {deletion_statuses:?}, got \
+                 {reported:?} {body:?}"
             );
             let written = serde_json::to_string(&body).unwrap_or_default();
             assert!(
@@ -848,7 +855,8 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
             );
         }
 
-        // And it stays refused, so no update left a set behind on that id.
+        // And the deletion runs to its end, so no update left a live set behind on
+        // that id.
         read_entity_set_until_absent(&router, &detector_id, "threatentityset", &set_id, case).await;
 
         // Nor did it put anything back into the collection.

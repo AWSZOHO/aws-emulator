@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteThreatEntitySet
-//! IMPLEMENTED: deletes the threat entity set the request names from
-//! [`crate::state`] — the deletion is CARRIED OUT when the call is served, so from
-//! that instant the set is none of the detector's holdings and its record is gone:
-//! `ListThreatEntitySets`
+//! IMPLEMENTED: accepts the deletion of the threat entity set the request names in
+//! [`crate::state`] — the deletion is ACCEPTED when the call is served, so from that
+//! instant the set is none of the detector's holdings: `ListThreatEntitySets`
 //! stops naming it, the slot it held among the detector's threat entity sets is
-//! freed, so a later create succeeds, and every call that carries the id —
-//! `GetThreatEntitySet`, `UpdateThreatEntitySet`, a tag write and a second
-//! `DeleteThreatEntitySet` — refuses it as the MISSING RESOURCE it is, HTTP 404
-//! `ResourceNotFoundException` with the entity-set families' absence wording
-//! ([`crate::state::entity_set_not_found`]). That refusal is the terminal condition
-//! a client's confirm-delete poll waits for. An
+//! freed, so a later create succeeds, and an update or a second
+//! `DeleteThreatEntitySet` is refused the resource it no longer names
+//! ([`crate::state::entity_set_not_found`]). Its record stays READABLE: the set
+//! moves to `DELETE_PENDING` and the clock owes it the terminal `DELETED`, both
+//! members of the modelled status enum, so `GetThreatEntitySet` reports the
+//! deletion in progress and then finished — the terminal condition a client's
+//! confirm-delete poll waits for. An
 //! id outside the alphabet the member is constrained to never reaches that lookup:
 //! it is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]).
@@ -68,12 +68,11 @@
 //!
 //! ## Errors
 //!
-//! * `BadRequestException` (HTTP 400) — A bad request exception object.
+//! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
+//!   every client rejection this operation answers is carried in, an entity-set id
+//!   that resolves to no record it holds included
+//!   ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
-//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
-//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
-//!   this SERVICE models, and it is what an entity-set id that resolves to no record it
-//!   holds is refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -90,22 +89,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
-// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
-// 404, members `message` and `type` —
-// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
-// resolves to no entity set is refused with, so a caller's not-found branch fires
-// instead of its malformed-request one. What the list decides is which envelope an
-// SDK can unmarshal, not which resources the service holds.
-#[smithy_macros::operation_error(
-    "com.amazonaws.guardduty#DeleteThreatEntitySet",
-    extra_errors = ["ResourceNotFoundException"]
-)]
+// The list is the model's own: `BadRequestException` (`httpError` 400) and
+// `InternalServerErrorException` (`httpError` 500)
+// (`smithy_query(operation="DeleteThreatEntitySet")`). An entity-set id that
+// resolves to no record is refused under the client one, which is the envelope an
+// SDK can unmarshal for this call.
+#[smithy_macros::operation_error("com.amazonaws.guardduty#DeleteThreatEntitySet")]
 #[derive(Debug)]
 pub enum DeleteThreatEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
-    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -195,23 +188,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An entity-set id this detector holds no set for is the absence BOTH
         // entity-set families report the same way
         // ([`crate::state::entity_set_not_found`]): one fixed sentence under the
-        // status and the code the missing-resource shape this service models
-        // carries, whatever the form of the id and whoever minted it.
+        // single client class this service answers a rejection with, whatever the
+        // form of the id and whoever minted it.
         //
-        // A set an earlier delete already took away is that same absence: a delete
-        // removes the record, so there is no second deletion to perform and the
+        // A set an earlier delete already accepted is that same absence
+        // ([`crate::state::EntitySetRecord::is_deleting`]): the set is no longer one
+        // this detector holds, so there is no second deletion to perform, and the
         // delete-until-gone loop a client runs ends on the refusal rather than on a
-        // second success.
-        if !detector
+        // second success. Its record is still READABLE on its own id, which is a
+        // different question from whether the detector holds the set.
+        if detector
             .threat_entity_sets
-            .contains_key(&input.threat_entity_set_id)
+            .get(&input.threat_entity_set_id)
+            .is_none_or(crate::state::EntitySetRecord::is_deleting)
         {
-            return Err(
-                DeleteThreatEntitySetErrorModeled::ResourceNotFoundException(
-                    crate::state::entity_set_not_found(),
-                )
-                .into(),
-            );
+            return Err(crate::state::entity_set_not_found());
         }
 
         // Past the refusals this is a MUTATION, so it advances this state's clock:
@@ -230,16 +221,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Deletes the threat entity set that is associated with the specified
         // threatEntitySetId" (this operation's own documentation): the deletion is
-        // carried out here. From this instant the set is none of the detector's
-        // holdings and its record is gone — the listing stops naming it, the slot
-        // it held is free, a replayed `ClientToken` mints a new set, and every
-        // operation that carries the id, `GetThreatEntitySet` included, is refused
-        // the missing resource it now names. `delete_threat_entity_set` is the
-        // shared removal both entity-set families use, so neither can drift on what
-        // a delete does.
-        let accepted = detector.delete_threat_entity_set(&input.threat_entity_set_id, now);
+        // ACCEPTED here. From this instant the set is none of the detector's
+        // holdings — the listing stops naming it, the slot it held is free, a
+        // replayed `ClientToken` mints a new set, and an update or a second delete
+        // is refused the resource it no longer names. The deletion itself is
+        // ASYNCHRONOUS: the record moves to `DELETE_PENDING` and the clock owes it
+        // the terminal `DELETED`, both members of the modelled status enum
+        // (`smithy_query(shape="ThreatEntitySetStatus")`), so a confirm-delete poll
+        // on `GetThreatEntitySet` observes the deletion through to its end.
+        // `delete_threat_entity_set` is the shared acceptance both entity-set
+        // families use, so neither can drift on what a delete does, and it is what
+        // bounds the deleted records the detector retains to be reported.
+        let accepted = detector
+            .delete_threat_entity_set(&input.threat_entity_set_id, now)
+            .unwrap_or(false);
         if accepted {
-            // The detector holds one fewer sub-resource than before, which is
+            // The detector holds one fewer LIVE sub-resource than before, which is
             // the same change `CreateThreatEntitySet` records on it in the other
             // direction.
             detector.updated_at_millis = now;

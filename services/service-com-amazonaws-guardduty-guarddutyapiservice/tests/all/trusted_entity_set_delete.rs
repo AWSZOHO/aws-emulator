@@ -15,13 +15,14 @@
 //! call:
 //!
 //! 1. `DeleteTrustedEntitySet` takes the set off the detector the instant it
-//!    answers, and the removal is COMPLETE at that point: `GetTrustedEntitySet`
-//!    refuses the id it named from the next call, whatever status the set was
+//!    answers, and the deletion is then REPORTED: `GetTrustedEntitySet` keeps
+//!    answering on the id it named with the deletion's own status and settles on the
+//!    terminal `DELETED`, whatever status the set was
 //!    in when the delete arrived and whatever the create stored, so a client
-//!    confirming the removal by polling the read reaches that refusal. A SECOND
-//!    delete has nothing left to take, so it is refused the same way — the
-//!    entity-set families' absence refusal, HTTP 404 under the modelled
-//!    `ResourceNotFoundException`.
+//!    confirming the removal by polling the read reaches that terminal status. A
+//!    SECOND delete has nothing left to take, so it is refused — the
+//!    entity-set families' absence refusal, the one client rejection this service
+//!    answers.
 //! 2. The delete is PERSISTED and is observable on the detector: its own `UpdatedAt`
 //!    moves on the first delete and not on a refused repeat.
 //! 3. A deleted set is no longer one GuardDuty keeps, so it occupies none of the
@@ -43,8 +44,8 @@ use crate::detector_lifecycle::{
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
-    TRUSTED_ENTITY_SET_ID_MEMBER,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
+    ENTITY_SET_INACTIVE, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
 /// The error class every client rejection on this service carries in the body's
@@ -169,21 +170,32 @@ async fn read_until_status(
     }
 }
 
-/// Assert every one of a handful of consecutive reads of `id` is refused as absent:
-/// the set is no longer one the detector holds and nothing brings it back.
+/// Assert `id` names a set this detector no longer HOLDS, and that the answer does not
+/// move between reads: its retained record reports the terminal status of its own
+/// deletion, or — once a later delete has evicted that record — the read is the
+/// family's absence refusal.
 ///
-/// The read is polled until it is refused — the wait ends on that CONDITION, never on
-/// a fixed pause — so a never-ending wait is reported as the defect it is; an id the
-/// detector holds no record for is refused by the first call.
-async fn assert_stays_absent(router: &Router, detector_id: &str, id: &str, case: &str) {
+/// The read is polled until the deletion reaches that end — the wait ends on that
+/// CONDITION, never on a fixed pause — so a never-ending wait is reported as the defect
+/// it is; an id the detector holds no record for is refused by the first call.
+async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, case: &str) {
     read_entity_set_until_absent(router, detector_id, COLLECTION, id, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
-        assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);
-        assert!(
-            body.get("status").is_none(),
-            "case {case:?}: read {attempt} must report no entity set, got {body:?}"
-        );
+        if status == 200 {
+            assert_eq!(
+                body["status"].as_str(),
+                Some(ENTITY_SET_DELETED),
+                "case {case:?}: read {attempt} must report the terminal {ENTITY_SET_DELETED}, got \
+                 {body:?}"
+            );
+        } else {
+            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);
+            assert!(
+                body.get("status").is_none(),
+                "case {case:?}: read {attempt} must report no entity set, got {body:?}"
+            );
+        }
     }
 }
 
@@ -365,10 +377,10 @@ async fn a_delete_takes_the_set_off_the_detector_at_once() {
 
         deleted(&router, &detector_id, &set_id, case).await;
 
-        // Rule 1: the delete took the set off the detector and the removal is
-        // COMPLETE, so the very next read is refused as absent — and so is every
-        // later one, which is what ends a confirm-delete poll.
-        assert_stays_absent(&router, &detector_id, &set_id, case).await;
+        // Rule 1: the delete took the set off the detector and the deletion is then
+        // REPORTED, so the read settles on its terminal status — which is what ends a
+        // confirm-delete poll — and does not move afterwards.
+        assert_no_longer_held(&router, &detector_id, &set_id, case).await;
 
         // Rule 2: the detector holds one fewer sub-resource, so its own UpdatedAt
         // moved.
@@ -447,9 +459,9 @@ async fn a_delete_frees_the_detectors_single_trusted_entity_set_slot() {
         );
 
         deleted(&router, &detector_id, &first, case).await;
-        // The deleted set left the detector's single slot, and its id resolves to
-        // nothing on that read and on every later one.
-        assert_stays_absent(&router, &detector_id, &first, case).await;
+        // The deleted set left the detector's single slot, and its id answers with
+        // nothing but its own deletion on that read and on every later one.
+        assert_no_longer_held(&router, &detector_id, &first, case).await;
 
         // The slot is free again, so the create that was just refused now succeeds —
         // under the SAME token as the deleted set, too: a replayed token must not

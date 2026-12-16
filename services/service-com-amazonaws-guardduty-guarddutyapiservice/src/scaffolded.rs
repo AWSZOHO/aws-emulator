@@ -307,12 +307,10 @@ pub const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorException"
 /// A modelled shape of this service (`httpError` 404, members `message` and
 /// `type` — `smithy_query(shape="ResourceNotFoundException")`), so an SDK
 /// resolves it from the `x-amzn-errortype` header and a caller's not-found branch
-/// fires. It is the answer to an id that resolves to no resource, whether or not
-/// the operation's own `errors` list names the shape: an operation whose list
-/// omits it widens it into its error channel with `#[operation_error]`'s
-/// `extra_errors` and constructs the modelled variant, because what that list
-/// says is which envelope an SDK can unmarshal, not which resources the service
-/// holds. A refusal of an unacceptable INPUT is a different claim and keeps its
+/// fires. It is the answer an operation that DECLARES it gives an id that resolves
+/// to no resource; an operation whose own `errors` list omits it refuses such an id
+/// under a shape it does declare instead, because that list is what an SDK can
+/// unmarshal. A refusal of an unacceptable INPUT is a different claim and keeps its
 /// own class ([`Scaffolded::invalid_input`]).
 pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 
@@ -321,15 +319,15 @@ pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// carried the id nor the value itself.
 ///
 /// It is the ENTITY-SET families' absence refusal — a trusted entity set and a
-/// threat entity set, read, updated or deleted — carried by the missing-resource
-/// shape this service models, under its own HTTP 404 and the
-/// [`RESOURCE_NOT_FOUND_EXCEPTION`] class ([`crate::state::entity_set_not_found`]),
-/// rather than by the [`BAD_REQUEST_EXCEPTION`] envelope an unacceptable input
-/// gets. It is the same
+/// threat entity set, read, updated or deleted — carried by the
+/// [`BAD_REQUEST_EXCEPTION`] envelope, the only client error those operations
+/// declare (`smithy_query(operation="GetThreatEntitySet")`), under the
+/// [`INVALID_INPUT_EXCEPTION`] class this service answers every client rejection
+/// under ([`crate::state::entity_set_not_found`]). It is the same
 /// sentence whatever the FORM of the id and whoever minted it: a value no create
 /// ever minted, one minted under another detector, one whose delete has already been
-/// accepted and one a delete has taken away for good are the same absence.
-/// Shared by both families' operations so the two cannot drift.
+/// accepted and one whose retained deleted record a later delete evicted are the same
+/// absence. Shared by both families' operations so the two cannot drift.
 pub const ENTITY_SET_NOT_FOUND_MESSAGE: &str = "The specified entity set does not exist.";
 
 /// `message` of a classified rejection, rendered with the `jsonName` the modeled

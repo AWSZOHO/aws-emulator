@@ -8,17 +8,18 @@
 //! stored plus the status the set is in; the status moves only when the CLOCK
 //! owes it, through [`EntitySetRecord::settle`].
 //!
-//! A delete is CARRIED OUT when it is served ([`remove_entity_set`]): the
-//! record is taken out of the store, so the id stops resolving from that instant
-//! and every later call that carries it — the read, the update, a second delete
-//! and a tag write — is refused as the missing resource it now is
-//! ([`entity_set_not_found`]), exactly as an id no create ever minted is. That is
-//! what lets a client confirm a deletion by reading the id it deleted: its
-//! not-found branch is the deletion's terminal condition.
+//! A delete is ACCEPTED when it is served ([`delete_entity_set`]): the record
+//! moves to [`ENTITY_SET_DELETE_PENDING`] and the clock owes it the terminal
+//! [`ENTITY_SET_DELETED`], both members of the status enum, so a client that reads
+//! the id it deleted sees the deletion reported rather than an error — which is
+//! what a confirm-delete poll waits for.
 //!
-//! So a set whose delete has been accepted is no longer one the detector HOLDS in
-//! any sense: it occupies no slot the allowance bounds, no listing names it, a
-//! replayed `ClientToken` does not hand it back, and nothing resolves it.
+//! A set whose delete has been accepted is no longer one the detector HOLDS: it
+//! occupies no slot the allowance bounds, no listing names it, a replayed
+//! `ClientToken` does not hand it back, and no update may move it. Its record is
+//! still REPORTED, which is what lets the read answer with that status, and the
+//! records so retained are bounded ([`DELETED_ENTITY_SETS_RETAINED`]) exactly as
+//! the other uploaded-list families bound theirs.
 
 use super::*;
 
@@ -41,6 +42,29 @@ pub const ENTITY_SET_ACTIVE: &str = "ACTIVE";
 /// [`ENTITY_SET_ACTIVATING`]. See [`ENTITY_SET_INACTIVE`] for the enum.
 pub const ENTITY_SET_DEACTIVATING: &str = "DEACTIVATING";
 
+/// The status a set whose delete has been ACCEPTED is in while the deletion runs:
+/// the clock owes it [`ENTITY_SET_DELETED`]. See [`ENTITY_SET_INACTIVE`] for the
+/// enum.
+pub const ENTITY_SET_DELETE_PENDING: &str = "DELETE_PENDING";
+
+/// The status a deleted set has reached. TERMINAL — nothing moves a deleted set to
+/// any other status. See [`ENTITY_SET_INACTIVE`] for the enum.
+pub const ENTITY_SET_DELETED: &str = "DELETED";
+
+/// How many sets whose delete has been accepted one detector's entity-set
+/// collection retains, so a read can still report
+/// [`ENTITY_SET_DELETE_PENDING`] / [`ENTITY_SET_DELETED`].
+///
+/// Such a record is kept because `Status` is `@required` on both entity-set reads
+/// and the enum carries those two values
+/// (`smithy_query(operation="GetThreatEntitySet")`), so the status after a delete
+/// is observable rather than a refusal. The retention is BOUNDED for the same
+/// reason [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds the live sets: a caller
+/// creating and deleting in a loop must not be able to make the service retain
+/// records without limit. It is the same ceiling the other uploaded-list families
+/// retain theirs under ([`DELETED_THREAT_INTEL_SETS_RETAINED`]).
+pub const DELETED_ENTITY_SETS_RETAINED: usize = DELETED_THREAT_INTEL_SETS_RETAINED;
+
 /// How long a set the caller asked to activate stays [`ENTITY_SET_ACTIVATING`],
 /// or a set an update asked to stop using stays [`ENTITY_SET_DEACTIVATING`],
 /// before the clock owes it the settled status.
@@ -51,46 +75,34 @@ pub const ENTITY_SET_DEACTIVATING: &str = "DEACTIVATING";
 /// the transient status, and short enough that nothing has to wait long for the
 /// settled one.
 ///
-/// A DELETE opens no such span: it is carried out when it is accepted
-/// ([`remove_entity_set`]), so there is no transition left to settle.
+/// A DELETE opens the same span: an accepted delete parks the set in
+/// [`ENTITY_SET_DELETE_PENDING`] and the clock owes it [`ENTITY_SET_DELETED`] this
+/// long afterwards ([`EntitySetRecord::begin_delete`]), so a caller polling the id
+/// it deleted observes the deletion in progress before it observes it finished.
 pub const ENTITY_SET_TRANSITION_MILLIS: i64 = 500;
 
 /// The absence refusal BOTH entity-set families answer an id they hold no set
-/// for with: the MISSING-RESOURCE shape this service models
-/// ([`crate::scaffolded::RESOURCE_NOT_FOUND_EXCEPTION`] — `errorKind` client,
-/// `httpError` 404, members `message` and `type`,
-/// `smithy_query(shape="ResourceNotFoundException")`), carrying the family's one
-/// fixed sentence ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]).
+/// for with, carrying the family's one fixed sentence
+/// ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]).
 ///
-/// "This resource does not exist" is a different claim from "this request cannot be
-/// accepted", so it is answered under the shape the service models for it — HTTP
-/// 404 with that code — and never under the 400 `BadRequestException` an
-/// unacceptable input gets ([`crate::scaffolded::Scaffolded::invalid_input`]): a
-/// caller's not-found branch is what has to fire, so that a deletion waiter reads a
-/// removal it confirmed as success rather than as a caller bug, and the SDKs'
-/// retry classification sees the status the live service sends.
-///
-/// Each entity-set operation's own `errors` list omits the shape — a read, an
-/// update and a delete of either family declare exactly `BadRequestException`
-/// (`httpError` 400) and `InternalServerErrorException` (`httpError` 500)
-/// (`smithy_query(operation="GetThreatEntitySet")`) — so each widens it into its
-/// error channel with `#[operation_error]`'s `extra_errors` and answers the variant
-/// built here: what that list decides is which envelope an SDK can unmarshal, not
-/// which resources the service holds.
+/// A refusal is enveloped in a shape the OPERATION declares, because that list is
+/// what an SDK can unmarshal: a read, an update and a delete of either family
+/// declare exactly `BadRequestException` (`httpError` 400) and
+/// `InternalServerErrorException` (`httpError` 500)
+/// (`smithy_query(operation="GetThreatEntitySet")`), so an entity-set id that
+/// resolves to no record is refused under the client one — the single 400 class
+/// this service answers every client rejection under
+/// ([`crate::scaffolded::Scaffolded::invalid_input`]), which is also how the other
+/// uploaded-list families refuse an id they hold no list for
+/// ([`SET_ID_NOT_FOUND_MESSAGE`]).
 ///
 /// Built HERE, beside the records it speaks about, so the read, the update and the
 /// delete of either family cannot drift on how an id that resolves to nothing is
-/// refused: an id no create minted, one minted under another detector and one a
-/// delete has taken away are one absence, and none of them is a claim about the
-/// request's form.
-pub fn entity_set_not_found() -> crate::ops::types::shared_types::ResourceNotFoundException {
-    crate::ops::types::shared_types::ResourceNotFoundException {
-        message: Some(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE.to_string()),
-        // `Type` is "The error type" — the error class, the same value the body's
-        // `__type` discriminator carries, which is how [`account_limit_exceeded`]
-        // fills it too.
-        r#type: Some(crate::scaffolded::RESOURCE_NOT_FOUND_EXCEPTION.to_string()),
-    }
+/// refused: an id no create minted, one minted under another detector and one whose
+/// delete has already been accepted are one absence, and none of them is a claim
+/// about the request's form.
+pub fn entity_set_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_input(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE)
 }
 
 /// The wire name of the `TrustedEntitySetId` member, as the request carries it in
@@ -374,8 +386,8 @@ impl EntitySetRecord {
 
     /// Apply the status change the CLOCK already made due, if any.
     ///
-    /// The move out of [`ENTITY_SET_ACTIVATING`] or [`ENTITY_SET_DEACTIVATING`] was
-    /// owed at [`Self::status_due_millis`] whether
+    /// The move out of [`ENTITY_SET_ACTIVATING`], [`ENTITY_SET_DEACTIVATING`] or
+    /// [`ENTITY_SET_DELETE_PENDING`] was owed at [`Self::status_due_millis`] whether
     /// or not anybody called, which is why a reporting operation may apply it.
     /// `UpdatedAt` records the instant it was OWED, not the instant somebody looked,
     /// so two reads of a settled set agree.
@@ -391,10 +403,44 @@ impl EntitySetRecord {
         self.status = match self.status.as_str() {
             ENTITY_SET_ACTIVATING => ENTITY_SET_ACTIVE.to_string(),
             ENTITY_SET_DEACTIVATING => ENTITY_SET_INACTIVE.to_string(),
+            ENTITY_SET_DELETE_PENDING => ENTITY_SET_DELETED.to_string(),
             other => other.to_string(),
         };
         self.status_due_millis = None;
         self.updated_at_millis = due;
+    }
+
+    /// Has a delete already been accepted for this set — is it
+    /// [`ENTITY_SET_DELETE_PENDING`] or [`ENTITY_SET_DELETED`]?
+    ///
+    /// Such a record is no longer a live entity set: it is still REPORTED, so a read
+    /// can answer with the status the delete put it in, but it occupies none of the
+    /// detector's slots and no update may move it.
+    pub fn is_deleting(&self) -> bool {
+        self.status == ENTITY_SET_DELETE_PENDING || self.status == ENTITY_SET_DELETED
+    }
+
+    /// Accept this set's deletion: [`ENTITY_SET_DELETE_PENDING`] now, with the clock
+    /// owing [`ENTITY_SET_DELETED`] at [`ENTITY_SET_TRANSITION_MILLIS`]. Reports
+    /// whether this call is the one that accepted it.
+    ///
+    /// A record already being deleted is left exactly where it is — neither the
+    /// status nor the instant the clock owes it moves — so a repeated delete neither
+    /// restarts the transition nor walks a deleted record backwards, and it answers
+    /// `false` so a caller writes nothing else either.
+    ///
+    /// It is the entity-set counterpart of [`IpSetRecord::begin_delete`], and the
+    /// transition it opens is never immediate: only [`Self::settle`] materialises the
+    /// terminal status, so a caller reading straight afterwards still observes the
+    /// deletion in progress.
+    pub fn begin_delete(&mut self, now: i64) -> bool {
+        if self.is_deleting() {
+            return false;
+        }
+        self.status = ENTITY_SET_DELETE_PENDING.to_string();
+        self.status_due_millis = Some(now.saturating_add(ENTITY_SET_TRANSITION_MILLIS));
+        self.updated_at_millis = now;
+        true
     }
 
     /// Start the transition the `Activate` an UPDATE carries asks for, from
@@ -448,18 +494,65 @@ impl EntitySetRecord {
     }
 }
 
-/// Delete the entity set `id` names in `sets`, one of a detector's entity-set maps
-/// — `true` when this call is the one that deleted it, `false` when the map holds
-/// no such set, which is the absence every entity-set operation that carries an id
-/// refuses ([`entity_set_not_found`]).
+/// Accept the deletion of the entity set `id` names in `sets`, one of a detector's
+/// entity-set maps.
+///
+/// `None` when the map holds no such set at all — which is the absence every
+/// entity-set operation that carries an id refuses ([`entity_set_not_found`]);
+/// `Some(true)` when this call is the one that accepted the deletion, and
+/// `Some(false)` when a delete had already been accepted for it. The caller needs
+/// that distinction because only the first delete changes the set of LIVE
+/// sub-resources the detector holds, and so only the first moves the detector's own
+/// `UpdatedAt`.
 ///
 /// Shared by BOTH entity-set deletes, so the trusted and the threat set cannot
-/// drift on what a delete does: the record is REMOVED, so from the instant the
-/// delete is served the id resolves to nothing — the read is refused, the listing
-/// stops naming it, the slot it held is free and a replayed `ClientToken` mints a
-/// new set rather than handing this one back.
-pub fn remove_entity_set(sets: &mut BTreeMap<String, EntitySetRecord>, id: &str) -> bool {
-    sets.remove(id).is_some()
+/// drift on what a delete does: the set moves to [`ENTITY_SET_DELETE_PENDING`] and
+/// the clock owes it [`ENTITY_SET_DELETED`], which is what the family's read reports
+/// afterwards, while the listing stops naming it, the slot it held is free and a
+/// replayed `ClientToken` mints a new set rather than handing this one back.
+///
+/// Keeping a deleted record is what lets a read report that status, so this is also
+/// where the retention is BOUNDED: at most [`DELETED_ENTITY_SETS_RETAINED`] deleted
+/// records survive per collection, and a delete past that drops the one deleted
+/// longest ago.
+pub fn delete_entity_set(
+    sets: &mut BTreeMap<String, EntitySetRecord>,
+    id: &str,
+    now: i64,
+) -> Option<bool> {
+    let accepted = sets.get_mut(id)?.begin_delete(now);
+    if accepted {
+        evict_deleted_entity_sets(sets, id);
+    }
+    Some(accepted)
+}
+
+/// Drop deleted entity sets, oldest first, until at most
+/// [`DELETED_ENTITY_SETS_RETAINED`] remain. `keep` is never evicted: it is the
+/// record the call that triggered this just deleted, and a caller reads that one
+/// back.
+fn evict_deleted_entity_sets(sets: &mut BTreeMap<String, EntitySetRecord>, keep: &str) {
+    let surplus = sets
+        .values()
+        .filter(|set| set.is_deleting())
+        .count()
+        .saturating_sub(DELETED_ENTITY_SETS_RETAINED);
+    if surplus == 0 {
+        return;
+    }
+    // The oldest deletions first: `updated_at_millis` on a deleted record is the
+    // instant its delete was accepted, and `tick_millis` makes those instants
+    // strictly increasing, so the ordering is total and the id only breaks a tie
+    // that cannot arise.
+    let mut deleted: Vec<(i64, String)> = sets
+        .values()
+        .filter(|set| set.is_deleting() && set.id != keep)
+        .map(|set| (set.updated_at_millis, set.id.clone()))
+        .collect();
+    deleted.sort_unstable();
+    for (_, id) in deleted.into_iter().take(surplus) {
+        sets.remove(&id);
+    }
 }
 
 /// Materialise the status change the CLOCK already owes each record in `sets`

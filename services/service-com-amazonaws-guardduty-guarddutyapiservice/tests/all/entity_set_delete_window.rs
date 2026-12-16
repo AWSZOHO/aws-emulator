@@ -9,12 +9,12 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of a
-//! detector's entity set is CARRIED OUT when the call is served, so it opens no window
-//! in which the deleted id still answers. The read of that id is refused from the very
-//! next call — the missing-resource refusal both families word an absence with
-//! ([`crate::set_delete_terminality::assert_entity_set_absent`]) — and every later read
-//! agrees; nothing of the deleted set is reported again, while a live sibling of the
-//! same family is untouched.
+//! detector's entity set is ACCEPTED when the call is served, and the WINDOW it opens
+//! is observable — the read of that id keeps answering 200 with the deletion's own
+//! status, `DELETE_PENDING` while it runs and then the terminal `DELETED` the clock
+//! owes, still reporting what the create stored — and the window closes on that
+//! terminal status, which every later read agrees on, while the listing stops naming
+//! the set at once and a live sibling of the same family is untouched.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -27,14 +27,14 @@
 //! `entity_set_delete_is_immediate.rs` owns what the delete takes away at once from the
 //! detector's holdings, its slot and every write, `entity_set_delete_progression.rs`
 //! the sequence one id answers, and `set_delete_terminality.rs` how the four
-//! detector-scoped set families differ in what a delete leaves behind.
+//! detector-scoped set families each report what a delete leaves behind.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
+    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -309,12 +309,12 @@ struct Prepared {
 }
 
 // ---------------------------------------------------------------------------
-// The rule: the delete takes the id away when it is served, and nothing of the
-// deleted set is reported again.
+// The rule: the delete is accepted when it is served, and the window it opens
+// reports the deletion through to its terminal status.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_entity_set_delete_leaves_its_id_resolving_to_nothing() {
+async fn an_entity_set_delete_reports_its_deletion_until_it_settles() {
     // Phase 1: bring every row to the status its delete is to arrive at. Nothing is
     // deleted yet, so the spans the clock owes the deletions have not started.
     let mut prepared: Vec<Prepared> = Vec::new();
@@ -401,8 +401,8 @@ async fn an_entity_set_delete_leaves_its_id_resolving_to_nothing() {
     }
 
     // Phase 2: serve every row's delete, and read each id straight afterwards. The
-    // very next read is refused: the delete is carried out when it answers, so there
-    // is no span in which the deleted id still resolves.
+    // very next read still answers, reporting the deletion the delete accepted: the
+    // window a confirm-delete poll runs in.
     for row in &prepared {
         let Prepared {
             case,
@@ -424,37 +424,49 @@ async fn an_entity_set_delete_leaves_its_id_resolving_to_nothing() {
             "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
         );
 
-        let (status, body) = family.get(router, detector_id, set_id).await;
-        assert_entity_set_absent(
-            &format!("{case}: the read straight after the delete"),
-            status,
-            &body,
-            set_id,
+        let body = family
+            .read(router, detector_id, set_id, &format!("{case}: the read straight after the \
+                 delete"))
+            .await;
+        let reported = body["status"].as_str().unwrap_or_default();
+        let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+        assert!(
+            deletion_statuses.contains(&reported),
+            "case {case:?}: the read straight after the delete must report one of \
+             {deletion_statuses:?}, got {reported:?} {body:?}"
         );
     }
 
-    // Phase 3: and every later read agrees — the id reports no set at all, the listing
-    // names it no more, and a live sibling of the same family is untouched.
+    // Phase 3: the window closes on the terminal status, every later read agrees, the
+    // listing names the set no more, and a live sibling of the same family is
+    // untouched.
     for row in &prepared {
-        for attempt in 1..=REPEATED_READS {
-            let (status, body) = row
-                .family
-                .get(&row.router, &row.detector_id, &row.set_id)
-                .await;
-            assert_entity_set_absent(
-                &format!("{}: read {attempt} after the delete", row.case),
-                status,
-                &body,
+        row.family
+            .read_until_status(
+                &row.router,
+                &row.detector_id,
                 &row.set_id,
+                ENTITY_SET_DELETED,
+                &row.case,
+            )
+            .await;
+        for attempt in 1..=REPEATED_READS {
+            let body = row
+                .family
+                .read(&row.router, &row.detector_id, &row.set_id, &row.case)
+                .await;
+            assert_eq!(
+                body["status"].as_str(),
+                Some(ENTITY_SET_DELETED),
+                "case {:?}: read {attempt} must still report {ENTITY_SET_DELETED}, got {body:?}",
+                row.case
             );
-            for member in ["name", "format", "location", "status", "createdAt"] {
-                assert!(
-                    body.get(member).is_none(),
-                    "case {:?}: read {attempt} must report no entity set, got {member} in \
-                     {body:?}",
-                    row.case
-                );
-            }
+            assert!(
+                body["location"].as_str().is_some(),
+                "case {:?}: read {attempt} must still report what the create stored, got \
+                 {body:?}",
+                row.case
+            );
         }
 
         // The listing agreed with the read from the instant the delete was served:

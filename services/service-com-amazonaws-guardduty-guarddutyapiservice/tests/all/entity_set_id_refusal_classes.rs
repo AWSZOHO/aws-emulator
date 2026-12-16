@@ -18,9 +18,10 @@
 //!    detected, the member path the request spelled, and the pattern the value had to
 //!    satisfy — and nothing of the caller's value.
 //! 2. An identifier of the right FORM that names no set is an ABSENCE, which is a
-//!    different claim: HTTP 404 under the modelled `ResourceNotFoundException` — the
-//!    shape this SERVICE models for a resource it does not hold, widened onto these
-//!    operations' error channels — with the
+//!    different claim: the one client rejection this service answers — HTTP 400 under
+//!    the `InvalidInputException` class in the modelled `BadRequestException`
+//!    envelope, the only client error these operations declare
+//!    (`smithy_query(operation="GetThreatEntitySet")`) — with the
 //!    one fixed sentence the family
 //!    words it with, naming neither the member, nor the value, nor which family was
 //!    addressed. An id no create minted, a stored id in another spelling, one minted
@@ -49,11 +50,6 @@ const BAD_REQUEST: &str = "BadRequestException";
 
 /// The error CLASS a 400 carries in the body's `__type` and `type`.
 const INVALID_INPUT: &str = "InvalidInputException";
-
-/// The modelled error shape — and the class — a resource this service does not hold
-/// is refused under (`smithy_query(shape="ResourceNotFoundException")` gives it
-/// `httpError` 404).
-const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// What the entity-set family answers for an identifier of the right form that names
 /// no set.
@@ -202,16 +198,17 @@ fn constraint_violation(member: &str) -> Expected {
     }
 }
 
-/// The absence an identifier of the right form that names no set earns: the status
-/// and the shape this service models for a resource it does not hold, and the
-/// family's own sentence. It differs from the constraint violation above in the CLAIM
-/// it makes — a resource that does not resolve is not a claim about the request's
-/// form — so it carries its own status, its own class and its own sentence.
+/// The absence an identifier of the right form that names no set earns: the one
+/// client rejection this service answers, carrying the family's own sentence. It
+/// differs from the constraint violation above in the SENTENCE and so in the CLAIM it
+/// makes — a resource that does not resolve is not a claim about the request's form —
+/// while both are enveloped in the only client error these operations declare, which
+/// is what an SDK can unmarshal.
 fn absent_entity_set() -> Expected {
     Expected {
-        status: 404,
-        class: RESOURCE_NOT_FOUND,
-        shape: RESOURCE_NOT_FOUND,
+        status: 400,
+        class: INVALID_INPUT,
+        shape: BAD_REQUEST,
         message: NOT_FOUND_MESSAGE.to_string(),
     }
 }

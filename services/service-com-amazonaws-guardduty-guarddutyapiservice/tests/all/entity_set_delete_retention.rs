@@ -6,11 +6,11 @@
 //!
 //! `threat_entity_set_delete.rs` and `trusted_entity_set_delete.rs` own one delete
 //! each and `entity_set_delete_observability.rs` what a single delete leaves on the id
-//! it named; this suite owns what MANY of them do. A delete keeps nothing of the set's
-//! record, so the rule a caller can observe under churn is that the store ends up
-//! keeping nothing of a deleted set: no cycle's id resolves, however many cycles ran,
-//! none of them occupies a slot the allowance bounds, and none of them comes back into
-//! the collection.
+//! it named; this suite owns what MANY of them do. A delete is accepted rather than
+//! carried out, so the record it leaves is retained to be reported — and the rule a
+//! caller can observe under churn is that the retention is BOUNDED: no cycle's set
+//! occupies a slot the allowance bounds, none comes back into the collection, and only
+//! the newest handful of deletions are still reported.
 //! Every request goes through
 //! [`smithy_server_runtime::MultiServiceRouter::dispatch`] (the harness lives in the
 //! `detector_lifecycle` suite), so routing, restJson1 (de)serialization and the
@@ -18,25 +18,30 @@
 //!
 //! The rules under test, each asserted over a SET of inputs rather than one call:
 //!
-//! 1. Every id a delete took off the detector is refused with the entity-set
-//!    families' absence refusal — the same one an id no create ever minted gets —
-//!    the newest cycle of the churn as much as the oldest, and from the call right
-//!    after its own delete.
+//! 1. Every id a delete took off the detector reports its own deletion while its
+//!    record is retained — from the call right after its own delete, and settling on
+//!    the terminal `DELETED` — and is refused with the entity-set families' absence
+//!    refusal, the same one an id no create ever minted gets, once a later delete has
+//!    evicted that record.
 //! 2. A deleted set occupies no slot: the churn runs past the number of sets a
 //!    detector may hold at once, and every cycle's create is still served.
-//! 3. The listing names exactly the sets that are live: the churn leaves no ghost in
+//! 3. The retention is bounded by `state::DELETED_ENTITY_SETS_RETAINED`: a churn longer
+//!    than that leaves exactly the newest that many deletions reported and refuses
+//!    every older one, so no caller can make the service keep records without limit.
+//! 4. The listing names exactly the sets that are live: the churn leaves no ghost in
 //!    the collection, and a create after it is served, mints an unused id and is
 //!    readable and unused.
 //!
 //! The rows differ along the family, the number of cycles — one, several, and more
-//! than the live allowance — and whether a read lands between a delete and the next
-//! create.
+//! than the live allowance and the retention — and whether a read lands between a
+//! delete and the next create.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
+    DELETED_ENTITY_SETS_RETAINED, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING,
     ENTITY_SET_INACTIVE, THREAT_ENTITY_SETS_PER_DETECTOR, THREAT_ENTITY_SET_ID_MEMBER,
     TRUSTED_ENTITY_SET_ID_MEMBER,
 };
@@ -157,7 +162,7 @@ async fn listed(router: &Router, detector_id: &str, family: &Family, case: &str)
 }
 
 #[tokio::test]
-async fn churn_leaves_no_deleted_entity_set_behind() {
+async fn churn_keeps_only_the_newest_deleted_entity_sets() {
     // Every row's store and the ids it deleted, kept so every id the churn deleted is
     // checked again at the end of the table, after later cycles have run under the
     // same detector.
@@ -169,7 +174,7 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
     for cycles in [
         1_usize,
         THREAT_ENTITY_SETS_PER_DETECTOR - 2,
-        THREAT_ENTITY_SETS_PER_DETECTOR + 3,
+        DELETED_ENTITY_SETS_RETAINED + 3,
     ] {
         for family in &FAMILIES {
             let case = format!("{} churned {cycles} times", family.collection);
@@ -192,17 +197,28 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
                     "case {case:?}: cycle {index} must leave exactly its own set listed"
                 );
                 delete_set(&router, &detector_id, family, &id, case).await;
-                // Rule 1, read right after the delete: the delete is carried out when
-                // it answers, so the id is the absence refusal from the next call.
+                // Rule 1, read right after the delete: the delete is accepted when it
+                // answers, so the record is retained and the read reports the deletion
+                // from the next call.
                 if index % 2 == 0 {
                     let (status, body) = get_set(&router, &detector_id, family, &id).await;
                     let case = format!("{case}: cycle {index} read straight after its delete");
-                    assert_entity_set_absent(&case, status, &body, &id);
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a just-deleted set stays readable, got {status} {body:?}"
+                    );
+                    let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+                    let reported = body["status"].as_str().unwrap_or_default();
+                    assert!(
+                        deletion_statuses.contains(&reported),
+                        "case {case:?}: expected one of {deletion_statuses:?}, got {reported:?} \
+                         {body:?}"
+                    );
                 }
                 deleted_ids.push(id);
             }
 
-            // Rule 3: the collection is empty, and a fresh create is served and
+            // Rule 4: the collection is empty, and a fresh create is served and
             // readable — the churn left the family usable.
             let empty = listed(&router, &detector_id, family, case).await;
             assert!(
@@ -229,15 +245,37 @@ async fn churn_leaves_no_deleted_entity_set_behind() {
         }
     }
 
-    // Rule 1: every id the churn deleted stops resolving, whichever cycle and
-    // whichever row it belongs to — the store kept nothing of any of them. Each wait
-    // ends on the refusal, never on a fixed pause.
+    // Rules 1 and 3: every id the churn deleted ends up either reporting the terminal
+    // status of its own deletion or refused because a later delete evicted its
+    // record — and the records still reported are exactly the newest
+    // `DELETED_ENTITY_SETS_RETAINED` of them, so the retention is bounded however long
+    // the churn runs. Each wait ends on the CONDITION, never on a fixed pause.
     for (router, detector_id, family, deleted_ids, case) in &awaiting_removal {
         for (index, id) in deleted_ids.iter().enumerate() {
-            let case = format!("{case}: deletion {index}");
-            read_entity_set_until_absent(router, detector_id, family.collection, id, &case).await;
-            let (status, body) = get_set(router, detector_id, family, id).await;
-            assert_entity_set_absent(&case, status, &body, id);
+            let row = format!("{case}: deletion {index}");
+            read_entity_set_until_absent(router, detector_id, family.collection, id, &row).await;
         }
+        let mut still_reported: Vec<String> = Vec::new();
+        for (index, id) in deleted_ids.iter().enumerate() {
+            let row = format!("{case}: deletion {index}");
+            let (status, body) = get_set(router, detector_id, family, id).await;
+            if status == 200 {
+                assert_eq!(
+                    body["status"].as_str(),
+                    Some(ENTITY_SET_DELETED),
+                    "case {row:?}: a retained deletion reports {ENTITY_SET_DELETED}, got {body:?}"
+                );
+                still_reported.push(id.clone());
+            } else {
+                assert_entity_set_absent(&row, status, &body, id);
+            }
+        }
+        let retained = deleted_ids.len().min(DELETED_ENTITY_SETS_RETAINED);
+        let newest = deleted_ids[deleted_ids.len() - retained..].to_vec();
+        assert_eq!(
+            still_reported, newest,
+            "case {case:?}: expected exactly the newest {retained} deletions to be reported, got \
+             {still_reported:?}"
+        );
     }
 }

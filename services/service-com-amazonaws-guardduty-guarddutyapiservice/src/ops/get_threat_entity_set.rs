@@ -5,12 +5,12 @@
 //! [`crate::state`], under the detector that owns it. An id outside the alphabet the
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set — one no create minted, one minted under another detector and one
-//! a delete took away — is refused as the MISSING RESOURCE it is,
-//! HTTP 404 `ResourceNotFoundException` with the family's own absence wording
-//! ([`crate::state::entity_set_not_found`]). A delete takes the record away when it is
-//! served, so the id a `DeleteThreatEntitySet` named stops resolving from that instant
-//! and this read is that refusal — the terminal condition a client's confirm-delete
+//! that names no record — one no create minted, one minted under another detector and
+//! one whose retained record a later delete evicted — is refused with the family's own
+//! absence wording in the client error this operation models
+//! ([`crate::state::entity_set_not_found`]). A delete does NOT take the record away:
+//! the set a `DeleteThreatEntitySet` named reports `DELETE_PENDING` and then, once the
+//! clock owes it, the terminal `DELETED` — the condition a client's confirm-delete
 //! poll waits for. It is a
 //! REPORTING operation: the only write it makes is materialising what the CLOCK
 //! already owed — the status change a transition was due
@@ -91,12 +91,10 @@
 //!
 //! ## Errors
 //!
-//! * `BadRequestException` (HTTP 400) — A bad request exception object.
+//! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
+//!   every client rejection this operation answers is carried in, an entity-set id
+//!   that resolves to no record included ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
-//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
-//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
-//!   this SERVICE models, and it is what an entity-set id that resolves to no record is
-//!   refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -113,22 +111,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
-// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
-// 404, members `message` and `type` —
-// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
-// resolves to no entity set is refused with, so a caller's not-found branch fires
-// instead of its malformed-request one. What the list decides is which envelope an
-// SDK can unmarshal, not which resources the service holds.
-#[smithy_macros::operation_error(
-    "com.amazonaws.guardduty#GetThreatEntitySet",
-    extra_errors = ["ResourceNotFoundException"]
-)]
+// The list is the model's own: `BadRequestException` (`httpError` 400) and
+// `InternalServerErrorException` (`httpError` 500)
+// (`smithy_query(operation="GetThreatEntitySet")`). An entity-set id that resolves
+// to no record is refused under the client one, which is the envelope an SDK can
+// unmarshal for this call.
+#[smithy_macros::operation_error("com.amazonaws.guardduty#GetThreatEntitySet")]
 #[derive(Debug)]
 pub enum GetThreatEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
-    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -211,23 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         // What the CLOCK already owed each of this detector's sets, materialised
-        // before the id is resolved: the status change a transition was due. It was
+        // before the id is resolved: the status change a transition was due, an
+        // accepted deletion's move to the terminal `DELETED` included. It was
         // due at its own instant whether or not anybody called, so this shows no
         // caller a store a later reader would not have seen.
         detector.settle_threat_entity_sets(now);
         // An id the detector holds no record for is one absence however it came to
         // name no set: a value no create minted, one minted under another detector
-        // and one a delete took away.
+        // and one whose retained deleted record a later delete evicted. A set whose
+        // delete has been ACCEPTED is not that: its record is retained to be
+        // reported, and reporting the deletion is this operation's job.
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names
-            // neither the member nor the value — under the status and the code the
-            // missing-resource shape this service models carries: a resource the
-            // service does not hold, not a request it cannot accept.
-            return Err(GetThreatEntitySetErrorModeled::ResourceNotFoundException(
-                crate::state::entity_set_not_found(),
-            )
-            .into());
+            // neither the member nor the value — under the single client class this
+            // service answers a rejection with, enveloped in the only client error
+            // this operation models.
+            return Err(crate::state::entity_set_not_found());
         };
 
         Ok(GetThreatEntitySetOutput {

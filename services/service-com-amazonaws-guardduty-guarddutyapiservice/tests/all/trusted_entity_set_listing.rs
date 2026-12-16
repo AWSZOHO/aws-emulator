@@ -40,8 +40,8 @@ use crate::detector_lifecycle::{
 };
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS,
-    NEXT_TOKEN_MEMBER,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_DELETED, ENTITY_SET_INACTIVE,
+    ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
 };
 
 /// The error class every client rejection on this service carries in the body's
@@ -321,11 +321,11 @@ async fn a_list_names_every_live_trusted_entity_set_in_order() {
     }
 }
 
-/// A set GuardDuty is no longer keeping drops out of the LIST at once and stops
-/// resolving on its own id — asserted
+/// A set GuardDuty is no longer keeping drops out of the LIST at once, while its own
+/// id goes on reporting the deletion through to its terminal status — asserted
 /// over several create-delete cycles, each create differing from the last.
 #[tokio::test]
-async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
+async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion() {
     let router = new_router();
     let detector = enabled_detector(&router).await;
     let mut gone: Vec<String> = Vec::new();
@@ -354,9 +354,9 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
         gone.push(id);
     }
 
-    // Leaving the LIST is leaving the reader too: every id a cycle deleted resolves
-    // to nothing, so the read is refused as absent. Each wait ends on that refusal,
-    // never on a fixed pause.
+    // Leaving the LIST is not leaving the reader: every id a cycle deleted reports its
+    // own deletion until its retained record is evicted, and then the read is refused
+    // as absent. Each wait ends on that CONDITION, never on a fixed pause.
     for id in &gone {
         read_entity_set_until_absent(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;
@@ -367,7 +367,16 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
             None,
         )
         .await;
-        assert_entity_set_absent("deleted cycles", status, &body, id);
+        if status == 200 {
+            assert_eq!(
+                body["status"].as_str(),
+                Some(ENTITY_SET_DELETED),
+                "case \"deleted cycles\": a retained deletion reports {ENTITY_SET_DELETED}, got \
+                 {body:?}"
+            );
+        } else {
+            assert_entity_set_absent("deleted cycles", status, &body, id);
+        }
     }
 }
 
