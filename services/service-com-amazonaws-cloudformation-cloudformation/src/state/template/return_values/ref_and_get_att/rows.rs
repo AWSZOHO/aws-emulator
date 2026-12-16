@@ -2514,6 +2514,38 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
+        // The resource-based POLICY attached to one of those bots or aliases. A policy is no
+        // resource of that service's own — `CreateResourcePolicy` attaches it,
+        // `DescribeResourcePolicy` answers it and `DeleteResourcePolicy` takes it away, each
+        // addressed by the `resourceArn` alone — so the identity its schema declares is built
+        // around the resource the document is ON: "Ref returns the Id", which is that ARN
+        // followed by the type's own segment. The REVISION is that service's to assign, so the
+        // value here is the one a newly attached policy carries
+        // ([`lex_bots::LEX_FIRST_POLICY_REVISION`]) and `super::provisioning` re-points it, and
+        // the identity built around the ARN, at what the call really answered.
+        lex_bots::LEX_RESOURCE_POLICY => {
+            let identity = properties
+                .get(lex_bots::RESOURCE_ARN_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .filter(|stated| !stated.is_empty())
+                .map_or_else(
+                    // A declaration naming no resource at all states no policy this emulator
+                    // could identify, so the resource keeps the identifier the naming rules
+                    // computed until its create answers — which that service refuses, the
+                    // member being required.
+                    || name.to_string(),
+                    |resource_arn| lex_bots::resource_policy_identity(&resource_arn),
+                );
+            attributes.insert(
+                lex_bots::POLICY_ID_ATTRIBUTE.to_string(),
+                identity.clone(),
+            );
+            attributes.insert(
+                lex_bots::POLICY_REVISION_ID_ATTRIBUTE.to_string(),
+                lex_bots::LEX_FIRST_POLICY_REVISION.to_string(),
+            );
+            (identity, attributes)
+        }
         // Every other `AWS::Bedrock::*` row this table carries — the guardrail and its
         // immutable version, the flow, the knowledge base and its data source, the session, the
         // application inference profile, the three Amazon Bedrock Data Automation resources,

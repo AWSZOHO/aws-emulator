@@ -411,6 +411,12 @@ impl Provisioner {
             Self::PollyLexicon => update_polly_lexicon(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateResourcePolicy` "replaces the existing resource policy for a bot or bot
+            // alias with a new one", so a changed `AWS::Lex::ResourcePolicy` document is
+            // applied to the policy the stack attached — on the resource it was attached to,
+            // which is the policy's own identity. Every other Amazon Lex V2 type this variant
+            // carries answers `Ok(None)` ([`lex_bots::update_lex_resource`]).
+            Self::LexBot(kind) => update_lex_resource(ctx, region, kind, resource, declared).await,
             // `UpdateCustomAction` carries a custom action's whole configuration beside the ARN
             // that addresses it — its `Definition`, its `AliasName` and its `Attachments` —
             // which is every property of this type but the name it is stored under and its

@@ -431,6 +431,14 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // identity: a declaration naming another resource is a policy on a different resource,
         // while the DOCUMENT itself is what `PutResourcePolicy` replaces in place.
         BEDROCK_RESOURCE_POLICY => &[BEDROCK_RESOURCE_ARN_PROPERTY],
+        // An Amazon Lex V2 resource policy is in exactly that position: the bot or the alias
+        // the document is attached to IS the policy's identity — every call of that service on
+        // one addresses it by that resource's ARN — so a declaration naming another resource is
+        // a policy on a different resource, while the DOCUMENT itself is what
+        // `UpdateResourcePolicy` replaces in place.
+        crate::state::provisioner::lex_bots::LEX_RESOURCE_POLICY => {
+            &[crate::state::provisioner::lex_bots::RESOURCE_ARN_PROPERTY]
+        }
         // A flow ALIAS is an alias OF one flow: `UpdateFlowAlias` takes the flow and the alias
         // together with the alias's new name, description, routing and concurrency, and no call
         // moves an alias between flows — so a declaration naming another flow asks for a

@@ -2465,12 +2465,13 @@ pub(super) enum Provisioner {
     /// ([`vpc_lattice_resources`]). Which of the four the declaration is travels with the
     /// variant, the four sharing one set of arms ([`vpc_lattice_resources::Resource`]).
     VpcLatticeResource(vpc_lattice_resources::Resource),
-    /// One of the three Amazon Lex V2 types [`lex_bots`] creates in that service's
-    /// model-building plane: the bot, the immutable VERSION of one, and the ALIAS that points
-    /// at a version. Each create MINTS the resource's identity — the `botId` or the
-    /// `botAliasId` Amazon Lex drew, or the number it assigned the version — so what the
-    /// stack publishes for one is what that service's own reads resolve. Which of the three it
-    /// is travels with the variant, the three sharing one set of arms ([`lex_bots::Kind`]).
+    /// One of the Amazon Lex V2 types [`lex_bots`] creates in that service's model-building
+    /// plane: the bot, the immutable VERSION of one, the ALIAS that points at a version, and
+    /// the resource-based POLICY attached to a bot or an alias. Each create MINTS what the
+    /// resource is published under — the `botId` or the `botAliasId` Amazon Lex drew, the
+    /// number it assigned the version, or the revision it opened a policy at — so what the
+    /// stack publishes for one is what that service's own reads resolve. Which of them it is
+    /// travels with the variant, the four sharing one set of arms ([`lex_bots::Kind`]).
     LexBot(lex_bots::Kind),
     /// `AWS::AccessAnalyzer::Analyzer` and `AWS::AccessAnalyzer::ArchiveRule`: the analyzer IAM
     /// Access Analyzer's own `CreateAnalyzer` records under the name the template states,
@@ -3492,12 +3493,14 @@ use bedrock_data_automation::{
     describe_bedrock_data_automation, update_bedrock_data_automation,
 };
 
-/// The three Amazon Lex V2 types — the bot, the immutable version of one and the alias that
-/// points at a version — whose arms are [`lex_bots`]'s. Visible to the rest of this service's
-/// state because that module names the three types it serves, their ARN forms and the
-/// attributes each publishes.
+/// The Amazon Lex V2 types — the bot, the immutable version of one, the alias that points at a
+/// version and the resource-based policy attached to a bot or an alias — whose arms are
+/// [`lex_bots`]'s. Visible to the rest of this service's state because that module names the
+/// types it serves, their ARN forms and the attributes each publishes.
 pub(in crate::state) mod lex_bots;
-use lex_bots::{create_lex_resource, delete_lex_resource, describe_lex_resource};
+use lex_bots::{
+    create_lex_resource, delete_lex_resource, describe_lex_resource, update_lex_resource,
+};
 
 /// The Amazon Personalize family — the dataset group, the schema, the dataset of a group and
 /// the event tracker a template declares — whose arms are [`personalize_resources`]'s. Visible

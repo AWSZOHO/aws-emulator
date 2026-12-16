@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The per-type provisioning arms of the Amazon Lex V2 model-building plane: the bot, the
-//! immutable VERSION of one and the ALIAS that points at a version. One file of [`super`]'s
+//! immutable VERSION of one, the ALIAS that points at a version, and the resource-based POLICY
+//! attached to a bot or to an alias of one ([`resource_policies`]). One file of [`super`]'s
 //! per-type arms, dispatched to by its `Provisioner::LexBot` variant, which carries which of
-//! the three the declaration is ([`Kind`]).
+//! the four the declaration is ([`Kind`]).
 //!
-//! Each of the three is created by that service's own `Create…` call and removed by its own
+//! Each of the four is created by that service's own `Create…` call and removed by its own
 //! `Delete…`, over the one in-process transport every arm here rides on
 //! ([`call_rest_json_named`]), so a bot a stack deploys is the bot `DescribeBot` reports, the
-//! version it cut is the one `DescribeBotVersion` reports, and the alias it published is the
-//! one `DescribeBotAlias` resolves.
+//! version it cut is the one `DescribeBotVersion` reports, the alias it published is the one
+//! `DescribeBotAlias` resolves, and the policy it attached is the one
+//! `DescribeResourcePolicy` answers.
 //!
 //! ## What each create MINTS
 //!
@@ -63,8 +65,8 @@
 
 use super::*;
 
-/// Which of the three Amazon Lex V2 resources a declaration is, carried by the one
-/// `Provisioner` variant these arms are reached through so the three share one set of arms.
+/// Which of the Amazon Lex V2 resources a declaration is, carried by the one `Provisioner`
+/// variant these arms are reached through so they share one set of arms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// `AWS::Lex::Bot`.
@@ -73,7 +75,23 @@ pub(crate) enum Kind {
     Version,
     /// `AWS::Lex::BotAlias`.
     Alias,
+    /// `AWS::Lex::ResourcePolicy`, whose arms are [`resource_policies`]'s.
+    Policy,
 }
+
+/// The resource-based policy attached to a bot or to an alias of one, as a concern of its own
+/// beside the three resources above: it is a document ON one of them rather than a resource of
+/// that service, so its identity, its calls and the revision it publishes are its own.
+pub(in crate::state) mod resource_policies;
+pub(in crate::state) use resource_policies::{
+    resource_policy_identity, LEX_FIRST_POLICY_REVISION, LEX_RESOURCE_POLICY,
+    LEX_RESOURCE_POLICY_ATTRIBUTES, POLICY_ID_ATTRIBUTE, POLICY_REVISION_ID_ATTRIBUTE,
+    RESOURCE_ARN_PROPERTY,
+};
+use resource_policies::{
+    create_lex_resource_policy, delete_lex_resource_policy, describe_lex_resource_policy,
+    update_lex_resource_policy,
+};
 
 /// The resource-type names of the three, which the registry of recognised types, the
 /// return-value catalogue and the primary-identifier table each key an entry by.
@@ -89,6 +107,7 @@ pub(in crate::state) fn kind_of(resource_type: &str) -> Option<Kind> {
         LEX_BOT => Some(Kind::Bot),
         LEX_BOT_VERSION => Some(Kind::Version),
         LEX_BOT_ALIAS => Some(Kind::Alias),
+        LEX_RESOURCE_POLICY => Some(Kind::Policy),
         _ => None,
     }
 }
@@ -293,6 +312,28 @@ pub(super) async fn create_lex_resource(
         Kind::Bot => create_bot(ctx, region, resource, propagated).await,
         Kind::Version => create_bot_version(ctx, region, resource).await,
         Kind::Alias => create_bot_alias(ctx, region, resource, propagated).await,
+        Kind::Policy => create_lex_resource_policy(ctx, region, resource).await,
+    }
+}
+
+/// Apply a CHANGED declaration to the Amazon Lex V2 resource a stack already has, through the
+/// call that rewrites one in place; `Ok(None)` where this family publishes no such call, which
+/// is what leaves the changed declaration to the replacement the type's create-only properties
+/// ask for ([`crate::state::template::replacement_properties`]).
+///
+/// A policy's DOCUMENT is what `UpdateResourcePolicy` replaces on the resource it is attached
+/// to. A bot, a version and an alias each reach the create again instead: a cut version is a
+/// snapshot, and what the two named resources carry is settled by their own replacement rules.
+pub(super) async fn update_lex_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    match kind {
+        Kind::Policy => update_lex_resource_policy(ctx, region, resource, declared).await,
+        Kind::Bot | Kind::Version | Kind::Alias => Ok(None),
     }
 }
 
@@ -309,6 +350,11 @@ pub(super) async fn delete_lex_resource(
     kind: Kind,
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
+    // A POLICY is no resource of that service to take away but a document attached to one, so
+    // it is deleted by the call that detaches it rather than by a `Delete…` of its own.
+    if let Kind::Policy = kind {
+        return delete_lex_resource_policy(ctx, region, resource).await;
+    }
     let (operation, uri) = match kind {
         Kind::Bot => (
             DELETE_BOT,
@@ -341,6 +387,8 @@ pub(super) async fn delete_lex_resource(
                 ),
             )
         }
+        // Answered above.
+        Kind::Policy => return Ok(()),
     };
     let uri = format!("{uri}?skipResourceInUseCheck=true");
     match call_rest_json_named(ctx, LEX_SIGNING_NAME, region, operation, "DELETE", &uri, None).await
@@ -368,6 +416,9 @@ pub(super) async fn describe_lex_resource(
     kind: Kind,
     resource: &StoredResource,
 ) -> Result<Option<Value>, Refusal> {
+    if let Kind::Policy = kind {
+        return describe_lex_resource_policy(ctx, region, resource).await;
+    }
     let (operation, uri, reported) = match kind {
         Kind::Bot => (
             DESCRIBE_BOT,
@@ -402,6 +453,8 @@ pub(super) async fn describe_lex_resource(
                 ALIAS_REPORTED_MEMBERS,
             )
         }
+        // Answered above.
+        Kind::Policy => return Ok(None),
     };
     match call_rest_json_named(ctx, LEX_SIGNING_NAME, region, operation, "GET", &uri, None).await {
         Ok(answer) => Ok(Some(reported_as_properties(&answer, reported))),

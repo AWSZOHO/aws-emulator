@@ -290,6 +290,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // their schemas declares, which is a composite row of
         // [`super::template::composite_identity_properties`] rather than a published value.)
         crate::state::provisioner::lex_bots::LEX_BOT => "Id",
+        // A resource POLICY of that same plane is identified by the `Id` its schema declares,
+        // which is built around the ARN of the bot or the alias the document is attached to:
+        // every call of that service on a policy addresses it by that resource and nothing
+        // else, so the resource is the policy's whole identity.
+        crate::state::provisioner::lex_bots::LEX_RESOURCE_POLICY => {
+            crate::state::provisioner::lex_bots::POLICY_ID_ATTRIBUTE
+        }
         // An AWS HealthLake FHIR data store is identified by the `DatastoreId` that service        // minted for it ("Ref returns the DatastoreId") — the handle every data-store API
         // takes; its `DatastoreName` is only what the store is called, and the type does not
         // require one at all. A DATA TRANSFORMATION PROFILE is identified by the ARN built

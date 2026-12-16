@@ -1412,3 +1412,416 @@ async fn an_alias_declaration_is_created_however_its_version_is_stated() {
         );
     }
 }
+
+/// The resource type the rows below declare, and the attribute of it they read: the revision
+/// the owning service holds the attached document at.
+const RESOURCE_POLICY: &str = "AWS::Lex::ResourcePolicy";
+const REVISION_ID_ATTRIBUTE: &str = "RevisionId";
+
+/// The logical id every template below declares its policy under, which is what the recorded
+/// `PhysicalResourceId` of the policy is read back by.
+const POLICY_LOGICAL_ID: &str = "Policy";
+
+/// What a policy's published identity carries after the ARN of the resource it is attached to,
+/// which is the `Id` the type's schema declares as its primary identifier.
+const POLICY_IDENTITY_SUFFIX: &str = "/ResourcePolicy";
+
+/// The URI one policy call of that service is addressed on (`/policy/{resourceArn}`), with the
+/// ARN percent-encoded into the non-greedy label the way an SDK encodes one.
+fn policy_path(resource_arn: &str) -> String {
+    format!("/policy/{}", form_encode(resource_arn))
+}
+
+/// A resource-based policy document carrying one statement per id given: the grammar an IAM
+/// JSON policy follows — a `Version`, and a statement with an `Effect`, a `Principal` and an
+/// `Action` — which is what Amazon Lex requires of the `policy` a request carries ("the policy
+/// must follow the IAM syntax").
+fn policy_document(statement_ids: &[&str]) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": statement_ids
+            .iter()
+            .map(|statement_id| json!({
+                "Sid": statement_id,
+                "Effect": "Allow",
+                "Principal": { "Service": "lexv2.amazonaws.com" },
+                "Action": ["lex:RecognizeText", "lex:RecognizeUtterance"],
+            }))
+            .collect::<Vec<Value>>(),
+    })
+}
+
+/// The `Sid` of every statement a reported policy document carries, which is what the document
+/// the stack declared is read back by.
+fn statement_ids(policy: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(policy)
+        .ok()
+        .and_then(|document| {
+            Some(
+                document
+                    .get("Statement")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|statement| Some(statement.get("Sid")?.as_str()?.to_string()))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// One row of the RESOURCE POLICY table: the stack that attaches a document to one resource of
+/// the Lex V2 model-building plane, and what the owning service must then report for it.
+struct PolicyRow {
+    case: &'static str,
+    stack_name: &'static str,
+    template: String,
+    /// The statements the declared document carries, by `Sid`.
+    statements: &'static [&'static str],
+}
+
+/// The rows differ along what the rule generalises over: WHICH resource of that plane the
+/// document is attached to (a bot, addressed by `bot/<botId>`, and an alias of one, addressed
+/// by `bot-alias/<botId>/<botAliasId>`), the template spelling (JSON with long-form intrinsics
+/// and YAML with the short-form tags), and how many statements the declared document carries.
+fn policy_rows() -> Vec<PolicyRow> {
+    vec![
+        PolicyRow {
+            case: "json, long-form intrinsics: a policy on the bot, one statement",
+            stack_name: "lex-bot-resource-policy",
+            template: json!({
+                "Resources": {
+                    "BotRole": role_declaration(),
+                    "Bot": {
+                        "Type": BOT,
+                        "Properties": {
+                            "Name": "ResourcePolicyBotWithCFN",
+                            "RoleArn": { "Fn::GetAtt": ["BotRole", "Arn"] },
+                            "DataPrivacy": { "ChildDirected": false },
+                            "IdleSessionTTLInSeconds": 300,
+                            "BotLocales": [locale_declaration("en_US", false)],
+                        },
+                    },
+                    POLICY_LOGICAL_ID: {
+                        "Type": RESOURCE_POLICY,
+                        "Properties": {
+                            "ResourceArn": { "Fn::GetAtt": ["Bot", "Arn"] },
+                            "Policy": policy_document(&["AllowRecognize"]),
+                        },
+                    },
+                },
+                "Outputs": {
+                    "BotId": { "Value": { "Ref": "Bot" } },
+                    "PolicyResourceArn": { "Value": { "Fn::GetAtt": ["Bot", "Arn"] } },
+                    "PolicyId": { "Value": { "Ref": POLICY_LOGICAL_ID } },
+                    "PolicyRevisionId": {
+                        "Value": { "Fn::GetAtt": [POLICY_LOGICAL_ID, REVISION_ID_ATTRIBUTE] },
+                    },
+                },
+            })
+            .to_string(),
+            statements: &["AllowRecognize"],
+        },
+        PolicyRow {
+            case: "yaml, short-form tags: a policy on an alias of the bot, two statements",
+            stack_name: "lex-alias-resource-policy",
+            template: format!(
+                "\
+Resources:
+  BotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lexv2.amazonaws.com
+            Action: sts:AssumeRole
+  Bot:
+    Type: {BOT}
+    Properties:
+      Name: AliasResourcePolicyBotWithCFN
+      RoleArn: !GetAtt BotRole.Arn
+      DataPrivacy:
+        ChildDirected: false
+      IdleSessionTTLInSeconds: 600
+      BotLocales: {locales}
+  Version:
+    Type: {BOT_VERSION}
+    Properties:
+      BotId: !Ref Bot
+      BotVersionLocaleSpecification: {specification}
+  Alias:
+    Type: {BOT_ALIAS}
+    Properties:
+      BotId: !Ref Bot
+      BotAliasName: policied
+      BotVersion: !GetAtt Version.{VERSION_ATTRIBUTE}
+  {POLICY_LOGICAL_ID}:
+    Type: {RESOURCE_POLICY}
+    Properties:
+      ResourceArn: !GetAtt Alias.Arn
+      Policy: {policy}
+Outputs:
+  BotId:
+    Value: !Ref Bot
+  PolicyResourceArn:
+    Value: !GetAtt Alias.Arn
+  PolicyId:
+    Value: !Ref {POLICY_LOGICAL_ID}
+  PolicyRevisionId:
+    Value: !GetAtt {POLICY_LOGICAL_ID}.{REVISION_ID_ATTRIBUTE}
+",
+                locales = serde_json::to_string(&json!([locale_declaration("en_US", false)]))
+                    .expect("the locales serialize"),
+                specification = serde_json::to_string(&json!([
+                    { "LocaleId": "en_US", "BotVersionLocaleDetails": { "SourceBotVersion": DRAFT } },
+                ]))
+                .expect("the specification serializes"),
+                policy = serde_json::to_string(&policy_document(&[
+                    "AllowRecognize",
+                    "DenyDelete",
+                ]))
+                .expect("the policy serializes"),
+            ),
+            statements: &["AllowRecognize", "DenyDelete"],
+        },
+    ]
+}
+
+/// An `AWS::Lex::ResourcePolicy` declaration really ATTACHES its document, through the Amazon
+/// Lex V2 model-building plane's own `CreateResourcePolicy`, to the bot or the alias its
+/// `ResourceArn` names — so the stack publishes the identity that type's schema declares (the
+/// resource's ARN followed by the type's own segment) and the REVISION that service answered,
+/// every declared `Output` carries a resolved `OutputValue`, and `DescribeResourcePolicy`
+/// addressed with that ARN answers the document the template declared at that revision.
+/// Deleting the stack detaches it again.
+#[tokio::test]
+async fn a_declared_resource_policy_is_attached_in_the_owning_service() {
+    for row in policy_rows() {
+        let router = build_router();
+        let case = row.case;
+        let body = create_and_settle(&router, case, row.stack_name, &row.template).await;
+        assert!(
+            !body.contains("does not exist in schema for"),
+            "case {case:?}: expected Fn::GetAtt on a published return value to resolve, got \
+             {body}"
+        );
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the create to complete, got {:?} with reasons {:?}",
+            opt_element(&body, "StackStatusReason"),
+            failure_reasons(&router, row.stack_name).await
+        );
+
+        // Every output the answer names carries a VALUE: the keys the document holds and the
+        // pairs a client reads off it are the same set, so no declared output is served as a
+        // key with no `OutputValue`.
+        let outputs = outputs_of(&body);
+        let keys = elements(&body, "OutputKey");
+        assert_eq!(
+            keys.len(),
+            outputs.len(),
+            "case {case:?}: every reported OutputKey must carry an OutputValue, got keys \
+             {keys:?} against pairs {outputs:?} in {body}"
+        );
+
+        // `Ref` on the policy: the `Id` its schema declares as the type's primary identifier,
+        // which is the ARN of the resource the document is on with the type's own segment after
+        // it — and the identity the stack RECORDS for the resource is that same one value.
+        let resource_arn = output(&outputs, case, "PolicyResourceArn", &body);
+        let policy_id = output(&outputs, case, "PolicyId", &body);
+        assert_eq!(
+            policy_id,
+            format!("{resource_arn}{POLICY_IDENTITY_SUFFIX}"),
+            "case {case:?}: expected Ref on the policy to publish <resourceArn>/ResourcePolicy, \
+             got {policy_id:?}"
+        );
+        let (status, resources) = cloudformation(
+            &router,
+            "DescribeStackResources",
+            &[("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with \
+             {resources}"
+        );
+        let physical = physical_ids_of(&resources);
+        assert_eq!(
+            physical.get(POLICY_LOGICAL_ID).map(String::as_str),
+            Some(policy_id.as_str()),
+            "case {case:?}: expected the recorded identity to be the one the output publishes, \
+             got {physical:?}"
+        );
+
+        // The REVISION is that service's to assign: the type publishes the one it answered,
+        // which the modelled `RevisionId` holds as at most five digits.
+        let revision_id = output(&outputs, case, "PolicyRevisionId", &body);
+        assert!(
+            is_a_numeric_bot_version(&revision_id),
+            "case {case:?}: expected the published RevisionId to be a decimal revision, got \
+             {revision_id:?}"
+        );
+
+        // ...and the ARN the stack published addresses the policy in the owning service, which
+        // is what the outputs are read FOR: that service answers the document the template
+        // declared, at the revision the stack published.
+        let (status, reported) = lex(&router, "GET", &policy_path(&resource_arn), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected Amazon Lex to hold the policy on {resource_arn:?}, got \
+             {status} with {reported}"
+        );
+        assert_eq!(
+            (
+                reported.get("revisionId").and_then(Value::as_str),
+                reported.get("resourceArn").and_then(Value::as_str),
+            ),
+            (Some(revision_id.as_str()), Some(resource_arn.as_str())),
+            "case {case:?}: expected the policy the stack published, got {reported}"
+        );
+        assert_eq!(
+            statement_ids(
+                reported
+                    .get("policy")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ),
+            row.statements
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the statements the declaration states, got {reported}"
+        );
+
+        // Deleting the stack detaches the document again: nothing the stack attached is left
+        // behind in the owning service.
+        let (status, deleted) =
+            cloudformation(&router, "DeleteStack", &[("StackName", row.stack_name)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with {deleted}"
+        );
+        let (status, settled) = settled_stack(&router, row.stack_name).await;
+        assert!(
+            status != 200
+                || opt_element(&settled, "StackStatus")
+                    .is_none_or(|stack_status| stack_status == "DELETE_COMPLETE"),
+            "case {case:?}: expected the delete to complete, got {status} with {settled}"
+        );
+        let (status, gone) = lex(&router, "GET", &policy_path(&resource_arn), None).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected the policy to be gone with its stack, got {status} with \
+             {gone}"
+        );
+    }
+}
+
+/// A CHANGED `Policy` document reaches the policy the stack attached, through that service's own
+/// `UpdateResourcePolicy` — which "replaces the existing resource policy for a bot or bot alias
+/// with a new one" — rather than being reported as applied and never sent: the stack publishes
+/// the NEXT revision that service minted, on the same identity, and `DescribeResourcePolicy`
+/// answers the statements the new declaration states.
+#[tokio::test]
+async fn a_changed_policy_document_is_applied_to_the_attached_policy() {
+    let router = build_router();
+    let case = "the declared policy document replaced by an update";
+    let row = policy_rows().remove(0);
+    let stack_name = "lex-resource-policy-update";
+    let body = create_and_settle(&router, case, stack_name, &row.template).await;
+    assert_eq!(
+        opt_element(&body, "StackStatus").as_deref(),
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the create to complete, got {:?} with reasons {:?}",
+        opt_element(&body, "StackStatusReason"),
+        failure_reasons(&router, stack_name).await
+    );
+    let created = outputs_of(&body);
+    let resource_arn = output(&created, case, "PolicyResourceArn", &body);
+    let created_revision = output(&created, case, "PolicyRevisionId", &body);
+
+    // The same template with another statement in the document, which is the one property of
+    // this type an update can change on the policy that exists.
+    let changed = row.template.replace(
+        &serde_json::to_string(&policy_document(&["AllowRecognize"]))
+            .expect("the policy serializes"),
+        &serde_json::to_string(&policy_document(&["AllowRecognize", "AllowText"]))
+            .expect("the policy serializes"),
+    );
+    assert_ne!(
+        changed, row.template,
+        "case {case:?}: expected the update to state a different document"
+    );
+    let (status, updated) = cloudformation(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", &changed),
+            ("Capabilities.member.1", "CAPABILITY_IAM"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with {updated}"
+    );
+    let (status, body) = settled_stack(&router, stack_name).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+    );
+    assert_eq!(
+        opt_element(&body, "StackStatus").as_deref(),
+        Some("UPDATE_COMPLETE"),
+        "case {case:?}: expected the update to complete, got {:?} with reasons {:?}",
+        opt_element(&body, "StackStatusReason"),
+        failure_reasons(&router, stack_name).await
+    );
+
+    // The document that service now holds is the one the new declaration states, at the next
+    // revision it minted — and the policy is still the same resource, on the same ARN.
+    let (status, reported) = lex(&router, "GET", &policy_path(&resource_arn), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon Lex to hold the policy on {resource_arn:?}, got {status} \
+         with {reported}"
+    );
+    assert_eq!(
+        statement_ids(
+            reported
+                .get("policy")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ),
+        vec!["AllowRecognize".to_string(), "AllowText".to_string()],
+        "case {case:?}: expected the statements the update states, got {reported}"
+    );
+    let reported_revision = reported
+        .get("revisionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        reported_revision.parse::<u32>().unwrap_or_default()
+            > created_revision.parse::<u32>().unwrap_or_default(),
+        "case {case:?}: expected the update to mint a revision past {created_revision:?}, got \
+         {reported_revision:?}"
+    );
+    let outputs = outputs_of(&body);
+    assert_eq!(
+        (
+            outputs.get("PolicyRevisionId").map(String::as_str),
+            outputs.get("PolicyId").cloned(),
+        ),
+        (
+            Some(reported_revision.as_str()),
+            Some(format!("{resource_arn}{POLICY_IDENTITY_SUFFIX}")),
+        ),
+        "case {case:?}: expected the stack to publish the revision in force, got {outputs:?}"
+    );
+}

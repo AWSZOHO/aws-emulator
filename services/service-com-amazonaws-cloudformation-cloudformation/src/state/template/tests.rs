@@ -11,34 +11,9 @@ use super::*;
 /// here carries what a template declaring one of those types would, which is what
 /// makes the attribute set it yields the type's WHOLE published set.
 fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
-    let stack = StackScope {
-        region: "us-east-1",
-        stack_name: "a-stack",
-        stack_id: "a-stack-id",
-        notification_arns: &[],
-    };
-    let parameters = BTreeMap::new();
-    let parameter_types = BTreeMap::new();
-    let resources = BTreeMap::new();
-    let mappings = Value::Null;
-    let conditions = Value::Null;
-    let imports = BTreeMap::new();
-    let stack_outputs = crate::state::stack_outputs::Values::new();
-    let scope = Scope {
-        stack,
-        parameters: &parameters,
-        parameter_types: &parameter_types,
-        resources: &resources,
-        mappings: &mappings,
-        conditions: &conditions,
-        imports: &imports,
-        stack_outputs: &stack_outputs,
-    };
-    let mut budget = Budget::new();
-    let declared = DeclaredResource {
-        logical_id: "ARes".to_string(),
-        resource_type: resource_type.to_string(),
-        properties: ::serde_json::json!({
+    published(
+        resource_type,
+        ::serde_json::json!({
             "Engine": "aurora-mysql",
             // The two required properties of an `AWS::SSM::Parameter`, which are also the two
             // values that type publishes — the `Description` beside them is write-only
@@ -86,11 +61,48 @@ fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
                 "arn:{PARTITION}:kinesis:us-east-1:000000000000:stream/a-stream"
             ),
         }),
+    )
+    .1
+}
+
+/// What a resource of `resource_type` declaring `properties` publishes: the value `Ref`
+/// returns for it and the attributes `Fn::GetAtt` reads off it.
+///
+/// The one reading [`computed_attributes`] is the attribute half of, so a test that needs a
+/// declaration of its own states only the properties it is about.
+fn published(resource_type: &str, properties: Value) -> (String, BTreeMap<String, String>) {
+    let stack = StackScope {
+        region: "us-east-1",
+        stack_name: "a-stack",
+        stack_id: "a-stack-id",
+        notification_arns: &[],
+    };
+    let parameters = BTreeMap::new();
+    let parameter_types = BTreeMap::new();
+    let resources = BTreeMap::new();
+    let mappings = Value::Null;
+    let conditions = Value::Null;
+    let imports = BTreeMap::new();
+    let stack_outputs = crate::state::stack_outputs::Values::new();
+    let scope = Scope {
+        stack,
+        parameters: &parameters,
+        parameter_types: &parameter_types,
+        resources: &resources,
+        mappings: &mappings,
+        conditions: &conditions,
+        imports: &imports,
+        stack_outputs: &stack_outputs,
+    };
+    let mut budget = Budget::new();
+    let declared = DeclaredResource {
+        logical_id: "ARes".to_string(),
+        resource_type: resource_type.to_string(),
+        properties,
         condition: None,
         declaration: Value::Null,
     };
-    let (_, attributes) = return_values(&declared, "a-name", &scope, &mut budget);
-    attributes
+    return_values(&declared, "a-name", &scope, &mut budget)
 }
 
 /// [`IMPLEMENTED_RESOURCE_TYPES`] is the catalogue of the arms of [`return_values`],
@@ -467,6 +479,63 @@ fn published_attribute_names_are_the_catalogued_return_values() {
             named, computed,
             "case {resource_type:?}: expected the names of the attributes \
                  return_values computes ({computed:?}), got {named:?}"
+        );
+    }
+}
+
+/// An `AWS::Lex::ResourcePolicy` is a document ON another resource, so the identity its schema
+/// declares is built around that resource: `Ref` returns the `Id`, which is the ARN the
+/// declaration states with the type's own segment after it, and `Fn::GetAtt` reads the revision
+/// beside it. Nothing about the policy itself names it, so the identity is a function of the
+/// `ResourceArn` alone.
+///
+/// The rows span the resources of that plane a policy can be attached to — a bot, addressed as
+/// `bot/<botId>`, and an alias of one, addressed as `bot-alias/<botId>/<botAliasId>`, in either
+/// Region — and the declaration that states no resource at all, which identifies no policy and
+/// so keeps the identifier the naming rules computed.
+#[test]
+fn a_lex_resource_policy_is_identified_by_the_resource_it_is_attached_to() {
+    const POLICY: &str = crate::state::provisioner::lex_bots::LEX_RESOURCE_POLICY;
+    let rows = [
+        (
+            "a policy on a bot",
+            format!("arn:{PARTITION}:lex:us-east-1:000000000000:bot/ABCDEFGHIJ"),
+            format!("arn:{PARTITION}:lex:us-east-1:000000000000:bot/ABCDEFGHIJ/ResourcePolicy"),
+        ),
+        (
+            "a policy on an alias of a bot, in another Region",
+            format!("arn:{PARTITION}:lex:eu-west-1:000000000000:bot-alias/ABCDEFGHIJ/KLMNOPQRST"),
+            format!(
+                "arn:{PARTITION}:lex:eu-west-1:000000000000:bot-alias/ABCDEFGHIJ/KLMNOPQRST\
+                 /ResourcePolicy"
+            ),
+        ),
+        (
+            "a declaration naming no resource",
+            String::new(),
+            "a-name".to_string(),
+        ),
+    ];
+    for (case, resource_arn, expected) in rows {
+        let (identity, attributes) =
+            published(POLICY, ::serde_json::json!({ "ResourceArn": resource_arn }));
+        assert_eq!(
+            identity, expected,
+            "case {case:?}: expected Ref to publish {expected:?}, got {identity:?}"
+        );
+        assert_eq!(
+            attributes.get("Id").map(String::as_str),
+            Some(identity.as_str()),
+            "case {case:?}: expected the Id attribute to be the identity Ref returns, got \
+             {attributes:?}"
+        );
+        // The REVISION is the other value the type publishes, and the one a newly attached
+        // policy carries until the create answers with the revision that service minted: the
+        // FIRST revision, which that service counts a created policy from.
+        assert_eq!(
+            attributes.get("RevisionId").map(String::as_str),
+            Some("1"),
+            "case {case:?}: expected the revision a created policy opens at, got {attributes:?}"
         );
     }
 }

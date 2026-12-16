@@ -219,6 +219,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         lex_bots::LEX_BOT => lex_bots::LEX_BOT_ATTRIBUTES,
         lex_bots::LEX_BOT_VERSION => lex_bots::LEX_BOT_VERSION_ATTRIBUTES,
         lex_bots::LEX_BOT_ALIAS => lex_bots::LEX_BOT_ALIAS_ATTRIBUTES,
+        // The resource-based POLICY attached to one of those bots or aliases, publishing the
+        // two read-only values its schema declares: the policy's own identity and the revision
+        // that service holds the document at.
+        lex_bots::LEX_RESOURCE_POLICY => lex_bots::LEX_RESOURCE_POLICY_ATTRIBUTES,
         ACMPCA_CERTIFICATE => &["Arn", "Certificate"],
         ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION => &["CompleteCertificateChain"],
         // The access an ACM for Nitro Enclaves application's role is given to a certificate
@@ -2610,11 +2614,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // ([`crate::state::provisioner`]'s job-definition arms), and the ARN computed here is
         // the stand-in a declaration is resolved against until then.
         || resource_type == BATCH_JOB_DEFINITION
-        // Every one of the three Amazon Lex V2 types is one too: that service mints a bot's
+        // Every one of the Amazon Lex V2 types is one too: that service mints a bot's
         // `botId` and an alias's `botAliasId`, and it assigns the NUMBER a version is cut
         // under, so none of those identities is a value a template could state and the
         // identifiers the naming rules compute for one are stand-ins until the create has
-        // answered ([`crate::state::provisioner::lex_bots`]).
+        // answered ([`crate::state::provisioner::lex_bots`]). A RESOURCE POLICY is in that
+        // position through the resource it is attached to: its identity is built around that
+        // resource's ARN, which carries one of those minted ids.
         || lex_bots::kind_of(resource_type).is_some()
         // An Amazon S3 Tables TABLE is one more: `CreateTable` takes the table's NAME and no
         // identifier, and answers the ARN that service minted for it — whose `table/<id>`
