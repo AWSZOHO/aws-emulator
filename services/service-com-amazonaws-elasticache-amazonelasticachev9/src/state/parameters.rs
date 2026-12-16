@@ -256,6 +256,21 @@ const LIST_ENCODING_SIZE_DESCRIPTION: &str =
 /// convention gives them.
 const LIST_ENCODING_SIZE_ALLOWED_VALUES: &str = "-5,-4,-3,-2,-1,1-";
 
+/// The published DEFAULT of the same row, under either spelling: the engine's
+/// own default for the setting, which bounds a list node by SIZE at 8 KiB
+/// rather than by an entry count (the `-2` of
+/// [`LIST_ENCODING_SIZE_ALLOWED_VALUES`]).
+const LIST_ENCODING_SIZE_DEFAULT: &str = "-2";
+
+/// Whether the published row [`LIST_ENCODING_SIZE_DESCRIPTION`] describes is a
+/// customer's to set, under either spelling.
+///
+/// How a list node is laid out in memory is the SERVICE's to run the engine
+/// with, so the published catalog reports the row with its value set and its
+/// default — what the engine holds the setting to — and reports it as a
+/// parameter a customer does not modify.
+const LIST_ENCODING_SIZE_IS_MODIFIABLE: bool = false;
+
 /// The parameters ElastiCache publishes for its Redis OSS-compatible engines
 /// (Redis OSS and Valkey).
 ///
@@ -901,15 +916,15 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ),
     ParameterRow(
         "list-max-listpack-size",
-        "128",
+        LIST_ENCODING_SIZE_DEFAULT,
         // The published description of the parameter, verbatim: the setting the
-        // listpack generation renamed, with the published wording and the
-        // published value set of that one row — see
+        // listpack generation renamed, with the published wording, the published
+        // value set and the published default of that one row — see
         // `LIST_ENCODING_SIZE_DESCRIPTION`.
         LIST_ENCODING_SIZE_DESCRIPTION,
         "integer",
         LIST_ENCODING_SIZE_ALLOWED_VALUES,
-        true,
+        LIST_ENCODING_SIZE_IS_MODIFIABLE,
         "7.0.0",
         CHANGE_TYPE_IMMEDIATE,
         false,
@@ -927,15 +942,16 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ),
     ParameterRow(
         "list-max-ziplist-size",
-        "128",
+        LIST_ENCODING_SIZE_DEFAULT,
         // The same published row as `list-max-listpack-size` above, under the
         // spelling the lines below the rename publish it with: one setting of one
-        // engine, so its published wording and its published value set are the
-        // same under either spelling.
+        // engine, so its published wording, its published value set, its
+        // published default and its modifiability are the same under either
+        // spelling.
         LIST_ENCODING_SIZE_DESCRIPTION,
         "integer",
         LIST_ENCODING_SIZE_ALLOWED_VALUES,
-        true,
+        LIST_ENCODING_SIZE_IS_MODIFIABLE,
         "3.2.4",
         CHANGE_TYPE_IMMEDIATE,
         false,
@@ -954,11 +970,13 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "lua-time-limit",
         "5000",
+        // The published description of the parameter, verbatim.
         "Max execution time of a Lua script in milliseconds. 0 for unlimited execution without \
          warnings.",
         "integer",
-        // The service holds this threshold at one value, which is the one value
-        // the published set names.
+        // The service holds the script-busy threshold to the one value it runs
+        // its engines with, so the published set is that single value rather
+        // than a range: the row is not a customer's to set, and the set says so.
         "5000",
         false,
         "2.6.13",
@@ -968,8 +986,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "maxclients",
         "65000",
+        // The published description of the parameter, verbatim.
         "The maximum number of Redis clients.",
         "integer",
+        // The published range of the client limit, both of its bounds.
         "1-65000",
         false,
         "2.6.13",
@@ -989,20 +1009,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         true,
     ),
     ParameterRow(
-        "maxmemory-eviction-tenacity",
-        "10",
-        "How much effort, as a percentage, is spent evicting keys when the data stored \
-         reaches maxmemory.",
-        "integer",
-        "0-100",
-        true,
-        "6.0.5",
-        CHANGE_TYPE_IMMEDIATE,
-        false,
-    ),
-    ParameterRow(
         "maxmemory-policy",
         "volatile-lru",
+        // The published description of the parameter, verbatim.
         "Max memory policy.",
         "string",
         "volatile-lru,allkeys-lru,volatile-lfu,allkeys-lfu,volatile-random,allkeys-random,\
@@ -1015,7 +1024,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "maxmemory-samples",
         "3",
-        "Max memory samples",
+        // The published description of the parameter, verbatim: the same
+        // published table as the eviction policy beside it words the max-memory
+        // rows as a short noun phrase closed with a stop.
+        "Max memory samples.",
         "integer",
         "1-64",
         true,

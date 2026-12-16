@@ -57,7 +57,7 @@ const WRITE_ROWS: [(&str, &[(&str, &str)]); 3] = [
     (
         "redis7",
         &[
-            ("maxmemory-eviction-tenacity", "20"),
+            ("maxmemory-samples", "7"),
             ("maxmemory-policy", "allkeys-lru"),
         ],
     ),

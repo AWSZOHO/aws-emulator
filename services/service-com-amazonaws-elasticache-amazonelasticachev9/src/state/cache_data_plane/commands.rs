@@ -1007,7 +1007,12 @@ fn value_encoding(value: &Value) -> &'static str {
 }
 
 /// How many elements the engine holds a list as a flat `listpack` up to, past which it is a
-/// `quicklist` — the engine's own `list-max-listpack-size` default.
+/// `quicklist`.
+///
+/// The published catalog states that bound as a per-node SIZE rather than an entry count
+/// (`list-max-listpack-size` is published as `-2`, 8 KiB per node), which this data plane
+/// does not model: an entry count is the approximation it reports an encoding by, and the
+/// count is this module's own.
 const LISTPACK_LIST_ENTRIES: usize = 128;
 
 /// How many members the engine holds an all-integer set as an `intset` up to — the engine's own

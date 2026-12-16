@@ -36,28 +36,50 @@ use crate::harness::Emulator;
 use crate::modify_cache_parameter_group::{effective, modify, modify_ok, refused};
 
 /// One renamed setting, as `(the spelling the lines below the rename publish,
-/// the spelling the lines from it on publish, a value the setting takes)`.
+/// the spelling the lines from it on publish, a value the setting takes, whether
+/// the published row is a customer's to set)`.
 ///
 /// Source: the engine configuration history behind the published catalogs, which
 /// this crate states in `state::WITHDRAWN_PARAMETERS` — the listpack encoding
 /// that replaced the ziplist one in Redis OSS 7.0 renamed the encoding bound of
 /// every collection it covers, the hash and the sorted set exactly as the list.
 /// All three collections are rows here, so the rule is asserted over the whole
-/// rename rather than over the collection a recorded call names.
-const RENAMED: [(&str, &str, &str); 5] = [
+/// rename rather than over the collection a recorded call names — and over both
+/// modifiabilities the published catalog gives those rows, since the list node's
+/// own layout is the service's to run the engine with
+/// (`Parameter$IsModifiable` `false`) while the hash and sorted-set bounds are a
+/// customer's.
+const RENAMED: [(&str, &str, &str, bool); 5] = [
     (
         "hash-max-ziplist-entries",
         "hash-max-listpack-entries",
         "256",
+        true,
     ),
-    ("hash-max-ziplist-value", "hash-max-listpack-value", "96"),
-    ("list-max-ziplist-size", "list-max-listpack-size", "64"),
+    (
+        "hash-max-ziplist-value",
+        "hash-max-listpack-value",
+        "96",
+        true,
+    ),
+    (
+        "list-max-ziplist-size",
+        "list-max-listpack-size",
+        "-1",
+        false,
+    ),
     (
         "zset-max-ziplist-entries",
         "zset-max-listpack-entries",
         "192",
+        true,
     ),
-    ("zset-max-ziplist-value", "zset-max-listpack-value", "32"),
+    (
+        "zset-max-ziplist-value",
+        "zset-max-listpack-value",
+        "32",
+        true,
+    ),
 ];
 
 /// The version lines every row of [`RENAMED`] is asserted on, each with whether
@@ -100,7 +122,7 @@ async fn each_line_publishes_one_spelling_of_a_renamed_setting() {
         for (read, reply) in &reads {
             let mut reported = paged_names(reply);
             reported.extend(unpaged_names(reply));
-            for (old, new, _) in RENAMED {
+            for (old, new, _, _) in RENAMED {
                 let case = format!("{family}/{read}/{old}");
                 let published = |name: &str| reported.iter().filter(|row| *row == name).count();
                 let (expected_old, expected_new) = if renamed_in_line { (0, 1) } else { (1, 0) };
@@ -125,18 +147,40 @@ async fn a_write_names_only_the_spelling_its_family_publishes() {
     for (family, renamed_in_line) in LINES {
         let group = format!("renamed-write-{}", family.replace('.', ""));
         create_group(&emulator, &group, family).await;
-        for (old, new, value) in RENAMED {
+        for (old, new, value, modifiable) in RENAMED {
             let (published, withdrawn) = if renamed_in_line { (new, old) } else { (old, new) };
             let case = format!("{family}/{published}");
 
-            // The spelling the family publishes is set and read back as the
-            // customer's value for that row.
-            modify_ok(&emulator, &case, &group, &[(published, value)]).await;
-            assert_eq!(
-                effective(&emulator, &case, &group, published).await,
-                (value.to_string(), state::PARAMETER_SOURCE_USER.to_string()),
-                "case {case}: expected the value the write set, reported as the customer's"
-            );
+            if modifiable {
+                // The spelling the family publishes is set and read back as the
+                // customer's value for that row.
+                modify_ok(&emulator, &case, &group, &[(published, value)]).await;
+                assert_eq!(
+                    effective(&emulator, &case, &group, published).await,
+                    (value.to_string(), state::PARAMETER_SOURCE_USER.to_string()),
+                    "case {case}: expected the value the write set, reported as the customer's"
+                );
+            } else {
+                // A published row the catalog reports as the service's own is
+                // refused under the spelling its family publishes too: what the
+                // rename decides is the NAME a write may use, not whether the
+                // setting is a customer's.
+                let reply = modify(&emulator, &group, &[(published, value)]).await;
+                let message = refused(&case, &reply, 400, "InvalidParameterValue").to_string();
+                assert_eq!(
+                    message,
+                    format!("The parameter {published} cannot be modified."),
+                    "case {case}: expected the refusal for a parameter the catalog publishes as \
+                     the service's own, got {message}"
+                );
+                let (reported, source) = effective(&emulator, &case, &group, published).await;
+                assert_eq!(
+                    source,
+                    state::PARAMETER_SOURCE_SYSTEM,
+                    "case {case}: a refused write leaves the engine's own value {reported} in \
+                     place, reported as the service's"
+                );
+            }
 
             // The spelling the family does NOT publish names no parameter of
             // this group's family, which is what the service refuses it for, and

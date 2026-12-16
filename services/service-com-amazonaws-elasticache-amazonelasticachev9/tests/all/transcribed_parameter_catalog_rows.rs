@@ -122,11 +122,12 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str); 8] = [
 ///
 /// Source: the published `AllowedValues` of the rows above, taken at each
 /// bound they state and one step past it — the bottom of each open range and the
-/// value below it, the lowest and the highest of the list encoding's discrete
-/// size values and the value past each, and the gap between those values and the
-/// entry-count range. A row whose published floor is zero is here too, so the
-/// table does not assume one floor for every counter.
-const WRITE_ROWS: [(&str, &str, &str, bool); 14] = [
+/// value below it. A row whose published floor is zero is here too, so the table
+/// does not assume one floor for every counter. The list encoding's size setting
+/// is NOT written here: the published catalog reports it as the service's own
+/// (`Parameter$IsModifiable` `false`), which
+/// [`crate::published_catalog_row_facts`] holds every write to it to.
+const WRITE_ROWS: [(&str, &str, &str, bool); 6] = [
     // The LFU log factor counts from one: zero is one step below the published
     // floor and is refused, as it is by the engine.
     ("redis7", "lfu-log-factor", "1", true),
@@ -137,17 +138,6 @@ const WRITE_ROWS: [(&str, &str, &str, bool); 14] = [
     // counters apart.
     ("redis7", "lfu-decay-time", "0", true),
     ("redis7", "lfu-decay-time", "-1", false),
-    // The list encoding's size setting: the five discrete size values, the
-    // entry-count range, and the values just outside each.
-    ("redis7", "list-max-listpack-size", "-5", true),
-    ("redis7", "list-max-listpack-size", "-1", true),
-    ("redis7", "list-max-listpack-size", "1", true),
-    ("redis7", "list-max-listpack-size", "128", true),
-    ("redis7", "list-max-listpack-size", "-6", false),
-    ("redis7", "list-max-listpack-size", "0", false),
-    // The same set under the pre-rename spelling.
-    ("redis6.x", "list-max-ziplist-size", "-5", true),
-    ("redis6.x", "list-max-ziplist-size", "0", false),
 ];
 
 /// The default group of `family`: the group every published family's catalog can

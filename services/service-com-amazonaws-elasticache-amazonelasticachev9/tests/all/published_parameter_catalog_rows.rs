@@ -46,13 +46,15 @@ const MEMCACHED_FAMILIES: [&str; 3] = ["memcached1.4", "memcached1.5", "memcache
 /// the connection ceiling and the core-file flag of the line's first release, and
 /// the idle timeout, the modern alias, the size tracker and the two logging
 /// buffers the 1.4.33 release added, each read on the oldest line that has it and
-/// on the newest. The Redis OSS-compatible rows are the three the recorded
-/// catalog read reports a value set or wording for that this crate did not
-/// publish: the script threshold the service fixes at one value, the client
-/// ceiling, and the eviction policy. Each column is a literal, so a row whose
-/// wording, default, type, value set or modifiability drifts from the published
-/// table fails here.
-const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str, bool, &str); 17] = [
+/// on the newest. The Redis OSS-compatible rows are the ones the recorded
+/// catalog read reports a value set, a wording, a default or a modifiability for
+/// that this crate did not publish: the script threshold the service fixes at
+/// one value, the client ceiling, the eviction policy and its sample count, and
+/// the list encoding's size setting under both of its spellings — the one the
+/// service runs the engine with and does not let a customer set. Each column is
+/// a literal, so a row whose wording, default, type, value set or modifiability
+/// drifts from the published table fails here.
+const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str, bool, &str); 21] = [
     (
         "memcached1.4",
         "max_simultaneous_connections",
@@ -218,6 +220,53 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str, bool, &str); 17] = [
          volatile-ttl,noeviction",
         true,
         "Max memory policy.",
+    ),
+    // The list encoding's size setting, which the Redis OSS 7.0 listpack rename
+    // left word for word as it was: how a list node is laid out in memory is the
+    // SERVICE's to run the engine with, so the published row carries the
+    // engine's own default (`-2`, a per-node size of 8 KiB rather than an entry
+    // count) and is not a customer's to set. Read under both of its spellings,
+    // and on the lines above and below the rename.
+    (
+        "redis7",
+        "list-max-listpack-size",
+        "-2",
+        "integer",
+        "-5,-4,-3,-2,-1,1-",
+        false,
+        "The number of entries allowed per internal list node can be specified as a fixed \
+         maximum size or a maximum number of elements",
+    ),
+    (
+        "valkey9",
+        "list-max-listpack-size",
+        "-2",
+        "integer",
+        "-5,-4,-3,-2,-1,1-",
+        false,
+        "The number of entries allowed per internal list node can be specified as a fixed \
+         maximum size or a maximum number of elements",
+    ),
+    (
+        "redis6.x",
+        "list-max-ziplist-size",
+        "-2",
+        "integer",
+        "-5,-4,-3,-2,-1,1-",
+        false,
+        "The number of entries allowed per internal list node can be specified as a fixed \
+         maximum size or a maximum number of elements",
+    ),
+    // The eviction sample count beside the policy above, whose published wording
+    // closes with a stop the same way.
+    (
+        "redis7",
+        "maxmemory-samples",
+        "3",
+        "integer",
+        "1-64",
+        true,
+        "Max memory samples.",
     ),
 ];
 

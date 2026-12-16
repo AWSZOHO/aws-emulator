@@ -109,7 +109,7 @@ const PARAMETER_ROWS: [ParameterFamilyRow; 8] = [
         &["redis5.0"],
     ),
     (
-        "maxmemory-eviction-tenacity",
+        "acllog-max-len",
         "6.0.5",
         &[("redis6.x", "6.0.5"), ("redis7", "7.0.0")],
         &["redis5.0"],

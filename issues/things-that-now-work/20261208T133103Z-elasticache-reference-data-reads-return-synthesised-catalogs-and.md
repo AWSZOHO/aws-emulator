@@ -23,6 +23,16 @@ Issue-Commit: 7dd39b28dce22ea5237e5a8c91f33af1cf7f56f9
 
 > _Note: this issue was identified against the code base at commit `7dd39b28dce22ea5237e5a8c91f33af1cf7f56f9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _RESOLVED HERE, and SCOPED. Cause 2 is fixed and its key (`...Parameter[*].Source`) passes: a parameter a customer set is reported under Source `user`, which it was not while the catalog published a row the service publishes none of and every row behind it sat one ordinal out of step._
+>
+> _Cause 1 is fixed for every row the recording pins — the list node's size (published default `-2`, not a customer's to set), the script-busy threshold and the client limit (each with its published value set and wording), the eviction policy and the sample count — and the row the published table carries none of is gone, so the reported ordinals match the recording through `Parameter[41]`. The rows AFTER it whose published wording this crate has not transcribed still differ (the first is the sample count's `AllowedValues`), so the `AllowedValues`, `Description`, `ParameterName`, `ParameterValue`, `DataType`, `IsModifiable` and `MinimumEngineVersion` keys are NOT all passing yet: what remains needs the published wording and value sets for those rows, which the replay withholds and which this change would otherwise have had to invent._
+>
+> _Cause 3 is NOT fixed and is BLOCKED outside this crate: the recorded bodies render every `Double` with a decimal point (`0.0`, `1146.0`), while the vendored Query/XML writer renders a `Double` as `f64::to_string` (`vendor/smithy-schema-server/src/xml.rs`, `write_double`), which never emits one for an integral value. Every offering carries `UsagePrice` 0.0, so that key cannot pass from a service crate whatever the catalog holds; the offering catalog was therefore left as it is rather than re-scaled to one recording's two prices. The core change it needs is a `write_double` that renders a Double the way AWS serialises it._
+>
+> _Cause 4 is fixed for the per-row facts the recording pins (an engine major-version update reports the estimate its kind is applied in, `30 minutes per node`, and the published major-version-upgrade description) and open on the INVENTORY: which updates AWS has released for the region, with their instants and their order, is release history no operation in the model publishes, so the catalog is not padded to the recorded count — publishing update names no account can apply is its own defect._
+>
+> _The report below is the issue as it was filed._
+
 ## Operation
 DescribeCacheParameters
 

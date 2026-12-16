@@ -26,13 +26,19 @@ pub const SERVICE_UPDATE_TYPE: &str = "security-update";
 /// rather than the one value the enum lists.
 pub const SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION: &str = "engine-major-version-update";
 
-/// The `EstimatedUpdateTime` every published update carries: "The estimated
-/// length of time the service update will take".
+/// The `EstimatedUpdateTime` a SECURITY update carries: "The estimated length
+/// of time the service update will take".
 ///
-/// Nothing in the model or the docs states what that length is for a given
-/// update, so the emulator publishes one estimate for all of them rather than
-/// inventing a per-update one.
+/// A security update replaces the engine binary the nodes run, so the published
+/// estimate is one figure for the whole update rather than a per-node one.
 pub const SERVICE_UPDATE_ESTIMATED_TIME: &str = "15 minutes";
+
+/// The `EstimatedUpdateTime` an engine MAJOR-VERSION update carries.
+///
+/// A major-version upgrade is applied node by node, so the published estimate is
+/// stated per node rather than as one figure for the resource, however many
+/// nodes it has.
+pub const SERVICE_UPDATE_ESTIMATED_TIME_PER_NODE: &str = "30 minutes per node";
 
 /// The instant the published catalog date `stamp` names.
 ///
@@ -136,17 +142,18 @@ const PUBLISHED_UPDATES: [PublishedUpdate; 2] = [
 ];
 
 /// The engine major versions ElastiCache publishes an END-OF-LIFE update for,
-/// as `(engine, how that engine is spelled in an update's name, the major
-/// version segment of the name, the engine version LINE the update applies
-/// to)`.
+/// as `(engine, how that engine is spelled in an update's name, the engine's
+/// published product label, the major version segment of the name, the engine
+/// version LINE the update applies to)`.
 ///
 /// Redis OSS 6 is the line ElastiCache has announced the end of life of; the
 /// engine's name in an update's name is its published product name, which is
-/// why Redis OSS carries the `-oss` of it. A line added here is published the
+/// why Redis OSS carries the `-oss` of it, and the product LABEL is how the
+/// update's own description names the engine. A line added here is published the
 /// moment it is announced, one update per [`EOL_RESOURCE_KINDS`] entry, so the
 /// catalog states each end of life once instead of once per resource kind.
-const PUBLISHED_EOL_UPDATES: [(&str, &str, &str, &str); 1] =
-    [(DEFAULT_ENGINE, "redis-oss", "v6", "6.x")];
+const PUBLISHED_EOL_UPDATES: [(&str, &str, &str, &str, &str); 1] =
+    [(DEFAULT_ENGINE, "redis-oss", "Redis OSS", "v6", "6.x")];
 
 /// The KINDS of resource an end-of-life update is published for, as the tail of
 /// its `ServiceUpdateName` and as the words its description names them by.
@@ -154,10 +161,12 @@ const PUBLISHED_EOL_UPDATES: [(&str, &str, &str, &str); 1] =
 /// One update per kind, because the resources that run an engine version are
 /// carried onto a later major version by different operations — a cache cluster
 /// by `ModifyCacheCluster` and a replication group by `ModifyReplicationGroup` —
-/// so a client applies the update that names the kind of resource it holds.
+/// so a client applies the update that names the kind of resource it holds. The
+/// description names the kind the way the published description writes it, as
+/// the resource type's own name.
 const EOL_RESOURCE_KINDS: [(&str, &str); 2] = [
-    ("cache-clusters", "cache clusters"),
-    ("replication-groups", "replication groups"),
+    ("cache-clusters", "Cache Clusters"),
+    ("replication-groups", "Replication Groups"),
 ];
 
 /// The window an end-of-life update is published over and the severity it
@@ -288,7 +297,9 @@ pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
             );
         }
     }
-    for (engine, engine_in_name, major_in_name, version_line) in PUBLISHED_EOL_UPDATES {
+    for (engine, engine_in_name, product_label, major_in_name, version_line) in
+        PUBLISHED_EOL_UPDATES
+    {
         for (kind_in_name, kind_words) in EOL_RESOURCE_KINDS {
             let name =
                 format!("{ARN_NAMESPACE}-{engine_in_name}-{major_in_name}-eol-{kind_in_name}");
@@ -304,9 +315,17 @@ pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
                     engine_version: format!("{engine} {version_line}"),
                     severity: EOL_SEVERITY.to_string(),
                     update_type: SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION.to_string(),
+                    // "Provides details of the service update": the opening
+                    // sentence is the published wording of a major-version
+                    // upgrade, transcribed; what follows it is this catalog's
+                    // own statement of which resources the update is to be
+                    // applied to and from which version line, composed from the
+                    // row's columns rather than transcribed — see
+                    // `EOL_RESOURCE_KINDS` and `PUBLISHED_EOL_UPDATES`.
                     description: format!(
-                        "{engine} {version_line} is reaching end of life: upgrade your \
-                         {kind_words} to a later major version."
+                        "ElastiCache for {product_label} major version upgrade. Apply this \
+                         update to {kind_words} with {product_label} version {version_line} to \
+                         move them onto a supported major version."
                     ),
                     release_date: published_date(EOL_RELEASE_DATE),
                     recommended_apply_by_date: published_date(CATALOG_OPEN_APPLY_BY),
@@ -315,7 +334,7 @@ pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
                     // so it is applied when the customer asks for it rather
                     // than automatically once the apply-by date has passed.
                     auto_update_after_recommended_apply_by_date: false,
-                    estimated_update_time: SERVICE_UPDATE_ESTIMATED_TIME.to_string(),
+                    estimated_update_time: SERVICE_UPDATE_ESTIMATED_TIME_PER_NODE.to_string(),
                 },
             );
         }

@@ -635,3 +635,129 @@ async fn describing_the_catalog_twice_reports_the_same_updates() {
         "case repeated read: a describe must not change what a later caller sees"
     );
 }
+
+/// The estimate the published catalog states for each KIND of update: "The
+/// estimated length of time the service update will take"
+/// (`ServiceUpdate$EstimatedUpdateTime`).
+///
+/// A security update replaces the engine binary the nodes run and is estimated
+/// as one figure for the update; an engine major-version upgrade is applied node
+/// by node, so its estimate is stated per node. The two literals are the
+/// published ones, written out here rather than read from the crate: they are
+/// what a client reads off the catalog, so a case must fail when the constant
+/// behind one changes.
+const ESTIMATES_PER_KIND: [(&str, &str); 2] = [
+    (state::SERVICE_UPDATE_TYPE, "15 minutes"),
+    (
+        state::SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION,
+        "30 minutes per node",
+    ),
+];
+
+/// One published engine major-version update: the engine it applies to, that
+/// engine's published product label, the version LINE the update carries the
+/// resources off, the tail its `ServiceUpdateName` ends with and the words its
+/// description names that kind of resource by.
+///
+/// The two rows are the pair the catalog publishes for one end of life — the
+/// resources that run an engine version are carried onto a later major version
+/// by different operations, so each kind has its own update — which is what the
+/// per-kind facts below are asserted over.
+const PUBLISHED_MAJOR_VERSION_UPDATES: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "redis",
+        "Redis OSS",
+        "6.x",
+        "cache-clusters",
+        "Cache Clusters",
+    ),
+    (
+        "redis",
+        "Redis OSS",
+        "6.x",
+        "replication-groups",
+        "Replication Groups",
+    ),
+];
+
+#[tokio::test]
+async fn every_published_update_reports_the_estimate_its_kind_is_applied_in() {
+    let emulator = Emulator::new();
+    let published = catalog(&emulator, "unfiltered").await;
+
+    // The axis: the KIND of update. Every update of a kind reports that kind's
+    // published estimate, and the catalog really publishes both kinds, so
+    // neither row passes vacuously.
+    for (update_type, estimate) in ESTIMATES_PER_KIND {
+        let of_kind: Vec<&WireUpdate> = published
+            .iter()
+            .filter(|update| update.update_type == update_type)
+            .collect();
+        assert!(
+            !of_kind.is_empty(),
+            "case {update_type}: the catalog must publish updates of this kind, got {:?}",
+            published
+                .iter()
+                .map(|update| &update.update_type)
+                .collect::<Vec<_>>()
+        );
+        for update in of_kind {
+            assert_eq!(
+                update.estimated_update_time, estimate,
+                "case {update_type}/{}: expected the estimate the kind is applied in, got {:?}",
+                update.name, update.estimated_update_time
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_published_major_version_update_reports_the_upgrade_it_asks_for() {
+    let emulator = Emulator::new();
+
+    // The axis: the KIND of resource the update carries onto the later major
+    // version. Each is looked up by its own published name, so the facts are
+    // read off the catalog rather than off the position of a row.
+    for (engine, label, line, kind_in_name, kind_words) in PUBLISHED_MAJOR_VERSION_UPDATES {
+        let name = format!("elasticache-redis-oss-v6-eol-{kind_in_name}");
+        let case = format!("major-version update {name}");
+        let (_, reported) = describe(&emulator, &case, &params(&[("ServiceUpdateName", &name)])).await;
+        let [update] = reported.as_slice() else {
+            panic!("case {case}: a name names one update, got {reported:?}");
+        };
+        assert_eq!(
+            (
+                update.update_type.as_str(),
+                update.engine.as_str(),
+                update.engine_version.as_str(),
+                update.auto_update.as_str(),
+                update.estimated_update_time.as_str(),
+            ),
+            (
+                state::SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION,
+                engine,
+                format!("{engine} {line}").as_str(),
+                // A major version upgrade changes what the resource runs, so it
+                // is applied when the customer asks for it.
+                "false",
+                "30 minutes per node",
+            ),
+            "case {case}: expected the published facts of an engine major-version update, got \
+             {update:?}"
+        );
+        // The description opens with the published sentence for the engine's own
+        // product label and then names the resources it is to be applied to.
+        assert!(
+            update
+                .description
+                .starts_with(&format!("ElastiCache for {label} major version upgrade.")),
+            "case {case}: expected the published major-version-upgrade opening, got {:?}",
+            update.description
+        );
+        assert!(
+            update.description.contains(kind_words) && update.description.contains(line),
+            "case {case}: expected the description to name the {kind_words} on {line}, got {:?}",
+            update.description
+        );
+    }
+}
