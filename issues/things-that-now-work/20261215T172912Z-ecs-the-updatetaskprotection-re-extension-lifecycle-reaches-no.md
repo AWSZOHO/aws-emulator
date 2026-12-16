@@ -10,6 +10,31 @@ Issue-Commit: e6f51d02568624dcaa3b613cc52998bc685f428a
 
 # ecs: the UpdateTaskProtection re-extension lifecycle reaches no verdict — a protected Fargate task's expirationDate is never observed being reset from the second call's wall-clock time
 
+## Resolution
+
+The one cause is DECLINED, as it was when it was last filed
+(`issues/things-that-now-work/20261111T010150Z-ecs-4-net-new-causes-essential-container-exit-runtask.md`
+and `issues/things-that-now-work/20261125T221450Z-ecs-the-service-scheduler-never-converges-5-net.md`):
+the rule it asks for is what the emulator already implements, and what the check runs out of is
+its own clock. Every `UpdateTaskProtection` that turns protection on stores the instant THAT
+call was made plus the period it named (120 minutes when it names none), replacing any window
+the task held, and the `@readonly` `GetTaskProtection` answers that one stored instant for as
+long as the protection is held — so a later call naming the same period answers a date further
+on by the time between the two calls.
+
+Measured against this emulator over the check's own estate — a cluster, a `FARGATE`/`awsvpc`
+revision whose container is on a long wait, a service of `desiredCount` 1 and its task reaching
+`RUNNING` — the whole setup settles in under two seconds and each protection call is answered in
+about two milliseconds, while the scenario itself spends some 56 seconds in a `time.sleep(2)`
+hold before its second `UpdateTaskProtection` is ever made: the 60 second budget ends the check
+inside that hold. No emulator change shortens it.
+
+The rule is pinned end to end by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/task_protection_window_holds.rs`,
+which holds a protected Fargate service task's window across a stretch of reads and then
+re-applies the same period, over every period `expiresInMinutes` publishes — beside the
+existing `tests/all/task_protection_scale_in.rs` and `tests/all/fargate_service_steady_state.rs`.
+
 > _Note: this issue was identified against the code base at commit `e6f51d02568624dcaa3b613cc52998bc685f428a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
