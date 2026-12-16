@@ -242,7 +242,8 @@ pub struct DataQualityProfileEntry {
     pub model_trained_at: SystemTime,
     /// The `InclusionAnnotation` a `PutDataQualityProfileAnnotation` wrote for this profile,
     /// or `None` while none has: "annotate all datapoints for a Profile", which is what keeps
-    /// them in or out of what a model is trained on ([`Self::is_trained_on`]).
+    /// them in or out of what a model is trained on
+    /// ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_is_trained_on`]).
     pub inclusion_annotation: Option<String>,
     /// When that annotation was last written, which is
     /// `TimestampedInclusionAnnotation$LastModifiedOn` — "the timestamp when the inclusion
@@ -276,13 +277,6 @@ impl DataQualityProfileEntry {
             inclusion_annotation_modified_on: None,
             statistics,
         }
-    }
-
-    /// Whether this profile's datapoints are part of what a model is TRAINED on: every
-    /// profile is, until a client annotates it out of the set
-    /// ([`INCLUSION_ANNOTATION_EXCLUDE`]).
-    pub fn is_trained_on(&self) -> bool {
-        self.inclusion_annotation.as_deref() != Some(INCLUSION_ANNOTATION_EXCLUDE)
     }
 
     /// Annotate every datapoint this profile holds with `inclusion_annotation`, written at
@@ -466,11 +460,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// holds a datapoint of that statistic.
     ///
     /// The model is computed here, from the datapoints that are stored: the training set is
-    /// the datapoints of the profiles a client has not annotated out of it
-    /// ([`DataQualityProfileEntry::is_trained_on`]), the predicted value is their mean and the
+    /// the datapoints a client has not annotated out of it
+    /// ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_is_trained_on`]), the predicted
+    /// value is their mean and the
     /// bounds are that mean either side of the widest deviation from it the set holds. So
-    /// annotating a profile out of the training set moves what the model predicts, which is
-    /// what the annotation is for, and a statistic whose every profile is annotated out has a
+    /// annotating a datapoint out of the training set moves what the model predicts, which is
+    /// what the annotation is for, and a statistic whose every datapoint is annotated out has a
     /// model trained on nothing and no result to report.
     pub fn data_quality_model_result(&self, statistic_id: &str) -> Vec<DataQualityModel> {
         let datapoints: Vec<&DataQualityProfileEntry> = self
@@ -480,7 +475,7 @@ impl ComAmazonawsGlueAwsglueState {
             .collect();
         let trained_on: Vec<f64> = datapoints
             .iter()
-            .filter(|profile| profile.is_trained_on())
+            .filter(|profile| self.data_quality_statistic_is_trained_on(&profile.id, statistic_id))
             .filter_map(|profile| profile.statistic(statistic_id))
             .map(|statistic| statistic.value)
             .collect();
@@ -502,7 +497,9 @@ impl ComAmazonawsGlueAwsglueState {
                     upper_bound: predicted_value + deviation,
                     actual_value: statistic.value,
                     date: profile.recorded_on,
-                    inclusion_annotation: profile.inclusion_annotation.clone(),
+                    inclusion_annotation: self
+                        .data_quality_statistic_annotation(&profile.id, statistic_id)
+                        .map(|(value, _)| value),
                 })
             })
             .collect()

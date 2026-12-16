@@ -292,6 +292,7 @@ mod data_quality_result_reads;
 mod data_quality_results;
 mod data_quality_results_v2;
 mod data_quality_rules;
+mod data_quality_statistic_annotations;
 mod data_quality_statistics;
 mod dynamodb_crawl_source;
 mod entity_record_query;
@@ -369,6 +370,7 @@ pub use data_quality_result_reads::*;
 pub use data_quality_results::*;
 pub use data_quality_results_v2::*;
 pub use data_quality_rules::*;
+pub use data_quality_statistic_annotations::*;
 pub use data_quality_statistics::*;
 pub use dynamodb_crawl_source::*;
 pub use entity_record_query::*;
@@ -1506,6 +1508,19 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// one statistic's history across runs, so the id has to be the same the next time the
     /// same thing is measured.
     pub data_quality_statistic_ids: HashMap<String, String>,
+    /// The inclusion annotation written over ONE datapoint, keyed by the pair that addresses
+    /// it: the profile holding the datapoint and the statistic it is a datapoint of
+    /// ([`ComAmazonawsGlueAwsglueState::annotate_data_quality_statistic`]).
+    ///
+    /// Beside the profiles rather than on one of them, because the datapoints a client
+    /// annotates this way are the account's — a `BatchPutDataQualityStatisticAnnotation`
+    /// names "a single statisticId across multiple profileIds", and a published statistic
+    /// summary is annotatable at an address no profile of this store holds. The annotation a
+    /// `PutDataQualityProfileAnnotation` wrote for a whole profile stays ON that profile
+    /// ([`DataQualityProfileEntry::inclusion_annotation`]); what a datapoint CARRIES resolves
+    /// the two ([`ComAmazonawsGlueAwsglueState::data_quality_statistic_annotation`]).
+    /// Bounded by [`MAX_DATA_QUALITY_STATISTIC_ANNOTATIONS`].
+    pub data_quality_statistic_annotations: HashMap<(String, String), DatapointAnnotationEntry>,
     /// Every data quality ruleset this emulator holds, keyed by its name, in name order.
     ///
     /// Per account and beside the catalog tree, like crawlers and custom entity types:

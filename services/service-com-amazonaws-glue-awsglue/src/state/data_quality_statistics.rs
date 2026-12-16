@@ -50,10 +50,14 @@ pub enum StoredStatistic<'a> {
     },
 }
 
-impl StoredStatistic<'_> {
+impl<'a> StoredStatistic<'a> {
     /// The `StatisticId` this datapoint is of, or `None` for a published summary that names
     /// none.
-    pub fn statistic_id(&self) -> Option<&str> {
+    ///
+    /// Taken BY VALUE (the view is `Copy`), so the id borrows the store this datapoint was read
+    /// out of rather than the view itself — which is what lets a caller collect the ids of a set
+    /// of datapoints.
+    pub fn statistic_id(self) -> Option<&'a str> {
         match self {
             Self::Measured { statistic, .. } => Some(statistic.statistic_id.as_str()),
             Self::Published { statistic, .. } => statistic.statistic_id.as_deref(),
@@ -61,8 +65,8 @@ impl StoredStatistic<'_> {
     }
 
     /// The `ProfileId` this datapoint belongs to, or `None` for a published summary that names
-    /// none.
-    pub fn profile_id(&self) -> Option<&str> {
+    /// none. Taken by value for the reason [`Self::statistic_id`] is.
+    pub fn profile_id(self) -> Option<&'a str> {
         match self {
             Self::Measured { profile, .. } => Some(profile.id.as_str()),
             Self::Published { statistic, .. } => statistic.profile_id.as_deref(),
@@ -104,18 +108,40 @@ impl StoredStatistic<'_> {
         }
     }
 
-    /// This datapoint as the modelled `StatisticSummary` a listing reports.
+    /// The annotation this datapoint was STORED with: for a published statistic summary the
+    /// one its publisher sent, and for a measurement of this service's own evaluation nothing,
+    /// because a measurement is recorded unannotated.
+    ///
+    /// What a datapoint CARRIES is resolved over this and the writes that annotated it
+    /// ([`ComAmazonawsGlueAwsglueState::stored_statistic_annotation`]); this is only what is
+    /// stored.
+    pub fn published_inclusion_annotation(&self) -> Option<&TimestampedInclusionAnnotation> {
+        match self {
+            Self::Measured { .. } => None,
+            Self::Published { statistic, .. } => statistic.inclusion_annotation.as_ref(),
+        }
+    }
+
+    /// This datapoint as the modelled `StatisticSummary` a listing reports, carrying
+    /// `inclusion_annotation` as the annotation written over it
+    /// ([`ComAmazonawsGlueAwsglueState::stored_statistic_annotation`] resolves that, because
+    /// an annotation is the account's record and not the datapoint's own).
     ///
     /// A published summary is served back exactly as it was published, as every other read of a
     /// published result serves one. A measured datapoint is projected from what is stored: the
     /// ids it was recorded under, the run that measured it, the metric's own name and the level
-    /// it was measured at ([`ProfileStatistic::statistic_name`]), the value, the dataset it is
-    /// about and the annotation written for the profile holding it. `DistributionValue` and
-    /// `StatisticProperties` carry nothing, because a measurement of this service's own
-    /// evaluation is one double and nothing has described it.
-    pub fn to_statistic_summary(&self) -> StatisticSummary {
+    /// it was measured at ([`ProfileStatistic::statistic_name`]), the value and the dataset it
+    /// is about. `DistributionValue` and `StatisticProperties` carry nothing, because a
+    /// measurement of this service's own evaluation is one double and nothing has described it.
+    pub fn to_statistic_summary(
+        &self,
+        inclusion_annotation: Option<TimestampedInclusionAnnotation>,
+    ) -> StatisticSummary {
         match self {
-            Self::Published { statistic, .. } => (*statistic).clone(),
+            Self::Published { statistic, .. } => StatisticSummary {
+                inclusion_annotation,
+                ..(*statistic).clone()
+            },
             Self::Measured { profile, statistic } => StatisticSummary {
                 statistic_id: Some(statistic.statistic_id.clone()),
                 profile_id: Some(profile.id.clone()),
@@ -141,14 +167,10 @@ impl StoredStatistic<'_> {
                 referenced_datasets: Some(vec![profile.table.table_name.clone()]),
                 statistic_properties: None,
                 recorded_on: Some(to_date_time(profile.recorded_on)),
-                // "The inclusion annotation for the statistic": the annotation written for the
-                // profile holding this datapoint, which annotates every datapoint of it.
-                inclusion_annotation: profile.timestamped_inclusion_annotation().map(
-                    |(value, modified_on)| TimestampedInclusionAnnotation {
-                        value: Some(value.to_string()),
-                        last_modified_on: Some(to_date_time(modified_on)),
-                    },
-                ),
+                // "The inclusion annotation for the statistic": the annotation written over
+                // this datapoint, by the write that named its profile or the one that named
+                // the datapoint itself.
+                inclusion_annotation,
             },
         }
     }
@@ -157,7 +179,13 @@ impl StoredStatistic<'_> {
 /// The statistics this account holds, as `ListDataQualityStatistics` reads them.
 impl ComAmazonawsGlueAwsglueState {
     /// Every statistic datapoint this account holds, whichever surface recorded it.
-    fn stored_data_quality_statistics(&self) -> impl Iterator<Item = StoredStatistic<'_>> {
+    ///
+    /// `pub(super)` rather than private, because the annotations written over these datapoints
+    /// ([`super::data_quality_statistic_annotations`]) resolve against the same set: one view
+    /// of the account's datapoints, read by everything that addresses one.
+    pub(super) fn stored_data_quality_statistics(
+        &self,
+    ) -> impl Iterator<Item = StoredStatistic<'_>> {
         let measured = self.data_quality_profiles.iter().flat_map(|profile| {
             profile
                 .statistics

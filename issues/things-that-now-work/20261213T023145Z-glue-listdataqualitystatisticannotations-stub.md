@@ -34,3 +34,25 @@ botocore.exceptions.ClientError: An error occurred (NotImplemented) when calling
 Boot the glue emulator
 Call ListDataQualityStatisticAnnotations and observe HTTP 501 with no state persisted
 Replay any of the blocked units above and observe it fail on that refusal
+
+## Resolution
+
+IMPLEMENTED, alongside `BatchPutDataQualityStatisticAnnotation`
+(`20261213T023145Z-glue-batchputdataqualitystatisticannotation-stub.md`): this listing is the
+reader that batch write round-trips through, so the two could not be proved apart.
+
+`src/ops/list_data_quality_statistic_annotations.rs` now reports the account's annotated
+statistic datapoints — each one's `ProfileId`, `StatisticId`, the instant its statistic was
+recorded and the `TimestampedInclusionAnnotation` the datapoint carries — narrowed by the
+`ProfileId`, `StatisticId` and `TimestampFilter` the request names, ordered newest recorded
+first, one `MaxResults`-sized page at a time behind an opaque `NextToken`, with an id outside
+the grammar the service mints one with refused as the modelled `InvalidInputException`. The
+SCAFFOLDED marker is deleted. The annotations it reports come from the per-datapoint store
+`src/state/data_quality_statistic_annotations.rs`, and the suite
+`tests/all/data_quality_statistic_annotations.rs` drives the listing end to end (its filters,
+paging over page sizes 1..3, and the malformed-id and forged-token refusals).
+
+Its recorded unit `glue.statistic-annotation-batch-across-two-statistics-rejected` was not
+replayed by that fixer (it names no key that fixer owned), but the refusal it turns on — a
+batch whose entries span two statistics — is implemented and tested as part of the batch write.
+

@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchPutDataQualityStatisticAnnotation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchPutDataQualityStatisticAnnotation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchPutDataQualityStatisticAnnotation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Annotate datapoints over time for a specific data quality statistic": the write that
+//! decides, per DATAPOINT, whether one measurement counts when an anomaly-detection model is
+//! trained over that statistic's history.
+//!
+//! Each entry names the whole address of a datapoint — "the API requires both profileID and
+//! statisticID as part of the InclusionAnnotation input" — and the batch names one statistic:
+//! "if there are multiple InclusionAnnotations, the list must refer to a single statisticId
+//! across multiple profileIds". An entry missing either id, or naming no annotation to apply,
+//! and a batch spanning two statistics, address nothing this service could annotate, so each
+//! is the modelled `InvalidInputException` before anything is written — as is a batch carrying
+//! more entries than [`MAX_BATCH_INCLUSION_ANNOTATIONS`], which is a property of the request
+//! itself and so is answered before any entry of it is read.
+//!
+//! What is written is kept per datapoint
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::annotate_data_quality_statistic`]), so the
+//! next read of that datapoint — the statistics listing, the annotations listing, or the model
+//! over the statistic it is a datapoint of — answers with the annotation this write left,
+//! which is what makes it observable. An entry addressing a datapoint this account does not
+//! hold is reported in `FailedInclusionAnnotations` beside its own two ids rather than
+//! refusing the whole batch, because the output models a failure PER ENTRY — which is why the
+//! modelled `EntityNotFoundException` answers no entry of this operation.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +91,20 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// This emulator's own REQUEST-SIZE bound, not a modelled quota: `InclusionAnnotationList`
+/// bounds each entry's two ids (1..255 each) but says nothing about how many entries the list
+/// may hold, while every entry is one datapoint resolved and one annotation written. So what
+/// one request can make this operation look up and store is bounded by the one figure every
+/// batch of this service shares ([`crate::state::MAX_BATCH_NAMES`]). A batch past it is refused
+/// with this operation's own modelled `InvalidInputException` rather than served.
+pub const MAX_BATCH_INCLUSION_ANNOTATIONS: usize = crate::state::MAX_BATCH_NAMES;
+
+/// The message that refusal carries: the request-size bound a batch has to fit in, built from
+/// [`MAX_BATCH_INCLUSION_ANNOTATIONS`] so the figure a caller reads back is the one enforced.
+fn batch_limit_message() -> String {
+    format!("InclusionAnnotations may carry at most {MAX_BATCH_INCLUSION_ANNOTATIONS} entries")
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -148,18 +177,192 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchPutDataQualityStatisticAnnotation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchPutDataQualityStatisticAnnotationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchPutDataQualityStatisticAnnotation"))
+        // The datapoints of this account live in one per-account namespace, so nothing here
+        // depends on the request's Region. `ClientToken` is the request's idempotency token,
+        // and this write needs no bookkeeping to honour it: an entry is keyed by the datapoint
+        // it addresses and REPLACES that datapoint's annotation, so a retried batch leaves the
+        // same annotation on the same datapoints as the batch it retries.
+        let _ = (ctx, &input.client_token);
+        // The batch bound is a property of the REQUEST as a whole, so it is answered before any
+        // entry in it is read and before anything is allocated per entry: a caller that sent
+        // too many entries learns that, rather than learning that one of them resolves to no
+        // datapoint. `InclusionAnnotationList` bounds each entry's ids but not the list's
+        // length, and every entry is one datapoint looked up and one record written, so the
+        // bound is the one every batch of this service shares
+        // ([`MAX_BATCH_INCLUSION_ANNOTATIONS`]).
+        if input.inclusion_annotations.len() > MAX_BATCH_INCLUSION_ANNOTATIONS {
+            return Err(
+                BatchPutDataQualityStatisticAnnotationErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(batch_limit_message()),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                BatchPutDataQualityStatisticAnnotationErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let invalid_input = |message: String| {
+            BatchPutDataQualityStatisticAnnotationError::from(
+                BatchPutDataQualityStatisticAnnotationErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                ),
+            )
+        };
+
+        // Every entry is read BEFORE anything is written, so a batch this service will not
+        // take annotates nothing at all. An entry states the datapoint it annotates with both
+        // ids and the value to apply; each id is then read against ITS OWN grammar, in the
+        // order the entry lists the two members in, because a value outside that grammar names
+        // nothing that could ever exist — the reading every operation of this surface takes of
+        // these two ids.
+        let mut annotations: Vec<(&str, &str, &str)> = Vec::with_capacity(
+            input.inclusion_annotations.len(),
+        );
+        for entry in &input.inclusion_annotations {
+            let (Some(profile_id), Some(statistic_id)) =
+                (entry.profile_id.as_deref(), entry.statistic_id.as_deref())
+            else {
+                return Err(invalid_input(
+                    crate::state::messages::INCLUSION_ANNOTATION_REQUIRES_BOTH_IDS.to_string(),
+                ));
+            };
+            let Some(value) = entry.inclusion_annotation.as_deref() else {
+                return Err(invalid_input(
+                    crate::state::messages::INCLUSION_ANNOTATION_REQUIRES_A_VALUE.to_string(),
+                ));
+            };
+            if !crate::state::is_data_quality_profile_id(profile_id) {
+                return Err(invalid_input(
+                    crate::state::messages::invalid_data_quality_profile_id(),
+                ));
+            }
+            if !crate::state::is_data_quality_statistic_id(statistic_id) {
+                return Err(invalid_input(
+                    crate::state::messages::invalid_data_quality_statistic_id(),
+                ));
+            }
+            // "The list must refer to a single statisticId across multiple profileIds": a
+            // batch naming two statistics is not a batch this operation serves. Every entry is
+            // compared with the FIRST one, which is what names the batch's statistic, so the
+            // reading costs one comparison per entry however long the list is.
+            if annotations
+                .first()
+                .is_some_and(|(_, named, _)| *named != statistic_id)
+            {
+                return Err(invalid_input(
+                    crate::state::messages::INCLUSION_ANNOTATIONS_SPAN_ONE_STATISTIC.to_string(),
+                ));
+            }
+            annotations.push((profile_id, statistic_id, value));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A datapoint exists from the instant the run that measured it finished, which the
+        // clock had already made due whether or not anybody called — so the statuses the clock
+        // owed are materialised before the datapoints this batch addresses are resolved,
+        // exactly as the listing of those datapoints materialises them before it reads.
+        store.settle_due_data_quality_ruleset_evaluation_runs(now);
+
+        // The store is resident memory and this write is reachable by any caller, so the
+        // number of annotated datapoints one process will hold is bounded. Only an entry for a
+        // datapoint nothing has annotated yet adds to that count, and the whole batch is
+        // refused before any of it is written, so a request is never half applied.
+        let would_add: ::std::collections::BTreeSet<(&str, &str)> = annotations
+            .iter()
+            .filter(|(profile_id, statistic_id, _)| {
+                !store.holds_data_quality_statistic_annotation(profile_id, statistic_id)
+            })
+            .map(|(profile_id, statistic_id, _)| (*profile_id, *statistic_id))
+            .collect();
+        if store.data_quality_statistic_annotations.len() + would_add.len()
+            > crate::state::MAX_DATA_QUALITY_STATISTIC_ANNOTATIONS
+        {
+            return Err(
+                BatchPutDataQualityStatisticAnnotationErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(
+                            crate::state::messages::data_quality_statistic_annotation_limit_exceeded(
+                                crate::state::MAX_DATA_QUALITY_STATISTIC_ANNOTATIONS,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Which entries address a datapoint this account holds. The batch names ONE statistic,
+        // so the profiles holding a datapoint of it are resolved ONCE and every entry is then a
+        // lookup in that set: what the request costs the store is one walk of the account's
+        // datapoints, not one per entry.
+        let resolved: Vec<bool> = match annotations.first() {
+            Some((_, statistic_id, _)) => {
+                let holders = store.profiles_holding_data_quality_statistic(statistic_id);
+                annotations
+                    .iter()
+                    .map(|(profile_id, _, _)| holders.contains(profile_id))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+
+        let mut failed: Vec<AnnotationError> = Vec::new();
+        for ((profile_id, statistic_id, value), resolved) in
+            annotations.into_iter().zip(resolved)
+        {
+            // An entry addresses ONE datapoint: the statistic's datapoint under that profile.
+            // An address this account holds no datapoint at — a profile no run of it recorded
+            // one under, or a profile holding no datapoint of the statistic named — leaves
+            // that entry unapplied and is reported as the entry's own failure.
+            if !resolved {
+                failed.push(AnnotationError {
+                    profile_id: Some(profile_id.to_string()),
+                    statistic_id: Some(statistic_id.to_string()),
+                    failure_reason: Some(
+                        crate::state::messages::data_quality_statistic_datapoint_not_found(
+                            statistic_id,
+                            profile_id,
+                        ),
+                    ),
+                });
+                continue;
+            }
+            // "Annotate datapoints over time for a specific data quality statistic": the
+            // annotation belongs to the datapoint this entry addressed, so it is stored under
+            // that pair with the instant it was written — which is what every read of the
+            // datapoint reports beside its value.
+            store.annotate_data_quality_statistic(profile_id, statistic_id, value, now);
+        }
+        ::tracing::info!(
+            operation = "BatchPutDataQualityStatisticAnnotation",
+            annotated = input.inclusion_annotations.len() - failed.len(),
+            failed = failed.len(),
+            "annotated Glue data quality statistic datapoints"
+        );
+
+        Ok(BatchPutDataQualityStatisticAnnotationOutput {
+            // "A list of AnnotationError's": the entries this batch could not apply, in the
+            // order they were sent. A batch every entry of which was applied reports an EMPTY
+            // list rather than an absent one, as every other batch of this service reports its
+            // per-entry failures.
+            failed_inclusion_annotations: Some(failed),
+        })
     }
 }

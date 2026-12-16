@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataQualityStatisticAnnotations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataQualityStatisticAnnotations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataQualityStatisticAnnotations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Retrieve annotations for a data quality statistic": the datapoints of this account that
+//! carry an inclusion annotation
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::data_quality_statistic_annotations`]), one
+//! `MaxResults`-sized page at a time, newest recorded first, with a `NextToken` that resumes
+//! the walk.
+//!
+//! A datapoint carries an annotation once a write has annotated it — the batch write that
+//! named that datapoint, or the profile write that annotated "all datapoints for a Profile" —
+//! so this listing reports exactly what the statistics listing reports as a datapoint's
+//! `InclusionAnnotation`, beside the instant the statistic itself was recorded. Each criterion
+//! the request names NARROWS that set and one it leaves out narrows nothing: the `ProfileId`
+//! and the `StatisticId` to the datapoints recorded under them, the `TimestampFilter` to the
+//! instant window it describes.
+//!
+//! Reporting only, apart from the terminal status the clock had already made the evaluation
+//! runs due — a run that finished is what records a profile's datapoints, so the listing
+//! materialises what the clock owed before it reads. An id outside the grammar the service
+//! mints one with names nothing that could ever exist, so it is the modelled
+//! `InvalidInputException` rather than an empty page; a well-formed id nothing has annotated a
+//! datapoint under is an empty page, because this operation models no miss.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -74,6 +88,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The largest page `MaxResults` accepts, from the member's own range
+/// (`ListDataQualityStatisticAnnotationsRequest$MaxResults`, `PageSize` range 1..1000) — and so
+/// the page size for a request that names none, because the model documents no other default
+/// for it.
+const MAX_PAGE_SIZE: i32 = 1_000;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -144,18 +164,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataQualityStatisticAnnotations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataQualityStatisticAnnotationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataQualityStatisticAnnotations"))
+        // The annotated datapoints of this account live in one per-account namespace, so
+        // nothing here depends on the request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                ListDataQualityStatisticAnnotationsErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let invalid_input = |message: String| {
+            ListDataQualityStatisticAnnotationsError::from(
+                ListDataQualityStatisticAnnotationsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                ),
+            )
+        };
+        // Each id is read against ITS OWN grammar and refused naming the member that failed,
+        // exactly as the statistics listing beside this one reads the same two ids: a value
+        // outside the grammar names nothing that could ever exist, so it is a malformed request
+        // rather than a page with nothing on it. The `StatisticId` is read first, which is the
+        // order the input lists the two members in.
+        if let Some(statistic_id) = input.statistic_id.as_deref() {
+            if !crate::state::is_data_quality_statistic_id(statistic_id) {
+                return Err(invalid_input(
+                    crate::state::messages::invalid_data_quality_statistic_id(),
+                ));
+            }
+        }
+        if let Some(profile_id) = input.profile_id.as_deref() {
+            if !crate::state::is_data_quality_profile_id(profile_id) {
+                return Err(invalid_input(
+                    crate::state::messages::invalid_data_quality_profile_id(),
+                ));
+            }
+        }
+
+        // "The maximum number of results to return in this request" (`MaxResults`, range
+        // 1..1000). Absent, the page is the largest the model accepts for it; the clamp
+        // re-states that range here so the page size is never 0 even if the boundary validator
+        // ever stops enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        let mut store = state.lock();
+        // A datapoint exists from the instant the run that measured it finished, which the
+        // clock had already made due whether or not anybody asked — so the listing materialises
+        // the statuses the clock owed before it reads, exactly as the listing of the datapoints
+        // themselves does. Nothing else here writes.
+        store.settle_due_data_quality_ruleset_evaluation_runs(::std::time::SystemTime::now());
+
+        let timestamp_filter = input.timestamp_filter.as_ref();
+        let ordered = store.data_quality_statistic_annotations(
+            input.profile_id.as_deref(),
+            input.statistic_id.as_deref(),
+            timestamp_filter.and_then(|filter| filter.recorded_before.as_ref()),
+            timestamp_filter.and_then(|filter| filter.recorded_after.as_ref()),
+        );
+
+        // The token is OPAQUE and bound to THIS listing ([`crate::state::pagination`]): it
+        // names the position of the last annotation of the previous page, so the page resumes
+        // at the first annotation ordered strictly after it, and a value this store did not
+        // issue for this listing names no position at all and is refused rather than resolved
+        // against a key that happens to sort somewhere.
+        let token_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[
+                input.profile_id.as_deref().unwrap_or_default(),
+                input.statistic_id.as_deref().unwrap_or_default(),
+            ],
+        );
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(invalid_input(
+                        crate::state::messages::INVALID_DATA_QUALITY_PAGINATION_TOKEN.to_string(),
+                    ));
+                };
+                ordered.partition_point(|(key, _)| key.as_str() >= cursor.as_str())
+            }
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let page: Vec<&(String, StatisticAnnotation)> =
+            ordered.iter().skip(start).take(page_size).collect();
+        let end = start.saturating_add(page.len());
+
+        Ok(ListDataQualityStatisticAnnotationsOutput {
+            // "A list of StatisticAnnotation applied to the Statistic": element for element the
+            // annotations the store holds over the datapoints the criteria admit. An account
+            // holding no annotated datapoint among them has an EMPTY listing rather than an
+            // absent one.
+            annotations: Some(
+                page.iter()
+                    .map(|(_, annotation)| annotation.clone())
+                    .collect(),
+            ),
+            // "A pagination token to retrieve the next set of results": it names the last
+            // annotation of the page, taken from the page itself so there is no index
+            // arithmetic to underflow on an empty page, and is absent once the page reaches the
+            // end of the listing.
+            next_token: if end < ordered.len() {
+                page.last().map(|(key, _)| {
+                    crate::state::encode_page_token(&store.page_tokens, &token_scope, key)
+                })
+            } else {
+                None
+            },
+        })
     }
 }

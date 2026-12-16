@@ -3079,6 +3079,63 @@ pub fn data_quality_profile_not_found(profile_id: &str) -> String {
 pub const DATA_QUALITY_MODEL_HAS_NO_STATISTICS: &str =
     "The profile holds no statistics to train a model on.";
 
+/// `BatchPutDataQualityStatisticAnnotation` for an entry that leaves out one of the two ids
+/// addressing the datapoint it annotates.
+///
+/// NOT recorded: the sentence states the requirement the operation documents for its input —
+/// "the API requires both profileID and statisticID as part of the InclusionAnnotation input"
+/// — over the member names the request itself spells, so one wording answers every entry
+/// missing either id. The refusal is the operation's modelled `InvalidInputException`, because
+/// an entry that names no datapoint addresses nothing that could exist rather than missing a
+/// datapoint that does.
+pub const INCLUSION_ANNOTATION_REQUIRES_BOTH_IDS: &str =
+    "Invalid InclusionAnnotations: each entry must contain both ProfileId and StatisticId";
+
+/// `BatchPutDataQualityStatisticAnnotation` for an entry naming no annotation to apply.
+///
+/// NOT recorded, and the same class as the sentence above over the third member of an entry:
+/// there is nothing to write for an entry that states no `InclusionAnnotationValue`, so the
+/// request is malformed rather than a write of nothing.
+pub const INCLUSION_ANNOTATION_REQUIRES_A_VALUE: &str =
+    "Invalid InclusionAnnotations: each entry must contain an InclusionAnnotation";
+
+/// `BatchPutDataQualityStatisticAnnotation` whose entries name more than one statistic.
+///
+/// NOT recorded: the sentence states the requirement the operation documents for its input —
+/// "if there are multiple InclusionAnnotations, the list must refer to a single statisticId
+/// across multiple profileIds" (`BatchPutDataQualityStatisticAnnotationRequest$InclusionAnnotations`)
+/// — and names nothing of the request, so one wording answers every batch that spans two
+/// statistics.
+pub const INCLUSION_ANNOTATIONS_SPAN_ONE_STATISTIC: &str =
+    "Invalid InclusionAnnotations: the list must refer to a single StatisticId across multiple \
+     ProfileIds";
+
+/// `AnnotationError$FailureReason` of a batch annotation entry whose datapoint this account
+/// does not hold.
+///
+/// RECORDED template: the fixed text states that no datapoint was found, and its two variable
+/// parts are the two ids the entry itself addressed the datapoint by, in the order the
+/// sentence names them. One wording answers every entry that resolves to no datapoint —
+/// whether nothing of this account minted the profile or the profile holds no datapoint of
+/// that statistic — because an entry addresses ONE datapoint and it is the datapoint that was
+/// not found. It is reported in `FailedInclusionAnnotations` beside the entry's own two ids
+/// rather than refusing the whole batch, because the output models a failure per entry.
+pub fn data_quality_statistic_datapoint_not_found(statistic_id: &str, profile_id: &str) -> String {
+    format!("No datapoint found for statisticId {statistic_id} and profileId {profile_id}")
+}
+
+/// `BatchPutDataQualityStatisticAnnotation` that would make this account hold more datapoint
+/// annotations than it keeps ([`super::MAX_DATA_QUALITY_STATISTIC_ANNOTATIONS`]).
+///
+/// NOT recorded, because the ceiling is this emulator's own capacity rather than an AWS quota:
+/// the sentence follows the wording of the other capacity refusals of this crate
+/// ([`column_statistics_limit_exceeded`]) and states the ceiling that was reached. The refusal
+/// is the operation's modelled `ResourceNumberLimitExceededException`, so a write that cannot
+/// be kept is reported rather than answered as a success that persisted nothing.
+pub fn data_quality_statistic_annotation_limit_exceeded(limit: usize) -> String {
+    format!("the account already holds the maximum of {limit} data quality statistic annotations")
+}
+
 /// A data quality run start, and the data quality listings that FILTER by a data source,
 /// whose `DataSource` carries neither kind of Glue table.
 ///

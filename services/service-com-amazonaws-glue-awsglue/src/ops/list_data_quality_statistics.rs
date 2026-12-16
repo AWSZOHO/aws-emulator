@@ -283,11 +283,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListDataQualityStatisticsOutput {
             // "A StatisticSummaryList": element for element what the store holds, projected as
-            // the statistics surface reports one. An account holding no datapoint the criteria
-            // admit has an EMPTY listing rather than an absent one.
+            // the statistics surface reports one, each carrying the annotation written over
+            // that datapoint. An account holding no datapoint the criteria admit has an EMPTY
+            // listing rather than an absent one.
             statistics: Some(
                 page.iter()
-                    .map(|(_, stored)| stored.to_statistic_summary())
+                    .map(|(_, stored)| {
+                        stored.to_statistic_summary(store.stored_statistic_annotation(stored))
+                    })
                     .collect(),
             ),
             // "A pagination token to request the next page of results": it names the last
