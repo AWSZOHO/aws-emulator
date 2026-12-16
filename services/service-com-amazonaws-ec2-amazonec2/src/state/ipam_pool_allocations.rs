@@ -30,7 +30,7 @@ use super::*;
 pub const IPAM_POOL_ALLOCATION_ID_PREFIX: &str = "ipam-pool-alloc";
 
 /// How many lowercase hexadecimal digits an `IpamPoolAllocation$IpamPoolAllocationId` carries
-/// after [`IPAM_POOL_ALLOCATION_ID_PREFIX`].
+/// after [`IPAM_POOL_ALLOCATION_ID_PREFIX`]: 33, the width AWS mints one at.
 ///
 /// An allocation's id is not only an EC2 resource id: AWS mints it as an opaque identifier,
 /// which is wider than the 8- and 17-digit forms a resource a request names by id carries, and
@@ -306,14 +306,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// records by: the id an allocation is keyed under is an opaque identifier
     /// ([`Self::mint_ipam_pool_allocation_id`]) and carries no order of its own, so a caller
     /// told which assigned range its request meets is told about the LOWEST such range however
-    /// the records happen to be held.
+    /// the records happen to be held. The key is TOTAL — family, first address and last — so an
+    /// entry that is no block at all takes the maximal key rather than sorting ahead of every
+    /// range the pool really holds.
     pub fn ipam_pool_allocated_cidrs(&self, pool_id: &str) -> Vec<String> {
         let mut assigned: Vec<String> = self
             .ipam_pool_allocation_records(pool_id)
             .into_iter()
             .filter_map(|record| record.view.cidr.clone())
             .collect();
-        assigned.sort_by_key(|block| cidr_block_bounds(block).map(|(_, first, _)| first));
+        assigned.sort_by_key(|block| cidr_block_bounds(block).unwrap_or((true, u128::MAX, u128::MAX)));
         assigned
     }
 
@@ -347,6 +349,10 @@ impl ComAmazonawsEc2Amazonec2State {
         if let Some(held) = self
             .ipam_pool_allocated_cidrs(pool_id)
             .into_iter()
+            // The range a refusal NAMES is the lowest-addressed assigned range the requested one
+            // meets: the reader above hands its ranges back in address order, so taking the FIRST
+            // overlap makes the sentence a function of the space the pool has assigned rather
+            // than of the order its allocations happen to be stored in.
             .find(|held| cidr_blocks_overlap(held, cidr))
         {
             return Err(invalid_parameter_value(format!(
