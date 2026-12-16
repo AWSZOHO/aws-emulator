@@ -22,16 +22,19 @@
 //!   written, so the serializer neither appends a terminator nor strips one the template
 //!   states;
 //! * a served gateway response ENDS at the rendered document for every refusal class the
-//!   stage renders a body for, whatever the sentence takes from the REQUEST — the route and
-//!   the verb of the class that names what was looked for — under both renderings.
+//!   stage renders a body for — including the `401` a `TOKEN` authorizer's own
+//!   `identityValidationExpression` takes before anything is invoked — whatever the sentence
+//!   takes from the REQUEST (the route and the verb of the class that names what was looked
+//!   for), under both renderings.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 
+use crate::authorizer_lifecycle::created_authorizer;
 use crate::execute_api_data_plane::{
     deploy, integration_response, method_response, put_integration, put_method,
 };
-use crate::rest_api_lifecycle::{create_api, resource_under, Gateway};
+use crate::rest_api_lifecycle::{create_api, resource_under, string_member, Gateway};
 use crate::stage_edge_admission::invoke_bytes;
 use crate::stage_internal_error_class::{
     authorizer, not_a_function_uri, IDENTITY_HEADER, IDENTITY_VALUE,
@@ -252,6 +255,56 @@ pub(crate) async fn gated_route(gateway: &Gateway, api: &str, root: &str, route:
         &not_a_function_uri(),
     )
     .await;
+    gate_route_with(gateway, api, root, route, &authorizer).await;
+}
+
+/// The `identityValidationExpression` the validated gate below declares: one scheme, a space
+/// and one or more unaccented alphanumerics, anchored at both ends — which the identity value
+/// the other gated rows present ([`IDENTITY_VALUE`]) does not match.
+const VALIDATION_EXPRESSION: &str = "^Bearer [A-Za-z0-9]+$";
+
+/// The same gated `GET`, behind a `TOKEN` authorizer that also declares
+/// [`VALIDATION_EXPRESSION`] as its `identityValidationExpression`: "it will invoke the
+/// authorizer's Lambda function when there is a match. Otherwise, it will return a 401
+/// Unauthorized response without calling the Lambda function"
+/// (`smithy_query(query="doc", shape="Authorizer", member="identityValidationExpression")`).
+///
+/// The authorizer names no function to invoke, so WHICH of the two refusals a row earns is
+/// what tells the expression's own filter apart from the invocation behind it: a token it
+/// rejects is answered the `401`, and a token it admits reaches the invocation and earns the
+/// class that produced no decision.
+async fn validated_gated_route(gateway: &Gateway, api: &str, root: &str, route: &str) {
+    let created = created_authorizer(
+        gateway,
+        api,
+        &format!("CreateAuthorizer({route}-authorizer)"),
+        json!({
+            "name": format!("{route}-authorizer"),
+            "type": "TOKEN",
+            "identitySource": format!("method.request.header.{IDENTITY_HEADER}"),
+            "identityValidationExpression": VALIDATION_EXPRESSION,
+            "authorizerUri": not_a_function_uri(),
+        }),
+    )
+    .await;
+    let authorizer = string_member(
+        &created,
+        "id",
+        &format!("CreateAuthorizer({route}-authorizer)"),
+    );
+    gate_route_with(gateway, api, root, route, &authorizer).await;
+}
+
+/// The METHOD half of a gated route: a `GET` on `route` whose `authorizationType` is `CUSTOM`
+/// and whose `authorizerId` is `authorizer`, with a `MOCK` integration behind it — so what a
+/// call to it is answered with is decided by the authorizer alone.
+async fn gate_route_with(
+    gateway: &Gateway,
+    api: &str,
+    root: &str,
+    route: &str,
+    authorizer: &str,
+) {
     let resource = resource_under(gateway, api, root, route).await;
     put_method(
         gateway,
@@ -588,8 +641,10 @@ async fn framing_api(gateway: &Gateway, name: &str, customized: bool) -> String 
     // row addresses.
     resource_under(gateway, &api, &item, "pages").await;
     // A `CUSTOM`-authorized route whose authorizer names no function to invoke, stood up
-    // through the one helper the sibling tables use for it.
+    // through the one helper the sibling tables use for it, and the same gate behind an
+    // authorizer that validates the incoming token first.
     gated_route(gateway, &api, &root, "gated", "TOKEN").await;
+    validated_gated_route(gateway, &api, &root, "validated-gate").await;
     if customized {
         customize(
             gateway,
@@ -611,12 +666,14 @@ async fn framing_api(gateway: &Gateway, name: &str, customized: bool) -> String 
 /// What these rows add to the two tables above is the class whose sentence HAS variable parts
 /// — the route and the verb looked for, read off the request — under both renderings, which no
 /// other case asserts byte for byte. They span: the refusal class and status (404 for a route
-/// the stage holds a resource but no method for, 401 for a call whose identity source is
-/// absent, 500 for a call its authorizer produced no decision for), the SHAPE of the rendered
-/// message (a sentence built from the request, a fixed sentence, and the JSON literal `null`
-/// of a class the gateway sets no message for), which RENDERING produced the body (the
-/// response type's own default template and a developer's customization of it), and — across
-/// the not-found rows — the route's depth and the verb asked of it.
+/// the stage holds a resource but no method for, 401 for a call no authorizer admitted,
+/// 500 for a call its authorizer produced no decision for), WHY the 401 was taken (an identity
+/// source the request did not carry, and an identity the authorizer's own
+/// `identityValidationExpression` rejects — each way one token can fail one expression), the
+/// SHAPE of the rendered message (a sentence built from the request, a fixed sentence, and the
+/// JSON literal `null` of a class the gateway sets no message for), which RENDERING produced
+/// the body (the response type's own default template and a developer's customization of it),
+/// and — across the not-found rows — the route's depth and the verb asked of it.
 #[tokio::test]
 async fn every_served_gateway_response_body_ends_at_the_rendered_document() {
     let gateway = Gateway::new();
@@ -680,6 +737,52 @@ async fn every_served_gateway_response_body_ends_at_the_rendered_document() {
             extra: &[],
             status: 401,
             body: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Framing {
+            // The authorizer's own FIRST filter: a token its `identityValidationExpression`
+            // does not match is refused `401` with its function never asked — which is what
+            // tells this row from the admitted one below, since the authorizer names no
+            // function to invoke and a call that DID reach it earns the `500` instead.
+            name: "a token the authorizer's validation expression rejects by its scheme",
+            customized: false,
+            route: "validated-gate",
+            verb: "GET",
+            signed: false,
+            extra: &[(IDENTITY_HEADER, "Basic abc123")],
+            status: 401,
+            body: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Framing {
+            name: "a token the expression rejects by the case of its scheme",
+            customized: false,
+            route: "validated-gate",
+            verb: "GET",
+            signed: false,
+            extra: &[(IDENTITY_HEADER, "bearer abc123")],
+            status: 401,
+            body: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Framing {
+            name: "a token carrying a character the expression's class excludes",
+            customized: false,
+            route: "validated-gate",
+            verb: "GET",
+            signed: false,
+            extra: &[(IDENTITY_HEADER, "Bearer abc 123")],
+            status: 401,
+            body: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Framing {
+            // A token the SAME expression admits: it reaches the invocation, which this
+            // authorizer has no function for, so the body is that class's own.
+            name: "a token the expression admits, which reaches the authorizer",
+            customized: false,
+            route: "validated-gate",
+            verb: "GET",
+            signed: false,
+            extra: &[(IDENTITY_HEADER, "Bearer abc123")],
+            status: 500,
+            body: r#"{"message":null}"#.to_string(),
         },
         Framing {
             // The same writer, rendering the developer's template instead of the response
