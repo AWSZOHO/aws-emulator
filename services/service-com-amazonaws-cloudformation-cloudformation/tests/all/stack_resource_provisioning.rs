@@ -50,11 +50,36 @@ impl S3Answer {
 }
 
 /// Drive one S3 request through the same router, signed for `s3` the way a client's SDK
-/// signs it (the harness verifies no signature, exactly as the emulator runs by default).
+/// signs it (the harness verifies no signature, exactly as the emulator runs by default),
+/// presenting the account's own published credential.
 ///
 /// This crate's ONE S3 caller: a stack's buckets are read back as a client reads them.
 pub(crate) async fn s3(
     router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> S3Answer {
+    s3_as(
+        router,
+        crate::harness::AMBIENT_ACCESS_KEY_ID,
+        method,
+        path,
+        body,
+    )
+    .await
+}
+
+/// [`s3`] signed with `access_key_id`, which is what says WHO the request speaks for: the
+/// emulator reads the calling principal off the credential scope, exactly as it does for a
+/// client's own SDK.
+///
+/// The same single caller, parameterised rather than copied, for the suite that decides what a
+/// SESSION of a role may do with a staging bucket
+/// ([`crate::toolkit_session_publishes_and_deploys_its_staged_template`]).
+pub(crate) async fn s3_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
     method: &str,
     path: &str,
     body: &[u8],
@@ -66,7 +91,7 @@ pub(crate) async fn s3(
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/s3/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/s3/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )

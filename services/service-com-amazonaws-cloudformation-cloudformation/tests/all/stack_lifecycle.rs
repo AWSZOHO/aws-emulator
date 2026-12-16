@@ -94,6 +94,37 @@ pub(crate) fn form_encode(value: &str) -> String {
     out
 }
 
+/// One awsQuery call to AWS STS over the same router, answered with the HTTP status and the
+/// XML body.
+///
+/// The ONE STS caller of this crate's suites, beside [`iam`]: a suite that decides something
+/// about an assumed-role SESSION mints that session through this service's own `AssumeRole`,
+/// so the calling convention is written once here rather than in each such suite.
+pub(crate) async fn sts(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version=2011-06-15");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("sts.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed STS request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8_lossy(response.body()).to_string();
+    (status, body)
+}
+
 /// One awsQuery call to IAM over the same router, answered with the HTTP status and the XML
 /// body.
 ///
