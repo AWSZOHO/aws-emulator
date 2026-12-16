@@ -2,17 +2,20 @@
 
 //! What a submitted DASH manifest configuration is judged against before an origin endpoint
 //! is stored with it: the members that only a DVB-DASH manifest carries against the
-//! manifest's own profile list, and the fixed `availabilityStartTime` against the
-//! granularity and the range that member's own doc states.
+//! manifest's own profile list, the fixed `availabilityStartTime` against the granularity
+//! and the range that member's own doc states, the UTC timing block's source against the
+//! mode beside it, the period triggers against each other, and the minimum update period
+//! against the segment target duration the SAME write materialises for the endpoint.
 //!
 //! The sibling of [`super::manifest_filters`] and [`super::manifest_start_tag`], and the
-//! same CLASS of rule: each member's own doc states a requirement the request boundary
-//! cannot express — one relates the member to ANOTHER member of the same manifest, and the
-//! other states a granularity and a range no constraint trait can carry on a timestamp — so
-//! both are the handler's to read, and the model names a `ValidationExceptionType` for the
-//! first. Both writers of an endpoint's manifest set (`CreateOriginEndpoint` and
-//! `UpdateOriginEndpoint`) read this one reading, so the two cannot disagree about which
-//! DASH manifests an endpoint can be stored with.
+//! same CLASS of rule: each member's own doc or the model's own
+//! `ValidationExceptionType` states a requirement the request boundary cannot express —
+//! some relate the member to ANOTHER member of the same manifest, one states a granularity
+//! and a range no constraint trait can carry on a timestamp, and one relates a manifest
+//! member to a value the write itself settles for the endpoint — so all of them are the
+//! handler's to read. Both writers of an endpoint's manifest set (`CreateOriginEndpoint`
+//! and `UpdateOriginEndpoint`) read this one reading, so the two cannot disagree about
+//! which DASH manifests an endpoint can be stored with.
 
 use super::*;
 
@@ -247,5 +250,152 @@ pub fn dash_availability_start_time_violation(
             // `refusals::validation_exception_type`).
             "MEMBER_INVALID",
         ))
+    })
+}
+
+/// The one `DashUtcTimingMode` value that carries the UTC time in the manifest itself
+/// instead of naming a server for the player to read it from — the DIRECT mode the model's
+/// discriminator names. The enum declares `HTTP_HEAD`, `HTTP_ISO`, `HTTP_XSDATE` and this
+/// one (`smithy_query(query="shape", shape="DashUtcTimingMode")`), so every OTHER value is
+/// a method for fetching the time from a source.
+const DIRECT_UTC_TIMING_MODE: &str = "UTC_DIRECT";
+
+/// The member path, relative to its manifest, the UTC timing block is at — the structure
+/// that holds both members the rule below relates, which is what its refusal names.
+const UTC_TIMING_MEMBER: &str = "utcTiming";
+
+/// The `ValidationExceptionType` a DASH manifest whose timing mode carries the time itself
+/// and is given a timing source as well is refused with, from the model's
+/// `ValidationExceptionType` enum.
+pub const VALIDATION_DIRECT_MODE_WITH_TIMING_SOURCE: &str = "DIRECT_MODE_WITH_TIMING_SOURCE";
+
+/// The `ValidationExceptionType` a DASH manifest whose timing mode reads the time from a
+/// source it was given none of is refused with, from the same enum.
+pub const VALIDATION_TIMING_SOURCE_MISSING: &str = "TIMING_SOURCE_MISSING";
+
+/// The first UTC timing block a request carries whose timing mode and timing source
+/// disagree, as the modeled `ValidationException` to answer it with, or `None` when every
+/// submitted block names a source exactly when its mode needs one.
+///
+/// `DashUtcTiming` tells a player how to synchronise to UTC wall-clock time, and its two
+/// members answer that together: `TimingSource` is "the method that the player uses to
+/// synchronize to coordinated universal time (UTC) wall clock time", so a mode that reads
+/// the time from a source cannot be served without one, and the one mode that publishes the
+/// time in the MPD itself ([`DIRECT_UTC_TIMING_MODE`]) has nothing to read a source for.
+/// The model names a discriminator for each half — `TIMING_SOURCE_MISSING` and
+/// `DIRECT_MODE_WITH_TIMING_SOURCE` — so a block whose halves disagree is refused rather
+/// than stored and echoed by every later read. A block that names no mode at all relates
+/// nothing, so this rule constrains neither of its members.
+pub fn dash_utc_timing_violation(
+    submitted: &[SubmittedDashManifest<'_>],
+) -> Option<ValidationException> {
+    submitted.iter().find_map(|entry| {
+        let timing = entry.manifest.utc_timing.as_ref()?;
+        let mode = timing.timing_mode.as_deref()?;
+        let names_source = timing.timing_source.is_some();
+        let (requirement, exception_type) = if mode == DIRECT_UTC_TIMING_MODE {
+            names_source.then_some((
+                "Member must not name a timing source when its timing mode carries the UTC \
+                 time in the manifest itself",
+                VALIDATION_DIRECT_MODE_WITH_TIMING_SOURCE,
+            ))
+        } else {
+            (!names_source).then_some((
+                "Member must name a timing source when its timing mode reads the UTC time \
+                 from one",
+                VALIDATION_TIMING_SOURCE_MISSING,
+            ))
+        }?;
+        Some(validation_failed(
+            &entry.member_path(UTC_TIMING_MEMBER),
+            &format!("{requirement}. {CHECK_THE_VALUE}"),
+            exception_type,
+        ))
+    })
+}
+
+/// The `DashPeriodTrigger` value that names no trigger at all — "Leave this value empty to
+/// indicate that the manifest is contained all in one period"
+/// (`smithy_query(query="shape", shape="DashPeriodTrigger")` declares `AVAILS`,
+/// `DRM_KEY_ROTATION`, `SOURCE_CHANGES`, `SOURCE_DISRUPTIONS` and this one).
+const PERIOD_TRIGGER_NONE: &str = "NONE";
+
+/// The member path, relative to its manifest, the period trigger list is at.
+const PERIOD_TRIGGERS_MEMBER: &str = "periodTriggers";
+
+/// The `ValidationExceptionType` a period trigger list that asks for one period and for a
+/// period break at once is refused with, from the model's `ValidationExceptionType` enum.
+pub const VALIDATION_PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES: &str =
+    "PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES";
+
+/// The first period trigger list a request carries that names no trigger together with a
+/// trigger, as the modeled `ValidationException` to answer it with, or `None` when every
+/// submitted list either names [`PERIOD_TRIGGER_NONE`] alone or names it not at all.
+///
+/// `PeriodTriggers` is the set of events the packager starts a new MPD period at, and
+/// `NONE` is the member's way of spelling "no event at all" — the manifest is "contained
+/// all in one period". A list that names it beside a trigger therefore asks for one period
+/// and for a period break at the same time, which is why the model names
+/// `PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES`, so it is refused rather than
+/// stored and echoed by every later read.
+pub fn dash_period_triggers_violation(
+    submitted: &[SubmittedDashManifest<'_>],
+) -> Option<ValidationException> {
+    submitted.iter().find_map(|entry| {
+        let triggers = entry.manifest.period_triggers.as_deref()?;
+        let names_none = triggers.iter().any(|trigger| trigger == PERIOD_TRIGGER_NONE);
+        let names_a_trigger = triggers.iter().any(|trigger| trigger != PERIOD_TRIGGER_NONE);
+        (names_none && names_a_trigger).then(|| {
+            validation_failed(
+                &entry.member_path(PERIOD_TRIGGERS_MEMBER),
+                &format!(
+                    "Member must not name {PERIOD_TRIGGER_NONE} together with another \
+                     period trigger. {CHECK_THE_VALUE}"
+                ),
+                VALIDATION_PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES,
+            )
+        })
+    })
+}
+
+/// The member path, relative to its manifest, the minimum update period is at.
+const MIN_UPDATE_PERIOD_MEMBER: &str = "minUpdatePeriodSeconds";
+
+/// The `ValidationExceptionType` a minimum update period shorter than the endpoint's
+/// segment target duration is refused with, from the model's `ValidationExceptionType`
+/// enum.
+pub const VALIDATION_UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION: &str =
+    "UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION";
+
+/// The first minimum update period a request carries that is shorter than the endpoint's
+/// segment target duration, as the modeled `ValidationException` to answer it with, or
+/// `None` when every submitted period is at least that long.
+///
+/// `MinUpdatePeriodSeconds` is the "minimum amount of time (in seconds) that the player
+/// should wait before requesting updates to the manifest", and a refetch can only ever
+/// reveal new content once a whole segment has been packaged, so a period shorter than the
+/// endpoint's segment target duration asks every player to refetch a manifest that cannot
+/// have changed — which is why the model names
+/// `UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION`. The duration compared against is the one
+/// the SAME write materialises for the endpoint
+/// ([`materialized_segment_duration_seconds`]), whether the request named it or the service
+/// applied its own, exactly as [`start_tag_time_offset_violation`] reads it, so a refused
+/// period and a stored one cannot disagree about the endpoint's segment duration.
+pub fn dash_min_update_period_violation(
+    segment_duration_seconds: i32,
+    submitted: &[SubmittedDashManifest<'_>],
+) -> Option<ValidationException> {
+    submitted.iter().find_map(|entry| {
+        let period = entry.manifest.min_update_period_seconds?;
+        (period < segment_duration_seconds).then(|| {
+            validation_failed(
+                &entry.member_path(MIN_UPDATE_PERIOD_MEMBER),
+                &format!(
+                    "Member must have value greater than or equal to the segment target \
+                     duration. {CHECK_THE_VALUE}"
+                ),
+                VALIDATION_UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION,
+            )
+        })
     })
 }

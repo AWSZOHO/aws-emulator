@@ -75,6 +75,15 @@
 //!   manifest duration and the segment target duration this update materialises state
 //!   (`START_TAG_TIME_OFFSET_INVALID`) — off the rule the create reads
 //!   ([`crate::state::start_tag_time_offset_violation`]);
+//! * a DASH manifest whose UTC timing block names a timing source its timing mode cannot
+//!   use or leaves one out where the mode needs it (`DIRECT_MODE_WITH_TIMING_SOURCE`,
+//!   `TIMING_SOURCE_MISSING`), whose period triggers ask for one period and a period break
+//!   at once (`PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES`), or whose minimum
+//!   update period is shorter than the segment target duration this update materialises
+//!   (`UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION`) — off the rules the create reads
+//!   ([`crate::state::dash_utc_timing_violation`],
+//!   [`crate::state::dash_period_triggers_violation`],
+//!   [`crate::state::dash_min_update_period_violation`]);
 //! * a manifest set that one of the endpoint's own harvest jobs could no longer harvest —
 //!   a 409 `ConflictException` / `RESOURCE_IN_USE`
 //!   ([`crate::state::harvested_manifest_in_use`]), because the stored job's
@@ -529,9 +538,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // The DASH family's own per-manifest rules, off the reading the create reads: the
         // members only a DVB-DASH manifest carries against the replacement manifest's own
-        // profile list, and a fixed availability start time against the granularity and the
-        // range its member's doc states — so one write cannot store a DASH manifest the
-        // other would refuse.
+        // profile list, a fixed availability start time against the granularity and the
+        // range its member's doc states, the UTC timing block's source against the mode
+        // beside it, and the period triggers against each other — so one write cannot store
+        // a DASH manifest the other would refuse.
         let submitted_dash = crate::state::submitted_dash_manifests(input.dash_manifests.as_deref());
         if let Some(rejection) = crate::state::dash_dvb_profile_violation(&submitted_dash) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
@@ -539,6 +549,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) =
             crate::state::dash_availability_start_time_violation(now, &submitted_dash)
         {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) = crate::state::dash_utc_timing_violation(&submitted_dash) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) = crate::state::dash_period_triggers_violation(&submitted_dash) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
 
@@ -693,6 +709,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) = crate::state::start_tag_time_offset_violation(
             crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
             &submitted_start_tags,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And a DASH manifest's minimum update period, against that same materialised
+        // segment target duration — off the rule the create reads, so one write cannot store
+        // a period the other would refuse.
+        if let Some(rejection) = crate::state::dash_min_update_period_violation(
+            crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
+            &submitted_dash,
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }

@@ -92,12 +92,16 @@ fn iso(secs: i64) -> String {
 
 /// A `CreateOriginEndpoint` / `UpdateOriginEndpoint` body publishing `manifests` as the
 /// endpoint's DASH manifest set. CMAF is a container type that serves the DASH family.
-fn endpoint_with_dash(manifests: Value) -> Value {
+pub(crate) fn endpoint_with_dash(manifests: Value) -> Value {
     json!({"ContainerType": "CMAF", "DashManifests": manifests})
 }
 
 /// What a write carrying the row's configuration must answer.
-enum Expected {
+///
+/// `pub(crate)` with [`Case`], [`drive`], [`endpoint_with_dash`] and [`dash_member`]: the
+/// crate's other DASH-manifest suites judge the same class of rule over the same kind of
+/// table, through both writers of an endpoint, so they drive it through this one harness.
+pub(crate) enum Expected {
     /// 200, with these JSON pointers reporting these values on every projection of the
     /// endpoint. `Value::Null` means the endpoint reports no such member.
     Stored(Vec<(String, Value)>),
@@ -111,10 +115,10 @@ enum Expected {
 }
 
 /// One row: the endpoint configuration a write submits, and what the service answers.
-struct Case {
-    label: String,
-    body: Value,
-    expected: Expected,
+pub(crate) struct Case {
+    pub(crate) label: String,
+    pub(crate) body: Value,
+    pub(crate) expected: Expected,
 }
 
 /// The `ValidationExceptionType` the model names for a DVB attribute carried without the
@@ -136,7 +140,7 @@ fn dvb_requirement(label: &str) -> String {
 
 /// The member path a DASH manifest's own member is at, as this service's validation
 /// messages spell a list element.
-fn dash_member(index: usize, member: &str) -> String {
+pub(crate) fn dash_member(index: usize, member: &str) -> String {
     format!("dashManifests.{}.member.{member}", index + 1)
 }
 
@@ -476,7 +480,7 @@ fn assert_refused(
 /// holds — exactly as it was. A stored row is asserted on the create response, on a later
 /// read, and on an update that re-submits the same configuration, so what the service stores
 /// is what every projection reports.
-async fn drive(prefix: &str, cases: Vec<Case>) {
+pub(crate) async fn drive(prefix: &str, cases: Vec<Case>) {
     let emulator = Emulator::new();
 
     for (index, case) in cases.into_iter().enumerate() {

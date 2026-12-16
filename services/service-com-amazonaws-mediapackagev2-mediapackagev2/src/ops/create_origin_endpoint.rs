@@ -61,7 +61,19 @@
 //! ([`crate::state::filter_time_delay_violation`]). A manifest's EXT-X-START time offset
 //! is judged the same way, against the manifest duration and the segment target duration
 //! this create materialises ([`crate::state::start_tag_time_offset_violation`], a 400
-//! `ValidationException` / `START_TAG_TIME_OFFSET_INVALID`). The operation is also
+//! `ValidationException` / `START_TAG_TIME_OFFSET_INVALID`). The DASH family's own
+//! per-manifest rules are read beside the request-only rules above — the DVB-DASH-only
+//! members against the manifest's profile list
+//! ([`crate::state::dash_dvb_profile_violation`]), a fixed availability start time against
+//! the granularity and range its doc states
+//! ([`crate::state::dash_availability_start_time_violation`]), a UTC timing block's source
+//! against the mode beside it ([`crate::state::dash_utc_timing_violation`],
+//! `DIRECT_MODE_WITH_TIMING_SOURCE` / `TIMING_SOURCE_MISSING`) and the period triggers
+//! against each other ([`crate::state::dash_period_triggers_violation`],
+//! `PERIOD_TRIGGERS_NONE_SPECIFIED_WITH_ADDITIONAL_VALUES`) — and the minimum update period
+//! against the segment target duration this create materialises
+//! ([`crate::state::dash_min_update_period_violation`],
+//! `UPDATE_PERIOD_SMALLER_THAN_SEGMENT_DURATION`). The operation is also
 //! `@idempotent` and
 //! binds `ClientToken` with `@idempotencyToken`: an unchanged repeat under the same token
 //! replays the endpoint it created, and a changed one is a `ConflictException` /
@@ -445,8 +457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The DASH family's own per-manifest rules, which relate members of one submitted
         // manifest and so belong with the request-only rules too: the members only a
         // DVB-DASH manifest carries are judged against that manifest's own profile list,
-        // and a fixed availability start time against the granularity and the range its
-        // member's doc states — judged at the instant this write is being made.
+        // a fixed availability start time against the granularity and the range its
+        // member's doc states — judged at the instant this write is being made — the UTC
+        // timing block's source against the mode beside it, and the period triggers against
+        // each other.
         let submitted_dash = crate::state::submitted_dash_manifests(input.dash_manifests.as_deref());
         if let Some(rejection) = crate::state::dash_dvb_profile_violation(&submitted_dash) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
@@ -455,6 +469,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::now(),
             &submitted_dash,
         ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) = crate::state::dash_utc_timing_violation(&submitted_dash) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        if let Some(rejection) = crate::state::dash_period_triggers_violation(&submitted_dash) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
 
@@ -588,6 +608,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) = crate::state::start_tag_time_offset_violation(
             crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
             &submitted_start_tags,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And a DASH manifest's minimum update period, against that same materialised
+        // segment target duration: a player asked to refetch a manifest more often than a
+        // segment is packaged would refetch a manifest that cannot have changed, so the
+        // period is refused rather than stored and reported back.
+        if let Some(rejection) = crate::state::dash_min_update_period_violation(
+            crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
+            &submitted_dash,
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
