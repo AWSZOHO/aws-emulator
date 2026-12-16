@@ -364,9 +364,14 @@ pub struct ImageApplication {
     /// "The path to the application executable in the instance"
     /// (`Application$LaunchPath`).
     pub launch_path: String,
-    /// The directory the application runs in, reported as the `WORKING_DIRECTORY` entry of
-    /// `Application$Metadata` ([`super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY`]).
-    pub working_directory: String,
+    /// "The working directory for the application" (`Application$WorkingDirectory`), and
+    /// `None` for an application whose image states none.
+    ///
+    /// The working directory is a MODELLED member of the application, so it is reported in
+    /// that member and not as an entry of `Application$Metadata`
+    /// ([`ImageApplication::reported`]), the way an account's own application reports the
+    /// one its create named ([`super::ApplicationRecord::to_application`]).
+    pub working_directory: Option<String>,
     /// The object the icon the read reports an address for is stored in.
     pub icon: S3Location,
 }
@@ -386,14 +391,18 @@ impl ImageApplication {
             // An application the image was built with is one a session can launch:
             // `Application$Enabled` is false only for one a problem took out of service.
             enabled: Some(true),
-            // The attributes that describe the application, keyed by the attribute names
-            // the model declares (`APPLICATION_ATTRIBUTE_VALUES` in
-            // `ops/types/shared_types.rs`) — reported as a map, so a reader never has to
-            // tell an absent map from one with no entries.
-            metadata: Some(::std::collections::HashMap::from([(
-                super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY.to_string(),
-                self.working_directory.clone(),
-            )])),
+            // "The working directory for the application" is a member of the application,
+            // so it is reported there; an application whose image states none reports no
+            // working directory.
+            working_directory: reported_text(self.working_directory.as_deref()),
+            // "Additional attributes that describe the application"
+            // (`Application$Metadata`): the attributes an image publishes about the
+            // application BESIDE the members above, which is what "additional" names — the
+            // working directory and the launch parameters are members of their own and are
+            // not entries of this map. A published image states no such attribute, so the
+            // map is reported and EMPTY rather than left out, so a reader never has to tell
+            // an absent map from one with no entries.
+            metadata: Some(::std::collections::HashMap::new()),
             ..Application::default()
         }
     }
@@ -511,7 +520,7 @@ struct PublishedApplication {
     /// by: the executable's own name, as the published applications report it.
     name: &'static str,
     /// The directory the application is installed in on the instance: the head of its
-    /// `Application$LaunchPath` and the directory it runs in.
+    /// `Application$LaunchPath`.
     install_directory: &'static str,
     /// The executable within that directory the launch path ends in.
     executable: &'static str,
@@ -523,13 +532,14 @@ struct PublishedApplication {
 }
 
 /// The applications AWS publishes the sample image with: a browser, a text editor, a
-/// development environment and the office suite, each installed in the image and launched
-/// from the path it was installed to.
+/// development environment and the office suite's launchers, each installed in the image
+/// and launched from the path it was installed to.
 ///
 /// PUBLISHED INVENTORY: the sample image exists to be streamed with applications already
-/// in it, so what it ships is published data of that image rather than anything an account
-/// installed — which is why the rows carry each application's own install directory and
-/// executable instead of rendering a path from its name.
+/// in it, so WHICH applications it ships, and the path each of them is installed to, are
+/// published data of that image rather than anything an account installed — which is why
+/// the rows carry each application's own install directory and executable instead of
+/// rendering a path from its name.
 const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
     PublishedApplication {
         name: "firefox",
@@ -551,51 +561,53 @@ const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
     },
     PublishedApplication {
         name: "soffice",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "soffice.exe",
-        icon: "libreoffice.png",
+        icon: "openoffice.png",
     },
     PublishedApplication {
         name: "scalc",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "scalc.exe",
-        icon: "libreoffice-calc.png",
+        icon: "openoffice-calc.png",
     },
     PublishedApplication {
         name: "sdraw",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "sdraw.exe",
-        icon: "libreoffice-draw.png",
+        icon: "openoffice-draw.png",
     },
     PublishedApplication {
         name: "simpress",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "simpress.exe",
-        icon: "libreoffice-impress.png",
+        icon: "openoffice-impress.png",
     },
     PublishedApplication {
         name: "smath",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "smath.exe",
-        icon: "libreoffice-math.png",
+        icon: "openoffice-math.png",
     },
     PublishedApplication {
         name: "swriter",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "swriter.exe",
-        icon: "libreoffice-writer.png",
+        icon: "openoffice-writer.png",
     },
     PublishedApplication {
         name: "sbase",
-        install_directory: LIBRE_OFFICE_DIRECTORY,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "sbase.exe",
-        icon: "libreoffice-base.png",
+        icon: "openoffice-base.png",
     },
 ];
 
 /// The directory the office suite's applications are installed in, shared by every one of
-/// them because they are one installation.
-const LIBRE_OFFICE_DIRECTORY: &str = r"C:\Program Files\LibreOffice\program";
+/// them because they are one installation: the suite the sample image is published with is
+/// Apache OpenOffice 4, installed under the 32-bit program files directory of the Windows
+/// Server release the image runs.
+const OFFICE_SUITE_DIRECTORY: &str = r"C:\Program Files (x86)\OpenOffice 4\program";
 
 /// The applications the sample image publishes, as the records a read renders.
 fn sample_applications() -> Vec<ImageApplication> {
@@ -607,7 +619,10 @@ fn sample_applications() -> Vec<ImageApplication> {
                 "{}\\{}",
                 published.install_directory, published.executable
             ),
-            working_directory: published.install_directory.to_string(),
+            // The catalog publishes no working directory for the applications the sample
+            // image ships: what it publishes about each of them is the path its executable
+            // is installed to, which the launch path states.
+            working_directory: None,
             icon: S3Location {
                 s3_bucket: SAMPLE_IMAGE_ASSET_BUCKET.to_string(),
                 s3_key: Some(format!(
@@ -740,12 +755,56 @@ const AGENT_VERSION_LATEST: &str = "LATEST";
 /// ([`PublishedOs::general_description_subject`]).
 const WINDOWS_DESCRIPTION_SUBJECT: &str = "AppStream image";
 
+/// Which operating system a published family runs.
+///
+/// A publication's GPU driver is published as one build per operating system, so which
+/// build a family's accelerated images carry follows from this and not from the family's
+/// name or platform token ([`GridDriverRelease`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperatingSystemKind {
+    Windows,
+    Linux,
+}
+
+/// One NVIDIA GRID driver release, as the publications that install it publish it.
+///
+/// A driver release is shipped as a SEPARATE build per operating system, each carrying its
+/// own version, so the accelerated images of one publication do not all state one version:
+/// a Windows image states the release's Windows build and a Linux image its Linux build.
+/// The two are versioned differently as well — the Windows build is published in two
+/// version components and the Linux build in three — and the member's `@pattern`
+/// `^[0-9]+(\.[0-9]+){1,2}$` admits both forms (`smithy_query(query="shape",
+/// shape="ImageSoftwareMetadata")`).
+#[derive(Debug, Clone, Copy)]
+struct GridDriverRelease {
+    /// The version the release's WINDOWS build carries, which the accelerated images of a
+    /// Windows Server family state.
+    windows: &'static str,
+    /// The version the release's LINUX build carries, which the accelerated images of a
+    /// Linux family state.
+    linux: &'static str,
+}
+
+impl GridDriverRelease {
+    /// The version of this release an image of `kind` states: the build published for that
+    /// operating system.
+    fn version(&self, kind: OperatingSystemKind) -> &'static str {
+        match kind {
+            OperatingSystemKind::Windows => self.windows,
+            OperatingSystemKind::Linux => self.linux,
+        }
+    }
+}
+
 /// One operating system the published catalog carries base images for.
 #[derive(Debug, Clone, Copy)]
 struct PublishedOs {
     /// The operating-system token a published image's name carries, and the one its
     /// published recipe's name carries (`AppStream<this>NonGraphicsRecipe`).
     token: &'static str,
+    /// Which operating system the family runs, the one the GPU driver build its
+    /// accelerated images carry is published for ([`GridDriverRelease`]).
+    kind: OperatingSystemKind,
     /// The subject of the description AWS publishes for this operating system's
     /// general-purpose base image: the words the published sentence opens with, before the
     /// clause stating what the image launches.
@@ -788,6 +847,7 @@ struct PublishedOs {
 const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     PublishedOs {
         token: "AmazonLinux2",
+        kind: OperatingSystemKind::Linux,
         general_description_subject: "AppStream amazon linux 2 image",
         graphics_description_subject: "AppStream amazon linux 2 image",
         platform: "AMAZON_LINUX2",
@@ -798,6 +858,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "RHEL8",
+        kind: OperatingSystemKind::Linux,
         general_description_subject: "AppStream redhat linux (RHEL 8) image",
         graphics_description_subject: "AppStream redhat linux image (RHEL 8)",
         platform: "RHEL8",
@@ -808,6 +869,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "RockyLinux8",
+        kind: OperatingSystemKind::Linux,
         general_description_subject: "AppStream Rocky Linux 8 image",
         graphics_description_subject: "AppStream Rocky Linux 8 image",
         platform: "ROCKY_LINUX8",
@@ -818,6 +880,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "UbuntuPro2404",
+        kind: OperatingSystemKind::Linux,
         general_description_subject: "AppStream Ubuntu Pro 24.04 image",
         graphics_description_subject: "AppStream Ubuntu Pro 24.04 image",
         platform: "UBUNTU_PRO_2404",
@@ -829,6 +892,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2016",
+        kind: OperatingSystemKind::Windows,
         general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2016",
@@ -839,6 +903,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2019",
+        kind: OperatingSystemKind::Windows,
         general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2019",
@@ -850,6 +915,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2022",
+        kind: OperatingSystemKind::Windows,
         general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2022",
@@ -860,6 +926,7 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2025",
+        kind: OperatingSystemKind::Windows,
         general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2025",
@@ -890,12 +957,14 @@ struct PublishedBatch {
     ///
     /// PUBLISHED per batch: AWS builds a batch's accelerated images from one driver
     /// release, and the batches that publish the driver's version are the ones whose
-    /// snapshot states it. The model's `ImageSoftwareMetadata$nvidiaGridDriverVersion`
-    /// doc: "The version of the NVIDIA GRID driver installed on the image. This field is
-    /// empty if no NVIDIA GRID driver is installed", and its `@pattern` is
-    /// `^[0-9]+(\.[0-9]+){1,2}$` (`smithy_query(query="shape",
+    /// snapshot states it. WHICH version of that release an image states depends on the
+    /// operating system it runs, because the release is shipped as one build per operating
+    /// system ([`GridDriverRelease`]). The model's
+    /// `ImageSoftwareMetadata$nvidiaGridDriverVersion` doc: "The version of the NVIDIA GRID
+    /// driver installed on the image. This field is empty if no NVIDIA GRID driver is
+    /// installed", and its `@pattern` is `^[0-9]+(\.[0-9]+){1,2}$` (`smithy_query(query="shape",
     /// shape="ImageSoftwareMetadata")`).
-    nvidia_grid_driver: Option<&'static str>,
+    nvidia_grid_driver: Option<GridDriverRelease>,
     /// The revision the NON-GRAPHICS recipe line published for this batch's images carried,
     /// and the one its GRAPHICS lines carried.
     ///
@@ -965,14 +1034,14 @@ const PUBLISHED_RELEASE_BATCHES: &[PublishedBatch] = &[
     },
     PublishedBatch {
         released: "2025-07-28",
-        recipe_released: "2025-05-30",
+        recipe_released: "2025-07-28",
         nvidia_grid_driver: None,
         general_recipe_revision: 8,
         graphics_recipe_revision: 7,
     },
     PublishedBatch {
         released: "2025-09-05",
-        recipe_released: "2025-07-28",
+        recipe_released: "2025-09-05",
         nvidia_grid_driver: None,
         general_recipe_revision: 9,
         graphics_recipe_revision: 8,
@@ -1017,16 +1086,20 @@ const PUBLISHED_RELEASE_BATCHES: &[PublishedBatch] = &[
     PublishedBatch {
         released: "2026-08-31",
         recipe_released: "2026-08-31",
-        nvidia_grid_driver: Some("595.91.07"),
+        nvidia_grid_driver: Some(GridDriverRelease {
+            windows: "596.36",
+            linux: "595.91.07",
+        }),
         general_recipe_revision: 13,
         graphics_recipe_revision: 12,
     },
-    // The GRID release of the publication above is the one current when this one was
-    // built, so its accelerated images carry the same driver.
     PublishedBatch {
         released: "2026-09-22",
-        recipe_released: "2026-08-31",
-        nvidia_grid_driver: Some("595.91.07"),
+        recipe_released: "2026-09-22",
+        nvidia_grid_driver: Some(GridDriverRelease {
+            windows: "596.86",
+            linux: "595.91.07",
+        }),
         general_recipe_revision: 14,
         graphics_recipe_revision: 13,
     },
@@ -1176,16 +1249,16 @@ impl PublishedImage {
         }
     }
 
-    /// The software metadata the image states: the NVIDIA GRID driver version its batch
-    /// published for its accelerated images, and nothing for an image with no such driver
-    /// installed — which is every general-purpose image, and every accelerated image of a
-    /// batch that published no driver version.
+    /// The software metadata the image states: the version of its batch's NVIDIA GRID
+    /// driver release published for the operating system this image runs, and nothing for
+    /// an image with no such driver installed — which is every general-purpose image, and
+    /// every accelerated image of a batch that published no driver release.
     fn image_software_metadata(&self) -> Option<ImageSoftwareMetadata> {
         self.accelerator?;
         self.batch
             .nvidia_grid_driver
-            .map(|version| ImageSoftwareMetadata {
-                nvidia_grid_driver_version: Some(version.to_string()),
+            .map(|release| ImageSoftwareMetadata {
+                nvidia_grid_driver_version: Some(release.version(self.os.kind).to_string()),
             })
     }
 

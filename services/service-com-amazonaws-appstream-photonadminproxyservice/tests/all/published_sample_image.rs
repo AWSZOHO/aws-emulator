@@ -12,11 +12,14 @@
 //!
 //! * an image publishes the applications it was built with: every publication of the sample
 //!   image reports its application catalog, each entry stating the name a session launches
-//!   it by, the path to its executable in the instance, its working directory, that it is
-//!   enabled and a time-limited URL its icon is fetched from — and an operating-system base
-//!   image, which ships none, reports an empty list;
+//!   it by, the path to its executable in the instance, that it is enabled and a time-limited
+//!   URL its icon is fetched from — and an operating-system base image, which ships none,
+//!   reports an empty list;
 //! * a published application states only what an image publishes about it: it is no
-//!   `Application` resource of the account, so it carries no ARN, app block or description;
+//!   `Application` resource of the account, so it carries no ARN, app block or description,
+//!   and its `Metadata` — the "additional attributes that describe the application" beside
+//!   its modelled members — carries no entry, the working directory included, which is a
+//!   modelled member of its own;
 //! * the applications are the image's own, so every form of the read — unfiltered, by name,
 //!   by ARN, by visibility — reports the same ones, in every Region;
 //! * `ImageBuilderSupported` tells a client which published images an image builder can be
@@ -50,18 +53,19 @@ const SAMPLE_IMAGE_DESCRIPTION: &str = "AppStream sample image with sample appli
 /// none of the members an account's own `Application` resource adds.
 const PUBLISHED_MEMBERS: &[&str] = &["Enabled", "IconURL", "LaunchPath", "Metadata", "Name"];
 
-/// The `ApplicationAttribute` the working directory of an application is reported under
-/// (`APPLICATION_ATTRIBUTE_WORKING_DIRECTORY` in `src/state.rs`, one of
-/// `APPLICATION_ATTRIBUTE_VALUES`).
-const WORKING_DIRECTORY: &str = "WORKING_DIRECTORY";
+/// The `ApplicationAttribute` names the model declares (`APPLICATION_ATTRIBUTE_VALUES` in
+/// `src/ops/types/shared_types.rs`): the members `UpdateApplication.AttributesToDelete`
+/// clears, each a modelled member of `Application` in its own right — so none of them is an
+/// entry of `Application$Metadata`, the map of the attributes that describe an application
+/// BESIDE its members.
+const MODELLED_ATTRIBUTES: &[&str] = &["LAUNCH_PARAMETERS", "WORKING_DIRECTORY"];
 
 /// One application the sample image publishes.
 #[derive(Debug, Clone, Copy)]
 struct PublishedApplication {
     /// The `Name` the application is published and launched under.
     name: &'static str,
-    /// The directory it is installed in on the instance: the head of its `LaunchPath`, and
-    /// the working directory it runs in.
+    /// The directory it is installed in on the instance: the head of its `LaunchPath`.
     install_directory: &'static str,
     /// The executable its `LaunchPath` ends in.
     executable: &'static str,
@@ -100,45 +104,45 @@ const PUBLISHED_APPLICATIONS: &[PublishedApplication] = &[
     },
     PublishedApplication {
         name: "soffice",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "soffice.exe",
-        icon_key: "icons/libreoffice.png",
+        icon_key: "icons/openoffice.png",
     },
     PublishedApplication {
         name: "scalc",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "scalc.exe",
-        icon_key: "icons/libreoffice-calc.png",
+        icon_key: "icons/openoffice-calc.png",
     },
     PublishedApplication {
         name: "sdraw",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "sdraw.exe",
-        icon_key: "icons/libreoffice-draw.png",
+        icon_key: "icons/openoffice-draw.png",
     },
     PublishedApplication {
         name: "simpress",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "simpress.exe",
-        icon_key: "icons/libreoffice-impress.png",
+        icon_key: "icons/openoffice-impress.png",
     },
     PublishedApplication {
         name: "smath",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "smath.exe",
-        icon_key: "icons/libreoffice-math.png",
+        icon_key: "icons/openoffice-math.png",
     },
     PublishedApplication {
         name: "swriter",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "swriter.exe",
-        icon_key: "icons/libreoffice-writer.png",
+        icon_key: "icons/openoffice-writer.png",
     },
     PublishedApplication {
         name: "sbase",
-        install_directory: r"C:\Program Files\LibreOffice\program",
+        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
         executable: "sbase.exe",
-        icon_key: "icons/libreoffice-base.png",
+        icon_key: "icons/openoffice-base.png",
     },
 ];
 
@@ -203,10 +207,12 @@ fn assert_published_applications(case: &str, image: &Value) {
             // `Application$Enabled` is false only for an application a problem took out of
             // service, so every application the image ships is enabled.
             ("Enabled", json!(true)),
-            (
-                "Metadata",
-                json!({ WORKING_DIRECTORY: published.install_directory }),
-            ),
+            // "Additional attributes that describe the application": the attributes an
+            // image publishes BESIDE the application's modelled members. A published
+            // application states none, so the map is reported and empty — and in
+            // particular it carries no entry for a modelled member such as the working
+            // directory ([`MODELLED_ATTRIBUTES`]).
+            ("Metadata", json!({})),
         ];
         for (member, expected) in rows {
             assert_eq!(
@@ -217,6 +223,18 @@ fn assert_published_applications(case: &str, image: &Value) {
         // The icon is fetched from a time-limited URL minted per read that leads back to
         // this emulator and addresses the published icon object.
         assert_icon_url(&case, application, ICON_BUCKET, published.icon_key);
+
+        // Rows: every attribute name the model declares. Each of them is a member of the
+        // application in its own right, so none is reported as an entry of the map of the
+        // attributes that describe it BESIDE its members.
+        for attribute in MODELLED_ATTRIBUTES {
+            assert_eq!(
+                application["Metadata"][attribute],
+                Value::Null,
+                "case {case:?}: {attribute} is a modelled member and not a Metadata entry, \
+                 got {application}"
+            );
+        }
 
         let members: BTreeSet<String> = application
             .as_object()

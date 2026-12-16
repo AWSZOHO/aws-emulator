@@ -23,8 +23,9 @@
 //!   publication is reported identically by both, which the image's own release date can
 //!   never state;
 //! * an accelerated image states the NVIDIA GRID driver release its batch was built with,
-//!   every accelerated image of one batch states the same one, and an image with no such
-//!   driver states no software metadata at all;
+//!   in the build published for the operating system that image runs — so the accelerated
+//!   images of one batch state one version per operating system rather than one version
+//!   between them — and an image with no such driver states no software metadata at all;
 //! * the catalog publishes the Windows Server 2016 family — its general-purpose image and
 //!   the accelerated images of the accelerators AWS publishes for it, on the days THAT
 //!   family publishes them on — so a read addressing one of them by name or by ARN is
@@ -72,13 +73,22 @@ const WINDOWS_SERVER_2016_ACCELERATORS: &[&str] = &["G4dn", "G5"];
 
 /// The GRID driver release the catalog publishes for its two newest batches
 /// (`PUBLISHED_RELEASE_BATCHES` in `src/state/images.rs`, which carries the driver release
-/// per batch), written as the member's `@pattern ^[0-9]+(\.[0-9]+){1,2}$` admits.
-const NEWEST_GRID_DRIVER: &str = "595.91.07";
+/// per batch), per batch and per operating system: a release is shipped as one build per
+/// operating system, the Windows build versioned in two components and the Linux build in
+/// three, and both forms are what the member's `@pattern ^[0-9]+(\.[0-9]+){1,2}$` admits.
+const NEWEST_GRID_DRIVERS: &[(&str, &str, &str)] = &[
+    // (batch, the Windows build, the Linux build)
+    ("08-31-2026", "596.36", "595.91.07"),
+    ("09-22-2026", "596.86", "595.91.07"),
+];
 
-/// The batches that publish that driver release, and one older batch whose published images
-/// state no driver at all.
-const BATCHES_WITH_THE_NEWEST_DRIVER: &[&str] = &["08-31-2026", "09-22-2026"];
+/// One older batch whose published images state no driver at all.
 const BATCH_WITHOUT_A_DRIVER: &str = "11-10-2025";
+
+/// The `PlatformType` prefix the Windows Server families report
+/// (`smithy_query(query="shape", shape="PlatformType")`), which is what tells a Windows
+/// image from a Linux one.
+const WINDOWS_PLATFORM_PREFIX: &str = "WINDOWS";
 
 /// The accelerator a published name carries after `Graphics-`, and `None` for a
 /// general-purpose image.
@@ -229,10 +239,10 @@ async fn an_accelerated_image_states_the_driver_release_its_batch_was_built_with
         .collect();
 
     // Rows: every image of every publication that publishes a GRID driver release, and
-    // every image of one that publishes none. The driver is published per publication, so
-    // every ACCELERATED image released in one states that same release whatever its
-    // operating system and accelerator, and a general-purpose image of the same publication
-    // states no software metadata at all.
+    // every image of one that publishes none. The driver is published per publication as
+    // one build per operating system, so every ACCELERATED image released in one states
+    // the build published for the operating system it runs, and a general-purpose image of
+    // the same publication states no software metadata at all.
     let driver_of = |image: &Value| -> Option<String> {
         image
             .get("ImageSoftwareMetadata")
@@ -241,19 +251,37 @@ async fn an_accelerated_image_states_the_driver_release_its_batch_was_built_with
     };
     let mut accelerated_of_the_newest = 0_usize;
     let mut general_of_the_newest = 0_usize;
+    let mut windows_versions: BTreeSet<String> = BTreeSet::new();
+    let mut linux_versions: BTreeSet<String> = BTreeSet::new();
     for (name, image) in &by_name {
         let date = name.rsplitn(4, '-').take(3).collect::<Vec<&str>>();
         let date = format!("{}-{}-{}", date[2], date[1], date[0]);
         let accelerated = accelerator_of(name).is_some();
-        if BATCHES_WITH_THE_NEWEST_DRIVER.contains(&date.as_str()) {
+        let windows = image["Platform"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(WINDOWS_PLATFORM_PREFIX);
+        if let Some((_, for_windows, for_linux)) = NEWEST_GRID_DRIVERS
+            .iter()
+            .find(|(batch, _, _)| *batch == date.as_str())
+        {
             if accelerated {
                 accelerated_of_the_newest += 1;
+                let expected = match windows {
+                    true => *for_windows,
+                    false => *for_linux,
+                };
                 assert_eq!(
                     driver_of(image).as_deref(),
-                    Some(NEWEST_GRID_DRIVER),
-                    "case {name:?}: expected the publication's driver {NEWEST_GRID_DRIVER:?}, \
-                     got {image}"
+                    Some(expected),
+                    "case {name:?}: expected the build of the publication's driver \
+                     published for this operating system {expected:?}, got {image}"
                 );
+                let seen = match windows {
+                    true => &mut windows_versions,
+                    false => &mut linux_versions,
+                };
+                seen.insert(expected.to_string());
             } else {
                 general_of_the_newest += 1;
                 assert!(
@@ -274,6 +302,16 @@ async fn an_accelerated_image_states_the_driver_release_its_batch_was_built_with
         accelerated_of_the_newest > 1 && general_of_the_newest > 0,
         "case \"the newest publications\": expected accelerated and general-purpose images \
          of them, got {accelerated_of_the_newest} and {general_of_the_newest}"
+    );
+    // A driver release is a separate build per operating system, so the accelerated images
+    // of these publications report Windows builds no Linux image of them reports.
+    assert!(
+        !windows_versions.is_empty()
+            && !linux_versions.is_empty()
+            && windows_versions.is_disjoint(&linux_versions),
+        "case \"the newest publications\": a driver release is built per operating system, \
+         so its Windows builds are not its Linux ones, got {windows_versions:?} and \
+         {linux_versions:?}"
     );
 
     // Every image of the catalog that states a driver states one of the modelled form:
