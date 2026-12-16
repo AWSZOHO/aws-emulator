@@ -263,8 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `PlaceId` is opaque: one this service never issued names no place, and
         // the operation models no not-found error, so it is a client-input failure.
+        // A handle stands for exactly the string a response handed out — the rule
+        // every opaque token of this service is read back under
+        // ([`crate::state::decode_opaque`]) — so the value the caller sent is looked
+        // up CHARACTER-FOR-CHARACTER, never trimmed or otherwise normalized first:
+        // a padded spelling of a handle is a handle no response ever carried.
         // The id is `@sensitive`, so the refusal names the member, not the value.
-        let place_id = input.place_id.trim();
+        let place_id = input.place_id.as_str();
         let Some((place, handle_view)) = state.resolve_place(place_id) else {
             return Err(GetPlaceErrorModeled::ValidationException(
                 crate::state::validation_exception(

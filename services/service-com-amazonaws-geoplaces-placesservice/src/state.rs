@@ -3654,6 +3654,11 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// A handle issued for a view-attributed result resolves back to that view's
     /// attribution, so a client that persists the handle it got re-reads the place
     /// as it was reported to it.
+    ///
+    /// The lookup is EXACT, as it is for every other opaque token this service
+    /// mints ([`decode_opaque`]): a handle is this service's only when it is
+    /// character-for-character one a response handed out, so no re-spelling of one
+    /// — padded, re-cased or otherwise normalized — resolves to a place.
     pub fn resolve_place(&self, place_id: &str) -> Option<(&PlaceRecord, Option<&str>)> {
         let handle = self.place_index.get(place_id)?;
         let place = self.places.get(handle.index)?;

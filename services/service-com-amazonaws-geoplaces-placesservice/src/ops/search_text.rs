@@ -310,7 +310,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resumed = match input.query_id.as_deref() {
             None => None,
             Some(query_id) => {
-                let resolved = crate::state::decode_query_id(query_id.trim());
+                // An id stands for exactly the string the Suggest response handed
+                // out, so it is read back character-for-character, with no trim:
+                // a padded spelling is an id no response of this service carried.
+                let resolved = crate::state::decode_query_id(query_id);
                 // Every member the id does not admit beside it
                 // ([`QUERY_ID_CONFLICTS`]) is reported, so a caller learns in ONE
                 // answer which fields it has to drop; the id itself is reported
