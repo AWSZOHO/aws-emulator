@@ -331,6 +331,148 @@ async fn declared_overrides_reach_the_managed_resources_and_outlive_the_resource
         .await;
 }
 
+/// The overrides a revision declares for the managed integration, used by the test below: the
+/// members of `UpdateIntegration` a client configures a quick-created api's integration with.
+fn declared_integration_overrides(timeout: u64, method: &str) -> Value {
+    json!({
+        "Description": INTEGRATION_DESCRIPTION,
+        "TimeoutInMillis": timeout,
+        "IntegrationMethod": method,
+        "PayloadFormatVersion": "1.0"
+    })
+}
+
+/// A template whose override states the integration members above, and whose revision can DROP
+/// the whole `Integration` property.
+fn integration_override_template(name: &str, integration: Option<Value>) -> String {
+    let mut overrides = json!({
+        "ApiId": { "Ref": "Api" },
+        "Route": { "OperationName": ROUTE_OPERATION_NAME, "AuthorizationType": "AWS_IAM" },
+        "Stage": {
+            "Description": STAGE_DESCRIPTION,
+            "AutoDeploy": true,
+            "StageVariables": { STAGE_VARIABLE.0: STAGE_VARIABLE.1 },
+            "DefaultRouteSettings": { "ThrottlingBurstLimit": 11 }
+        }
+    });
+    if let Some(integration) = integration {
+        overrides["Integration"] = integration;
+    }
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Resources": {
+            "Api": {
+                "Type": "AWS::ApiGatewayV2::Api",
+                "Properties": {
+                    "Name": name,
+                    "ProtocolType": "HTTP",
+                    "Target": QUICK_CREATE_TARGET
+                }
+            },
+            "Overrides": {
+                "Type": "AWS::ApiGatewayV2::ApiGatewayManagedOverrides",
+                "Properties": overrides
+            }
+        },
+        "Outputs": { "ApiId": { "Value": { "Ref": "Api" } } }
+    })
+    .to_string()
+}
+
+/// RULE: every member a declaration overrides a managed resource with reaches it through that
+/// resource's own patch — and a REVISION that no longer declares an override gives the managed
+/// resource the value it would have had without one, exactly as a dropped property of any other
+/// declaration is cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_override_restores_the_managed_resources_default() {
+    let case = "an override of the managed integration, then a revision that drops it";
+    let router = emulator();
+    let stack = "cfn-apigwv2-managed-overrides-dropped";
+    create_stack(
+        &router,
+        case,
+        stack,
+        &integration_override_template(stack, Some(declared_integration_overrides(20_000, "POST"))),
+    )
+    .await;
+    let (status, described) = settled(&router, case, stack).await;
+    assert_eq!(
+        status,
+        CREATE_COMPLETE,
+        "case {case:?}: expected the stack to reach {CREATE_COMPLETE}, got {status:?} with \
+         resource failures {:?}",
+        failure_reasons(&router, stack).await
+    );
+    let api_id = outputs_of(&described)
+        .get("ApiId")
+        .unwrap_or_else(|| panic!("case {case:?}: no ApiId output in {described}"))
+        .clone();
+
+    // What quick create made, before any override: the values the restore below has to put
+    // back, read from the owning service rather than written here.
+    let integration = managed(&router, case, &api_id, "integrations").await;
+    assert_eq!(
+        (
+            integration.get("description").and_then(Value::as_str),
+            integration.get("timeoutInMillis").and_then(Value::as_u64),
+            integration.get("integrationMethod").and_then(Value::as_str),
+        ),
+        (
+            Some(INTEGRATION_DESCRIPTION),
+            Some(20_000),
+            Some("POST"),
+        ),
+        "case {case:?}: expected the managed integration to carry every declared member, got \
+         {integration}"
+    );
+    let route = managed(&router, case, &api_id, "routes").await;
+    assert_eq!(
+        route.get("authorizationType").and_then(Value::as_str),
+        Some("AWS_IAM"),
+        "case {case:?}: expected the managed route to carry the declared AuthorizationType, got \
+         {route}"
+    );
+    let stage = managed(&router, case, &api_id, "stages").await;
+    assert_eq!(
+        stage
+            .pointer("/defaultRouteSettings/throttlingBurstLimit")
+            .and_then(Value::as_u64),
+        Some(11),
+        "case {case:?}: expected the managed stage to carry the declared DefaultRouteSettings, \
+         got {stage}"
+    );
+
+    // The revision declares no `Integration` override at all: the managed integration is given
+    // back the configuration it had before one was declared.
+    let (status, body) = cloudformation(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", stack),
+            ("TemplateBody", &integration_override_template(stack, None)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    let (status, _) = settled(&router, case, stack).await;
+    assert_eq!(
+        status,
+        UPDATE_COMPLETE,
+        "case {case:?}: expected the update to reach {UPDATE_COMPLETE}, got {status:?} with \
+         resource failures {:?}",
+        failure_reasons(&router, stack).await
+    );
+    let restored = managed(&router, case, &api_id, "integrations").await;
+    assert_eq!(
+        restored.get("description").and_then(Value::as_str),
+        None,
+        "case {case:?}: expected the dropped Description override cleared, got {restored}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_override_for_an_api_with_no_managed_resource_of_that_kind_is_refused() {
     // Quick create is the only thing that makes API Gateway manage a stage, and it runs for

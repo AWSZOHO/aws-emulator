@@ -1768,6 +1768,21 @@ impl StoredStack {
         }
     }
 
+    /// Remember that the operation in flight ACTED ON `logical_id` — the one writer of
+    /// [`PendingDeployment::attempted`].
+    ///
+    /// CloudFormation reports a resource once the work on it has STARTED, and it stays
+    /// responsible for it from then on: the record outlives an operation that disposed of the
+    /// resource, and a ROLLBACK of that operation takes every resource it acted on through the
+    /// delete pair ([`Self::held_resource_ids`], the set a teardown walks). So a resource whose
+    /// own failed event the stack recorded is marked here exactly as one whose transition a walk
+    /// planned is, and neither can be left out of the removal that follows.
+    fn record_attempted(&mut self, logical_id: &str) {
+        if let Some(deployment) = self.pending_deployment.as_mut() {
+            deployment.attempted.insert(logical_id.to_string());
+        }
+    }
+
     /// Plan the event each RESOURCE transition of a stack operation owes, as the walk that
     /// operation made over the stack's resources ([`timeline`]).
     ///
@@ -1797,10 +1812,8 @@ impl StoredStack {
         // what the deployment in flight remembers about it: CloudFormation reports a
         // resource once the work on it has started, and that record outlives an operation
         // that then disposed of the resource.
-        if let Some(deployment) = self.pending_deployment.as_mut() {
-            for transition in transitions {
-                deployment.attempted.insert(transition.logical_id.clone());
-            }
+        for transition in transitions {
+            self.record_attempted(&transition.logical_id);
         }
         // The walk belongs to the operation in flight, so its timeline is measured from
         // the instant that operation started.
@@ -3362,6 +3375,12 @@ impl StoredStack {
                         self.client_request_token.clone(),
                     );
                 }
+                // A resource whose failed create is in the stream is one this operation ACTED
+                // ON, so the rollback that follows is RESPONSIBLE for it: it goes through the
+                // delete pair like every other resource the operation made itself responsible
+                // for, and the stream carries its terminal removal event
+                // ([`Self::held_resource_ids`], which is the set the teardown walks).
+                self.record_attempted(logical_id);
                 (failed_action::CREATE, resource_status::CREATE_FAILED)
             }
             // The resource ALREADY EXISTED and what was being carried out on it was the

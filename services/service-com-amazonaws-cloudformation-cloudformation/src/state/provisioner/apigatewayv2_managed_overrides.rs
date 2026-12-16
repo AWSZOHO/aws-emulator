@@ -22,7 +22,9 @@
 //! * CREATE applies every override the declaration states, through that resource's own
 //!   `UpdateStage` / `UpdateRoute` / `UpdateIntegration`;
 //! * UPDATE applies the CHANGED declaration the same way, so an edited override reaches the
-//!   managed resource rather than being dropped;
+//!   managed resource rather than being dropped — and a member the revision no longer states is
+//!   given back the value it would have had with no override at all ([`dropped_overrides`]),
+//!   because the resource is brought to the declaration it is HANDED;
 //! * DELETE applies nothing. The values live on resources this resource never created and
 //!   that outlive it — API Gateway publishes no call that restores a managed resource's
 //!   default — so removing the override resource leaves the api serving exactly what the
@@ -185,6 +187,13 @@ pub(in crate::state) async fn describe_apigatewayv2_managed_overrides(
 /// The ONE write this module makes, shared by the create and the update so neither can apply
 /// an override the other would not: every kind the declaration states overrides for, patched
 /// onto the resource of that kind the api reports as API Gateway-managed.
+///
+/// A member an EARLIER revision overrode and this declaration no longer states is part of that
+/// one write: the resource is brought to the declaration it is HANDED, so such a member is given
+/// back the value it would have had with no override at all ([`dropped_overrides`]) rather than
+/// left at what an earlier revision put there. That is the same reading every other property of
+/// this emulator's API Gateway v2 declarations takes of a DROPPED value
+/// ([`super::apigatewayv2_clear_dropped_properties`]).
 async fn apply_apigatewayv2_managed_overrides(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -193,9 +202,11 @@ async fn apply_apigatewayv2_managed_overrides(
 ) -> Result<(), Refusal> {
     let api_id = required_property(resource, MANAGED_OVERRIDES_API_ID)?;
     for managed in MANAGED_RESOURCES {
-        let Some(overrides) = stated_overrides(declared, managed) else {
+        let stated = stated_overrides(declared, managed);
+        let dropped = dropped_overrides(&resource.properties, declared, managed);
+        if stated.is_none() && dropped.is_none() {
             continue;
-        };
+        }
         let collection = managed_collection_uri(&api_id, managed);
         let identifier = managed_identifier(
             ctx,
@@ -206,7 +217,20 @@ async fn apply_apigatewayv2_managed_overrides(
             &api_id,
         )
         .await?;
-        let request = lower_camel_members_except_data_keys(&overrides, 0, managed.data_keys)?;
+        let mut request = match stated {
+            Some(overrides) => {
+                lower_camel_members_except_data_keys(&overrides, 0, managed.data_keys)?
+            }
+            None => Value::Object(Map::new()),
+        };
+        // The members this revision no longer states, carried in the SAME patch as the ones it
+        // does: one call brings the managed resource to the declaration it was handed.
+        if let (Some(dropped), Some(members)) = (dropped, request.as_object_mut()) {
+            let cleared = lower_camel_members_except_data_keys(&dropped, 0, managed.data_keys)?;
+            for (member, value) in cleared.as_object().into_iter().flatten() {
+                members.entry(member.clone()).or_insert(value.clone());
+            }
+        }
         call_rest_json(
             ctx,
             API_GATEWAY_SIGNING_NAME,
@@ -219,6 +243,97 @@ async fn apply_apigatewayv2_managed_overrides(
     }
     Ok(())
 }
+
+/// The overrides `stored` states for one kind of managed resource that `declared` no longer
+/// states, each carried as the value that CLEARS it on that resource's own patch — or `None`
+/// where this revision dropped nothing that can be cleared.
+///
+/// A declaration is the whole of what the resource asks for, so a member it stops stating is one
+/// the managed resource must stop carrying: a client that removes an override and reads the
+/// resource back finds the value API Gateway itself gave it, not the one an earlier revision
+/// wrote. The patch each kind takes is where that removal is made, and WHICH value removes a
+/// member is the member's own: a free-text member is cleared by the empty value, and a map of the
+/// caller's own keys by the empty map ([`cleared_override`]).
+fn dropped_overrides(
+    stored: &Value,
+    declared: &Value,
+    managed: &ManagedResource,
+) -> Option<Value> {
+    let previous = stated_overrides(stored, managed)?;
+    let previous = previous.as_object()?;
+    let stated = stated_overrides(declared, managed);
+    let cleared: Map<String, Value> = previous
+        .iter()
+        .filter(|(property, _value)| {
+            stated
+                .as_ref()
+                .and_then(|stated| stated.get(*property))
+                .is_none_or(Value::is_null)
+        })
+        .filter_map(|(property, value)| {
+            cleared_override(property, value, managed).map(|cleared| (property.clone(), cleared))
+        })
+        .collect();
+    (!cleared.is_empty()).then(|| Value::Object(cleared))
+}
+
+/// The value that CLEARS the override `property` on a managed resource's own patch, given the
+/// value an earlier revision overrode it with — or `None` for a member that patch publishes no
+/// clearing form for.
+///
+/// `UpdateIntegration`, `UpdateRoute` and `UpdateStage` are PATCHes, so a member they omit leaves
+/// the stored value alone and a removal has to be stated as a value:
+///
+/// * a FREE-TEXT member (a description, an operation name, a method, a payload format version) is
+///   cleared by the empty value, which is what those operations read as "no value" — the api then
+///   reports the member as the resource carried it before any override;
+/// * a MAP of the caller's own keys (the stage variables and route settings this type's `Stage`
+///   property carries, [`ManagedResource::data_keys`]) is cleared by the empty map, since a map a
+///   patch carries replaces the stored one wholesale;
+/// * a member whose value is one of a NAMED SET or one the owning operation REQUIRES
+///   ([`OVERRIDES_WITHOUT_A_CLEARING_FORM`]), a boolean, a number or a structure has no such
+///   form — the empty value is no member of the set, no number, and no value at all for a member
+///   that must carry one — so it keeps what the override put there, exactly as a property no
+///   clearing call exists for does ([`super::apigatewayv2_clear_dropped_properties`]).
+fn cleared_override(property: &str, value: &Value, managed: &ManagedResource) -> Option<Value> {
+    match value {
+        Value::String(_) if !OVERRIDES_WITHOUT_A_CLEARING_FORM.contains(&property) => {
+            Some(Value::String(String::new()))
+        }
+        Value::Object(_)
+            if managed
+                .data_keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(property)) =>
+        {
+            Some(Value::Object(Map::new()))
+        }
+        _ => None,
+    }
+}
+
+/// The override members the empty value CLEARS NOTHING for, so that a revision dropping one
+/// leaves the managed resource carrying what the override put there.
+///
+/// Two kinds, both read off the model
+/// (`smithy_query(query="operation",operation="UpdateIntegration,UpdateRoute,UpdateStage")`):
+///
+/// * a member whose value is one of a NAMED SET — `UpdateIntegration$IntegrationType`,
+///   `$ConnectionType`, `$ContentHandlingStrategy`, `$PassthroughBehavior` and
+///   `UpdateRoute$AuthorizationType` are enums, and the empty value is no value of theirs;
+/// * a member the integration itself must CARRY — `PayloadFormatVersion` is "required for HTTP
+///   APIs" (`CreateIntegration$PayloadFormatVersion`), so an integration cleared of it is not an
+///   integration that service would have accepted at all.
+///
+/// Spelled as this type's properties spell them.
+const OVERRIDES_WITHOUT_A_CLEARING_FORM: &[&str] = &[
+    "IntegrationType",
+    "ConnectionType",
+    "ContentHandlingStrategy",
+    "PassthroughBehavior",
+    "AuthorizationType",
+    "PayloadFormatVersion",
+];
 
 /// The overrides one declaration states for one kind of managed resource, or `None` where it
 /// states none — a property declared `null`, and one stating an EMPTY set of overrides, each
@@ -358,6 +473,96 @@ mod tests {
             assert_eq!(
                 &uri, expected,
                 "case {property:?} of {api_id:?}: expected the uri {expected:?}, got {uri:?}"
+            );
+        }
+    }
+
+    /// RULE: a member an earlier revision overrode and this declaration no longer states is
+    /// carried in the patch as the value that CLEARS it, so the managed resource is brought to
+    /// the declaration it was handed; a member the patch publishes no clearing form for keeps
+    /// what the override put there.
+    #[test]
+    fn a_dropped_override_is_carried_as_the_value_that_clears_it() {
+        let integration = MANAGED_RESOURCES
+            .iter()
+            .find(|managed| managed.property == "Integration")
+            .expect("the type publishes an Integration property");
+        let stage = MANAGED_RESOURCES
+            .iter()
+            .find(|managed| managed.property == "Stage")
+            .expect("the type publishes a Stage property");
+        // The rows differ along what the reading generalises over: WHICH kind of managed
+        // resource the revision edits, the KIND of value dropped (free text, a map of the
+        // caller's own keys, a number, a boolean, a value of a named set), whether the whole
+        // property or one member of it was dropped, and a revision that dropped nothing.
+        let rows: &[(&str, &ManagedResource, Value, Value, Value)] = &[
+            (
+                "the whole Integration override dropped",
+                integration,
+                ::serde_json::json!({
+                    "Integration": { "Description": "set", "TimeoutInMillis": 20000 }
+                }),
+                ::serde_json::json!({}),
+                ::serde_json::json!({ "Description": "" }),
+            ),
+            (
+                "one free-text member of the Integration override dropped",
+                integration,
+                ::serde_json::json!({
+                    "Integration": { "Description": "set", "IntegrationMethod": "POST" }
+                }),
+                ::serde_json::json!({ "Integration": { "IntegrationMethod": "POST" } }),
+                ::serde_json::json!({ "Description": "" }),
+            ),
+            (
+                "a member the revision states again",
+                integration,
+                ::serde_json::json!({ "Integration": { "Description": "set" } }),
+                ::serde_json::json!({ "Integration": { "Description": "other" } }),
+                Value::Null,
+            ),
+            (
+                "a value of a named set, which the empty value is no member of",
+                integration,
+                ::serde_json::json!({ "Integration": { "PassthroughBehavior": "WHEN_NO_MATCH" } }),
+                ::serde_json::json!({}),
+                Value::Null,
+            ),
+            (
+                "a member the integration itself must carry",
+                integration,
+                ::serde_json::json!({ "Integration": { "PayloadFormatVersion": "1.0" } }),
+                ::serde_json::json!({}),
+                Value::Null,
+            ),
+            (
+                "the maps and the flags of a Stage override dropped",
+                stage,
+                ::serde_json::json!({
+                    "Stage": {
+                        "Description": "set",
+                        "AutoDeploy": true,
+                        "StageVariables": { "Backend": "primary" },
+                        "DefaultRouteSettings": { "ThrottlingBurstLimit": 11 }
+                    }
+                }),
+                ::serde_json::json!({}),
+                ::serde_json::json!({ "Description": "", "StageVariables": {} }),
+            ),
+            (
+                "a declaration that dropped nothing",
+                stage,
+                ::serde_json::json!({}),
+                ::serde_json::json!({ "Stage": { "Description": "set" } }),
+                Value::Null,
+            ),
+        ];
+        for (case, managed, stored, declared, expected) in rows {
+            let dropped = dropped_overrides(stored, declared, managed);
+            let expected = (!expected.is_null()).then(|| expected.clone());
+            assert_eq!(
+                dropped, expected,
+                "case {case:?}: expected {expected:?}, got {dropped:?}"
             );
         }
     }
