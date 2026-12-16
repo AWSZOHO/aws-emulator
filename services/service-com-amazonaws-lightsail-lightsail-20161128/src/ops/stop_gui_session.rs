@@ -171,11 +171,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only, and nothing this call stores comes
-        // from it: the session runs on a virtual computer that already exists, so
-        // the close is recorded where that computer is rather than where the
-        // request signed for.
-        let _ = ctx;
+        // The session plane that takes a session down is the REGION's, not the
+        // virtual computer's: the entry this call appends is located at the scope
+        // of that work, so the Region the request was signed for is what it names
+        // (see `crate::state::StoredLocation::region_scoped`).
+        let region = crate::state::request_region(ctx.parts());
 
         // `resourceName` is a modelled `@required` member, so the centralized walk
         // refused a request carrying none before this body ran. It is NOT held to
@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // never earlier than the one the clock has already been advanced to:
             // a record cannot be created already due.
             let now = crate::state::now_ms();
-            let (location, status, settles_at_ms) = {
+            let (status, settles_at_ms) = {
                 // The session runs on the named virtual computer, so a name this
                 // account holds no computer under is refused rather than a close
                 // being recorded against nothing.
@@ -208,7 +208,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     return Err(invalid(message));
                 }
-                let location = instance.location.clone();
                 let (status, settles_at_ms) = match instance.gui_session.as_mut() {
                     Some(session) => {
                         // A close the caller already asked for keeps the instant
@@ -233,12 +232,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // refusal.
                     None => (crate::state::GUI_SESSION_STATUS_NOT_STARTED, None),
                 };
-                (location, status, settles_at_ms)
+                (status, settles_at_ms)
             };
 
             // `operations` is a list because other Lightsail calls act on several
             // resources at once; this one acts on exactly one virtual computer,
-            // so it answers exactly one entry, located where that computer is.
+            // so it answers exactly one entry. Taking a session down belongs to no
+            // one Availability Zone of the Region and spans no set of them either,
+            // so the entry names the Region rather than the zone the computer the
+            // session ran on sits in.
+            let location = crate::state::StoredLocation::region_scoped(&region);
             let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_STOP_GUI_SESSION,

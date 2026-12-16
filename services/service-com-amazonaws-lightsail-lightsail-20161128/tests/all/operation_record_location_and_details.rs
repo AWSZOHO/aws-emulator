@@ -23,10 +23,10 @@
 //!   it, as the empty string where the call acted with no second party, and
 //!   otherwise as the detail that identifies that second party. Every call in
 //!   this suite's table acts on the one resource its entry names, so each
-//!   details nothing — except the object-storage (bucket) calls, whose recorded
-//!   entries detail the bucket they acted on by name and carry the error channel
-//!   empty while nothing has failed. (A call that acted on a SECOND resource
-//!   details that counterpart by name; `instance_snapshot_create.rs` and
+//!   details nothing — the object-storage (bucket) calls included, whose entries
+//!   carry the error channel empty while nothing has failed but detail no
+//!   second party either. (A call that acted on a SECOND resource details that
+//!   counterpart by name; `instance_snapshot_create.rs` and
 //!   `operation_record_served_members.rs` pin that half.)
 //!
 //! The rows below span the class the rules generalise over: the KIND of resource
@@ -172,7 +172,7 @@ impl Kind {
     }
 
     /// Whether the row's calls are served by the object-storage plane, whose
-    /// entries detail the call by name and carry the error channel.
+    /// entries carry the error channel.
     fn is_object_storage(self) -> bool {
         matches!(self, Self::Bucket)
     }
@@ -388,11 +388,11 @@ fn assert_location(case: &str, row: &Row, what: &str, record: &Value) {
 
 /// Assert `entry` reports the members every entry of this log serves: the detail
 /// of what its call acted WITH — the empty string for a call with no second
-/// party, the bucket's own name for an object-storage call, and the record's own
-/// name for a call whose work is about the record it names — and, for an
-/// object-storage call alone, the error channel empty while nothing has failed.
+/// party, which includes every call on a bucket, and the record's own name for a
+/// call whose work is about the record it names — and, for an object-storage call
+/// alone, the error channel empty while nothing has failed.
 fn assert_served_members(case: &str, row: &Row, entry: &Value) {
-    let expected = if row.kind.is_object_storage() || row.kind.details_itself() {
+    let expected = if row.kind.details_itself() {
         row.name
     } else {
         ""
@@ -475,9 +475,9 @@ async fn every_record_names_the_zones_its_resource_lives_in() {
 // ---------------------------------------------------------------------------
 
 /// RULE: every log entry reports `operationDetails` — the empty string where its
-/// call acted with no second party, and the bucket's own name where the
-/// object-storage plane served it — and the object-storage entries alone also
-/// report `errorCode` and `errorDetails`, empty while nothing has failed.
+/// call acted with no second party, the object-storage (bucket) calls included —
+/// and the object-storage entries alone also report `errorCode` and
+/// `errorDetails`, empty while nothing has failed.
 #[tokio::test]
 async fn every_entry_reports_the_detail_of_what_its_call_acted_with() {
     for row in ROWS {

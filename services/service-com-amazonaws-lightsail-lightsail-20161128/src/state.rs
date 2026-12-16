@@ -3125,6 +3125,15 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 operation.is_terminal = true;
                 operation.status_changed_at_ms = settles_at_ms;
                 operation.settles_at_ms = None;
+                // An entry whose plane reports the progress of its own work
+                // reports that the work is DONE once it is: the detail follows
+                // the status the clock has just owed this entry, so a caller
+                // polling the entry reads the completion beside the terminal
+                // status rather than the empty detail of work still running.
+                if operation_details_report_progress(&operation.operation_type) {
+                    operation.operation_details =
+                        operation_progress_details(&operation.operation_type, true);
+                }
             }
         }
         for setup in &mut self.instance_https_setups {

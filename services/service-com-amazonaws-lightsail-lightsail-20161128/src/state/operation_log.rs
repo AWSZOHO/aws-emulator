@@ -65,30 +65,72 @@ impl StoredOperation {
 /// value to compare instead of a null.
 pub const OPERATION_DETAILS_NONE: &str = "";
 
-/// The detail the entry of a call of `operation_type` against `resource_name`
-/// reports when the handler that wrote it states none of its own.
+/// The fixed text the detail of an entry whose work is DONE ends with, after the
+/// kind of call that work was: `StopGUISession is now completed`.
 ///
-/// The object-storage calls ([`operation_is_object_storage`]) detail what they
-/// acted on in the bucket plane: the BUCKET by name for a call that acts on the
-/// bucket, its plan or the access another resource has to it, and the CALL by
-/// name for a call that acts on one of the bucket's access keys, which is not a
-/// resource of the modelled `ResourceType` enum and so has no name of its own to
-/// give. Every other call that acted on the one resource its entry names has
-/// nothing to detail, so its entry reports [`OPERATION_DETAILS_NONE`]. A call
-/// that acted WITH a second party — an attach, a detach, a snapshot of a
-/// resource, a firewall rule, an add-on — details it from the call that knows
-/// it, through
-/// [`ComAmazonawsLightsailLightsail20161128State::start_detailed_operation`].
+/// The variable part is the entry's own `operationType`
+/// ([`operation_completion_details`]); the words themselves are fixed, whatever
+/// call the entry records.
+pub const OPERATION_COMPLETED_DETAIL: &str = " is now completed";
+
+/// The detail an entry of `operation_type` reports once the work it records has
+/// reached its terminal status: the call it records and
+/// [`OPERATION_COMPLETED_DETAIL`].
+pub fn operation_completion_details(operation_type: &str) -> String {
+    format!("{operation_type}{OPERATION_COMPLETED_DETAIL}")
+}
+
+/// The detail an entry of `operation_type` reports when the plane serving that
+/// call reports the PROGRESS of its work through the entry
+/// ([`operation_details_report_progress`]): nothing while the work is still
+/// running, and its completion once the entry is terminal.
+pub fn operation_progress_details(operation_type: &str, is_terminal: bool) -> String {
+    if is_terminal {
+        operation_completion_details(operation_type)
+    } else {
+        OPERATION_DETAILS_NONE.to_string()
+    }
+}
+
+/// Whether an entry of `operation_type` details the PROGRESS of the work it
+/// records rather than a second party the call acted with.
 ///
-/// The bucket's own name is what this service has to detail a bucket-plane call
-/// with: the recorded entry of a call on the bucket itself carries a detail the
-/// corpus withholds and no request or state value reproduces, so the member is
-/// served from the record rather than derived from an opaque code.
-pub fn operation_details_of_call<'a>(operation_type: &'a str, resource_name: &'a str) -> &'a str {
+/// A GUI (Amazon DCV) session call runs its work ON the virtual computer after
+/// the call returns, so the entry it writes is what a caller watches that work
+/// through: its recorded detail is empty while the session is still coming up or
+/// going down and reports the work as done once the entry is terminal
+/// ([`operation_progress_details`]). Every other call's entry details what the
+/// call acted WITH instead — an attach, a detach, a snapshot of a resource, a
+/// firewall rule, an add-on — or details nothing
+/// ([`OPERATION_DETAILS_NONE`]).
+pub fn operation_details_report_progress(operation_type: &str) -> bool {
+    matches!(
+        operation_type,
+        OPERATION_TYPE_START_GUI_SESSION | OPERATION_TYPE_STOP_GUI_SESSION
+    )
+}
+
+/// The detail the entry of a call of `operation_type` reports when the handler
+/// that wrote it states none of its own.
+///
+/// The two calls that act on a bucket's ACCESS KEYS
+/// ([`operation_acts_on_a_bucket_access_key`]) name the CALL, which is what their
+/// recorded entries detail: an access key is not a resource of the modelled
+/// `ResourceType` enum, so the entry has no name of its own to give. Every other
+/// call that acted on the one resource its entry names has nothing to detail, so
+/// its entry reports [`OPERATION_DETAILS_NONE`] — including the calls that act on
+/// a bucket, whose recorded detail is a token of the object-storage plane's own
+/// that the corpus withholds and no request or state value reproduces, and which
+/// is in no case the bucket name the entry's `resourceName` already carries. A
+/// call that acted WITH a second party — an attach, a detach, a snapshot of a
+/// resource, a firewall rule, an add-on — details it from the call that knows it,
+/// through
+/// [`ComAmazonawsLightsailLightsail20161128State::start_detailed_operation`]; an
+/// entry whose plane reports the progress of its own work
+/// ([`operation_details_report_progress`]) reports that instead.
+pub fn operation_details_of_call(operation_type: &str) -> &str {
     if operation_acts_on_a_bucket_access_key(operation_type) {
         operation_type
-    } else if operation_is_object_storage(operation_type) {
-        resource_name
     } else {
         OPERATION_DETAILS_NONE
     }
@@ -120,8 +162,7 @@ pub fn add_on_operation_details(operation_type: &str, add_on_type: &str) -> Stri
 ///
 /// Those calls are served by Lightsail's object-storage plane, and their
 /// recorded entries carry MORE members than the rest of this log's do: the
-/// error channel ([`operation_reports_its_error_members`]) and a detail naming
-/// the call itself ([`operation_details_of_call`]).
+/// error channel ([`operation_reports_its_error_members`]).
 pub fn operation_is_object_storage(operation_type: &str) -> bool {
     matches!(
         operation_type,
@@ -432,9 +473,12 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// `operationDetails` is "details about the operation": a member BESIDE the
     /// `resourceName` the entry already carries. EVERY entry reports it. A call
     /// that acted on the one resource its entry names has nothing further to
-    /// detail, so its entry details nothing ([`OPERATION_DETAILS_NONE`]); an
-    /// object-storage call details what it acted on in the bucket plane; both
-    /// come from [`operation_details_of_call`]. A call that acted WITH a second
+    /// detail, so its entry details nothing ([`OPERATION_DETAILS_NONE`]), as the
+    /// entries of the calls that act on a bucket do; the two that act on one of
+    /// its access keys name the call, both from
+    /// [`operation_details_of_call`]. An entry whose plane reports the progress
+    /// of its work details that progress instead
+    /// ([`operation_details_report_progress`]). A call that acted WITH a second
     /// party — an attach, a detach, a snapshot of a resource, a firewall rule, an
     /// add-on, an alarm — states that detail itself, through
     /// [`Self::start_detailed_operation`] or [`Self::start_operation_pair`].
@@ -465,7 +509,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_name,
                 location,
             },
-            operation_details_of_call(operation_type, resource_name),
+            operation_details_of_call(operation_type),
             settles_at_ms,
         )
     }
@@ -516,7 +560,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// the counterpart resource's name for a call that joins or separates two
     /// resources, the rule a public-ports call applied, the add-on a call
     /// enabled or disabled, and [`OPERATION_DETAILS_NONE`] for a call with no
-    /// second party.
+    /// second party. It is NOT what an entry whose plane reports the progress of
+    /// its own work details ([`operation_details_report_progress`]): that entry
+    /// reports how far that work has got instead, which is the entry's own
+    /// business rather than the calling handler's.
     pub fn start_detailed_operation(
         &mut self,
         now_ms: i64,
@@ -534,7 +581,11 @@ impl ComAmazonawsLightsailLightsail20161128State {
             created_at_ms: now_ms,
             location: subject.location.clone(),
             is_terminal: terminal,
-            operation_details: operation_details.to_string(),
+            operation_details: if operation_details_report_progress(operation_type) {
+                operation_progress_details(operation_type, terminal)
+            } else {
+                operation_details.to_string()
+            },
             operation_type: operation_type.to_string(),
             status: if terminal {
                 OPERATION_STATUS_SUCCEEDED.to_string()
