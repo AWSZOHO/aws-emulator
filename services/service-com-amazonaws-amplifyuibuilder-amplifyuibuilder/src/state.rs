@@ -1738,10 +1738,14 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// collide. The seed is drawn from the operating system once per store, so ids
     /// are not predictable from one run to the next; the counter and the clock
     /// make two ids of one run differ even on a seed collision. `sha2` does the
-    /// hashing and `hex` the rendering — this only composes the input and sets
-    /// the two nibbles RFC 4122 reserves. Every resource this service mints an
-    /// id for draws from this one counter, so two resources cannot be handed the
-    /// same id either.
+    /// hashing, so this only composes the bytes the id is minted FROM: their
+    /// layout as a UUID — the version and variant bits and the group boundaries
+    /// — belongs to [`::service_common::uuid_from_random_bytes`], the one
+    /// rendering of sixteen opaque bytes as a UUID this project holds, so no
+    /// second copy of those masks can drift into emitting something a client's
+    /// UUID parser rejects. Every resource this service mints an id for draws
+    /// from this one counter, so two resources cannot be handed the same id
+    /// either.
     fn next_uuid(&mut self) -> String {
         use sha2::{Digest, Sha256};
 
@@ -1759,20 +1763,7 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
 
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
-        // RFC 4122 §4.4: the high nibble of octet 6 is the version (4) and the
-        // two high bits of octet 8 are the variant (10).
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-
-        let hex = hex::encode(bytes);
-        format!(
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        )
+        ::service_common::uuid_from_random_bytes(bytes)
     }
 }
 

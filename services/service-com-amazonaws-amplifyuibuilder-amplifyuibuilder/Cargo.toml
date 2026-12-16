@@ -26,8 +26,9 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# The digest a `Component$id` is minted from, and its hex rendering: see
-# `state::mint_component_id`.
+# The digest a `Component$id` is minted from (`state::mint_component_id`), and the hex
+# rendering of a digest: a stored client-token fingerprint (`state::token_digest`) and the
+# ETag a response carries (`service::front_door`).
 sha2 = { workspace = true }
 hex = { workspace = true }
 # The archive a codegen job's run publishes as its artifact: see
