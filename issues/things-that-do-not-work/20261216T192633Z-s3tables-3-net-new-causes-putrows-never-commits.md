@@ -1,0 +1,55 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: s3tables.put-rows-commits-a-snapshot-holding-the-accepted-rows s3tables.get-channel-not-found-until-put-rows-creates-the-default-channel s3tables.storage-lens-configuration-outside-home-region-rejected
+Issue-Shape-Id: com.amazonaws.s3tables#S3TableBuckets
+Issue-Key: s3tables.put-rows-commits-a-snapshot-holding-the-accepted-rows|run#21|AssertionError|raise AssertionError(
+Issue-Key: s3tables.get-channel-not-found-until-put-rows-creates-the-default-channel|run#25|AssertionError|assert message == "The request was rejected because the specified channel could not be found.", (
+Issue-Key: s3tables.storage-lens-configuration-outside-home-region-rejected|run#19|AssertionError|assert (code, msg) == ("NotFoundException", _MISSING), (
+Issue-Finder-Service: com.amazonaws.s3tables#S3TableBuckets
+Issue-Trace-Services: com.amazonaws.s3tables#S3TableBuckets
+Issue-Commit: 13c2401b214af345850673f5aff6c95fe05295cb
+
+# s3tables: 3 net-new causes — PutRows never commits a snapshot, and NotFoundException messages for GetChannel and Storage Lens are reworded
+
+> _Note: this issue was identified against the code base at commit `13c2401b214af345850673f5aff6c95fe05295cb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutRows
+
+## Description
+Three net-new root causes in the s3tables emulator, each grounded in its own failing behavioral check.
+
+Cause 1 of 3: PutRows accepts rows but the table is never committed — the metadata pointer never advances and no snapshot ever appears. Failing check id: s3tables.put-rows-commits-a-snapshot-holding-the-accepted-rows.
+AWS: Smithy: PutRows (POST /tables/rows; input tableARN @required pattern ^(arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:bucket/[a-z0-9_-]{3,63}/table/[a-zA-Z0-9-_]{1,255})$, channelId default "default", payload @httpPayload @required, payloadFormat @required; output acceptedRows @required @range(min 0); errors AccessDeniedException 403, BadRequestException 400, NotFoundException 404, TooManyRequestsException 429). The model states what the call accepts but not what the channel then does, so the commit itself is recorded behavior only: in AWS the default channel buffers the accepted rows and commits them to the Iceberg table on its own, after which GetTableMetadataLocation reports a NEW metadataLocation beside the table's first one, the document there has a current snapshot whose summary carries operation="append" and total-records equal to the number of rows written, and the snapshot's manifest-list, manifests and Parquet data file(s) are all readable from S3 and hold exactly the rows written. The schema id is unchanged by the commit.
+Emulator: PutRows answers 200 with acceptedRows equal to the row count (correct), but the handler only decodes the payload and adds the count to an in-memory channel buffer (services/service-com-amazonaws-s3tables-s3tablebuckets/src/ops/put_rows.rs, handle() lines 409-448: table.channel.get_or_insert_with(Channel::opened), channel.settled(now, ...), channel.record_write(rows, now)). Nothing writes Iceberg metadata, no snapshot is minted and no object is written, so GetTableMetadataLocation keeps returning the table's initial metadataLocation forever. The check polls for up to 240 s and reports: "no committed snapshot holding 3 records appeared; last location changed=False, last snapshot summary None".
+Why: streaming ingest is write-only. A client that writes rows with PutRows and then reads the table through the Iceberg metadata chain (GetTableMetadataLocation → S3 GetObject on the metadata document → manifest list → manifests → Parquet) sees a table that is permanently empty, with no snapshot and no data files, even though every PutRows reported its rows accepted. Any pipeline that ingests with PutRows and queries with Athena/Spark silently loses all data.
+Fix: the PutRows handler's commit path and the table's Iceberg state — the channel must, on commit, advance the table's metadata (new metadata document beside the first, new append snapshot with the correct total-records/total-data-files summary, manifest list, manifest and data file) and leave those objects readable in the table's warehouse storage; acceptedRows alone is not a commit.
+
+Cause 2 of 3: GetChannel's NotFoundException for a table with no channel carries the wrong message. Failing check id: s3tables.get-channel-not-found-until-put-rows-creates-the-default-channel.
+AWS: Smithy: GetChannel (GET /tables/channel) models NotFoundException at HTTP 404 and documents "the default channel is created the first time that PutRows writes to the table. Until then, GetChannel fails with a NotFoundException error." The recorded refusal for a table no rows ever reached is HTTP 404, code NotFoundException, message "The request was rejected because the specified channel could not be found." — that sentence is fixed text in its entirety for this error class; it carries no value from the request or from state.
+Emulator: the code and status are right (NotFoundException, 404) but the message reads "The specified channel does not exist." The sentence comes from the constant crate::state::CHANNEL_NOT_FOUND_MESSAGE, returned by not_found() in services/service-com-amazonaws-s3tables-s3tablebuckets/src/ops/get_channel.rs (line 209).
+Why: a client or test that matches on the error message — the only way to tell "this table has no channel yet" apart from the other NotFoundException cases this operation returns, since all share one code — does not recognise the refusal and treats a normal pre-first-write state as an unknown failure.
+Fix: the s3tables service state's message constants (CHANNEL_NOT_FOUND_MESSAGE), used by the GetChannel handler.
+
+Cause 3 of 3: the Storage Lens for Tables NotFoundException message is reworded ("storage lens" instead of "Storage Lens"). Failing check id: s3tables.storage-lens-configuration-outside-home-region-rejected.
+AWS: Smithy: GetStorageLensConfiguration (GET /storagelens/{storageLensId}) and DeleteStorageLensConfiguration (DELETE /storagelens/{storageLensId}) both model NotFoundException at HTTP 404, and both document "send the request to the configuration's home Region". The recorded refusal from a Region that is not the configuration's home Region is HTTP 404, code NotFoundException, message "The specified Storage Lens configuration does not exist." — fixed text in its entirety, with the product name capitalised as "Storage Lens"; nothing in it comes from the request.
+Emulator: the home-Region scoping itself is right (the other Region refuses the Get and the Delete with NotFoundException and does not list the configuration), but the message reads "The specified storage lens configuration does not exist." The sentence comes from crate::state::STORAGE_LENS_CONFIGURATION_NOT_FOUND_MESSAGE, used in services/service-com-amazonaws-s3tables-s3tablebuckets/src/ops/get_storage_lens_configuration.rs (lines 246-250) and in the matching delete handler.
+Why: a client that matches the documented sentence to distinguish "wrong Region" from "no such configuration id" fails to match, and tooling that surfaces the message to an operator shows wording AWS never emits.
+Fix: the s3tables service state's message constant STORAGE_LENS_CONFIGURATION_NOT_FOUND_MESSAGE, shared by the Get and Delete Storage Lens handlers.
+
+Traces: s3tables.put-rows-commits-a-snapshot-holding-the-accepted-rows; s3tables.get-channel-not-found-until-put-rows-creates-the-default-channel; s3tables.storage-lens-configuration-outside-home-region-rejected. Related but distinct open issue: 20261215T075507Z-s3tables-a-succeeded-table-migration-leaves-no-objects.md covers the MIGRATION commit path only, not the PutRows channel commit of Cause 1.
+
+## Evidence
+Cause 1 — expected (AWS): after PutRows returns acceptedRows=3, GetTableMetadataLocation reports a metadataLocation different from the table's initial one and beside it (same metadata/ prefix); the document there has a current snapshot whose summary has operation="append" and total-records="3", total-data-files matching the live data files the manifests list, and the Parquet file(s) hold exactly the 3 rows written. Actual (emulator): PutRows answers 200 acceptedRows=3, but after 240 s of polling — AssertionError: no committed snapshot holding 3 records appeared; last location changed=False, last snapshot summary None. The metadataLocation is byte-for-byte the initial one and current-snapshot-id is still absent.
+
+Cause 2 — expected (AWS): GetChannel(tableARN=<sibling table no rows reached>) → HTTP 404, Code NotFoundException, Message "The request was rejected because the specified channel could not be found." Actual (emulator): HTTP 404, Code NotFoundException, Message "The specified channel does not exist." (AssertionError: GetChannel on the untouched sibling carried message 'The specified channel does not exist.').
+
+Cause 3 — expected (AWS): GetStorageLensConfiguration / DeleteStorageLensConfiguration issued against a Region other than the configuration's home Region → HTTP 404, Code NotFoundException, Message "The specified Storage Lens configuration does not exist." Actual (emulator): HTTP 404, Code NotFoundException, Message "The specified storage lens configuration does not exist." (AssertionError: a Get from us-east-1 answered 'NotFoundException' 'The specified storage lens configuration does not exist.', expected NotFoundException 'The specified Storage Lens configuration does not exist.').
+
+## Steps to Reproduce
+Cause 1: 1) CreateTableBucket; 2) CreateNamespace; 3) CreateTable(format=ICEBERG, metadata.iceberg.schema with fields reading_id:long(required), sensor:string, celsius:double); 4) GetTableMetadataLocation and confirm there is no current snapshot; 5) PutRows(tableARN=<table>, payloadFormat=JSON, payload=three newline-delimited JSON rows) — it answers acceptedRows=3; 6) poll GetTableMetadataLocation: the emulator never returns a location different from the initial one, so no append snapshot with total-records="3" ever appears.
+
+Cause 2: 1) CreateTableBucket, CreateNamespace, and two tables in it ("written" and "idle"); 2) PutRows against "written"; 3) GetChannel(tableARN=<idle table ARN>) — the emulator answers 404 NotFoundException with Message "The specified channel does not exist." instead of "The request was rejected because the specified channel could not be found."
+
+Cause 3: 1) In the home Region create a table bucket and PutStorageLensConfiguration(storageLensId=<id>, configuration including that table bucket); 2) with an s3tables client in another Region call GetStorageLensConfiguration(storageLensId=<id>) and DeleteStorageLensConfiguration(storageLensId=<id>) — both answer 404 NotFoundException with Message "The specified storage lens configuration does not exist." instead of "The specified Storage Lens configuration does not exist."
