@@ -623,7 +623,7 @@ pub const INTEGRATION_STATUS_VALUES: &[&str] = &["ACTIVE", "DELETING"];
 
 
 /// The values `LogType` accepts on the wire.
-pub const LOG_TYPE_VALUES: &[&str] = &["ACCESS_LOGS", "ALB_ACCESS_LOGS", "ALB_CONNECTION_LOGS", "ALB_HEALTH_CHECK_LOGS", "ALERT_LOGS", "APPLICATION_LOGS", "CONNECTION_LOGS", "FLOW_LOGS", "S3_SERVER_ACCESS_LOGS", "SECURITY_FINDING_LOGS", "TLS_LOGS", "USAGE_LOGS"];
+pub const LOG_TYPE_VALUES: &[&str] = &["ACCESS_LOGS", "ALB_ACCESS_LOGS", "ALB_CONNECTION_LOGS", "ALB_HEALTH_CHECK_LOGS", "ALERT_LOGS", "APPLICATION_LOGS", "AWS_CONFIG_CONFIGURATION_ITEM_LOGS", "CONNECTION_LOGS", "FLOW_LOGS", "S3_SERVER_ACCESS_LOGS", "SECURITY_FINDING_LOGS", "TLS_LOGS", "USAGE_LOGS"];
 
 
 /// The values `MskEnhancedMonitoringLevel` accepts on the wire.
@@ -639,7 +639,7 @@ pub const RECORD_FORMAT_VALUES: &[&str] = &["JSON", "STRING"];
 
 
 /// The values `ResourceType` accepts on the wire.
-pub const RESOURCE_TYPE_VALUES: &[&str] = &["AWS::Bedrock::KnowledgeBase", "AWS::BedrockAgentCore::Browser", "AWS::BedrockAgentCore::CodeInterpreter", "AWS::BedrockAgentCore::Gateway", "AWS::BedrockAgentCore::Memory", "AWS::BedrockAgentCore::PaymentManager", "AWS::BedrockAgentCore::Runtime", "AWS::BedrockAgentCore::WorkloadIdentity", "AWS::CloudFront::Distribution", "AWS::CloudTrail", "AWS::CloudWatch::OTelEnrichment", "AWS::CloudWatchOmni", "AWS::EC2::Instance", "AWS::EC2::VPC", "AWS::EKS::Cluster", "AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::Lambda::Function", "AWS::MSK::Cluster", "AWS::NetworkFirewall::Firewall", "AWS::Route53Resolver::ResolverEndpoint", "AWS::S3::Bucket", "AWS::SecurityHub::Hub", "AWS::SecurityHub::HubV2", "AWS::WAFv2::WebACL", "AWS::XRay::TransactionSearchConfig"];
+pub const RESOURCE_TYPE_VALUES: &[&str] = &["AWS::Bedrock::KnowledgeBase", "AWS::BedrockAgentCore::Browser", "AWS::BedrockAgentCore::CodeInterpreter", "AWS::BedrockAgentCore::Gateway", "AWS::BedrockAgentCore::Memory", "AWS::BedrockAgentCore::PaymentManager", "AWS::BedrockAgentCore::Runtime", "AWS::BedrockAgentCore::WorkloadIdentity", "AWS::CloudFront::Distribution", "AWS::CloudTrail", "AWS::CloudWatch::OTelEnrichment", "AWS::CloudWatchOmni", "AWS::Config::ConfigurationRecorder", "AWS::EC2::Instance", "AWS::EC2::VPC", "AWS::EKS::Cluster", "AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::Lambda::Function", "AWS::MSK::Cluster", "AWS::NetworkFirewall::Firewall", "AWS::Route53Resolver::ResolverEndpoint", "AWS::S3::Bucket", "AWS::SecurityHub::Hub", "AWS::SecurityHub::HubV2", "AWS::WAFv2::WebACL", "AWS::XRay::TransactionSearchConfig"];
 
 
 /// The values `RuleHealth` accepts on the wire.

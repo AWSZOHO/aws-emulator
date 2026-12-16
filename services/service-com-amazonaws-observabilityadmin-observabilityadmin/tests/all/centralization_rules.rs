@@ -1245,3 +1245,165 @@ async fn every_region_member_must_name_a_region_of_the_caller_s_partition() {
         );
     }
 }
+
+/// The destination-side configuration of every telemetry signal the destination can
+/// configure a BACKUP for: each nests its own `BackupConfiguration`, whose `Region`
+/// names where that signal's centralized data is copied as well
+/// (`smithy_query(query="shape", shape="CentralizationRuleDestination")`).
+const BACKED_UP_DESTINATION_CONFIGURATIONS: &[&str] = &[
+    "DestinationLogsConfiguration",
+    "DestinationMetricsConfiguration",
+    "DestinationProfilesConfiguration",
+];
+
+/// A rule body whose `configuration` destination configuration backs that signal up
+/// into `region`, on top of the two members `CentralizationRule` makes required.
+fn backup_rule(configuration: &str, region: &str) -> Value {
+    let mut destination = Map::new();
+    destination.insert("Region".to_string(), json!("us-east-1"));
+    destination.insert(
+        configuration.to_string(),
+        json!({"BackupConfiguration": {"Region": region}}),
+    );
+    json!({
+        "Source": {"Regions": [HOME_REGION]},
+        "Destination": Value::Object(destination),
+    })
+}
+
+#[tokio::test]
+async fn every_signal_s_backup_region_must_name_a_region_of_the_caller_s_partition() {
+    let emulator = emulator();
+
+    // Rows differ along WHICH signal's destination configuration carries the backup
+    // region, and along what the region value is: text no partition has, and a region
+    // of a partition other than the caller's.
+    for configuration in BACKED_UP_DESTINATION_CONFIGURATIONS {
+        for region in ["elsewhere", "us-east-99", "cn-north-1", "us-gov-west-1"] {
+            let case = format!("{configuration}.BackupConfiguration.Region={region}");
+            let name = format!("{configuration}-{region}");
+            let rule = backup_rule(configuration, region);
+            let (status, refused) = create(&emulator, HOME_REGION, &name, &rule).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 from the create, got {status} {refused:?}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?}: expected a ValidationException, got {refused:?}"
+            );
+            // The refusal names the member path of the signal that carried it, so a
+            // caller configuring several signals is told which one is at fault.
+            let message = refused
+                .get("Message")
+                .and_then(Value::as_str)
+                .unwrap_or("<no Message>");
+            assert!(
+                message.starts_with(&format!(
+                    "Rule.Destination.{configuration}.BackupConfiguration.Region"
+                )),
+                "case {case:?}: expected the refusal to name that member path, got \
+                 {message:?}"
+            );
+            let (status, read) = get(&emulator, HOME_REGION, &name).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the refusal to store nothing, got {status} {read:?}"
+            );
+        }
+
+        // A region of the caller's own partition is accepted for that same signal, and
+        // the body it was accepted with is what a later read reports.
+        for region in ["us-east-2", "ap-northeast-1", "eu-north-1"] {
+            let case = format!("{configuration}.BackupConfiguration.Region={region}");
+            let name = format!("{configuration}-{region}-stored");
+            let rule = backup_rule(configuration, region);
+            let (status, created) = create(&emulator, HOME_REGION, &name, &rule).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from the create, got {status} {created:?}"
+            );
+            let (status, read) = get(&emulator, HOME_REGION, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from the read-back, got {status} {read:?}"
+            );
+            assert_eq!(
+                read.get("CentralizationRule"),
+                Some(&rule),
+                "case {case:?}: expected the stored body, got {read:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rule_that_centralizes_profiles_round_trips_through_every_read() {
+    let emulator = emulator();
+
+    let name = "profiles-centralization";
+    let rule = json!({
+        "Source": {
+            "Regions": [HOME_REGION, "us-east-1"],
+            "SourceProfilesConfiguration": {
+                "ProfilesSelectionCriteria": "ProfileName LIKE 'service/%'",
+            },
+        },
+        "Destination": {
+            "Region": "us-east-1",
+            "Account": ACCOUNT,
+            "DestinationProfilesConfiguration": {
+                "BackupConfiguration": {"Region": "us-east-2"},
+            },
+        },
+    });
+
+    let (status, created) = create(&emulator, HOME_REGION, name, &rule).await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected 200 from the create, got {status} {created:?}"
+    );
+    assert_eq!(
+        rule_arn(&created),
+        expected_arn(HOME_REGION, name),
+        "case {name:?}: expected the minted ARN, got {created:?}"
+    );
+
+    let (status, read) = get(&emulator, HOME_REGION, name).await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected 200 from the read-back, got {status} {read:?}"
+    );
+    assert_eq!(
+        read.get("CentralizationRule"),
+        Some(&rule),
+        "case {name:?}: expected the stored rule body, got {read:?}"
+    );
+
+    // An update replaces the profiles configuration, and the replacement is what the
+    // next read reports.
+    let replacement = json!({
+        "Source": {
+            "Regions": [HOME_REGION],
+            "SourceProfilesConfiguration": {"ProfilesSelectionCriteria": "*"},
+        },
+        "Destination": {
+            "Region": "us-east-1",
+            "DestinationProfilesConfiguration": {
+                "BackupConfiguration": {"Region": "eu-west-1"},
+            },
+        },
+    });
+    let (status, updated) = update(&emulator, HOME_REGION, name, &replacement).await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected 200 from the update, got {status} {updated:?}"
+    );
+    let (_, read) = get(&emulator, HOME_REGION, name).await;
+    assert_eq!(
+        read.get("CentralizationRule"),
+        Some(&replacement),
+        "case {name:?}: expected the updated rule body, got {read:?}"
+    );
+}

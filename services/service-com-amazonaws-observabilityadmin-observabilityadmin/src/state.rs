@@ -3027,8 +3027,8 @@ pub fn centralization_rule_rejection(rule: &CentralizationRule, home_region: &st
             )
         })
         .or_else(|| source_logs_rejection(rule))
-        .or_else(|| destination_logs_rejection(rule, &partition, home_region))
-        .or_else(|| destination_metrics_rejection(rule, &partition, home_region))
+        .or_else(|| destination_logs_rejection(rule))
+        .or_else(|| destination_backup_region_rejection(rule, &partition, home_region))
 }
 
 /// Why a member that targets `Region` is unacceptable: it has to name a region of the
@@ -3067,13 +3067,8 @@ fn source_logs_rejection(rule: &CentralizationRule) -> Option<String> {
     })
 }
 
-/// The enum and `Region` members carried under
-/// `Rule.Destination.DestinationLogsConfiguration`.
-fn destination_logs_rejection(
-    rule: &CentralizationRule,
-    partition: &BTreeSet<String>,
-    home_region: &str,
-) -> Option<String> {
+/// The enum members carried under `Rule.Destination.DestinationLogsConfiguration`.
+fn destination_logs_rejection(rule: &CentralizationRule) -> Option<String> {
     let logs = rule
         .destination
         .destination_logs_configuration
@@ -3118,38 +3113,50 @@ fn destination_logs_rejection(
             TAG_CONFLICT_RESOLUTION_STRATEGY_VALUES,
         )
     })
-    .or_else(|| {
-        region_rejection(
-            "Rule.Destination.DestinationLogsConfiguration.BackupConfiguration.Region",
-            logs.backup_configuration
-                .as_ref()
-                .map(|backup| backup.region.as_str()),
-            partition,
-            home_region,
-        )
-    })
 }
 
-/// The `Region` member carried under
-/// `Rule.Destination.DestinationMetricsConfiguration`.
-fn destination_metrics_rejection(
+/// The `Region` member carried under the `BackupConfiguration` of EVERY telemetry
+/// signal the destination configures.
+///
+/// Each signal's destination configuration nests its own backup configuration, and
+/// every one of them names the Region within the destination account that the service
+/// centralizes that signal's data into as well — so each is held to exactly the rule
+/// the destination's own `Region` is held to, whichever signal carries it.
+fn destination_backup_region_rejection(
     rule: &CentralizationRule,
     partition: &BTreeSet<String>,
     home_region: &str,
 ) -> Option<String> {
-    let metrics = rule
-        .destination
+    let destination = &rule.destination;
+    let logs = destination
+        .destination_logs_configuration
+        .as_ref()
+        .and_then(|logs| logs.backup_configuration.as_ref())
+        .map(|backup| backup.region.as_str());
+    let metrics = destination
         .destination_metrics_configuration
-        .as_ref()?;
-    region_rejection(
-        "Rule.Destination.DestinationMetricsConfiguration.BackupConfiguration.Region",
-        metrics
-            .backup_configuration
-            .as_ref()
-            .map(|backup| backup.region.as_str()),
-        partition,
-        home_region,
-    )
+        .as_ref()
+        .and_then(|metrics| metrics.backup_configuration.as_ref())
+        .map(|backup| backup.region.as_str());
+    let profiles = destination
+        .destination_profiles_configuration
+        .as_ref()
+        .and_then(|profiles| profiles.backup_configuration.as_ref())
+        .map(|backup| backup.region.as_str());
+    [
+        ("DestinationLogsConfiguration", logs),
+        ("DestinationMetricsConfiguration", metrics),
+        ("DestinationProfilesConfiguration", profiles),
+    ]
+    .into_iter()
+    .find_map(|(configuration, region)| {
+        region_rejection(
+            &format!("Rule.Destination.{configuration}.BackupConfiguration.Region"),
+            region,
+            partition,
+            home_region,
+        )
+    })
 }
 
 /// The region this request was signed for, from its SigV4 credential scope; the
