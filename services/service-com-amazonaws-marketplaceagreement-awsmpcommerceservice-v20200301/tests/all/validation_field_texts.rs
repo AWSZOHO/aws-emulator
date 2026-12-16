@@ -391,7 +391,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // `agreementType` is documented as `PurchaseAgreement` or
-            // `VendorInsightsAgreement` (`smithy_query(query="doc",
+            // `PrincipalPurchaseAgreement` (`smithy_query(query="doc",
             // shape="DescribeAgreementOutput", member="agreementType")`) and is
             // a plain `^[A-Za-z]+$` string in the model, so a third word is a
             // rule of the service to refuse.

@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             agreement_id: request.accepted_agreement_id.clone(),
             intent: Some(request.intent.clone()),
             created_at: Some(::aws_smithy_types::DateTime::from(request.created_at)),
-            charge_summary: Some(request.quote()),
+            charge_summary: request.quote(),
             proposer: Some(proposer),
             proposal_summary: Some(request.proposal_summary.clone()),
         })

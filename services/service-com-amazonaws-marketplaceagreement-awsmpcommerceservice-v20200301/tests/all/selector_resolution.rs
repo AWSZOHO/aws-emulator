@@ -34,11 +34,11 @@ use super::agreement_lifecycle::{agreement_over, call, emulator, term, Answer};
 pub(crate) const CATALOG: &str = "AWSMarketplace";
 
 /// Every `agreementType` the model documents: "The type of agreement. Values are
-/// `PurchaseAgreement` or `VendorInsightsAgreement`" (`smithy_query(query="doc",
-/// shape="DescribeAgreementOutput", member="agreementType")`). No operation of
-/// this crate mints the second one, so it is a value the member admits that
-/// selects nothing.
-pub(crate) const AGREEMENT_TYPES: &[&str] = &["PurchaseAgreement", "VendorInsightsAgreement"];
+/// `PurchaseAgreement` or `PrincipalPurchaseAgreement`" (`smithy_query(query="doc",
+/// shape="DescribeAgreementOutput", member="agreementType")`). The agreements
+/// this suite creates carry the first one, so the second is a value the member
+/// admits that selects nothing here.
+pub(crate) const AGREEMENT_TYPES: &[&str] = &["PurchaseAgreement", "PrincipalPurchaseAgreement"];
 
 /// Catalog names outside the single published one. `Catalog` is
 /// `@length(1, 64)` with `^[a-zA-Z0-9.-]+$`, so each of these reaches a handler
@@ -62,7 +62,7 @@ pub(crate) const OTHER_AGREEMENT_TYPES: &[&str] = &[
     "NotAType",
     "purchaseagreement",
     "Purchase",
-    "VendorInsights",
+    "PrincipalPurchase",
     "PurchaseAgreements",
 ];
 

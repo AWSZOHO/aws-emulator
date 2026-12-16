@@ -206,10 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `SearchAgreementsInput$filters` states two rules over the filter LIST
-        // beside the per-filter ones above: the agreement type "is required",
-        // and a search scoped to the acceptor party type may only add the
-        // filters one of the combinations that member lists adds. A list
+        // `SearchAgreementsInput$filters` states rules over the filter LIST
+        // beside the per-filter ones above: which combinations of names a search
+        // may carry depends on the type of agreement it is about and, for a
+        // search scoped to the acceptor party type, on that scope — a search for
+        // a type that covers no resources cannot select one by resource. A list
         // outside them is refused rather than answered with the whole
         // population, and — like the per-filter refusals — before any agreement
         // is scanned, so the answer is the same whatever the store holds.

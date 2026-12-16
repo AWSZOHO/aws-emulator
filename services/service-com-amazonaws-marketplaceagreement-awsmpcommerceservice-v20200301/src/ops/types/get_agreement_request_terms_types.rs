@@ -43,5 +43,7 @@ pub enum AgreementRequestTerm {
     fixedUpfrontPricingTerm(FixedUpfrontPricingTerm),
     variablePaymentTerm(VariablePaymentTerm),
     netPaymentTerm(NetPaymentTerm),
+    discountPricingTerm(DiscountPricingTerm),
+    commitmentTerm(CommitmentTerm),
 }
 

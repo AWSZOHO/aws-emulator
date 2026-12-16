@@ -42,13 +42,14 @@ use crate::error_bodies::{
 const CATALOG: &str = "AWSMarketplace";
 
 /// The two `agreementType` values the model documents: "The type of agreement.
-/// Values are `PurchaseAgreement` or `VendorInsightsAgreement`"
+/// Values are `PurchaseAgreement` or `PrincipalPurchaseAgreement`"
 /// (`smithy_query(query="doc", shape="DescribeAgreementOutput",
-/// member="agreementType")`). The first is the type the agreements this crate
-/// mints carry; the second is a value the member admits and that selects nothing.
+/// member="agreementType")`). The first is the type the agreements this suite
+/// creates carry; the second is a value the member admits and that selects
+/// nothing here.
 const AGREEMENT_TYPE: &str = "PurchaseAgreement";
 /// See [`AGREEMENT_TYPE`].
-const OTHER_AGREEMENT_TYPE: &str = "VendorInsightsAgreement";
+const OTHER_AGREEMENT_TYPE: &str = "PrincipalPurchaseAgreement";
 
 /// One value of `BillingAdjustmentStatus`
 /// (`smithy_query(query="shape", shape="BillingAdjustmentStatus")`: COMPLETED |

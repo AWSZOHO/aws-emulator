@@ -59,7 +59,7 @@
 //! * `agreementId` (ResourceId, len 1..64, pattern ^[A-Za-z0-9_/-]+$) — The unique identifier
 //!   of the agreement.
 //! * `agreementType` (AgreementType, len 1..64, pattern ^[A-Za-z]+$) — The type of agreement.
-//!   Values are PurchaseAgreement or VendorInsightsAgreement.
+//!   Values are PurchaseAgreement or PrincipalPurchaseAgreement.
 //! * `endTime` (Timestamp) — The date and time when the agreement ends. The field is null for
 //!   pay-as-you-go agreements, which don’t have end dates.
 //! * `endTimeBehavior` (EndTimeBehavior) — The behavior of the agreement when it reaches its

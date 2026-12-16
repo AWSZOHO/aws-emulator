@@ -40,9 +40,9 @@ use super::agreement_lifecycle::{agreement_over, call, emulator, term};
 const PUBLISHED_PARTY_TYPES: &[&str] = &["Proposer", "Acceptor"];
 
 /// Every `agreementType` the model documents: "The type of agreement. Values are
-/// `PurchaseAgreement` or `VendorInsightsAgreement`" (`smithy_query(query="doc",
+/// `PurchaseAgreement` or `PrincipalPurchaseAgreement`" (`smithy_query(query="doc",
 /// shape="DescribeAgreementOutput", member="agreementType")`).
-const PUBLISHED_AGREEMENT_TYPES: &[&str] = &["PurchaseAgreement", "VendorInsightsAgreement"];
+const PUBLISHED_AGREEMENT_TYPES: &[&str] = &["PurchaseAgreement", "PrincipalPurchaseAgreement"];
 
 /// Every value `AgreementStatus` carries
 /// (`smithy_query(query="shape", shape="AgreementStatus")`), which is the closed
@@ -77,6 +77,12 @@ pub(crate) const PUBLISHED_END_TIME_REASON_CODES: &[&str] = &[
     "PROPOSER_RENEW_OPTED_OUT",
     "RENEWAL_LIMIT_EXHAUSTED",
 ];
+
+/// Every value `ContactType` carries
+/// (`smithy_query(query="shape", shape="ContactType")`), which is the set the
+/// `IncludesContactOfType` filter selects on: "the type of contact information
+/// on file for the agreement. Supported value includes `ACCEPTOR`".
+const PUBLISHED_CONTACT_TYPES: &[&str] = &["ACCEPTOR"];
 
 /// One filter whose attribute has a closed value set: its name, that set, the
 /// values outside it this suite sends, and the reason each of those is refused
@@ -117,7 +123,7 @@ fn filters() -> Vec<FilterValues> {
             outside: outside(
                 "NotAType",
                 "purchaseagreement",
-                "VendorInsights",
+                "PrincipalPurchase",
                 "PurchaseAgreements",
             ),
             reason: "INVALID_AGREEMENT_TYPE",
@@ -148,6 +154,12 @@ fn filters() -> Vec<FilterValues> {
             ),
             reason: "INVALID_FILTER_VALUES",
         },
+        FilterValues {
+            name: "IncludesContactOfType",
+            published: PUBLISHED_CONTACT_TYPES,
+            outside: outside("PROPOSER", "acceptor", "ACCEPT", "ACCEPTORS"),
+            reason: "INVALID_FILTER_VALUES",
+        },
     ]
 }
 
@@ -157,9 +169,9 @@ fn filters() -> Vec<FilterValues> {
 const FIRST_FILTER_VALUE_PATH: &str = "filters.1.member.values.1.member";
 
 /// The filter list one row sends: the filter under test FIRST, so a refusal's
-/// path names it, followed by the agreement-type filter
-/// `SearchAgreementsInput$filters` requires of every search — unless the row is
-/// about that filter itself, which already carries it.
+/// path names it, followed by the agreement-type filter that scopes the search to
+/// the type the agreements of its store carry — unless the row is about that
+/// filter itself, which already carries it.
 fn filters_for(name: &str, value: &str) -> serde_json::Value {
     let under_test = json!({"name": name, "values": [value]});
     if name == "AgreementType" {

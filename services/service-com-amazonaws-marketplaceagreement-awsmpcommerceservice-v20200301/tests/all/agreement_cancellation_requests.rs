@@ -367,7 +367,7 @@ async fn every_optional_filter_selects_on_the_stored_member() {
         },
         FilterCase {
             case: "the other agreement type the member admits selects nothing",
-            filters: json!({"agreementType": "VendorInsightsAgreement"}),
+            filters: json!({"agreementType": "PrincipalPurchaseAgreement"}),
             selects: vec![],
         },
         FilterCase {

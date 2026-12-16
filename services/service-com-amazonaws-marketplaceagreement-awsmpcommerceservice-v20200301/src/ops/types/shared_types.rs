@@ -205,6 +205,7 @@ pub struct ProposalSummary {
     pub resources: Option<Vec<Resource>>,
     pub offer_id: Option<String>,
     pub offer_set_id: Option<String>,
+    pub principal_offer_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#Resource")]
@@ -458,6 +459,50 @@ pub struct NetPaymentTerm {
     pub payment_due_period: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#DiscountPricingTerm")]
+#[derive(Debug, Clone, Default)]
+pub struct DiscountPricingTerm {
+    pub r#type: String,
+    pub id: Option<String>,
+    pub discounts: Option<Vec<DiscountRule>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#DiscountRule")]
+#[derive(Debug, Clone, Default)]
+pub struct DiscountRule {
+    pub applies_to: DiscountAppliesTo,
+    pub dimension_discounts: Vec<DimensionDiscount>,
+    pub price_protection: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#DiscountAppliesTo")]
+#[derive(Debug, Clone, Default)]
+pub struct DiscountAppliesTo {
+    pub products: Option<Vec<DiscountProduct>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#DiscountProduct")]
+#[derive(Debug, Clone, Default)]
+pub struct DiscountProduct {
+    pub id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#DimensionDiscount")]
+#[derive(Debug, Clone, Default)]
+pub struct DimensionDiscount {
+    pub dimension_key: Option<String>,
+    pub discount_percentage: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#CommitmentTerm")]
+#[derive(Debug, Clone, Default)]
+pub struct CommitmentTerm {
+    pub r#type: String,
+    pub id: Option<String>,
+    pub total_amount: Option<String>,
+    pub currency_code: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#AgreementApprovalSummary")]
 #[derive(Debug, Clone)]
 pub struct AgreementApprovalSummary {
@@ -502,7 +547,7 @@ pub const AGREEMENT_ENTITLEMENT_STATUS_VALUES: &[&str] = &["DEPROVISIONED", "FAI
 
 
 /// The values `AgreementEntitlementStatusReasonCode` accepts on the wire.
-pub const AGREEMENT_ENTITLEMENT_STATUS_REASON_CODE_VALUES: &[&str] = &["ACCOUNT_SUSPENDED", "AGREEMENT_ACTIVE", "AGREEMENT_INACTIVE", "FUTURE_START_DATE", "INCOMPATIBLE_CURRENCY", "INVALID_PAYMENT_INSTRUMENT", "PRODUCT_RESTRICTED", "PROVISIONING_IN_PROGRESS", "UNSUPPORTED_OPERATION"];
+pub const AGREEMENT_ENTITLEMENT_STATUS_REASON_CODE_VALUES: &[&str] = &["ACCOUNT_SUSPENDED", "AGREEMENT_ACTIVE", "AGREEMENT_INACTIVE", "DEPROVISIONING_IN_PROGRESS", "FUTURE_START_DATE", "INCOMPATIBLE_CURRENCY", "INVALID_PAYMENT_INSTRUMENT", "PRODUCT_RESTRICTED", "PROVISIONING_IN_PROGRESS", "UNSUPPORTED_OPERATION"];
 
 
 /// The values `AgreementRequestStatus` accepts on the wire.
@@ -567,6 +612,10 @@ pub const PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES: &[&str] = &["AUTO_APPROVE_ON
 
 /// The values `PaymentRequestStatus` accepts on the wire.
 pub const PAYMENT_REQUEST_STATUS_VALUES: &[&str] = &["APPROVED", "CANCELLED", "PENDING_APPROVAL", "REJECTED", "VALIDATING", "VALIDATION_FAILED"];
+
+
+/// The values `PriceProtection` accepts on the wire.
+pub const PRICE_PROTECTION_VALUES: &[&str] = &["Disabled", "Enabled"];
 
 
 /// The values `ResourceType` accepts on the wire.

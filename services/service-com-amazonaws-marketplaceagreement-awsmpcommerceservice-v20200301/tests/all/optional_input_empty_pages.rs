@@ -56,15 +56,15 @@ use crate::purchase_order_updates::agreement_holding;
 /// service is created in — an admitted value of the `catalog` member.
 const CATALOG: &str = "AWSMarketplace";
 
-/// The `agreementType` every agreement this service mints carries.
+/// The `agreementType` the agreements this suite creates carry.
 const AGREEMENT_TYPE: &str = "PurchaseAgreement";
 
 /// The other `agreementType` the model documents ("Values are
-/// `PurchaseAgreement` or `VendorInsightsAgreement`", `smithy_query(query="doc",
+/// `PurchaseAgreement` or `PrincipalPurchaseAgreement`", `smithy_query(query="doc",
 /// shape="DescribeAgreementOutput", member="agreementType")`): a value the
-/// member admits that no agreement of this service carries, so it selects
+/// member admits that no agreement of this suite's store carries, so it selects
 /// nothing on a store that holds records.
-const UNHELD_AGREEMENT_TYPE: &str = "VendorInsightsAgreement";
+const UNHELD_AGREEMENT_TYPE: &str = "PrincipalPurchaseAgreement";
 
 /// `MaxResults`' published bounds, `@range(min: 1, max: 50)`
 /// (`smithy_query(query="shape", shape="MaxResults")`).

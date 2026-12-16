@@ -4,20 +4,25 @@
 //!
 //! `selector_values.rs` pins the rule about one filter's VALUE and
 //! `validation_envelope.rs` the rules about one filter's shape. The rule here is
-//! about the list as a whole, which `SearchAgreementsInput$filters` states twice
+//! about the list as a whole, which `SearchAgreementsInput$filters` states
+//! against the TYPE of agreement the search is about
 //! (`smithy_query(query="doc", shape="SearchAgreementsInput",
 //! member="filters")`):
 //!
-//! * "A proposer can use any combination of the preceding filters along with
-//!   `AgreementType`, which is required" — so every search carries the
-//!   agreement-type filter, whatever else it names and whatever party type it is
-//!   scoped to, since every combination the member lists for the acceptor begins
-//!   with it too.
+//! * "If you omit `AgreementType`, the search returns `PurchaseAgreement`
+//!   agreements" — so a list that names no type is served as a search for that
+//!   type, whatever else it names, rather than refused or answered with every
+//!   type at once.
+//! * `ResourceIdentifier` and `ResourceType` are each "supported for a
+//!   `PurchaseAgreement`, not for a `PrincipalPurchaseAgreement`", and "when the
+//!   `PartyType` is `Proposer`, you can use any combination of the preceding
+//!   filters that the requested agreement type supports" — so the type decides
+//!   those two whichever party type asks.
 //! * "The following filter combinations are supported when the `PartyType` is
-//!   `Acceptor`" — so a search scoped to that party type may add only the names
-//!   one of those combinations adds, each of them optionally with the end-time
-//!   filters ("To filter by `EndTime`, you can use `BeforeEndTime`,
-//!   `AfterEndTime`, or both").
+//!   `Acceptor` and the `AgreementType` is …" — so a search scoped to that party
+//!   type may add only the names one of the combinations listed for the type it
+//!   is about adds, each of them optionally with the end-time filters ("To filter
+//!   by `EndTime`, you can use `BeforeEndTime`, `AfterEndTime`, or both").
 //!
 //! A list outside those rules is refused with HTTP 400 `ValidationException`
 //! carrying the modelled `UNSUPPORTED_FILTERS` reason and the sentence that
@@ -27,10 +32,11 @@
 //! would answer an empty page instead.
 //!
 //! The rows differ along what the rule generalises over: which names the list
-//! carries, how many, in which order, which party type the search is scoped to
-//! (the acceptor, the proposer, and no scope at all), and whether the end-time
-//! filters are added — so the same names that are refused under the acceptor
-//! scope are shown to be SERVED under the other two.
+//! carries, how many, in which order, which type of agreement the search is
+//! about (named outright or left to the default), which party type the search is
+//! scoped to (the acceptor, the proposer, and no scope at all), and whether the
+//! end-time filters are added — so the same names that are refused under one
+//! scope are shown to be SERVED under the others.
 //!
 //! The harness (`emulator`, `call`, `agreement_over`, `term`) is the one
 //! `agreement_lifecycle` owns.
@@ -61,10 +67,19 @@ const DOCUMENTED_FILTER_NAMES: &[&str] = &[
     "EndTimeBehaviorReasonCode",
     "InitialAgreementId",
     "LicenseArn",
+    "IncludesContactOfType",
 ];
 
-/// The filter every search must carry.
+/// The filter a search is scoped to a type of agreement by.
 const AGREEMENT_TYPE: &str = "AgreementType";
+
+/// The other type of agreement the model documents beside the one a search that
+/// names no type is about.
+const PRINCIPAL_PURCHASE_AGREEMENT: &str = "PrincipalPurchaseAgreement";
+
+/// The filter names `SearchAgreementsInput$filters` documents as "supported for
+/// a `PurchaseAgreement`, not for a `PrincipalPurchaseAgreement`".
+const PURCHASE_ONLY_FILTERS: &[&str] = &["ResourceIdentifier", "ResourceType"];
 
 /// The filter a search is scoped to a party type by.
 const PARTY_TYPE: &str = "PartyType";
@@ -74,8 +89,9 @@ const PARTY_TYPE: &str = "PartyType";
 const END_TIME: &[&str] = &["BeforeEndTime", "AfterEndTime"];
 
 /// The names one documented acceptor combination adds BESIDE the agreement type
-/// it begins with — the end-time filters left to [`END_TIME`], since the member
-/// lists every combination both with and without them.
+/// it begins with, for a search about a `PurchaseAgreement` — the end-time
+/// filters left to [`END_TIME`], since the member lists every combination both
+/// with and without them.
 const SUPPORTED_FOR_ACCEPTOR: &[&[&str]] = &[
     &[],
     &["Status"],
@@ -107,6 +123,7 @@ const UNSUPPORTED_FOR_ACCEPTOR: &[&[&str]] = &[
     &["EndTimeBehaviorReasonCode"],
     &["InitialAgreementId"],
     &["LicenseArn"],
+    &["IncludesContactOfType"],
     &["Status", "LicenseArn"],
 ];
 
@@ -132,6 +149,9 @@ fn value_for(name: &str) -> &'static str {
         "EndTimeBehaviorReasonCode" => "NO_RENEWAL_TERM",
         "InitialAgreementId" => "agmt-0000000000000001",
         "LicenseArn" => "arn:aws:license-manager:us-east-1:000000000000:license/l-1",
+        // `ContactType`'s only value, which the member names as the supported
+        // one for this filter.
+        "IncludesContactOfType" => "ACCEPTOR",
         // Every `Before…`/`After…` filter selects on an instant. A list naming
         // BOTH bounds of one window bounds it from the far past upwards and
         // from the far future downwards, so the pair spans every instant and a
@@ -154,6 +174,32 @@ fn filters_of(names: &[&str], scope: Option<&str>) -> Value {
         filters.push(json!({"name": PARTY_TYPE, "values": [scope]}));
     }
     Value::Array(filters)
+}
+
+/// The same list with its `AgreementType` filter carrying `agreement_type`, so a
+/// row can name either documented type.
+fn filters_for_type(names: &[&str], scope: Option<&str>, agreement_type: &str) -> Value {
+    let mut filters: Vec<Value> = filters_of(names, scope)
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for filter in &mut filters {
+        if filter["name"] == json!(AGREEMENT_TYPE) {
+            filter["values"] = json!([agreement_type]);
+        }
+    }
+    Value::Array(filters)
+}
+
+/// The agreement ids a served search selected, in the order it reported them.
+fn selected(answer: &Answer) -> Vec<String> {
+    answer.body["agreementViewSummaries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|summary| summary["agreementId"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// Two stores, so a rule applied only while scanning cannot pass: one holding an
@@ -226,33 +272,37 @@ fn assert_served(case: &str, answer: &Answer) {
     );
 }
 
-/// The agreement-type filter is required of every search: a list that omits it
-/// is refused whatever else it names, and the same list with it added is served.
+/// A search that names no `AgreementType` filter is SERVED, as a search for the
+/// type the member names for it: "if you omit `AgreementType`, the search
+/// returns `PurchaseAgreement` agreements". Every documented filter name is
+/// searched on with and without it, and the type the search is about decides
+/// which agreements it selects rather than being an answer of every type at
+/// once.
 #[tokio::test]
-async fn every_search_carries_the_required_agreement_type_filter() {
+async fn a_search_that_omits_the_agreement_type_searches_purchase_agreements() {
     for (store, router) in stores().await {
-        // A search carrying no filter at all names no combination either.
+        // A search carrying no filter at all is a search for the default type.
         let answer = call(&router, "SearchAgreements", json!({})).await;
-        assert_unsupported(&format!("no filters at all ({store})"), &answer);
+        assert_served(&format!("no filters at all ({store})"), &answer);
 
         let answer = search(&router, &filters_of(&[AGREEMENT_TYPE], None)).await;
-        assert_served(&format!("the required filter alone ({store})"), &answer);
+        assert_served(&format!("the agreement type alone ({store})"), &answer);
 
         for name in DOCUMENTED_FILTER_NAMES {
             if *name == AGREEMENT_TYPE {
                 continue;
             }
             let without = search(&router, &filters_of(&[*name], None)).await;
-            assert_unsupported(&format!("only the {name} filter ({store})"), &without);
+            assert_served(&format!("only the {name} filter ({store})"), &without);
 
             let with = search(&router, &filters_of(&[*name, AGREEMENT_TYPE], None)).await;
             assert_served(
-                &format!("the {name} filter beside the required one ({store})"),
+                &format!("the {name} filter beside the agreement type ({store})"),
                 &with,
             );
         }
 
-        // Several documented names at once, still without the required one.
+        // Several documented names at once, still without the type.
         let many: Vec<&str> = DOCUMENTED_FILTER_NAMES
             .iter()
             .copied()
@@ -260,10 +310,162 @@ async fn every_search_carries_the_required_agreement_type_filter() {
             .take(4)
             .collect();
         let answer = search(&router, &filters_of(&many, None)).await;
-        assert_unsupported(
-            &format!("four documented filters, none of them the required one ({store})"),
+        assert_served(
+            &format!("four documented filters, none of them the type ({store})"),
             &answer,
         );
+    }
+
+    // Which agreements each scope selects, on a store holding one agreement of
+    // each type.
+    let router = emulator();
+    let purchase = agreement_over(&router, "ap-combinationpurchase", vec![term("eula.v1")]).await;
+    let principal = agreement_over(
+        &router,
+        "ap-combinationprincipal",
+        vec![term("DiscountPricingTerm")],
+    )
+    .await;
+    let scopes: Vec<(&str, Value, Vec<&String>)> = vec![
+        (
+            "a filter that is not the type",
+            filters_of(&["Status"], None),
+            vec![&purchase],
+        ),
+        (
+            "the purchase type named outright",
+            filters_of(&[AGREEMENT_TYPE], None),
+            vec![&purchase],
+        ),
+        (
+            "the principal purchase type",
+            filters_for_type(&[AGREEMENT_TYPE], None, PRINCIPAL_PURCHASE_AGREEMENT),
+            vec![&principal],
+        ),
+    ];
+    // A call that carries no `filters` member at all: the list is modelled
+    // `@length(min: 1)`, so an EMPTY list is refused by the boundary validator
+    // rather than being a search that names no filter.
+    let answer = call(&router, "SearchAgreements", json!({})).await;
+    assert_served("no filters at all", &answer);
+    assert_eq!(
+        selected(&answer),
+        vec![purchase.clone()],
+        "case {:?}: expected the agreements of the type such a search returns, got {:?}",
+        "no filters at all",
+        answer.body
+    );
+    for (case, filters, expected) in scopes {
+        let answer = search(&router, &filters).await;
+        assert_served(case, &answer);
+        let expected: Vec<String> = expected.into_iter().cloned().collect();
+        assert_eq!(
+            selected(&answer),
+            expected,
+            "case {case:?}: expected the agreements of the type the search is about, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// The two filters that select on a resource are "supported for a
+/// `PurchaseAgreement`, not for a `PrincipalPurchaseAgreement`" — the type that
+/// covers no resources — so a search for that type carrying either is refused,
+/// whichever party type asks for it, while the same list for a purchase
+/// agreement is served.
+#[tokio::test]
+async fn the_resource_filters_are_refused_for_an_agreement_type_that_covers_none() {
+    for (store, router) in stores().await {
+        for name in PURCHASE_ONLY_FILTERS {
+            for scope in [Some("Acceptor"), Some("Proposer"), None] {
+                let refused = search(
+                    &router,
+                    &filters_for_type(
+                        &[AGREEMENT_TYPE, name],
+                        scope,
+                        PRINCIPAL_PURCHASE_AGREEMENT,
+                    ),
+                )
+                .await;
+                assert_unsupported(
+                    &format!("{scope:?}-scoped {name} for a principal purchase agreement ({store})"),
+                    &refused,
+                );
+
+                let served = search(
+                    &router,
+                    &filters_for_type(&[AGREEMENT_TYPE, name], scope, "PurchaseAgreement"),
+                )
+                .await;
+                assert_served(
+                    &format!("{scope:?}-scoped {name} for a purchase agreement ({store})"),
+                    &served,
+                );
+            }
+        }
+    }
+}
+
+/// An acceptor-scoped search for a principal purchase agreement is served only
+/// for the combinations the member lists for THAT type: the type alone and the
+/// type with a status, each with and without the end-time filters. Every
+/// identifying attribute the purchase type supports is refused there, and the
+/// same names are served for a purchase agreement.
+#[tokio::test]
+async fn an_acceptor_scoped_search_for_a_principal_agreement_serves_its_own_combinations() {
+    let end_time_variants: Vec<Vec<&str>> = vec![
+        vec![],
+        vec![END_TIME[0]],
+        vec![END_TIME[1]],
+        vec![END_TIME[0], END_TIME[1]],
+    ];
+    // The names the member lists for the principal type, and the identifying
+    // attributes it lists only for the purchase one.
+    let supported: &[&[&str]] = &[&[], &["Status"]];
+    let unsupported: &[&[&str]] = &[
+        &["ResourceIdentifier"],
+        &["ResourceType"],
+        &["OfferId"],
+        &["OfferSetId"],
+        &["OfferId", "Status"],
+    ];
+
+    for (store, router) in stores().await {
+        for added in supported {
+            for end_time in &end_time_variants {
+                let mut names = vec![AGREEMENT_TYPE];
+                names.extend_from_slice(added);
+                names.extend_from_slice(end_time);
+                let answer = search(
+                    &router,
+                    &filters_for_type(&names, Some("Acceptor"), PRINCIPAL_PURCHASE_AGREEMENT),
+                )
+                .await;
+                assert_served(
+                    &format!("acceptor-scoped {names:?} for a principal agreement ({store})"),
+                    &answer,
+                );
+            }
+        }
+        for added in unsupported {
+            let mut names = vec![AGREEMENT_TYPE];
+            names.extend_from_slice(added);
+            let refused = search(
+                &router,
+                &filters_for_type(&names, Some("Acceptor"), PRINCIPAL_PURCHASE_AGREEMENT),
+            )
+            .await;
+            assert_unsupported(
+                &format!("acceptor-scoped {names:?} for a principal agreement ({store})"),
+                &refused,
+            );
+
+            let served = search(&router, &filters_of(&names, Some("Acceptor"))).await;
+            assert_served(
+                &format!("acceptor-scoped {names:?} for a purchase agreement ({store})"),
+                &served,
+            );
+        }
     }
 }
 

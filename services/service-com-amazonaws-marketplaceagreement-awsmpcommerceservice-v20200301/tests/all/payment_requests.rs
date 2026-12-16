@@ -591,7 +591,7 @@ async fn each_optional_parameter_selects_the_stored_payment_requests_it_names() 
         },
         Selector {
             case: "the other agreement type the member admits selects nothing",
-            selector: json!({"agreementType": "VendorInsightsAgreement"}),
+            selector: json!({"agreementType": "PrincipalPurchaseAgreement"}),
             expected: &[],
         },
         Selector {
@@ -608,7 +608,7 @@ async fn each_optional_parameter_selects_the_stored_payment_requests_it_names() 
             case: "an agreement and an agreement type it does not carry select nothing",
             selector: json!({
                 "agreementId": alpha.clone(),
-                "agreementType": "VendorInsightsAgreement",
+                "agreementType": "PrincipalPurchaseAgreement",
             }),
             expected: &[],
         },

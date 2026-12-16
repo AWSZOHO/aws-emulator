@@ -140,6 +140,12 @@ pub(super) fn matches_filter(agreement: &Agreement, name: &str, value: &str) -> 
             .entitlements
             .iter()
             .any(|entitlement| entitlement.license_arn == value),
+        // "The type of contact information on file for the agreement": the kinds
+        // the agreement's own summary lists ([`Agreement::contact_types`]), so
+        // the filter selects on the member it reports.
+        "IncludesContactOfType" => agreement
+            .contact_types()
+            .is_some_and(|types| types.iter().any(|kind| kind == value)),
         _ => false,
     }
 }
@@ -209,7 +215,7 @@ pub fn validate_filters(filters: &[Filter]) -> Result<(), FilterRefusal> {
 /// open).
 ///
 /// A filter selects on an attribute the model gives a closed value set for
-/// (`PartyType`, `AgreementType`, and the enums `AgreementStatus`,
+/// (`PartyType`, `AgreementType`, `ContactType`, and the enums `AgreementStatus`,
 /// `EndTimeBehaviorType` and `EndTimeBehaviorReasonCode`), so a value outside
 /// that set names nothing this service could ever hold. The reason is the one
 /// `ValidationExceptionReason` models for THAT attribute where it models one,
@@ -224,6 +230,7 @@ pub(super) fn published_filter_values(name: &str) -> Option<(&'static [&'static 
             END_TIME_BEHAVIOR_REASON_CODE_VALUES,
             "INVALID_FILTER_VALUES",
         )),
+        "IncludesContactOfType" => Some((CONTACT_TYPE_VALUES, "INVALID_FILTER_VALUES")),
         _ => None,
     }
 }
@@ -245,6 +252,27 @@ pub fn party_type_scope(filters: &[Filter]) -> Option<&str> {
         })
 }
 
+/// The type of agreement a search is about: the value of its `AgreementType`
+/// filter, or — for a search that names none — the type such a search returns,
+/// "If you omit `AgreementType`, the search returns `PurchaseAgreement`
+/// agreements" (`SearchAgreementsInput$filters`).
+///
+/// Which combinations of filters a search may carry is decided by this scope
+/// rather than by what the store holds, so it is resolved once here and read
+/// both by [`filter_combination_refusal`] and by [`matches_filters`]. Call
+/// [`validate_filters`] first: an `AgreementType` value it would refuse is not a
+/// scope.
+pub fn agreement_type_scope(filters: &[Filter]) -> &str {
+    filters
+        .iter()
+        .enumerate()
+        .find_map(|(index, filter)| match filter_parts(index, filter) {
+            Ok(("AgreementType", value)) => Some(value),
+            _ => None,
+        })
+        .unwrap_or(AGREEMENT_TYPE)
+}
+
 /// The filter names a search carries, in the order it listed them.
 ///
 /// A filter [`validate_filters`] would refuse carries no name here: call it
@@ -263,21 +291,27 @@ pub(super) fn filter_names(filters: &[Filter]) -> Vec<&str> {
 /// own, are not a combination the service searches on — BEFORE any agreement is
 /// scanned, so the answer does not depend on what the store holds.
 ///
-/// `SearchAgreementsInput$filters` states two rules over the list as a whole:
-/// [`REQUIRED_SEARCH_FILTER_NAME`] is required of every search, and a search
-/// scoped to [`PARTY_TYPE_ACCEPTOR`] may add only the names one of the
-/// combinations that member lists adds ([`ACCEPTOR_FILTER_COMBINATIONS`]). A
-/// search scoped to [`PARTY_TYPE_PROPOSER`], or to no party type at all, is
-/// under the first rule only: "a proposer can use any combination of the
-/// preceding filters along with `AgreementType`".
+/// `SearchAgreementsInput$filters` states the rules over the list as a whole
+/// against the type of agreement the search is about ([`agreement_type_scope`]):
+/// "when the `PartyType` is `Proposer`, you can use any combination of the
+/// preceding filters that the requested agreement type supports", and an
+/// acceptor-scoped search may add only the names one of the combinations listed
+/// for that type adds ([`acceptor_filter_combinations`]). Two of the names are
+/// supported for one type only ([`PURCHASE_ONLY_FILTER_NAMES`]), whichever party
+/// type asked for them.
 ///
-/// Neither rule is about one member being wrong, so both are stated in the
+/// No rule here is about one member being wrong, so each is stated in the
 /// combination envelope ([`unsupported_filter_combination`]) naming the list.
 /// Call [`validate_filters`] first: a name it would refuse is not part of a
 /// combination.
 pub fn filter_combination_refusal(filters: &[Filter]) -> Option<ValidationException> {
     let names = filter_names(filters);
-    if !names.contains(&REQUIRED_SEARCH_FILTER_NAME) {
+    let agreement_type = agreement_type_scope(filters);
+    if agreement_type != AGREEMENT_TYPE
+        && names
+            .iter()
+            .any(|name| PURCHASE_ONLY_FILTER_NAMES.contains(name))
+    {
         return Some(unsupported_filter_combination(FILTERS_PATH));
     }
     if party_type_scope(filters) != Some(PARTY_TYPE_ACCEPTOR) {
@@ -286,14 +320,14 @@ pub fn filter_combination_refusal(filters: &[Filter]) -> Option<ValidationExcept
     let mut added: Vec<&str> = names
         .into_iter()
         .filter(|name| {
-            *name != REQUIRED_SEARCH_FILTER_NAME
+            *name != AGREEMENT_TYPE_FILTER_NAME
                 && *name != PARTY_TYPE_FILTER_NAME
                 && !END_TIME_FILTER_NAMES.contains(name)
         })
         .collect();
     added.sort_unstable();
     added.dedup();
-    if ACCEPTOR_FILTER_COMBINATIONS.contains(&added.as_slice()) {
+    if acceptor_filter_combinations(agreement_type).contains(&added.as_slice()) {
         None
     } else {
         Some(unsupported_filter_combination(FILTERS_PATH))
@@ -357,12 +391,18 @@ pub fn filter_time_window_refusal(filters: &[Filter]) -> Option<ValidationExcept
         })
 }
 
-/// Whether `agreement` matches every filter the search named.
+/// Whether `agreement` matches every filter the search named, and is of the type
+/// of agreement the search is about ([`agreement_type_scope`]).
 ///
 /// Several filters are an AND, which is what makes the documented combinations
-/// (`AgreementType` + `Status`, …) select. Call [`validate_filters`] first: a
-/// filter it would refuse matches nothing here.
+/// (`AgreementType` + `Status`, …) select. The type is part of that AND whether
+/// or not the search named it: a search that omits the filter "returns
+/// `PurchaseAgreement` agreements" rather than every type at once. Call
+/// [`validate_filters`] first: a filter it would refuse matches nothing here.
 pub fn matches_filters(agreement: &Agreement, filters: &[Filter]) -> bool {
+    if agreement.agreement_type != agreement_type_scope(filters) {
+        return false;
+    }
     filters.iter().enumerate().all(|(index, filter)| {
         filter_parts(index, filter).is_ok_and(|(name, value)| matches_filter(agreement, name, value))
     })

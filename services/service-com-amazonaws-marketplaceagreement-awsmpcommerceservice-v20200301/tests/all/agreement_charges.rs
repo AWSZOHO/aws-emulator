@@ -32,13 +32,13 @@ use crate::agreement_lifecycle::{call, emulator, is_next_token, Answer};
 use crate::purchase_order_associations::quote;
 use crate::purchase_order_updates::{agreement_holding, agreement_holding_linked, charges, items};
 
-/// The `agreementType` every agreement this service mints carries, and so the
+/// The `agreementType` the agreements this suite creates carry, and so the
 /// one `Charge$agreementType` reports ("for example, `PurchaseAgreement`").
 const AGREEMENT_TYPE: &str = "PurchaseAgreement";
 
 /// The other value `DescribeAgreementOutput$agreementType` documents, which no
-/// agreement of this service carries.
-const OTHER_AGREEMENT_TYPE: &str = "VendorInsightsAgreement";
+/// agreement of this suite's store carries.
+const OTHER_AGREEMENT_TYPE: &str = "PrincipalPurchaseAgreement";
 
 /// The one catalog AWS Marketplace exposes, which every agreement of this
 /// service is created in — and so the only catalog a selector admits: another

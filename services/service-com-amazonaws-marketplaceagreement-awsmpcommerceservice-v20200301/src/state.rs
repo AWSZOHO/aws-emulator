@@ -90,9 +90,10 @@ use crate::ops::types::{
     AgreementEntitlement, AgreementRequestSummary, AgreementRequestTerm,
     AgreementInvoiceLineItemGroupSummary, AgreementViewSummary,
     BatchCreateBillingAdjustmentRequestEntry, BillingAdjustmentSummary,
-    ByolPricingTerm, Charge, ChargeSummary, ConfigurableUpfrontPricingTerm,
+    ByolPricingTerm, Charge, ChargeSummary, CommitmentTerm, ConfigurableUpfrontPricingTerm,
     ConfigurableUpfrontPricingTermConfiguration, ConfigurableUpfrontRateCardItem,
-    ConflictException, Constraints, DescribeAgreementOutput, Dimension, DocumentItem,
+    ConflictException, Constraints, DescribeAgreementOutput, Dimension, DimensionDiscount,
+    DiscountAppliesTo, DiscountPricingTerm, DiscountProduct, DiscountRule, DocumentItem,
     EndTimeBehavior, Entitlement, EstimatedCharges, ExpectedCharge, Filter,
     FixedUpfrontPricingTerm, FreeTrialPricingTerm, FreeTrialSummary,
     GetAgreementPaymentRequestOutput,
@@ -106,6 +107,7 @@ use crate::ops::types::{
     SendAgreementCancellationRequestInput, SendAgreementPaymentRequestInput, SupportTerm,
     TaxConfiguration, ThrottlingException, UsageBasedPricingTerm, ValidationException,
     ValidationExceptionField, ValidityTerm, VariablePaymentTerm, AGREEMENT_STATUS_VALUES,
+    CONTACT_TYPE_VALUES,
     END_TIME_BEHAVIOR_REASON_CODE_VALUES, END_TIME_BEHAVIOR_TYPE_VALUES,
     PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES,
 };
@@ -128,6 +130,12 @@ pub mod granted_entitlements;
 /// offers — the Marketplace Discovery catalog.
 pub mod agreement_proposals;
 
+/// The terms only a principal purchase agreement is made of, the document that
+/// publishes them, and the agreement type a quote asking for them is for
+/// (`state/principal_terms.rs`).
+pub mod principal_terms;
+pub use principal_terms::{agreement_type_of, COMMITMENT_TERM, DISCOUNT_PRICING_TERM};
+
 /// The approvals a buyer's organization requires before an agreement request can
 /// be accepted: the published approval policy and the approvals started from it.
 pub mod agreement_approvals;
@@ -135,13 +143,15 @@ pub use agreement_approvals::{
     AgreementApproval, ApprovalLevel, ApproverIdentity, ApproverOutcomeRecord, DecisionRefusal,
 };
 
-/// The `agreementType` every agreement this slice mints carries.
+/// The `agreementType` of an agreement that buys the products of the proposal it
+/// was quoted from.
 ///
 /// `DescribeAgreementOutput$agreementType` documents two values,
-/// "PurchaseAgreement or VendorInsightsAgreement", and `ChargeSummary` — the
+/// "PurchaseAgreement or PrincipalPurchaseAgreement", and `ChargeSummary` — the
 /// output `CreateAgreementRequest` computes — says it "is applicable only when a
-/// request is created for a `PurchaseAgreement`". The agreement-request flow
-/// this crate serves is therefore the purchase one.
+/// request is created for a `PurchaseAgreement`". Which of the two a quote is
+/// for is read from the terms it asks for, in the ONE place that decides it
+/// ([`agreement_type_of`]).
 pub const AGREEMENT_TYPE: &str = "PurchaseAgreement";
 
 /// The catalog an agreement is created in, and the one
@@ -1281,8 +1291,10 @@ pub const INITIAL_CHARGE_REVISION: i64 = 1;
 /// member spells it (`GetAgreementTerms` documents "`TermType` – The type of
 /// term, such as `LegalTerm`, `RenewalTerm`, or `ConfigurableUpfrontPricingTerm`").
 ///
-/// This is also the id each term of [`OFFER_DOCUMENT`] is published under, and
-/// so the catalog [`resolved_term_kind`] resolves a requested term id against.
+/// This is also the id each term of the published proposal is published under —
+/// [`OFFER_DOCUMENT`] for the terms of a purchase, and [`principal_terms`] for
+/// the two a principal purchase agreement is made of — and so the catalog
+/// [`resolved_term_kind`] resolves a requested term id against.
 pub const TERM_KINDS: &[&str] = &[
     "LegalTerm",
     "SupportTerm",
@@ -1297,6 +1309,8 @@ pub const TERM_KINDS: &[&str] = &[
     "FixedUpfrontPricingTerm",
     "VariablePaymentTerm",
     "NetPaymentTerm",
+    DISCOUNT_PRICING_TERM,
+    COMMITMENT_TERM,
 ];
 
 /// The term kind a requested term none of the resolvable signals names a kind
@@ -1352,17 +1366,27 @@ pub const SEARCH_FILTER_NAMES: &[&str] = &[
     "EndTimeBehaviorReasonCode",
     "InitialAgreementId",
     "LicenseArn",
+    "IncludesContactOfType",
 ];
 
-/// The one filter name `SearchAgreementsInput$filters` requires every search to
-/// carry: "A proposer can use any combination of the preceding filters along
-/// with `AgreementType`, which is required" — and every combination the same
-/// member lists for `PartyType` `Acceptor` begins with it too, so it is required
-/// whichever party type a search is scoped to.
-pub const REQUIRED_SEARCH_FILTER_NAME: &str = "AgreementType";
+/// The filter name `SearchAgreementsInput$filters` scopes a search to a type of
+/// agreement by. A search naming none is about the type
+/// [`filters::agreement_type_scope`] resolves for it: "if you omit
+/// `AgreementType`, the search returns `PurchaseAgreement` agreements".
+pub const AGREEMENT_TYPE_FILTER_NAME: &str = "AgreementType";
 
 /// The filter name a search is scoped to a party type by.
 pub const PARTY_TYPE_FILTER_NAME: &str = "PartyType";
+
+/// The filter names `SearchAgreementsInput$filters` supports for one type of
+/// agreement only: `ResourceIdentifier` and `ResourceType` are each "supported
+/// for a `PurchaseAgreement`, not for a `PrincipalPurchaseAgreement`" — the type
+/// that "covers no resources", so there is no resource of one to select on.
+///
+/// The restriction is about the type the search is about rather than about the
+/// party type asking, since a proposer too may only "use any combination of the
+/// preceding filters that the requested agreement type supports".
+pub const PURCHASE_ONLY_FILTER_NAMES: &[&str] = &["ResourceIdentifier", "ResourceType"];
 
 /// The filter names that select on an agreement's end time, which the
 /// combination list of `SearchAgreementsInput$filters` writes `EndTime`: "To
@@ -1387,11 +1411,13 @@ pub const FILTER_TIME_WINDOW_NAMES: &[(&str, &str)] = &[
 ];
 
 /// Every filter-name combination `SearchAgreementsInput$filters` lists as
-/// supported "when the `PartyType` is `Acceptor`", each as the names it carries
-/// BESIDE the three that say nothing about which combination it is: the required
-/// [`REQUIRED_SEARCH_FILTER_NAME`], the [`PARTY_TYPE_FILTER_NAME`] that scoped
-/// the search, and the optional [`END_TIME_FILTER_NAMES`]. Each entry is sorted,
-/// so a request's own names compare against it once sorted and deduplicated.
+/// supported "when the `PartyType` is `Acceptor` and the `AgreementType` is
+/// `PurchaseAgreement`", each as the names it carries BESIDE the three that say
+/// nothing about which combination it is: the [`AGREEMENT_TYPE_FILTER_NAME`]
+/// every listed combination begins with, the [`PARTY_TYPE_FILTER_NAME`] that
+/// scoped the search, and the optional [`END_TIME_FILTER_NAMES`]. Each entry is
+/// sorted, so a request's own names compare against it once sorted and
+/// deduplicated.
 ///
 /// An acceptor searches on at most one of the four identifying attributes
 /// (`ResourceIdentifier`, `ResourceType`, `OfferId`, `OfferSetId`), and may add
@@ -1407,6 +1433,25 @@ pub const ACCEPTOR_FILTER_COMBINATIONS: &[&[&str]] = &[
     &["OfferSetId"],
     &["OfferSetId", "Status"],
 ];
+
+/// The combinations the same member lists as supported "when the `PartyType` is
+/// `Acceptor` and the `AgreementType` is `PrincipalPurchaseAgreement`", in the
+/// same form as [`ACCEPTOR_FILTER_COMBINATIONS`].
+///
+/// Such an agreement is for no offer and covers no resource, so the list names
+/// no identifying attribute to select one by: the status is all an acceptor adds
+/// to it.
+pub const PRINCIPAL_ACCEPTOR_FILTER_COMBINATIONS: &[&[&str]] = &[&[], &["Status"]];
+
+/// The combinations an acceptor-scoped search of `agreement_type` may add, which
+/// `SearchAgreementsInput$filters` lists per type of agreement.
+pub fn acceptor_filter_combinations(agreement_type: &str) -> &'static [&'static [&'static str]] {
+    if agreement_type == AGREEMENT_TYPE_PRINCIPAL_PURCHASE {
+        PRINCIPAL_ACCEPTOR_FILTER_COMBINATIONS
+    } else {
+        ACCEPTOR_FILTER_COMBINATIONS
+    }
+}
 
 /// `PartyType`'s two values, as `SearchAgreementsInput$filters` documents them:
 /// "The party type of the caller. Use `Proposer` or `Acceptor`."
@@ -1536,18 +1581,20 @@ pub const PARTY_TYPE_VALUES: &[&str] = &[PARTY_TYPE_PROPOSER, PARTY_TYPE_ACCEPTO
 
 /// The other `agreementType` the model documents beside [`AGREEMENT_TYPE`]: "The
 /// type of agreement. Values are `PurchaseAgreement` or
-/// `VendorInsightsAgreement`" (`smithy_query(query="doc",
-/// shape="DescribeAgreementOutput", member="agreementType")`). No operation of
-/// this crate mints one, so it is a value an `agreementType` selector admits and
-/// selects nothing with.
-pub const AGREEMENT_TYPE_VENDOR_INSIGHTS: &str = "VendorInsightsAgreement";
+/// `PrincipalPurchaseAgreement`" (`smithy_query(query="doc",
+/// shape="DescribeAgreementOutput", member="agreementType")`).
+///
+/// An agreement carries it when its terms are the terms only such an agreement
+/// holds — see [`principal_terms`] for which those are and what follows from
+/// them.
+pub const AGREEMENT_TYPE_PRINCIPAL_PURCHASE: &str = "PrincipalPurchaseAgreement";
 
 /// Every value an `agreementType` admits, from the two the model documents.
 ///
 /// `AgreementType` is modelled a plain string (`@length(1, 64)`, `^[A-Za-z]+$`)
 /// rather than an enum, so the boundary validator cannot refuse a word outside
 /// the documented pair — the handler does, with [`selector_value_refusal`].
-pub const AGREEMENT_TYPE_VALUES: &[&str] = &[AGREEMENT_TYPE, AGREEMENT_TYPE_VENDOR_INSIGHTS];
+pub const AGREEMENT_TYPE_VALUES: &[&str] = &[AGREEMENT_TYPE, AGREEMENT_TYPE_PRINCIPAL_PURCHASE];
 
 /// The `AgreementCancellationRequestStatus` a cancellation request is created
 /// in: "The cancellation request is created in PENDING_APPROVAL status, at which
@@ -1839,8 +1886,9 @@ pub fn offer_resources() -> Vec<Resource> {
 }
 
 /// The resources one agreement is involved with: the ones the agreement it
-/// derives from named, where it derives from an agreement that named any, and
-/// otherwise the products the published offer is for ([`OFFER_RESOURCES`]).
+/// derives from named, where it derives from an agreement that named a list at
+/// all, and otherwise the products the published offer is for
+/// ([`OFFER_RESOURCES`]).
 ///
 /// The single place that resolution is made, so the resources an agreement
 /// reports in `ProposalSummary$resources` and the resources its entitlements
@@ -1848,10 +1896,15 @@ pub fn offer_resources() -> Vec<Resource> {
 /// replacement keeps the products of the chain it continues: the agreement it
 /// acts upon entitles its acceptor to those, and the amendment re-states the
 /// terms over them.
+///
+/// An EMPTY inherited list is a list: `ProposalSummary$resources` "is empty for
+/// a `PrincipalPurchaseAgreement`, which covers no resources", so what continues
+/// such an agreement covers no resources either rather than falling back to the
+/// products of the offer.
 pub fn agreement_resources(inherited: Option<&[Resource]>) -> Vec<Resource> {
     match inherited {
-        Some(resources) if !resources.is_empty() => resources.to_vec(),
-        _ => offer_resources(),
+        Some(resources) => resources.to_vec(),
+        None => offer_resources(),
     }
 }
 
@@ -1865,18 +1918,49 @@ pub fn agreement_resources(inherited: Option<&[Resource]>) -> Vec<Resource> {
 /// holds is the identifier the request named; its offer set lives in the
 /// agreement proposal, which is not this service's resource, so it is carried
 /// over from the agreement the request acts upon where there is one.
+///
+/// Which member reports that identifier, and whether the summary names any
+/// resource at all, is decided by the type of agreement the quote is for
+/// (`agreement_type`, resolved by [`agreement_type_of`]): `offerId` and
+/// `offerSetId` are "present only for a `PurchaseAgreement`", `principalOfferId`
+/// is "the unique identifier of the principal offer that the agreement comes
+/// from … present only for a `PrincipalPurchaseAgreement`", and the resource
+/// list "is empty for a `PrincipalPurchaseAgreement`, which covers no
+/// resources".
 pub fn proposal_summary_of(
     agreement_proposal_identifier: Option<&str>,
     source: Option<&Agreement>,
+    agreement_type: &str,
 ) -> ProposalSummary {
-    ProposalSummary {
-        offer_id: agreement_proposal_identifier
-            .map(str::to_string)
-            .or_else(|| source.and_then(|source| source.proposal_summary.offer_id.clone())),
-        resources: Some(agreement_resources(
-            source.and_then(|source| source.proposal_summary.resources.as_deref()),
-        )),
-        offer_set_id: source.and_then(|source| source.proposal_summary.offer_set_id.clone()),
+    // The proposal this quote is for: the one the request named, else the one
+    // the agreement it acts upon came from, under whichever member reported it.
+    let proposal = agreement_proposal_identifier
+        .map(str::to_string)
+        .or_else(|| {
+            source.and_then(|source| {
+                let proposed = &source.proposal_summary;
+                proposed
+                    .offer_id
+                    .clone()
+                    .or_else(|| proposed.principal_offer_id.clone())
+            })
+        });
+    if agreement_type == AGREEMENT_TYPE_PRINCIPAL_PURCHASE {
+        ProposalSummary {
+            resources: Some(Vec::new()),
+            offer_id: None,
+            offer_set_id: None,
+            principal_offer_id: proposal,
+        }
+    } else {
+        ProposalSummary {
+            resources: Some(agreement_resources(
+                source.and_then(|source| source.proposal_summary.resources.as_deref()),
+            )),
+            offer_id: proposal,
+            offer_set_id: source.and_then(|source| source.proposal_summary.offer_set_id.clone()),
+            principal_offer_id: None,
+        }
     }
 }
 
@@ -2224,6 +2308,8 @@ fn proposed_term(term: AcceptedTerm) -> AgreementRequestTerm {
             AgreementRequestTerm::variablePaymentTerm(term)
         }
         AcceptedTerm::netPaymentTerm(term) => AgreementRequestTerm::netPaymentTerm(term),
+        AcceptedTerm::discountPricingTerm(term) => AgreementRequestTerm::discountPricingTerm(term),
+        AcceptedTerm::commitmentTerm(term) => AgreementRequestTerm::commitmentTerm(term),
     }
 }
 
@@ -2364,6 +2450,21 @@ pub fn accepted_term(requested: &RequestedTerm, context: &AcceptedTermContext<'_
             id,
             payment_due_period: Some(OFFER_DOCUMENT.payment_due_period.to_string()),
         }),
+        // The discounts and the commitment of a principal offer, which
+        // `principal_terms` publishes. Their `type` member is `@required`, so it
+        // is the resolved kind itself rather than the optional member every kind
+        // above carries.
+        DISCOUNT_PRICING_TERM => AcceptedTerm::discountPricingTerm(DiscountPricingTerm {
+            r#type: kind.to_string(),
+            id,
+            discounts: Some(principal_terms::published_discount_rules()),
+        }),
+        COMMITMENT_TERM => AcceptedTerm::commitmentTerm(CommitmentTerm {
+            r#type: kind.to_string(),
+            id,
+            total_amount: Some(amount(u128::from(principal_terms::COMMITMENT_AMOUNT))),
+            currency_code,
+        }),
         // `DEFAULT_TERM_KIND`, and the kind a `LegalTerm` id names. The
         // documents are the published offer document's own, and a term whose
         // kind nothing resolved carries NONE of them: it is the one case a term
@@ -2412,8 +2513,11 @@ pub fn agreement_end_time(
 /// usage", a recurring, variable or net payment term states a billing or payment
 /// period rather than a length the agreement is bought for, a legal, support or
 /// BYOL term states no window at all, a renewal term decides what happens AT an
-/// end date rather than setting one, and `FreeTrialPricingTerm$duration` is the
-/// length of the free trial inside the agreement, not of the agreement.
+/// end date rather than setting one, `FreeTrialPricingTerm$duration` is the
+/// length of the free trial inside the agreement, not of the agreement, and the
+/// two terms of a principal purchase agreement are measured OVER the agreement's
+/// duration ("the total pre-tax amount that the acceptor commits to spend over
+/// the duration of the agreement") without setting one.
 fn commits_agreement_duration(term: &AcceptedTerm) -> bool {
     match term {
         AcceptedTerm::validityTerm(validity) => validity.agreement_duration.is_some(),
@@ -2425,6 +2529,13 @@ fn commits_agreement_duration(term: &AcceptedTerm) -> bool {
 
 /// When a term of `kind` is charged, or `None` for a kind that carries no
 /// charge at all (a legal, support, validity, renewal or BYOL term).
+///
+/// The two terms of a principal purchase agreement carry none either: a discount
+/// term states percentages off "the price of the offer that the buyer buys each
+/// product through (the base offer)" rather than a price of its own, and a
+/// commitment term is an amount the acceptor commits to spend, which "charges
+/// under the other accepted terms count toward" rather than a charge beside
+/// them.
 pub fn charge_timing(kind: &str) -> Option<&'static str> {
     match kind {
         // Prepaid: "charged immediately when the agreement request is accepted".
@@ -2447,6 +2558,11 @@ pub fn charge_timing(kind: &str) -> Option<&'static str> {
 /// `FixedUpfrontPricingTerm`, the payment-schedule total when they carry a
 /// `PaymentScheduleTerm`, and zero for usage-based pricing without a
 /// `ConfigurableUpfrontPricingTerm` or `RecurringPaymentTerm`.
+///
+/// A commitment term names an amount without being one of them: it is what the
+/// acceptor commits to SPEND over the agreement, which "charges under the other
+/// accepted terms count toward", so the value of those terms is the value of the
+/// agreement.
 pub fn commits_amount(kind: &str) -> bool {
     matches!(
         kind,
@@ -2573,7 +2689,7 @@ pub struct AgreementRequest {
     /// ([`proposal_summary_of`]).
     pub proposal_summary: ProposalSummary,
     /// The `agreementType` of this request, and of the agreement accepting it
-    /// mints ([`AGREEMENT_TYPE`]).
+    /// mints ([`agreement_type_of`]).
     pub agreement_type: String,
     /// The catalog this request was created in ([`CATALOG`]), which
     /// `ListAgreementRequests` filters on.
@@ -2628,13 +2744,22 @@ impl AgreementRequest {
     }
 
     /// The charges of this request's quote, with the purchase order reference
-    /// recorded for each of them.
+    /// recorded for each of them, or `None` for a quote no charge summary is
+    /// applicable to.
     ///
     /// `ExpectedCharge$purchaseOrderReference` is "the purchase order reference
     /// associated with the charge, if any": the references this request collected
     /// are the one copy of them, so every report of its quote reads them from
     /// here rather than keeping a second copy inside the stored summary.
-    pub fn quote(&self) -> ChargeSummary {
+    ///
+    /// `ChargeSummary` "is applicable only when a request is created for a
+    /// `PurchaseAgreement`", so a request for any other type of agreement
+    /// ([`agreement_type_of`]) reports none — and holds none either: such a
+    /// request is never priced, so nothing computed from its charges reports one.
+    pub fn quote(&self) -> Option<ChargeSummary> {
+        if self.agreement_type != AGREEMENT_TYPE {
+            return None;
+        }
         let mut summary = self.charge_summary.clone();
         for charge in summary.expected_charges.iter_mut().flatten() {
             charge.purchase_order_reference = charge
@@ -2642,7 +2767,7 @@ impl AgreementRequest {
                 .as_deref()
                 .and_then(|id| self.purchase_order_reference_of(id));
         }
-        summary
+        Some(summary)
     }
 
     /// The purchase order reference recorded for the charge `charge_id` of this
@@ -3948,6 +4073,8 @@ pub fn accepted_term_kind(term: &AcceptedTerm) -> &str {
         AcceptedTerm::fixedUpfrontPricingTerm(t) => t.r#type.as_deref(),
         AcceptedTerm::variablePaymentTerm(t) => t.r#type.as_deref(),
         AcceptedTerm::netPaymentTerm(t) => t.r#type.as_deref(),
+        AcceptedTerm::discountPricingTerm(t) => Some(t.r#type.as_str()),
+        AcceptedTerm::commitmentTerm(t) => Some(t.r#type.as_str()),
     };
     r#type.unwrap_or(DEFAULT_TERM_KIND)
 }
@@ -3969,6 +4096,8 @@ pub fn accepted_term_id(term: &AcceptedTerm) -> Option<&str> {
         AcceptedTerm::fixedUpfrontPricingTerm(t) => t.id.as_deref(),
         AcceptedTerm::variablePaymentTerm(t) => t.id.as_deref(),
         AcceptedTerm::netPaymentTerm(t) => t.id.as_deref(),
+        AcceptedTerm::discountPricingTerm(t) => t.id.as_deref(),
+        AcceptedTerm::commitmentTerm(t) => t.id.as_deref(),
     }
 }
 

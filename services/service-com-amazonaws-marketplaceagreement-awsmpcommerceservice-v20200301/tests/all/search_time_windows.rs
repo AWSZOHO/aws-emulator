@@ -100,14 +100,14 @@ fn value_path(position: usize) -> String {
     format!("filters.{position}.member.values.1.member")
 }
 
-/// Where the two bounds and the required filter sit in one request's filter
-/// list. The refusal names each bound by the position of the filter that carried
-/// it, so a row says WHERE the pair sat — and the pair is the same window
+/// Where the two bounds and the agreement-type filter sit in one request's
+/// filter list. The refusal names each bound by the position of the filter that
+/// carried it, so a row says WHERE the pair sat — and the pair is the same window
 /// wherever it sits.
 const ORDERS: &[(&str, [&str; 3])] = &[
     ("the pair first, lower bound before upper", ["after", "before", "type"]),
     ("the pair first, upper bound before lower", ["before", "after", "type"]),
-    ("the required filter first, then the pair", ["type", "after", "before"]),
+    ("the type filter first, then the pair", ["type", "after", "before"]),
 ];
 
 /// The filter list one order states, and the 1-based positions the lower and the

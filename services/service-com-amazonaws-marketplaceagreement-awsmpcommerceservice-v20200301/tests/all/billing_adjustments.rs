@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -41,6 +41,19 @@ const BATCH_LIMIT: usize = 50;
 /// (`state::BILLING_ADJUSTMENT_SETTLEMENT`), so waiting this long makes the
 /// status change the clock owes due.
 const PAST_SETTLEMENT: Duration = Duration::from_millis(900);
+
+/// A deadline generous enough that only a stopped clock reaches it: the wait it
+/// bounds ends as soon as the host's clock reports a later instant, which is a
+/// fraction of a millisecond away.
+const CLOCK_ADVANCE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Now, in the epoch seconds a `createdAt` is reported in.
+fn now_epoch_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
 
 /// `BillingAdjustmentRequestId`'s `^ba-[a-zA-Z0-9]+$`, checked here rather than
 /// through the crate's own code so a wrong minter cannot make this test pass.
@@ -207,9 +220,22 @@ async fn every_filter_selects_on_the_stored_request() {
         "tok-early",
     )
     .await;
-    // Two batches, far enough apart that their `createdAt` differ by more than
-    // the resolution the wire carries a timestamp at.
-    sleep(Duration::from_millis(5));
+    // The second batch has to carry a LATER `createdAt` than the first, since
+    // the instant bounds below select between them. A timestamp crosses the wire
+    // at the precision the protocol carries, so this waits for the CONDITION
+    // that makes the two distinguishable — the clock having passed the instant
+    // the first batch was created at — rather than for a fixed time.
+    let first_created = created_at(&router, &first, &early[0]).await;
+    let waited_from = Instant::now();
+    while now_epoch_secs() <= first_created {
+        assert!(
+            waited_from.elapsed() < CLOCK_ADVANCE_DEADLINE,
+            "the clock must pass {first_created}, still at {} after {:?}",
+            now_epoch_secs(),
+            waited_from.elapsed()
+        );
+        tokio::task::yield_now().await;
+    }
     let late = submit_all(
         &router,
         &second,
@@ -219,7 +245,6 @@ async fn every_filter_selects_on_the_stored_request() {
     .await;
 
     let every: Vec<String> = early.iter().chain(late.iter()).cloned().collect();
-    let first_created = created_at(&router, &first, &early[0]).await;
     let late_created = created_at(&router, &second, &late[0]).await;
     assert!(
         late_created > first_created,
@@ -259,7 +284,7 @@ async fn every_filter_selects_on_the_stored_request() {
         },
         Listing {
             case: "the other agreement type the member admits selects nothing".to_string(),
-            request: json!({"agreementType": "VendorInsightsAgreement"}),
+            request: json!({"agreementType": "PrincipalPurchaseAgreement"}),
             expected: vec![],
         },
         Listing {
@@ -309,7 +334,7 @@ async fn every_filter_selects_on_the_stored_request() {
         },
         Listing {
             case: "agreementId and a mismatching agreementType select nothing".to_string(),
-            request: json!({"agreementId": first, "agreementType": "VendorInsightsAgreement"}),
+            request: json!({"agreementId": first, "agreementType": "PrincipalPurchaseAgreement"}),
             expected: vec![],
         },
         Listing {

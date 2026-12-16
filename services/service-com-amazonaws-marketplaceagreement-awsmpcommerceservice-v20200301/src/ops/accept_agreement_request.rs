@@ -379,6 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let proposal_summary = crate::state::proposal_summary_of(
                 request.agreement_proposal_identifier.as_deref(),
                 source.as_ref(),
+                &request.agreement_type,
             );
             let resources = proposal_summary
                 .resources
@@ -409,7 +410,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 agreement_request_id: request.id.clone(),
                 // Nothing has amended this agreement yet.
                 amendment_request_ids: Vec::new(),
-                agreement_type: crate::state::AGREEMENT_TYPE.to_string(),
+                // The type of agreement the quote was created for, decided once
+                // by the create (`crate::state::agreement_type_of`) and carried
+                // over here so the request and the agreement it mints report the
+                // same one.
+                agreement_type: request.agreement_type.clone(),
                 catalog: crate::state::CATALOG.to_string(),
                 acceptor,
                 proposer,

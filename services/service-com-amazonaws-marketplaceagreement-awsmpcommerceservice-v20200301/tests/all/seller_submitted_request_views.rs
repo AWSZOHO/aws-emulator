@@ -223,7 +223,7 @@ async fn the_proposer_listing_filters_the_requests_it_owns() {
         },
         Selector {
             case: "the other agreement type the member admits",
-            filters: json!({"agreementType": "VendorInsightsAgreement"}),
+            filters: json!({"agreementType": "PrincipalPurchaseAgreement"}),
             selects: vec![],
         },
         Selector {

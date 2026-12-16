@@ -653,9 +653,9 @@ async fn the_charge_report_is_computed_from_the_agreement_that_holds_the_charge(
         },
         Selected {
             // The other value `DescribeAgreementOutput$agreementType`
-            // documents, which no agreement of this service carries.
+            // documents, which no agreement of this suite's store carries.
             case: "an agreement type no agreement carries",
-            request: json!({"agreementType": "VendorInsightsAgreement"}),
+            request: json!({"agreementType": "PrincipalPurchaseAgreement"}),
             expected: 0,
         },
         Selected {
@@ -670,7 +670,7 @@ async fn the_charge_report_is_computed_from_the_agreement_that_holds_the_charge(
         },
         Selected {
             case: "one agreement and an agreement type it does not carry",
-            request: json!({"agreementId": first, "agreementType": "VendorInsightsAgreement"}),
+            request: json!({"agreementId": first, "agreementType": "PrincipalPurchaseAgreement"}),
             expected: 0,
         },
         Selected {

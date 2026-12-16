@@ -367,29 +367,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The quote: the terms asked for, priced from the published rates
-        // (`crate::state::RATE_CARD`) for the Region this caller signed for —
-        // where that Region has a published override, `RateCardItem`'s
-        // per-Region price "replaces the default price"
-        // (`crate::state::REGIONAL_RATE_CARD`).
+        // The type of agreement this quote is for, decided once from the terms it
+        // asks for (`crate::state::agreement_type_of`): it is what the agreement
+        // its acceptance mints carries, it decides which members the proposal
+        // summary reports, and it decides whether the quote is priced at all.
         let region = crate::state::request_region(ctx.parts());
-        let charge_summary = store.charge_summary(
-            &input.requested_terms,
-            &input.intent,
-            input.source_agreement_identifier.as_deref(),
-            &region,
-        );
+        let source = input
+            .source_agreement_identifier
+            .as_deref()
+            .and_then(|source| store.agreements.get(source));
+        let agreement_type =
+            crate::state::agreement_type_of(&input.requested_terms, source, &input.intent);
         // The proposal this quote is for, built the ONE way the acceptance of it
         // builds the agreement's own (`crate::state::proposal_summary_of`): the
         // proposal the request named, and the resources and offer set of the
         // agreement it acts upon.
         let proposal_summary = crate::state::proposal_summary_of(
             input.agreement_proposal_identifier.as_deref(),
-            input
-                .source_agreement_identifier
-                .as_deref()
-                .and_then(|source| store.agreements.get(source)),
+            source,
+            &agreement_type,
         );
+        // The quote: the terms asked for, priced from the published rates
+        // (`crate::state::RATE_CARD`) for the Region this caller signed for —
+        // where that Region has a published override, `RateCardItem`'s
+        // per-Region price "replaces the default price"
+        // (`crate::state::REGIONAL_RATE_CARD`).
+        //
+        // `ChargeSummary` "is applicable only when a request is created for a
+        // `PurchaseAgreement`", so a request for any other type is not priced:
+        // no charge is minted for it, and nothing computed from a quote's
+        // charges reports one later.
+        let charge_summary = if agreement_type == crate::state::AGREEMENT_TYPE {
+            store.charge_summary(
+                &input.requested_terms,
+                &input.intent,
+                input.source_agreement_identifier.as_deref(),
+                &region,
+            )
+        } else {
+            ChargeSummary::default()
+        };
         // Whether the buyer organization's published approval policy makes
         // approval of this quote mandatory, decided once here from what the quote
         // commits (`crate::state::agreement_approvals`) so every later report of
@@ -408,7 +425,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             acceptor_contact: input.acceptor_contact.map(crate::state::Sensitive::new),
             charge_summary,
             proposal_summary,
-            agreement_type: crate::state::AGREEMENT_TYPE.to_string(),
+            agreement_type,
             catalog: crate::state::CATALOG.to_string(),
             // "DRAFT – The agreement request has been created but not yet
             // submitted for approval."
@@ -444,7 +461,7 @@ fn answer(request: &crate::state::AgreementRequest) -> CreateAgreementRequestOut
     CreateAgreementRequestOutput {
         agreement_request_id: Some(request.id.clone()),
         agreement_type: Some(request.agreement_type.clone()),
-        charge_summary: Some(request.quote()),
+        charge_summary: request.quote(),
         status: Some(request.status.clone()),
         approval_requirement: Some(request.approval_requirement.clone()),
         created_at: Some(::aws_smithy_types::DateTime::from(request.created_at)),

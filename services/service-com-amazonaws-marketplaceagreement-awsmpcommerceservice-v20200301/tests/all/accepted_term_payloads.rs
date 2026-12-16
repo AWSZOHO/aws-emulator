@@ -45,8 +45,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::agreement_lifecycle::{
-    accept, agreement_over, call, create, emulator, new_request, term, upfront_term,
-    variable_payment_term, Answer,
+    accept, agreement_over, call, clear_required_approvals, create, emulator, new_request, term,
+    upfront_term, variable_payment_term, Answer,
 };
 
 /// The currency every price of the offer this emulator publishes is quoted in,
@@ -241,6 +241,22 @@ fn term_cases() -> Vec<TermCase> {
             member: "netPaymentTerm",
             kind: "NetPaymentTerm",
             present: &["type", "id", "paymentDuePeriod"],
+            absent: &[],
+        },
+        TermCase {
+            case: "a discount pricing term, which only a principal purchase agreement holds",
+            requested: term("DiscountPricingTerm"),
+            member: "discountPricingTerm",
+            kind: "DiscountPricingTerm",
+            present: &["type", "id", "discounts"],
+            absent: &[],
+        },
+        TermCase {
+            case: "a commitment term",
+            requested: term("CommitmentTerm"),
+            member: "commitmentTerm",
+            kind: "CommitmentTerm",
+            present: &["type", "id", "totalAmount", "currencyCode"],
             absent: &[],
         },
     ]
@@ -1003,5 +1019,420 @@ async fn reporting_the_terms_leaves_the_agreement_as_it_was() {
         before.body, after.body,
         "case {:?}: reporting the terms must not change the agreement, got {:?} then {:?}",
         "two reads", before.body, after.body
+    );
+}
+
+/// The `agreementType` of an agreement that buys the products of the proposal it
+/// was quoted from, and the other type the model documents: "The type of
+/// agreement. Values are `PurchaseAgreement` or `PrincipalPurchaseAgreement`"
+/// (`smithy_query(query="doc", shape="DescribeAgreementOutput",
+/// member="agreementType")`).
+const PURCHASE_AGREEMENT: &str = "PurchaseAgreement";
+/// See [`PURCHASE_AGREEMENT`].
+const PRINCIPAL_PURCHASE_AGREEMENT: &str = "PrincipalPurchaseAgreement";
+
+/// One row of the agreement-type table: the terms a quote asks for, the type
+/// of agreement they make it a quote for, and whether accepting it mints a
+/// charge.
+struct TypeCase {
+    case: &'static str,
+    proposal: &'static str,
+    terms: Vec<Value>,
+    agreement_type: &'static str,
+    /// Whether the agreement the acceptance mints holds any charge: only a
+    /// purchase agreement's quote is priced at all, and only where its terms
+    /// carry a charged kind.
+    charged: bool,
+}
+
+/// The rows span what the rule generalises over: whether the discount term is
+/// asked for at all, whether it is asked for alone or beside terms of either
+/// other class, and how many terms the quote carries — including a commitment
+/// term on its own, which the model ties to no type of agreement.
+fn type_cases() -> Vec<TypeCase> {
+    vec![
+        TypeCase {
+            case: "a discount term alone",
+            proposal: "ap-principalalone",
+            terms: vec![term("DiscountPricingTerm")],
+            agreement_type: PRINCIPAL_PURCHASE_AGREEMENT,
+            charged: false,
+        },
+        TypeCase {
+            case: "a discount term beside the commitment it discounts toward",
+            proposal: "ap-principalcommitted",
+            terms: vec![term("DiscountPricingTerm"), term("CommitmentTerm")],
+            agreement_type: PRINCIPAL_PURCHASE_AGREEMENT,
+            charged: false,
+        },
+        TypeCase {
+            case: "a discount term beside terms a purchase is made of",
+            proposal: "ap-principalmixed",
+            terms: vec![
+                term("LegalTerm"),
+                term("ValidityTerm"),
+                upfront_term("cfg", "P12M", &[("Users", 2)]),
+                term("DiscountPricingTerm"),
+            ],
+            agreement_type: PRINCIPAL_PURCHASE_AGREEMENT,
+            charged: false,
+        },
+        TypeCase {
+            case: "a commitment term alone, which names no type of agreement",
+            proposal: "ap-committedpurchase",
+            terms: vec![term("CommitmentTerm")],
+            agreement_type: PURCHASE_AGREEMENT,
+            charged: false,
+        },
+        TypeCase {
+            case: "the terms of a plain purchase",
+            proposal: "ap-plainpurchase",
+            terms: vec![term("LegalTerm"), term("FixedUpfrontPricingTerm")],
+            agreement_type: PURCHASE_AGREEMENT,
+            charged: true,
+        },
+    ]
+}
+
+/// What a proposal summary reports for the type of agreement it is the proposal
+/// of: `offerId` and `offerSetId` are "present only for a `PurchaseAgreement`",
+/// `principalOfferId` "only for a `PrincipalPurchaseAgreement`", and the resource
+/// list "is empty for a `PrincipalPurchaseAgreement`, which covers no resources".
+fn assert_proposal_summary(case: &str, summary: &Value, proposal: &str, principal: bool) {
+    let named = if principal {
+        "principalOfferId"
+    } else {
+        "offerId"
+    };
+    let absent = if principal {
+        "offerId"
+    } else {
+        "principalOfferId"
+    };
+    assert_eq!(
+        summary[named].as_str(),
+        Some(proposal),
+        "case {case:?}: {named} names the proposal the quote was created from, got {summary:?}"
+    );
+    assert!(
+        summary[absent].is_null(),
+        "case {case:?}: {absent} belongs to the other type of agreement, got {summary:?}"
+    );
+    let resources = summary["resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        resources.is_empty(),
+        principal,
+        "case {case:?}: a principal purchase agreement covers no resources and a purchase \
+         agreement covers the products of its offer, got {summary:?}"
+    );
+}
+
+/// A quote asking for the term only a principal purchase agreement holds is a
+/// quote for one, end to end: the type it reports, the members of its proposal
+/// summary, whether a charge summary applies to it at all and what its
+/// acceptance entitles its acceptor to all follow from that one decision.
+#[tokio::test]
+async fn a_quote_asking_for_a_discount_term_is_for_a_principal_purchase_agreement() {
+    let router = emulator();
+    for case in type_cases() {
+        let principal = case.agreement_type == PRINCIPAL_PURCHASE_AGREEMENT;
+        let created = create(&router, new_request(case.proposal, case.terms.clone())).await;
+        assert_eq!(
+            created.status, 200,
+            "case {:?}: creating the quote must succeed, got {} with {:?}",
+            case.case, created.status, created.body
+        );
+        assert_eq!(
+            created.str_at("/agreementType"),
+            case.agreement_type,
+            "case {:?}: expected the type its terms make it a quote for, got {:?}",
+            case.case,
+            created.body
+        );
+        // `ChargeSummary` "is applicable only when a request is created for a
+        // `PurchaseAgreement`".
+        assert_eq!(
+            created.at_is_absent("/chargeSummary"),
+            principal,
+            "case {:?}: a charge summary applies only to a purchase agreement, got {:?}",
+            case.case,
+            created.body
+        );
+        let request_id = created.str_at("/agreementRequestId");
+        let reported = call(
+            &router,
+            "GetAgreementRequest",
+            json!({"agreementRequestId": request_id}),
+        )
+        .await;
+        assert_eq!(
+            reported.status, 200,
+            "case {:?}: reading the quote back must succeed, got {} with {:?}",
+            case.case, reported.status, reported.body
+        );
+        assert_eq!(
+            (
+                reported.str_at("/agreementType"),
+                reported.at_is_absent("/chargeSummary"),
+            ),
+            (case.agreement_type.to_string(), principal),
+            "case {:?}: a read of the quote reports what the create answered, got {:?}",
+            case.case,
+            reported.body
+        );
+        assert_proposal_summary(
+            case.case,
+            &reported.body["proposalSummary"],
+            case.proposal,
+            principal,
+        );
+        if created.str_at("/approvalRequirement") == "REQUIRED" {
+            clear_required_approvals(&router, &request_id).await;
+        }
+        let accepted = accept(&router, json!({"agreementRequestId": request_id})).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {:?}: accepting the quote must succeed, got {} with {:?}",
+            case.case, accepted.status, accepted.body
+        );
+        let agreement = accepted.str_at("/agreementId");
+        // "The terms proposed for an agreement request" are the terms the
+        // agreement accepting it holds: the same union members in the same
+        // order.
+        let proposed = call(
+            &router,
+            "GetAgreementRequestTerms",
+            json!({"agreementRequestId": request_id}),
+        )
+        .await;
+        assert_eq!(
+            proposed.status, 200,
+            "case {:?}: reporting the proposed terms must succeed, got {} with {:?}",
+            case.case, proposed.status, proposed.body
+        );
+        let proposed_members: Vec<String> = proposed.body["terms"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|term| union_member(term).0)
+            .collect();
+        let accepted_members: Vec<String> = terms_of(&router, &agreement)
+            .await
+            .iter()
+            .map(|term| union_member(term).0)
+            .collect();
+        assert_eq!(
+            proposed_members, accepted_members,
+            "case {:?}: the proposed terms are the accepted ones, got {proposed_members:?} \
+             then {accepted_members:?}",
+            case.case
+        );
+        let described = describe(&router, &agreement).await;
+        assert_eq!(
+            described.str_at("/agreementType"),
+            case.agreement_type,
+            "case {:?}: the agreement carries the type its quote was for, got {:?}",
+            case.case,
+            described.body
+        );
+        assert_proposal_summary(
+            case.case,
+            &described.body["proposalSummary"],
+            case.proposal,
+            principal,
+        );
+        // The acceptance provisions one entitlement per resource the agreement
+        // covers, so an agreement that covers none is entitled to nothing.
+        let entitlements = call(
+            &router,
+            "GetAgreementEntitlements",
+            json!({"agreementId": agreement}),
+        )
+        .await;
+        assert_eq!(
+            entitlements.status, 200,
+            "case {:?}: reporting the entitlements must succeed, got {} with {:?}",
+            case.case, entitlements.status, entitlements.body
+        );
+        let granted = entitlements.body["agreementEntitlements"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            granted.is_empty(),
+            principal,
+            "case {:?}: expected entitlements only where the agreement covers resources, got {:?}",
+            case.case,
+            entitlements.body
+        );
+        // A quote no charge summary applies to is not priced at all, so the
+        // agreement its acceptance mints holds no charge either — including the
+        // row whose terms carry a charged kind beside the discount.
+        let reported = call(
+            &router,
+            "ListAgreementCharges",
+            json!({"agreementId": agreement}),
+        )
+        .await;
+        assert_eq!(
+            reported.status, 200,
+            "case {:?}: reporting the charges must succeed, got {} with {:?}",
+            case.case, reported.status, reported.body
+        );
+        let charges = reported.body["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            !charges.is_empty(),
+            case.charged,
+            "case {:?}: expected charges only where a priced quote minted them, got {:?}",
+            case.case,
+            reported.body
+        );
+    }
+}
+
+/// `PriceProtection`'s values (`smithy_query(query="shape",
+/// shape="PriceProtection")`: `Enabled` | `Disabled`), one of which every
+/// discount rule has to state (`DiscountRule$priceProtection` is `@required`).
+const PRICE_PROTECTIONS: &[&str] = &["Enabled", "Disabled"];
+
+/// Whether `value` spells a `DiscountPercentage`: "from `0` to `100` with up to
+/// two decimal places (for example, `30.00`)".
+fn is_discount_percentage(value: &str) -> bool {
+    let (units, decimals) = value.split_once('.').unwrap_or((value, ""));
+    if units.is_empty() || !units.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if decimals.len() > 2 || !decimals.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    value.parse::<f64>().is_ok_and(|percentage| percentage <= 100.0)
+}
+
+/// The two terms of a principal purchase agreement report the discounts and the
+/// commitment the published offer document carries: every discount rule covers
+/// products of that offer at a percentage the model admits and states whether the
+/// price is protected, and the commitment states a pre-tax total in the currency
+/// the offer is quoted in.
+///
+/// The products and dimensions a rule covers are read back from the emulator
+/// itself — the resources a purchase agreement over the same offer reports, and
+/// the dimensions that offer's usage rate card prices — so no row can agree with
+/// a handler that invents either.
+#[tokio::test]
+async fn the_principal_terms_report_the_discounts_and_the_commitment_the_offer_publishes() {
+    let router = emulator();
+    // The same published offer, bought as a purchase: its resources are the
+    // products it is for, and its usage rate card names the dimensions it prices.
+    let purchase = agreement_over(
+        &router,
+        "ap-principalbase",
+        vec![term("UsageBasedPricingTerm")],
+    )
+    .await;
+    let described = describe(&router, &purchase).await;
+    let products: BTreeSet<String> = described.body["proposalSummary"]["resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|resource| resource["id"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        !products.is_empty(),
+        "the offer this emulator publishes is for at least one product, got {:?}",
+        described.body
+    );
+    let (_, usage) = union_member(&terms_of(&router, &purchase).await[0]);
+    let dimensions: BTreeSet<String> = usage["rateCards"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|card| card["rateCard"].as_array().cloned().unwrap_or_default())
+        .filter_map(|item| item["dimensionKey"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        !dimensions.is_empty(),
+        "the published rate card prices at least one dimension, got {usage:?}"
+    );
+
+    let principal = agreement_over(
+        &router,
+        "ap-principalterms",
+        vec![term("DiscountPricingTerm"), term("CommitmentTerm")],
+    )
+    .await;
+    let reported = terms_of(&router, &principal).await;
+    let (_, discount) = union_member(&reported[0]);
+    let rules = discount["discounts"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !rules.is_empty(),
+        "case {:?}: the published discount term carries at least one rule, got {discount:?}",
+        "the discounts"
+    );
+    for rule in &rules {
+        let covered: Vec<String> = rule["appliesTo"]["products"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|product| product["id"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            !covered.is_empty() && covered.iter().all(|id| products.contains(id)),
+            "case {:?}: a rule applies to products of the offer, got {rule:?} for {products:?}",
+            "the discounts"
+        );
+        assert!(
+            PRICE_PROTECTIONS.contains(&rule["priceProtection"].as_str().unwrap_or_default()),
+            "case {:?}: a rule states whether the price is protected, got {rule:?}",
+            "the discounts"
+        );
+        let discounted = rule["dimensionDiscounts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !discounted.is_empty(),
+            "case {:?}: a rule discounts at least one dimension, got {rule:?}",
+            "the discounts"
+        );
+        for dimension in &discounted {
+            let key = dimension["dimensionKey"].as_str().unwrap_or_default();
+            assert!(
+                dimensions.contains(key),
+                "case {:?}: a discounted dimension is one the offer prices, got {dimension:?} \
+                 for {dimensions:?}",
+                "the discounts"
+            );
+            let percentage = dimension["discountPercentage"].as_str().unwrap_or_default();
+            assert!(
+                is_discount_percentage(percentage),
+                "case {:?}: expected a percentage from 0 to 100 with up to two decimals, \
+                 got {dimension:?}",
+                "the discounts"
+            );
+        }
+    }
+
+    let (_, commitment) = union_member(&reported[1]);
+    assert_eq!(
+        commitment["currencyCode"].as_str(),
+        Some(CURRENCY),
+        "case {:?}: the commitment is committed in the currency the offer is quoted in, \
+         got {commitment:?}",
+        "the commitment"
+    );
+    assert!(
+        minor_units("the commitment", &commitment["totalAmount"]) > 0,
+        "case {:?}: the commitment states the total it commits, got {commitment:?}",
+        "the commitment"
     );
 }

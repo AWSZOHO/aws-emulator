@@ -284,13 +284,12 @@ pub(crate) fn term(id: &str) -> Value {
     json!({"id": id})
 }
 
-/// The one filter `SearchAgreementsInput$filters` requires every search to carry
-/// ("A proposer can use any combination of the preceding filters along with
-/// `AgreementType`, which is required"), on the type every agreement this crate
-/// mints carries — so a search this harness makes is about the rule under test
-/// rather than about that requirement.
+/// The filter that scopes a search to a type of agreement, on the type the
+/// agreements these suites create carry — so a search this harness makes is
+/// about the rule under test rather than about which type it is scoped to.
 ///
-/// `pub(crate)` because every suite that searches has to carry it.
+/// `pub(crate)` because every suite that searches for those agreements carries
+/// it.
 pub(crate) fn agreement_type_filter() -> Value {
     json!({"name": "AgreementType", "values": ["PurchaseAgreement"]})
 }
@@ -379,6 +378,44 @@ pub(crate) async fn agreement_over(
     assert_eq!(
         created.status, 200,
         "creating the agreement request must succeed, got {} with {:?}",
+        created.status, created.body
+    );
+    let request_id = created.str_at("/agreementRequestId");
+    if created.str_at("/approvalRequirement") == "REQUIRED" {
+        clear_required_approvals(router, &request_id).await;
+    }
+    let accepted = accept(router, json!({"agreementRequestId": request_id})).await;
+    assert_eq!(
+        accepted.status, 200,
+        "accepting {request_id} must succeed, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+    accepted.str_at("/agreementId")
+}
+
+/// Create and accept one agreement whose quote carried the acceptor's contact
+/// information, answering its agreement id.
+///
+/// `AcceptorContact` declares every one of its members `@required`
+/// (`smithy_query(query="shape", shape="AcceptorContact")`), so the quote states
+/// all five — which is what puts a contact of the `ACCEPTOR` type on the
+/// agreement's file.
+async fn agreement_with_acceptor_contact(
+    router: &MultiServiceRouter,
+    proposal: &str,
+) -> String {
+    let mut request = new_request(proposal, vec![term("eula.v1")]);
+    request["acceptorContact"] = json!({
+        "firstName": "Ada",
+        "lastName": "Lovelace",
+        "emailAddress": "ada@example.com",
+        "companyName": "Example Buyer, Inc.",
+        "countryCode": "GB",
+    });
+    let created = create(router, request).await;
+    assert_eq!(
+        created.status, 200,
+        "creating the request carrying a contact must succeed, got {} with {:?}",
         created.status, created.body
     );
     let request_id = created.str_at("/agreementRequestId");
@@ -1601,8 +1638,12 @@ async fn a_search_selects_stored_agreements_by_the_documented_filters() {
     let first = agreement_over(&router, "ap-offer1", vec![term("eula.v1")]).await;
     let second = agreement_over(&router, "ap-offer2", vec![term("UsageBasedPricingTerm")]).await;
     cancel(&router, &second).await;
+    // A third agreement whose quote carried the acceptor's contact, so the
+    // filter on the contact types an agreement has on file selects on a stored
+    // member rather than on nothing.
+    let with_contact = agreement_with_acceptor_contact(&router, "ap-offer3").await;
 
-    // Every row carries the required agreement-type filter, appended by
+    // Every row carries the agreement-type filter, appended by
     // `with_agreement_type` below unless the row names it itself: the rule under
     // test here is what a filter SELECTS, and `search_filter_combinations.rs`
     // owns the rule about which filter lists are supported at all.
@@ -1610,17 +1651,17 @@ async fn a_search_selects_stored_agreements_by_the_documented_filters() {
         (
             "the agreement type every agreement carries",
             json!([{"name": "AgreementType", "values": ["PurchaseAgreement"]}]),
-            vec![&first, &second],
+            vec![&first, &second, &with_contact],
         ),
         (
             "an agreement type no agreement carries",
-            json!([{"name": "AgreementType", "values": ["VendorInsightsAgreement"]}]),
+            json!([{"name": "AgreementType", "values": ["PrincipalPurchaseAgreement"]}]),
             vec![],
         ),
         (
             "the status of the agreement that is still active",
             json!([{"name": "Status", "values": ["ACTIVE"]}]),
-            vec![&first],
+            vec![&first, &with_contact],
         ),
         (
             "the status of the cancelled one",
@@ -1630,17 +1671,17 @@ async fn a_search_selects_stored_agreements_by_the_documented_filters() {
         (
             "the caller is the acceptor of every agreement it holds",
             json!([{"name": "PartyType", "values": ["Acceptor"]}]),
-            vec![&first, &second],
+            vec![&first, &second, &with_contact],
         ),
         (
             "and their proposer too",
             json!([{"name": "PartyType", "values": ["Proposer"]}]),
-            vec![&first, &second],
+            vec![&first, &second, &with_contact],
         ),
         (
             "the acceptor account",
             json!([{"name": "AcceptorAccountId", "values": [EMULATOR_ACCOUNT]}]),
-            vec![&first, &second],
+            vec![&first, &second, &with_contact],
         ),
         (
             "an account that accepted nothing",
@@ -1676,7 +1717,7 @@ async fn a_search_selects_stored_agreements_by_the_documented_filters() {
         (
             "every agreement was started before now",
             json!([{"name": "BeforeStartTime", "values": ["2999-01-01T00:00:00Z"]}]),
-            vec![&first, &second],
+            vec![&first, &second, &with_contact],
         ),
         (
             "and none after it",
@@ -1692,6 +1733,11 @@ async fn a_search_selects_stored_agreements_by_the_documented_filters() {
             "no entitlement has been granted, so no licence matches",
             json!([{"name": "LicenseArn", "values": ["arn:aws:license-manager:us-east-1:000000000000:license/l-1"]}]),
             vec![],
+        ),
+        (
+            "the acceptor contact one agreement has on file",
+            json!([{"name": "IncludesContactOfType", "values": ["ACCEPTOR"]}]),
+            vec![&with_contact],
         ),
     ];
 

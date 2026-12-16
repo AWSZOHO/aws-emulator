@@ -196,13 +196,14 @@ fn status_filter() -> Value {
     json!({"name": "Status", "values": ["ACTIVE"]})
 }
 
-/// The filter `SearchAgreementsInput$filters` requires every search to carry, so
-/// a row about another member is not answered by that requirement instead.
+/// The filter that scopes a search to a type of agreement, carried so a row
+/// about another member is answered by that member rather than by the type the
+/// search would otherwise default to.
 fn agreement_type_filter() -> Value {
     json!({"name": "AgreementType", "values": ["PurchaseAgreement"]})
 }
 
-/// A filter list `len` long that the combination rules support: the required
+/// A filter list `len` long that the combination rules support: the
 /// agreement-type filter, padded to length with status filters.
 fn filter_list(len: usize) -> Value {
     let mut filters = vec![agreement_type_filter()];
