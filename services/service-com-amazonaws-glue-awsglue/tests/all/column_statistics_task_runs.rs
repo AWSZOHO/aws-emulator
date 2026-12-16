@@ -9,8 +9,10 @@
 //!
 //! The rule under test: `StartColumnStatisticsTaskRun` on a stored table records a column
 //! statistics task run of it and answers 200 with the id it minted; the run carries the
-//! table it covers and the configuration the request named — with the columns defaulting
-//! to every column the STORED table declares — and `GetColumnStatisticsTaskRun` reports it
+//! table it covers and the configuration the request named — with the columns covered
+//! defaulting to every column the STORED table declares, the sample share defaulting to the
+//! whole table and the capacity being the preconfigured job's own — and
+//! `GetColumnStatisticsTaskRun` reports it
 //! under that id, in a non-terminal `ColumnStatisticsState` until the status the clock
 //! owes it falls due and in a terminal one afterwards. While a run of a table is in
 //! flight, another start for THAT table is refused; a start for any other table is not.
@@ -49,6 +51,21 @@ use crate::wire::{call, emulator_on, error_code, error_message, ok, ACCOUNT_ID};
 /// The IAM role a start names: "The IAM role that the service assumes to generate
 /// statistics."
 const ROLE: &str = "arn:aws:iam::000000000000:role/glue-column-stats-role";
+
+/// The share of a table's rows a generation that was given no `SampleSize` reads. Source:
+/// `StartColumnStatisticsTaskRunRequest$SampleSize`, "the percentage of rows used to generate
+/// statistics. If none is supplied, the entire table will be used to generate stats", whose
+/// `range` is 0..100 — so the whole table is the top of that range.
+pub(crate) const FULL_TABLE_SAMPLE_SIZE: f64 = 100.0;
+
+/// The capacity a column statistics generation is performed with. Source:
+/// `ColumnStatisticsTaskRun$NumberOfWorkers`, "the number of workers used to generate column
+/// statistics. The job is preconfigured to autoscale up to 25 instances", and
+/// `ColumnStatisticsTaskRun$WorkerType`, "the type of workers being used for generating stats.
+/// The default is `g.1x`" — spelled as the modelled `WorkerType` enum spells that type
+/// (`smithy_query shape=WorkerType`).
+const GENERATION_WORKERS: f64 = 25.0;
+const GENERATION_WORKER_TYPE: &str = "G.1X";
 
 /// The lower and upper bound of the window a transition this emulator owes falls due in.
 /// [`COLUMN_STATISTICS_TASK_RUN_SETTLES_AFTER`] must sit inside it, and so must every
@@ -232,15 +249,18 @@ struct StartCase<'a> {
     columns: &'a [&'a str],
     /// The start members beyond the three `@required` ones.
     extra: Value,
-    /// The columns the run must cover.
+    /// The `ColumnNameList` the reported run must carry: the list the start STATED, which is
+    /// empty for a start that stated none.
     expected_columns: Vec<&'a str>,
-    /// The `SampleSize` the run must report.
+    /// The `SampleSize` the run must report: the share the generation was performed with.
     expected_sample: f64,
 }
 
 /// What `StartColumnStatisticsTaskRun` records is what `GetColumnStatisticsTaskRun`
-/// reports: the table the run covers, the configuration the request named, and the
-/// columns the request listed — else every column the stored table declares.
+/// reports: the table the run covers, the configuration the request named, the columns the
+/// request LISTED — empty when it listed none, since "all column names for the table will be
+/// used by default" is a default the run resolves rather than a list it was handed — and the
+/// capacity and sample share the generation was performed with.
 ///
 /// Each row is a stored table plus a start of it, and the members the reported run must
 /// carry. The rows differ along the number of columns listed (none, an empty list, one,
@@ -260,18 +280,19 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             columns: &["id", "amount", "country"],
             extra: json!({ "ColumnNameList": ["id", "amount"] }),
             expected_columns: vec!["id", "amount"],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             // "If none is supplied, all column names for the table will be used by
-            // default" — the default is read from the stored table.
+            // default" — the run covers every column the stored table declares, and reports
+            // the list it was given, which is none.
             case: "no column list at all",
             database: "stats_db",
             table: "orders",
             columns: &["order_id", "total", "placed_at"],
             extra: json!({}),
-            expected_columns: vec!["order_id", "total", "placed_at"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             case: "one column of several",
@@ -280,7 +301,7 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             columns: &["customer_id", "email"],
             extra: json!({ "ColumnNameList": ["email"] }),
             expected_columns: vec!["email"],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             // A table stored without a storage descriptor declares no columns, so the
@@ -291,18 +312,19 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             columns: &[],
             extra: json!({}),
             expected_columns: vec![],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             // `SampleSize` has `range 0..100`: the lower bound, which is also the
-            // model's default and means the entire table.
+            // model's default and names no share at all, so the generation reads the
+            // entire table and reports that share.
             case: "the lower sample-size bound",
             database: "stats_db",
             table: "sampled_low",
             columns: &["a"],
             extra: json!({ "SampleSize": 0.0 }),
-            expected_columns: vec!["a"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             case: "the upper sample-size bound",
@@ -310,7 +332,7 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             table: "sampled_high",
             columns: &["a", "b"],
             extra: json!({ "SampleSize": 100.0 }),
-            expected_columns: vec!["a", "b"],
+            expected_columns: vec![],
             expected_sample: 100.0,
         },
         StartCase {
@@ -319,7 +341,7 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             table: "sampled_mid",
             columns: &["a"],
             extra: json!({ "SampleSize": 12.5 }),
-            expected_columns: vec!["a"],
+            expected_columns: vec![],
             expected_sample: 12.5,
         },
         StartCase {
@@ -330,8 +352,8 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             table: "empty_list",
             columns: &["a", "b"],
             extra: json!({ "ColumnNameList": [] }),
-            expected_columns: vec!["a", "b"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             // Database and table names are folded to lowercase when stored, so the run
@@ -342,7 +364,7 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             columns: &["Day", "Revenue"],
             extra: json!({ "ColumnNameList": ["Day"] }),
             expected_columns: vec!["Day"],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
         StartCase {
             // "The ID of the Data Catalog where the table reside. If none is supplied,
@@ -352,8 +374,8 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             table: "explicit_catalog",
             columns: &["a"],
             extra: json!({ "CatalogID": ACCOUNT_ID, "SecurityConfiguration": "stats-security" }),
-            expected_columns: vec!["a"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
         },
     ];
 
@@ -407,7 +429,7 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: expected the covered columns {expected_columns:?}, got {run}"
+            "case {case:?}: expected the reported column list {expected_columns:?}, got {run}"
         );
         assert_eq!(
             run.get("Role").and_then(Value::as_str),
@@ -439,16 +461,17 @@ async fn a_started_run_is_read_back_through_get_column_statistics_task_run() {
             extra.get("SecurityConfiguration").and_then(Value::as_str),
             "case {case:?}: the run reports the security configuration the start named, got {run}"
         );
-        // No worker ran, so nothing reports a worker type or a resource figure.
-        assert!(
-            run.get("WorkerType").is_none(),
-            "case {case:?}: no worker generated statistics, so the run names no WorkerType, \
-             got {run}"
+        // The generation's own capacity: the fleet the preconfigured job uses, whatever
+        // this start asked for — no member of the start names a worker type or a count.
+        assert_eq!(
+            run.get("WorkerType").and_then(Value::as_str),
+            Some(GENERATION_WORKER_TYPE),
+            "case {case:?}: expected WorkerType {GENERATION_WORKER_TYPE}, got {run}"
         );
         assert_eq!(
             reported_number(&run, "NumberOfWorkers"),
-            0.0,
-            "case {case:?}: no worker generated statistics, got {run}"
+            GENERATION_WORKERS,
+            "case {case:?}: expected NumberOfWorkers {GENERATION_WORKERS}, got {run}"
         );
         assert_eq!(
             reported_number(&run, "DPUSeconds"),

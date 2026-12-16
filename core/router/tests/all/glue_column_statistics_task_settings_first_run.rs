@@ -104,9 +104,11 @@ struct Registration {
     /// (`smithy_query(query="operation",operation="CreateColumnStatisticsTaskSettings")`), so
     /// both published bounds are rowed.
     sample_size: Option<f64>,
-    /// The columns the started run must cover, in the order it reports them, each with the
+    /// The columns the started run COVERS — the ones it generates statistics for, each with the
     /// `ColumnStatisticsType` its declared type maps to (`smithy_query(query="shape",
     /// shape="ColumnStatisticsType")`: BOOLEAN, DATE, DECIMAL, DOUBLE, LONG, STRING, BINARY).
+    /// What the run REPORTS as its `ColumnNameList` is [`Self::column_name_list`], the list the
+    /// create stated.
     covered: &'static [(&'static str, &'static str)],
 }
 
@@ -549,18 +551,32 @@ async fn registering_settings_without_a_schedule_starts_the_run_they_configure()
             "case {case:?}: the run reports the Role the create submitted, got {started}"
         );
         assert_in_flight(case, &started);
+        // The run reports the `ColumnNameList` the create STATED, which is empty for a create
+        // that stated none: "if none is supplied, all column names for the table will be used
+        // by default" is a default the run resolves over the stored table — the columns it
+        // COVERS, asserted below through the statistics it publishes — and not a list the run
+        // was handed.
         assert_eq!(
             reported_columns(&started),
-            row.covered
+            row.column_name_list
+                .unwrap_or_default()
                 .iter()
-                .map(|(column, _)| (*column).to_string())
+                .map(|column| (*column).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: the run covers the columns the create configured, got {started}"
+            "case {case:?}: the run reports the column list the create stated, got {started}"
         );
+        // The share of the rows the generation was performed with: the one the create stated,
+        // or the whole table when it stated none — "the percentage of rows used to generate
+        // statistics. If none is supplied, the entire table will be used to generate stats",
+        // whose `range` is 0..100, so the whole table is the top of that range.
+        let expected_sample = row
+            .sample_size
+            .filter(|share| *share > 0.0)
+            .unwrap_or(100.0);
         assert_eq!(
             number(&started, "SampleSize"),
-            row.sample_size.unwrap_or(0.0),
-            "case {case:?}: the run reports the SampleSize the create stated, got {started}"
+            expected_sample,
+            "case {case:?}: expected the run to report SampleSize {expected_sample}, got {started}"
         );
         let before = run_ids(&runs_of(&router, case, &database, table).await);
 

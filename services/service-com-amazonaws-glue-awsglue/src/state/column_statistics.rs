@@ -34,6 +34,14 @@ pub struct ColumnStatisticsTaskRunEntry {
     /// column the stored table has ("If none is supplied, all column names for the table
     /// will be used by default").
     pub column_name_list: Vec<String>,
+    /// The columns the request that started this run LISTED, or `None` when it listed none.
+    ///
+    /// Held beside the covered columns above because the two answer different questions: a
+    /// run that listed no column covers every column of its table BY DEFAULT, and what the
+    /// run REPORTS (`ColumnStatisticsTaskRun$ColumnNameList`) is the list it was given —
+    /// so a run that was given none reports none rather than the default it resolved
+    /// internally.
+    pub stated_column_name_list: Option<Vec<String>>,
     /// `ColumnStatisticsTaskRun$Role`: "The IAM role that the service assumes to generate
     /// statistics."
     pub role: String,
@@ -93,6 +101,7 @@ impl ColumnStatisticsTaskRunEntry {
             // ([`ColumnStatisticsRunConfiguration`]) — the same list the run was performed
             // over.
             column_name_list: configuration.column_name_list,
+            stated_column_name_list: configuration.stated_column_name_list,
             role: configuration.role,
             sample_size: configuration.sample_size,
             security_configuration: configuration.security_configuration,
@@ -227,18 +236,27 @@ impl ColumnStatisticsTaskRunEntry {
             column_statistics_task_run_id: Some(self.id.clone()),
             database_name: Some(self.database_name.clone()),
             table_name: Some(self.table_name.clone()),
-            column_name_list: Some(self.column_name_list.clone()),
+            // The list the start was GIVEN, which is EMPTY for a start that listed none
+            // ([`Self::stated_column_name_list`]): "if none is supplied, all column names
+            // for the table will be used by default", so the default is what the run covers
+            // and not a list the run was handed.
+            column_name_list: Some(self.stated_column_name_list.clone().unwrap_or_default()),
             catalog_id: Some(self.catalog_id.clone()),
             role: Some(self.role.clone()),
-            sample_size: self.sample_size,
+            // The share of the table's rows the generation actually read
+            // ([`effective_sample_size`]).
+            sample_size: effective_sample_size(self.sample_size),
             security_configuration: self.security_configuration.clone(),
-            // "The number of workers used to generate column statistics" and "the
-            // calculated DPU usage in seconds for all autoscaled workers": the statistics
-            // are computed in this process rather than by a fleet this emulator
-            // provisions, so neither figure has anything to report and each stays at the
-            // model's own default, and no `WorkerType` was used either.
-            number_of_workers: 0,
-            worker_type: None,
+            // The generation's own capacity: the run reports the fleet the preconfigured
+            // job uses ([`COLUMN_STATISTICS_TASK_RUN_WORKERS`],
+            // [`COLUMN_STATISTICS_TASK_RUN_WORKER_TYPE`]), which is what a caller reads to
+            // size the work rather than anything this request asked for.
+            number_of_workers: COLUMN_STATISTICS_TASK_RUN_WORKERS,
+            worker_type: Some(COLUMN_STATISTICS_TASK_RUN_WORKER_TYPE.to_string()),
+            // "The calculated DPU usage in seconds for all autoscaled workers": the
+            // statistics are computed in this process rather than by a fleet this emulator
+            // meters, so there is no usage figure to report and it stays at the model's own
+            // default.
             dpu_seconds: 0.0,
             computation_type: Some(COLUMN_STATISTICS_COMPUTATION_TYPE_FULL.to_string()),
             status: Some(self.status.clone()),
@@ -262,6 +280,9 @@ impl ColumnStatisticsTaskRunEntry {
 pub struct ColumnStatisticsRunConfiguration {
     /// The columns the run covers, already resolved against the stored table.
     pub column_name_list: Vec<String>,
+    /// The columns the request STATED, before that resolution
+    /// ([`ColumnStatisticsTaskRunEntry::stated_column_name_list`]).
+    pub stated_column_name_list: Option<Vec<String>>,
     /// The role the generation is performed as.
     pub role: String,
     /// "The percentage of rows used to generate statistics", whose own default of 0 means
@@ -281,6 +302,12 @@ impl ColumnStatisticsRunConfiguration {
     ) -> Self {
         Self {
             column_name_list: covered_column_names(input, table),
+            // An empty list states no column either, so it states none rather than a list of
+            // nothing — the same reading the default above takes.
+            stated_column_name_list: input
+                .column_name_list
+                .clone()
+                .filter(|names| !names.is_empty()),
             role: input.role.clone(),
             sample_size: input.sample_size,
             security_configuration: input.security_configuration.clone(),
@@ -298,6 +325,11 @@ impl ColumnStatisticsRunConfiguration {
                 .clone()
                 .filter(|names| !names.is_empty())
                 .unwrap_or_else(|| table_column_names(table)),
+            // The settings' own list is what the run those settings configure was given.
+            stated_column_name_list: settings
+                .column_name_list
+                .clone()
+                .filter(|names| !names.is_empty()),
             role: settings.role.clone(),
             sample_size: settings.sample_size,
             security_configuration: settings.security_configuration.clone(),
@@ -364,6 +396,52 @@ pub fn stored_column_statistics<'a>(
     column_name: &str,
 ) -> Option<&'a ColumnStatistics> {
     table.column_statistics.get(&fold_name(column_name))
+}
+
+/// The statistics the catalog holds for the columns a read of a table's statistics asked
+/// for, and the requested columns it holds none for.
+///
+/// The statistics are reported in the order the table DECLARES its columns
+/// (`StorageDescriptor$Columns`, "a list of the `Columns` in the table"): the statistics of a
+/// table are the statistics of its columns, so a read of several of them answers in the
+/// table's own column order whatever order the request listed them in. A requested column the
+/// table declares none of — one a caller stored statistics for outside its schema — follows
+/// the declared ones, and a name asked for twice is answered twice: nothing of the request is
+/// dropped.
+///
+/// A PARTIAL-SUCCESS read ([`column_statistics_not_found_error`]): every requested column is
+/// accounted for in exactly one of the two lists, and the columns that failed are named in
+/// the order the request asked for them.
+#[must_use]
+pub fn requested_column_statistics(
+    table: &TableEntry,
+    requested: &[String],
+) -> (Vec<ColumnStatistics>, Vec<ColumnError>) {
+    let declared: Vec<String> = table_column_names(table)
+        .iter()
+        .map(|name| fold_name(name))
+        .collect();
+    // (where the table declares the column, where the request asked for it, the statistics)
+    let mut found: Vec<(usize, usize, ColumnStatistics)> = Vec::new();
+    let mut errors: Vec<ColumnError> = Vec::new();
+    for (asked_at, name) in requested.iter().enumerate() {
+        match stored_column_statistics(table, name) {
+            Some(stored) => {
+                let folded = fold_name(name);
+                let declared_at = declared
+                    .iter()
+                    .position(|column| *column == folded)
+                    .unwrap_or(declared.len());
+                found.push((declared_at, asked_at, stored.clone()));
+            }
+            None => errors.push(column_statistics_not_found_error(name)),
+        }
+    }
+    found.sort_by_key(|(declared_at, asked_at, _)| (*declared_at, *asked_at));
+    (
+        found.into_iter().map(|(_, _, entry)| entry).collect(),
+        errors,
+    )
 }
 
 /// Store `statistics` as the statistics of the column they name, replacing whatever the
@@ -669,6 +747,48 @@ pub const COLUMN_STATISTICS_TASK_RUN_SETTLES_AFTER: Duration = Duration::from_mi
 /// it names the table and the columns to "generate statistics" for — so a run started
 /// this way computes the whole statistic set rather than an increment on an earlier one.
 pub const COLUMN_STATISTICS_COMPUTATION_TYPE_FULL: &str = "FULL";
+
+/// `ColumnStatisticsTaskRun$NumberOfWorkers`: "the number of workers used to generate column
+/// statistics. The job is preconfigured to autoscale up to 25 instances."
+///
+/// The generation is a job the SERVICE configures rather than one the caller sizes — no
+/// member of `StartColumnStatisticsTaskRun` names a worker count — so every run reports the
+/// fleet that preconfigured job uses. The member is `range min 1`, so the model's own
+/// default of 0 is not a count any run could have been performed with.
+pub const COLUMN_STATISTICS_TASK_RUN_WORKERS: i32 = 25;
+
+/// `ColumnStatisticsTaskRun$WorkerType`: "the type of workers being used for generating
+/// stats. The default is `g.1x`" — spelled as the modelled `WorkerType` enum spells that
+/// type ([`DEFAULT_SPARK_WORKER_TYPE`]), which is the spelling every other worker type this
+/// service reports is written in.
+///
+/// No member of `StartColumnStatisticsTaskRun` names a worker type either, so every run is
+/// performed with that default.
+pub const COLUMN_STATISTICS_TASK_RUN_WORKER_TYPE: &str = DEFAULT_SPARK_WORKER_TYPE;
+
+/// The share of a table's rows a generation that was given no `SampleSize` reads: all of
+/// them.
+///
+/// "The percentage of rows used to generate statistics. If none is supplied, the entire
+/// table will be used to generate stats" (`StartColumnStatisticsTaskRunRequest$SampleSize`,
+/// `range 0..100`): the member's own default is 0, which names no share of the rows, so the
+/// share a run WITH that default was performed with is the whole table — the top of the
+/// published range.
+pub const FULL_TABLE_SAMPLE_SIZE: f64 = 100.0;
+
+/// The `SampleSize` a run performed with `requested` was performed with: the share it was
+/// given, or the whole table when it was given none ([`FULL_TABLE_SAMPLE_SIZE`]).
+///
+/// ONE resolution, so every report of a run — the run itself and the list elements of a
+/// listing of runs — states the share the generation actually read.
+#[must_use]
+pub fn effective_sample_size(requested: f64) -> f64 {
+    if requested > 0.0 {
+        requested
+    } else {
+        FULL_TABLE_SAMPLE_SIZE
+    }
+}
 
 /// How many column statistics task runs this account keeps.
 ///

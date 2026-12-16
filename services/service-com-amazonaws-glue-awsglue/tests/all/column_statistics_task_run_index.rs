@@ -297,6 +297,7 @@ fn seeded_run(index: usize) -> ColumnStatisticsTaskRunEntry {
         database_name: DATABASE.to_string(),
         table_name: TABLE.to_string(),
         column_name_list: vec!["a".to_string()],
+        stated_column_name_list: Some(vec!["a".to_string()]),
         role: ROLE.to_string(),
         sample_size: 0.0,
         security_configuration: None,

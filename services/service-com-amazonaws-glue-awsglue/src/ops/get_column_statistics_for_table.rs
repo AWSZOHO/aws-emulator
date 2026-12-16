@@ -14,7 +14,9 @@
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::settle_due_column_statistics_task_runs`]).
 //! It is a PARTIAL-SUCCESS read: a requested column the catalog holds no statistics for
 //! does not fail the call but is reported in `Errors`, "a column name that failed and the
-//! reason for failure".
+//! reason for failure". The statistics themselves are reported in the order the TABLE
+//! declares its columns, whatever order the request listed them in
+//! ([`crate::state::requested_column_statistics`]).
 //!
 //! An ADDRESS it cannot resolve is the operation's modelled `EntityNotFoundException`: a
 //! database the catalog holds none of is the database surface's own sentence, and a table
@@ -249,23 +251,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        // The requested columns are walked in the order the request asked for them, so the
-        // caller reads the answer against its own list. A name asked for twice is answered
-        // twice: nothing of the request is rewritten here.
+        // The requested columns are answered in the order the TABLE declares them, which is
+        // the order a read of a table's statistics reports them in
+        // ([`crate::state::requested_column_statistics`]); a requested column the catalog
+        // holds no statistics for is named in `Errors`, in the order it was asked for.
         //
-        // This is a PARTIAL-SUCCESS read: a requested column the catalog holds statistics
-        // for is answered with them, and one it holds none for is named in `Errors`
-        // ([`crate::state::column_statistics_not_found_error`]) — so every requested column
-        // is accounted for in exactly one of the two lists, and the status stays 200 either
-        // way.
-        let mut statistics: Vec<ColumnStatistics> = Vec::new();
-        let mut errors: Vec<ColumnError> = Vec::new();
-        for name in &input.column_names {
-            match crate::state::stored_column_statistics(table, name) {
-                Some(stored) => statistics.push(stored.clone()),
-                None => errors.push(crate::state::column_statistics_not_found_error(name)),
-            }
-        }
+        // This is a PARTIAL-SUCCESS read: every requested column is accounted for in exactly
+        // one of the two lists, and the status stays 200 either way.
+        let (statistics, errors) =
+            crate::state::requested_column_statistics(table, &input.column_names);
 
         Ok(GetColumnStatisticsForTableOutput {
             // Both lists are always definite: an empty list is the answer that nothing

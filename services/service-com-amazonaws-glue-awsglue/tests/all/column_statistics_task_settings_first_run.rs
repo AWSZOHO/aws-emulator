@@ -51,7 +51,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::column_statistics_task_run_history::{reported_runs, status_of};
 use crate::column_statistics_task_runs::{
     already_past, emulator_with_engine, far_future, reported_columns, reported_number,
-    set_due_instant,
+    set_due_instant, FULL_TABLE_SAMPLE_SIZE,
 };
 use crate::column_statistics_task_settings::{
     create_body, get_settings, read_body, store_table, DAILY_SCHEDULE, ROLE,
@@ -127,9 +127,11 @@ struct FirstRunCase<'a> {
     extra: Value,
     /// The role the started run must report.
     expected_role: &'a str,
-    /// The columns the started run must cover.
+    /// The `ColumnNameList` the started run must report: the list the settings STATED,
+    /// which is empty for settings that stated none.
     expected_columns: Vec<&'a str>,
-    /// The `SampleSize` the started run must report.
+    /// The `SampleSize` the started run must report: the share the generation was performed
+    /// with.
     expected_sample: f64,
     /// The security configuration the started run must report, if any.
     expected_security_configuration: Option<&'a str>,
@@ -147,14 +149,15 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
     let cases: Vec<FirstRunCase<'_>> = vec![
         FirstRunCase {
             // The recorded case: only the three `@required` members, so the run covers
-            // every column the stored table declares.
+            // every column the stored table declares and reports the list it was given,
+            // which is none.
             case: "only the required members",
             table: "required_only",
             columns: &["id", "amount"],
             extra: json!({ "Role": ROLE }),
             expected_role: ROLE,
-            expected_columns: vec!["id", "amount"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
         FirstRunCase {
@@ -163,8 +166,8 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id"],
             extra: json!({ "Role": OTHER_ROLE }),
             expected_role: OTHER_ROLE,
-            expected_columns: vec!["id"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
         FirstRunCase {
@@ -174,7 +177,7 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             extra: json!({ "Role": ROLE, "ColumnNameList": ["amount"] }),
             expected_role: ROLE,
             expected_columns: vec!["amount"],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
         FirstRunCase {
@@ -184,7 +187,7 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             extra: json!({ "Role": ROLE, "ColumnNameList": ["country", "id"] }),
             expected_role: ROLE,
             expected_columns: vec!["country", "id"],
-            expected_sample: 0.0,
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
         // `SampleSize` is `range 0..100`
@@ -196,8 +199,10 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id"],
             extra: json!({ "Role": ROLE, "SampleSize": 0.0 }),
             expected_role: ROLE,
-            expected_columns: vec!["id"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            // The share of 0 the model defaults to names no share of the rows, so the
+            // generation read the whole table.
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
         FirstRunCase {
@@ -206,7 +211,7 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id"],
             extra: json!({ "Role": ROLE, "SampleSize": 50.0 }),
             expected_role: ROLE,
-            expected_columns: vec!["id"],
+            expected_columns: vec![],
             expected_sample: 50.0,
             expected_security_configuration: None,
         },
@@ -216,7 +221,7 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id"],
             extra: json!({ "Role": ROLE, "SampleSize": 100.0 }),
             expected_role: ROLE,
-            expected_columns: vec!["id"],
+            expected_columns: vec![],
             expected_sample: 100.0,
             expected_security_configuration: None,
         },
@@ -226,8 +231,8 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id", "amount"],
             extra: json!({ "Role": ROLE, "SecurityConfiguration": "stats-logs" }),
             expected_role: ROLE,
-            expected_columns: vec!["id", "amount"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: Some("stats-logs"),
         },
         FirstRunCase {
@@ -236,8 +241,8 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
             columns: &["id"],
             extra: json!({ "Role": ROLE, "CatalogID": ACCOUNT_ID }),
             expected_role: ROLE,
-            expected_columns: vec!["id"],
-            expected_sample: 0.0,
+            expected_columns: vec![],
+            expected_sample: FULL_TABLE_SAMPLE_SIZE,
             expected_security_configuration: None,
         },
     ];
@@ -276,7 +281,7 @@ async fn a_create_with_no_schedule_starts_one_run_carrying_what_it_configured() 
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: expected the run to cover {:?}, got {run}",
+            "case {case:?}: expected the run to report the column list {:?}, got {run}",
             row.expected_columns
         );
         assert_eq!(

@@ -11,19 +11,20 @@
 //! drives one run to its terminal status is the computation suite's
 //! ([`crate::column_statistics_computation`]), so both suites stage a run the same way.
 //!
-//! The rule under test: a GENERATED entry reports the column's type as the name of the
-//! statistics category its figures were computed under — the `ColumnStatisticsType` the
-//! column's declared Hive type maps to, written in lower case — whatever alias, letter case
-//! or parameter list the catalog's `Column$Type` declared it under, while a SUBMITTED entry
-//! keeps the `ColumnType` the caller stated on it. So a reported entry's `ColumnType` and
-//! its `StatisticsData$Type` always name the same category, and a client that keys off
-//! either picks the same `ColumnStatisticsData` member.
+//! The rule under test: a GENERATED entry reports the column's own TYPE — the canonical name
+//! of the type the generation read the column as, whatever alias, letter case or parameter
+//! list the catalog's `Column$Type` declared it under — while a SUBMITTED entry keeps the
+//! `ColumnType` the caller stated on it. That name is FINER than the statistics category the
+//! figures are carried under: every integral width is carried under one
+//! `LongColumnStatisticsData`, so a 32-bit column reports `integer` and a 64-bit one `long`
+//! while both report their figures under `LONG`.
 //!
-//! The recorded case — one column declared `bigint`, whose generated statistics report
-//! `long` — is ONE row of the table below; the rows differ along the declared spelling
-//! (every category, reached through an alias, in upper, mixed and padded spellings, with and
-//! without a parameter list) and, in the second test, along where the entry came from
-//! (computed by a run, stated by a caller, stated again after a run).
+//! The recorded cases — one column declared `bigint` whose generated statistics report
+//! `long`, and one declared `int` which reports `integer` — are TWO rows of the table below;
+//! the rows differ along the declared spelling (every category, reached through an alias, in
+//! upper, mixed and padded spellings, with and without a parameter list) and, in the second
+//! test, along where the entry came from (computed by a run, stated by a caller, stated again
+//! after a run).
 //!
 //! The due instant a run's terminal status falls at is moved THROUGH THE STORE rather than
 //! slept for ([`crate::column_statistics_task_runs::set_due_instant`]), so every transition
@@ -44,8 +45,8 @@ use crate::wire::{ok, ACCOUNT_ID};
 const NULL_MARKER: &str = "\\N";
 
 /// One row of the spelling table: a column of a stored table, the `Column$Type` the table
-/// declares it under, the statistics category that declaration maps to, and one cell of
-/// data for it.
+/// declares it under, the statistics category that declaration maps to, the name a generated
+/// entry reports its type under, and one cell of data for it.
 struct SpellingCase<'a> {
     case: &'a str,
     column: &'a str,
@@ -56,6 +57,9 @@ struct SpellingCase<'a> {
     /// (`smithy_query shape=ColumnStatisticsType`), whose member of `ColumnStatisticsData`
     /// carries the figures (`smithy_query shape=ColumnStatisticsData`).
     category: &'a str,
+    /// `ColumnStatistics$ColumnType` the generated entry must report: the canonical name of
+    /// the type the declaration names.
+    reported: &'a str,
     /// The value this column holds in the one data row of the staged object.
     cell: &'a str,
 }
@@ -65,28 +69,41 @@ struct SpellingCase<'a> {
 ///
 /// The declared names are the Hive type names a Data Catalog table states; which category
 /// each maps to is the modelled `ColumnStatisticsType` whose data member describes that
-/// kind of column (`smithy_query shape=ColumnStatisticsData`).
+/// kind of column (`smithy_query shape=ColumnStatisticsData`), and the name each one is
+/// reported under is the canonical name of the type the declaration names
+/// ([`generated_column_type`]).
 fn spelling_cases() -> Vec<SpellingCase<'static>> {
     vec![
         SpellingCase {
-            case: "the recorded declaration, in upper case",
+            case: "the recorded 64-bit declaration, in upper case",
             column: "upper_big",
             declared: "BIGINT",
             category: "LONG",
+            reported: "long",
             cell: "5",
         },
         SpellingCase {
-            case: "an integral alias in mixed case",
+            case: "the recorded 32-bit alias, in mixed case",
             column: "mixed_int",
             declared: "Int",
             category: "LONG",
+            reported: "integer",
             cell: "3",
+        },
+        SpellingCase {
+            case: "the 32-bit type under its own name",
+            column: "plain_integer",
+            declared: "integer",
+            category: "LONG",
+            reported: "integer",
+            cell: "4",
         },
         SpellingCase {
             case: "the narrowest integral alias, padded with blanks",
             column: "padded_tiny",
             declared: " tinyint ",
             category: "LONG",
+            reported: "byte",
             cell: "1",
         },
         SpellingCase {
@@ -94,13 +111,15 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_small",
             declared: "SMALLINT",
             category: "LONG",
+            reported: "short",
             cell: "2",
         },
         SpellingCase {
-            case: "a declaration that already spells its own category",
+            case: "a declaration that already spells its own name",
             column: "plain_long",
             declared: "long",
             category: "LONG",
+            reported: "long",
             cell: "9",
         },
         SpellingCase {
@@ -108,6 +127,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_float",
             declared: "FLOAT",
             category: "DOUBLE",
+            reported: "float",
             cell: "1.5",
         },
         SpellingCase {
@@ -115,6 +135,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "mixed_real",
             declared: "Real",
             category: "DOUBLE",
+            reported: "double",
             cell: "2.5",
         },
         SpellingCase {
@@ -122,6 +143,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "padded_decimal",
             declared: " Decimal(12, 3) ",
             category: "DECIMAL",
+            reported: "decimal",
             cell: "9.125",
         },
         SpellingCase {
@@ -129,6 +151,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_numeric",
             declared: "NUMERIC(5,1)",
             category: "DECIMAL",
+            reported: "decimal",
             cell: "7.5",
         },
         SpellingCase {
@@ -136,6 +159,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "mixed_char",
             declared: "Char(5)",
             category: "STRING",
+            reported: "string",
             cell: "abcde",
         },
         SpellingCase {
@@ -143,6 +167,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_varchar",
             declared: "VARCHAR(10)",
             category: "STRING",
+            reported: "string",
             cell: "hello",
         },
         SpellingCase {
@@ -150,6 +175,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "mixed_string",
             declared: "String",
             category: "STRING",
+            reported: "string",
             cell: "world",
         },
         SpellingCase {
@@ -157,6 +183,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_date",
             declared: "DATE",
             category: "DATE",
+            reported: "date",
             cell: "2026-01-02",
         },
         SpellingCase {
@@ -164,6 +191,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "mixed_timestamp",
             declared: "TimeStamp",
             category: "DATE",
+            reported: "timestamp",
             cell: "2026-01-02T03:04:05",
         },
         SpellingCase {
@@ -171,6 +199,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "upper_boolean",
             declared: "BOOLEAN",
             category: "BOOLEAN",
+            reported: "boolean",
             cell: "true",
         },
         SpellingCase {
@@ -178,6 +207,7 @@ fn spelling_cases() -> Vec<SpellingCase<'static>> {
             column: "mixed_binary",
             declared: "Binary",
             category: "BINARY",
+            reported: "binary",
             cell: "QUJD",
         },
     ]
@@ -197,10 +227,10 @@ fn data_members(data: &Value) -> Vec<String> {
     members
 }
 
-/// A generated entry reports the statistics category its figures were computed under,
-/// whatever spelling the table declared the column with.
+/// A generated entry reports the name of the type the column was read as, whatever spelling
+/// the table declared the column with.
 #[tokio::test]
-async fn a_generated_entry_reports_the_category_rather_than_the_declared_spelling() {
+async fn a_generated_entry_reports_the_type_name_rather_than_the_declared_spelling() {
     let cases = spelling_cases();
     // One table holding one column per row, over one object whose first row carries each
     // row's value and whose second holds the null marker in every cell — so every column
@@ -247,6 +277,7 @@ async fn a_generated_entry_reports_the_category_rather_than_the_declared_spellin
         column,
         declared,
         category,
+        reported: reported_type,
         ..
     } in &cases
     {
@@ -256,12 +287,11 @@ async fn a_generated_entry_reports_the_category_rather_than_the_declared_spellin
             .unwrap_or_else(|| {
                 panic!("case {case:?}: the answer must carry column {column:?}, got {answer}")
             });
-        let generated_type = category.to_ascii_lowercase();
         assert_eq!(
             entry.get("ColumnType").and_then(Value::as_str),
-            Some(generated_type.as_str()),
-            "case {case:?}: column {column:?} declared {declared:?} must report the category \
-             its figures were computed under, expected {generated_type:?}, got {entry}"
+            Some(*reported_type),
+            "case {case:?}: column {column:?} declared {declared:?} must report the name of the \
+             type it was read as, expected {reported_type:?}, got {entry}"
         );
         let data = entry
             .get("StatisticsData")

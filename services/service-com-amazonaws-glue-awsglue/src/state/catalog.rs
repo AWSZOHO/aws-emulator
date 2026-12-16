@@ -1144,6 +1144,45 @@ pub struct TableEntry {
     pub glossary_terms: Vec<String>,
 }
 
+/// The two values of the modelled `ConfigurationSource` enum
+/// (`smithy_query(query="shape",shape="ConfigurationSource")`), which
+/// `TableOptimizer$configurationSource` is one of: the optimizer was configured ON THE TABLE
+/// it belongs to, which is what every operation of the table-optimizer family does
+/// ([`TableOptimizerEntry::new`]).
+pub const CONFIGURATION_SOURCE_TABLE: &str = "table";
+/// See [`CONFIGURATION_SOURCE_TABLE`]: the other value, for an optimizer whose configuration
+/// came from the CATALOG the table lives in rather than from a write against the table.
+pub const CONFIGURATION_SOURCE_CATALOG: &str = "catalog";
+
+/// "If an input is not provided, the default value 24 will be used"
+/// (`IcebergRetentionConfiguration$runRateInHours`): the interval in hours between retention
+/// job runs a retention configuration that states none is in force with.
+pub const DEFAULT_RETENTION_RUN_RATE_IN_HOURS: i32 = 24;
+/// "If an input is not provided, the corresponding Iceberg table configuration field will be
+/// used or if not present, the default value 5 will be used"
+/// (`IcebergRetentionConfiguration$snapshotRetentionPeriodInDays`).
+pub const DEFAULT_SNAPSHOT_RETENTION_PERIOD_IN_DAYS: i32 = 5;
+/// "If an input is not provided, the corresponding Iceberg table configuration field will be
+/// used or if not present, the default value 1 will be used"
+/// (`IcebergRetentionConfiguration$numberOfSnapshotsToRetain`).
+pub const DEFAULT_NUMBER_OF_SNAPSHOTS_TO_RETAIN: i32 = 1;
+/// "If an input is not provided, the default value 'binpack' will be used"
+/// (`IcebergCompactionConfiguration$strategy`), of the modelled `CompactionStrategy` values.
+pub const DEFAULT_COMPACTION_STRATEGY: &str = "binpack";
+/// "If an input is not provided, the default value 100 will be used"
+/// (`IcebergCompactionConfiguration$minInputFiles`).
+pub const DEFAULT_COMPACTION_MIN_INPUT_FILES: i32 = 100;
+/// "If an input is not provided, the default value 1 will be used"
+/// (`IcebergCompactionConfiguration$deleteFileThreshold`).
+pub const DEFAULT_COMPACTION_DELETE_FILE_THRESHOLD: i32 = 1;
+/// "If an input is not provided, the default value 3 will be used"
+/// (`IcebergOrphanFileDeletionConfiguration$orphanFileRetentionPeriodInDays`).
+pub const DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS: i32 = 3;
+/// "If an input is not provided, the default value 24 will be used"
+/// (`IcebergOrphanFileDeletionConfiguration$runRateInHours`): the interval in hours between
+/// orphan file deletion job runs.
+pub const DEFAULT_ORPHAN_FILE_DELETION_RUN_RATE_IN_HOURS: i32 = 24;
+
 /// One stored table optimizer: the configuration a create or update wrote for one
 /// `TableOptimizerType` of one table.
 ///
@@ -1155,18 +1194,43 @@ pub struct TableOptimizerEntry {
     /// The optimizer's type, which is also this entry's key in [`TableEntry::optimizers`].
     pub r#type: String,
     /// "A `TableOptimizerConfiguration` object that was specified when creating or
-    /// updating a table optimizer" (`TableOptimizer$configuration`), stored exactly as
-    /// sent so a read reports the configuration this write recorded.
+    /// updating a table optimizer" (`TableOptimizer$configuration`), as the write that
+    /// recorded it put it IN FORCE: the members that write stated, plus the documented
+    /// default of each member of a stated configuration block that it left out
+    /// ([`optimizer_configuration_in_force`]), so a read reports the configuration the
+    /// optimizer actually runs under.
     pub configuration: TableOptimizerConfiguration,
+    /// "Specifies the source of the optimizer configuration"
+    /// (`TableOptimizer$configurationSource`): WHERE the configuration above was written,
+    /// one of [`CONFIGURATION_SOURCE_TABLE`] / [`CONFIGURATION_SOURCE_CATALOG`]. Recorded
+    /// by the write, so a client can tell an optimizer configured on its own table from one
+    /// configured for the catalog it lives in.
+    pub configuration_source: String,
 }
 
 impl TableOptimizerEntry {
     /// Build a stored optimizer from the configuration a create submitted for `r#type`.
+    ///
+    /// Every operation of the table-optimizer family addresses the optimizer by the TABLE it
+    /// belongs to (`CreateTableOptimizerRequest$TableName`), so a configuration one of them
+    /// wrote has the table as its source.
     pub fn new(r#type: &str, configuration: &TableOptimizerConfiguration) -> Self {
         Self {
             r#type: r#type.to_string(),
-            configuration: configuration.clone(),
+            configuration: optimizer_configuration_in_force(configuration),
+            configuration_source: CONFIGURATION_SOURCE_TABLE.to_string(),
         }
+    }
+
+    /// Put the configuration an update submitted in force on this optimizer.
+    ///
+    /// `UpdateTableOptimizer` "updates the configuration for an existing table optimizer" and
+    /// carries one `@required` `TableOptimizerConfiguration`, so the configuration it states
+    /// REPLACES the one stored rather than being merged into it — and it is put in force the
+    /// same way a create's is, including where it came from.
+    pub fn apply_update(&mut self, configuration: &TableOptimizerConfiguration) {
+        self.configuration = optimizer_configuration_in_force(configuration);
+        self.configuration_source = CONFIGURATION_SOURCE_TABLE.to_string();
     }
 
     /// This optimizer in the `TableOptimizer` shape every read of one answers with.
@@ -1177,12 +1241,77 @@ impl TableOptimizerEntry {
             // No run: nothing here compacts data files, expires snapshots or deletes
             // orphan files, so reporting a run would report work nothing did.
             last_run: None,
-            // `configurationSource` "indicates how the table optimizer was configured and
-            // which entity or service initiated the configuration"; the service publishes
-            // no rule mapping a create to one of its two values, so none is reported.
-            configuration_source: None,
+            configuration_source: Some(self.configuration_source.clone()),
         }
     }
+}
+
+/// The configuration a write of a table optimizer puts IN FORCE: the one it submitted, with
+/// every member of a submitted configuration block that it left out filled in with the
+/// default the model documents for that member.
+///
+/// "You pass this configuration when creating or updating a table optimizer"
+/// (`TableOptimizerConfiguration`), and each member of an Iceberg optimizer block documents
+/// what the optimizer runs with when the request states none ("If an input is not provided,
+/// the default value N will be used") — so the stored configuration is what the optimizer
+/// would run under, not only what the request happened to spell out.
+///
+/// A configuration BLOCK the request did not state is not materialised: nothing of that kind
+/// of optimization was configured, so there is no interval or threshold in force to report.
+/// A member whose default is not a value of its own is left as submitted too: an omitted
+/// `cleanExpiredFiles` documents no default at all, an omitted
+/// `snapshotRetentionPeriodInDays`/`numberOfSnapshotsToRetain` defers to "the corresponding
+/// Iceberg table configuration field" before falling back to its own default, and an omitted
+/// orphan-file `location` "defaults to the table's location" rather than to a directory of
+/// its own.
+#[must_use]
+pub fn optimizer_configuration_in_force(
+    configuration: &TableOptimizerConfiguration,
+) -> TableOptimizerConfiguration {
+    let mut in_force = configuration.clone();
+    if let Some(compaction) = in_force
+        .compaction_configuration
+        .as_mut()
+        .and_then(|compaction| compaction.iceberg_configuration.as_mut())
+    {
+        compaction
+            .strategy
+            .get_or_insert_with(|| DEFAULT_COMPACTION_STRATEGY.to_string());
+        compaction
+            .min_input_files
+            .get_or_insert(DEFAULT_COMPACTION_MIN_INPUT_FILES);
+        compaction
+            .delete_file_threshold
+            .get_or_insert(DEFAULT_COMPACTION_DELETE_FILE_THRESHOLD);
+    }
+    if let Some(retention) = in_force
+        .retention_configuration
+        .as_mut()
+        .and_then(|retention| retention.iceberg_configuration.as_mut())
+    {
+        retention
+            .snapshot_retention_period_in_days
+            .get_or_insert(DEFAULT_SNAPSHOT_RETENTION_PERIOD_IN_DAYS);
+        retention
+            .number_of_snapshots_to_retain
+            .get_or_insert(DEFAULT_NUMBER_OF_SNAPSHOTS_TO_RETAIN);
+        retention
+            .run_rate_in_hours
+            .get_or_insert(DEFAULT_RETENTION_RUN_RATE_IN_HOURS);
+    }
+    if let Some(orphan) = in_force
+        .orphan_file_deletion_configuration
+        .as_mut()
+        .and_then(|orphan| orphan.iceberg_configuration.as_mut())
+    {
+        orphan
+            .orphan_file_retention_period_in_days
+            .get_or_insert(DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS);
+        orphan
+            .run_rate_in_hours
+            .get_or_insert(DEFAULT_ORPHAN_FILE_DELETION_RUN_RATE_IN_HOURS);
+    }
+    in_force
 }
 
 /// The table parameter whose value marks a stored table as an open table format, and the

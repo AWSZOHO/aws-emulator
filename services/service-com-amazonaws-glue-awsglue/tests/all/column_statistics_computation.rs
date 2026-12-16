@@ -296,6 +296,39 @@ pub(crate) fn data_member(statistics_type: &str) -> &'static str {
     }
 }
 
+/// The name a GENERATED statistics entry reports a column of this declared Hive type under
+/// (`ColumnStatistics$ColumnType`): the canonical name of the type the generation read the
+/// column as, with the declaration's letter case and parameter list resolved away.
+///
+/// The declared spellings are the Hive type names a Data Catalog table states in
+/// `Column$Type` (`smithy_query shape=Column`); which of them has column-level statistics at
+/// all is the modelled `ColumnStatisticsType` (`smithy_query shape=ColumnStatisticsData`).
+/// Every spelling, and the name each one reports, is tabled row by row by the spelling suite
+/// ([`crate::column_statistics_generated_type`]).
+pub(crate) fn generated_column_type(declared: &str) -> &'static str {
+    let lowered = declared.trim().to_ascii_lowercase();
+    let base = lowered
+        .split(['(', '<'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    match base {
+        "boolean" => "boolean",
+        "tinyint" => "byte",
+        "smallint" => "short",
+        "int" | "integer" => "integer",
+        "bigint" | "long" => "long",
+        "float" => "float",
+        "double" | "real" => "double",
+        "decimal" | "numeric" => "decimal",
+        "string" | "char" | "varchar" => "string",
+        "date" => "date",
+        "timestamp" => "timestamp",
+        "binary" => "binary",
+        other => panic!("{other} is no declared type that has column statistics"),
+    }
+}
+
 /// What one column's statistics must report: the `ColumnStatisticsType` it is reported
 /// under, and the value of each numeric member of that type's data structure.
 struct ExpectedColumn<'a> {
@@ -852,16 +885,16 @@ async fn a_finished_run_reports_the_statistics_of_the_data_behind_the_table() {
                 .find(|(name, _)| name == column)
                 .map(|(_, declared)| *declared)
                 .unwrap_or_default();
-            // A GENERATED entry reports the column's type as the name of the statistics
-            // category its figures were computed under, in lower case — not the alias the
-            // table declares, so every declaration that maps to one category reports the
-            // one name that category is generated under.
-            let generated_type = statistics_type.to_ascii_lowercase();
+            // A GENERATED entry reports the column's own TYPE: the canonical name of the
+            // type the generation read it as ([`generated_column_type`]), which is finer
+            // than the statistics category its figures are carried under — several declared
+            // types share one category.
+            let generated_type = generated_column_type(declared);
             assert_eq!(
                 entry.get("ColumnType").and_then(Value::as_str),
-                Some(generated_type.as_str()),
-                "case {case:?}: column {column:?}, declared {declared:?}, reports the statistics \
-                 category its figures were computed under, got {entry}"
+                Some(generated_type),
+                "case {case:?}: column {column:?}, declared {declared:?}, reports the name of \
+                 the type it was read as, expected {generated_type:?}, got {entry}"
             );
             assert!(
                 number(entry, "AnalyzedTime") > 0.0,

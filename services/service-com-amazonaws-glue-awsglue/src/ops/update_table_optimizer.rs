@@ -16,7 +16,10 @@
 //! table carries no optimizer of is the optimizer's own miss (`EntityNotFoundException`) —
 //! an update CONFIGURES an existing optimizer, it never registers one, so nothing is stored
 //! for a type that was absent. On a hit the submitted `TableOptimizerConfiguration` REPLACES
-//! the stored one, so the read that follows reports the configuration this call wrote.
+//! the stored one, put IN FORCE the way a create's is
+//! ([`crate::state::TableOptimizerEntry::apply_update`]) — each member of a submitted
+//! configuration block that this call left out at the default the model documents for it — so
+//! the read that follows reports the configuration this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -263,11 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // The submitted configuration REPLACES the stored one — this operation "updates the
-        // configuration for an existing table optimizer" — so a later read reports what this
-        // call wrote rather than what the create wrote.
-        optimizer
-            .configuration
-            .clone_from(&input.table_optimizer_configuration);
+        // configuration for an existing table optimizer" — and is put in force the way a
+        // create's is, so a later read reports what this call wrote, with the members it left
+        // out at their documented defaults and the source still the table it was written
+        // against.
+        optimizer.apply_update(&input.table_optimizer_configuration);
         ::tracing::info!(
             operation = "UpdateTableOptimizer",
             catalog_id = %catalog_id,

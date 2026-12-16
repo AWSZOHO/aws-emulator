@@ -20,6 +20,13 @@
 //! The rows below differ along what the rule generalises over: which optimizer type is in
 //! play (every value of the modelled enum), which part of the address is missing, and which
 //! members the submitted `TableOptimizerConfiguration` carries.
+//!
+//! A read also reports WHERE the optimizer was configured and the configuration it is IN
+//! FORCE with: every operation of this family addresses an optimizer by its table, so the
+//! `configurationSource` of one it wrote is the table, and each member of a submitted
+//! configuration block that the write left out is in force at the default the model documents
+//! for it. An `UpdateTableOptimizer` REPLACES that configuration, and every later read reports
+//! what it put in force.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::TABLE_OPTIMIZER_ALREADY_EXISTS;
@@ -415,6 +422,206 @@ async fn a_second_optimizer_of_one_type_is_refused_and_overwrites_nothing() {
 }
 
 // ---------------------------------------------------------------------------
+// What a read reports: the source the optimizer was configured at, and the
+// configuration it is in force with
+// ---------------------------------------------------------------------------
+
+/// The value of the modelled `ConfigurationSource` enum (`catalog | table`, from
+/// `smithy_query shape=ConfigurationSource`) that an optimizer configured by a write against
+/// its own table reports.
+const SOURCE_TABLE: &str = "table";
+
+// The default each member of an Iceberg optimizer configuration is in force at when the write
+// states none. Source: that member's own documentation,
+// `smithy_query(query="doc",shape="<Shape>",member="<Member>")`:
+//
+// * `IcebergCompactionConfiguration$strategy` — "If an input is not provided, the default
+//   value 'binpack' will be used."
+// * `IcebergCompactionConfiguration$minInputFiles` — "the default value 100 will be used."
+// * `IcebergCompactionConfiguration$deleteFileThreshold` — "the default value 1 will be used."
+// * `IcebergRetentionConfiguration$snapshotRetentionPeriodInDays` — "the default value 5 will
+//   be used."
+// * `IcebergRetentionConfiguration$numberOfSnapshotsToRetain` — "the default value 1 will be
+//   used."
+// * `IcebergRetentionConfiguration$runRateInHours` — "the default value 24 will be used."
+// * `IcebergOrphanFileDeletionConfiguration$orphanFileRetentionPeriodInDays` — "the default
+//   value 3 will be used."
+// * `IcebergOrphanFileDeletionConfiguration$runRateInHours` — "the default value 24 will be
+//   used."
+const DEFAULT_COMPACTION_STRATEGY: &str = "binpack";
+const DEFAULT_MIN_INPUT_FILES: i64 = 100;
+const DEFAULT_DELETE_FILE_THRESHOLD: i64 = 1;
+const DEFAULT_SNAPSHOT_RETENTION_PERIOD_IN_DAYS: i64 = 5;
+const DEFAULT_NUMBER_OF_SNAPSHOTS_TO_RETAIN: i64 = 1;
+const DEFAULT_RETENTION_RUN_RATE_IN_HOURS: i64 = 24;
+const DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS: i64 = 3;
+const DEFAULT_ORPHAN_FILE_DELETION_RUN_RATE_IN_HOURS: i64 = 24;
+
+/// A read reports the optimizer's `configurationSource` as the table it was configured on,
+/// and reports every member of a submitted configuration block that the write left out at the
+/// default the model documents for that member — while a block the write did not submit is
+/// not materialised at all.
+///
+/// The rows differ along the optimizer type (every value of the modelled enum), along which
+/// members of the submitted block are left out (all of them, some, none), and along whether a
+/// configuration block was submitted at all.
+#[tokio::test]
+async fn a_read_reports_the_configuration_source_and_the_configuration_in_force() {
+    // (case, the type, the configuration submitted, the members the read must report inside
+    // the optimizer's `configuration`)
+    let cases: [(&str, &str, Value, Value); 7] = [
+        (
+            "a compaction block stating nothing of its own",
+            "compaction",
+            json!({ "roleArn": ROLE_ARN, "enabled": true, "compactionConfiguration": { "icebergConfiguration": {} } }),
+            json!({
+                "compactionConfiguration": { "icebergConfiguration": {
+                    "strategy": DEFAULT_COMPACTION_STRATEGY,
+                    "minInputFiles": DEFAULT_MIN_INPUT_FILES,
+                    "deleteFileThreshold": DEFAULT_DELETE_FILE_THRESHOLD
+                } }
+            }),
+        ),
+        (
+            "a compaction block stating only its strategy",
+            "compaction",
+            json!({
+                "roleArn": ROLE_ARN,
+                "compactionConfiguration": { "icebergConfiguration": { "strategy": "sort" } }
+            }),
+            json!({
+                "compactionConfiguration": { "icebergConfiguration": {
+                    "strategy": "sort",
+                    "minInputFiles": DEFAULT_MIN_INPUT_FILES,
+                    "deleteFileThreshold": DEFAULT_DELETE_FILE_THRESHOLD
+                } }
+            }),
+        ),
+        (
+            "a retention block stating only whether to clean expired files",
+            "retention",
+            json!({
+                "roleArn": ROLE_ARN,
+                "retentionConfiguration": { "icebergConfiguration": { "cleanExpiredFiles": true } }
+            }),
+            json!({
+                "retentionConfiguration": { "icebergConfiguration": {
+                    "cleanExpiredFiles": true,
+                    "snapshotRetentionPeriodInDays": DEFAULT_SNAPSHOT_RETENTION_PERIOD_IN_DAYS,
+                    "numberOfSnapshotsToRetain": DEFAULT_NUMBER_OF_SNAPSHOTS_TO_RETAIN,
+                    "runRateInHours": DEFAULT_RETENTION_RUN_RATE_IN_HOURS
+                } }
+            }),
+        ),
+        (
+            "a retention block stating every member it has",
+            "retention",
+            json!({
+                "roleArn": ROLE_ARN,
+                "retentionConfiguration": { "icebergConfiguration": {
+                    "snapshotRetentionPeriodInDays": 9,
+                    "numberOfSnapshotsToRetain": 2,
+                    "cleanExpiredFiles": false,
+                    "runRateInHours": 72
+                } }
+            }),
+            json!({
+                "retentionConfiguration": { "icebergConfiguration": {
+                    "snapshotRetentionPeriodInDays": 9,
+                    "numberOfSnapshotsToRetain": 2,
+                    "cleanExpiredFiles": false,
+                    "runRateInHours": 72
+                } }
+            }),
+        ),
+        (
+            "an orphan-file-deletion block stating only where to look",
+            "orphan_file_deletion",
+            json!({
+                "roleArn": ROLE_ARN,
+                "orphanFileDeletionConfiguration": { "icebergConfiguration": {
+                    "location": "s3://lake/events/data/"
+                } }
+            }),
+            json!({
+                "orphanFileDeletionConfiguration": { "icebergConfiguration": {
+                    "location": "s3://lake/events/data/",
+                    "orphanFileRetentionPeriodInDays": DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS,
+                    "runRateInHours": DEFAULT_ORPHAN_FILE_DELETION_RUN_RATE_IN_HOURS
+                } }
+            }),
+        ),
+        (
+            "an orphan-file-deletion block stating a run rate of its own",
+            "orphan_file_deletion",
+            json!({
+                "roleArn": ROLE_ARN,
+                "orphanFileDeletionConfiguration": { "icebergConfiguration": {
+                    "runRateInHours": 3
+                } }
+            }),
+            json!({
+                "orphanFileDeletionConfiguration": { "icebergConfiguration": {
+                    "runRateInHours": 3,
+                    "orphanFileRetentionPeriodInDays": DEFAULT_ORPHAN_FILE_RETENTION_PERIOD_IN_DAYS,
+                    // Where to look defaults to the table's own location rather than to a
+                    // directory of its own, so nothing is recorded for it.
+                    "location": Value::Null
+                } }
+            }),
+        ),
+        (
+            "a configuration stating no block at all",
+            "compaction",
+            json!({ "roleArn": ROLE_ARN, "enabled": false }),
+            json!({
+                "roleArn": ROLE_ARN,
+                "enabled": false,
+                "compactionConfiguration": Value::Null,
+                "retentionConfiguration": Value::Null,
+                "orphanFileDeletionConfiguration": Value::Null
+            }),
+        ),
+    ];
+
+    for (index, (case, optimizer_type, submitted, expected)) in cases.iter().enumerate() {
+        let router = emulator();
+        let database = format!("in_force_db_{index}");
+        let table = format!("in_force_table_{index}");
+        seed(&router, &database, &table).await;
+        ok(
+            &router,
+            "CreateTableOptimizer",
+            &json!({
+                "CatalogId": ACCOUNT_ID,
+                "DatabaseName": database,
+                "TableName": table,
+                "Type": optimizer_type,
+                "TableOptimizerConfiguration": submitted
+            }),
+        )
+        .await;
+
+        let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the registered optimizer must be readable, got {status} with {read}"
+        );
+        let optimizer = &read["TableOptimizer"];
+        assert_eq!(
+            optimizer["configurationSource"].as_str(),
+            Some(SOURCE_TABLE),
+            "case {case}: the optimizer was configured on its table, so the read must say so, \
+             got {read}"
+        );
+        // What the write submitted still round-trips, and the members it left out are in
+        // force at their documented defaults.
+        assert_echoed(case, submitted, &optimizer["configuration"]);
+        assert_echoed(case, expected, &optimizer["configuration"]);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The update configures an optimizer that already exists
 // ---------------------------------------------------------------------------
 
@@ -596,6 +803,14 @@ async fn an_update_replaces_the_stored_configuration_of_an_existing_optimizer() 
             "case {case}: the updated optimizer must stay attributed to its table, got {read}"
         );
         assert_echoed(case, expected, &read["TableOptimizer"]["configuration"]);
+        // The update was written against the table too, so that is still the source of the
+        // configuration in force.
+        assert_eq!(
+            read["TableOptimizer"]["configurationSource"].as_str(),
+            Some(SOURCE_TABLE),
+            "case {case}: the update configured the optimizer on its table, so the read must \
+             say so, got {read}"
+        );
         assert!(
             read["TableOptimizer"]["lastRun"].is_null(),
             "case {case}: nothing ran the optimizer, so no run may be reported, got {read}"

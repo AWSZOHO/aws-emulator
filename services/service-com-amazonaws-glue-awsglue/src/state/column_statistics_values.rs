@@ -13,11 +13,10 @@
 //! table's data — whatever layout the objects behind it are in — aggregates a column the
 //! same way.
 //!
-//! A GENERATED entry reports that same category as the column's type: the statistics a run
-//! computes are typed by the category their figures belong to, in the lower case a type
-//! name is written in, so a column declared under any of the aliases that map to one
-//! category reports the one name that category is generated under — not the alias the
-//! catalog happens to declare.
+//! A GENERATED entry names the column's own TYPE: the canonical name of the type the catalog
+//! declares it under ([`generated_column_type_of`]), so a column declared under any alias,
+//! letter case or parameter list of one type reports that type's one name — which is finer
+//! than the category its figures are carried under, since several types share one category.
 //!
 //! Nothing here reads anything: it is handed the cells
 //! ([`super::column_statistics_source`] is what reads them) and answers the figures they
@@ -76,6 +75,47 @@ pub fn column_statistics_type_of(column_type: &str) -> Option<&'static str> {
         "binary" => Some(COLUMN_STATISTICS_TYPE_BINARY),
         _ => None,
     }
+}
+
+/// The NAME a generated statistics entry reports its column's type under
+/// (`ColumnStatistics$ColumnType`), for a column declared as `column_type`, or `None` for a
+/// declared type that has no column-level statistics at all
+/// ([`column_statistics_type_of`]).
+///
+/// The generation reads a column as the type the catalog declares it as, and the entry it
+/// produces names THAT type: the canonical name of the declared Hive type, with its aliases,
+/// letter case and parameter list resolved to the one name — so a column declared under any
+/// spelling of a type reports that type's own name. It is FINER than the statistics category
+/// the figures are carried under ([`column_statistics_type_of`]): every integral width maps
+/// to one `LongColumnStatisticsData`, but a 32-bit column and a 64-bit one are not the same
+/// type, so an entry names the column's type while its `StatisticsData$Type` names the
+/// category the figures belong to. (Statistics a caller SUBMITS are a different matter:
+/// `UpdateColumnStatisticsForTable` stores the `ColumnType` stated for them and reads it back
+/// unchanged.)
+pub fn generated_column_type_of(column_type: &str) -> Option<&'static str> {
+    // The declared names a Data Catalog table states in Hive type syntax, each paired with
+    // the name of the type it declares. Source: the type names `Column$Type` carries, read
+    // once by [`super::base_hive_type`]; which of them has statistics at all is
+    // [`column_statistics_type_of`], which is what the `None` below follows.
+    let generated = match super::base_hive_type(column_type).as_str() {
+        "boolean" => "boolean",
+        "tinyint" => "byte",
+        "smallint" => "short",
+        "int" | "integer" => "integer",
+        "bigint" | "long" => "long",
+        "float" => "float",
+        "double" | "real" => "double",
+        // The parameter list of a fixed-point or bounded-character declaration states a
+        // precision or a width rather than another type, so it is not part of the name
+        // ([`super::base_hive_type`] is what reads it off).
+        "decimal" | "numeric" => "decimal",
+        "string" | "char" | "varchar" => "string",
+        "date" => "date",
+        "timestamp" => "timestamp",
+        "binary" => "binary",
+        _ => return None,
+    };
+    Some(generated)
 }
 
 /// The `ColumnStatisticsData` member the figures of `data` belong in and which `data` does
@@ -138,9 +178,8 @@ pub struct ComputedColumnStatistics {
     /// "Name of column which statistics belong to", exactly as the stored table declares
     /// it.
     pub column_name: String,
-    /// "The data type of the column", named as a GENERATED entry names it: the statistics
-    /// category the figures were computed under, in the lower case a type name is written
-    /// in (see [`ColumnStatisticsAccumulator::for_column`]).
+    /// "The data type of the column", named as a GENERATED entry names it: the name of the
+    /// type the column was read as (see [`ColumnStatisticsAccumulator::for_column`]).
     pub column_type: String,
     /// The figures the column's values add up to, under the
     /// `ColumnStatisticsData$Type` its declared type maps to.
@@ -176,15 +215,14 @@ impl ColumnStatisticsAccumulator {
     /// An accumulator for a column of this declared type, or `None` when the type has no
     /// column-level statistics at all ([`column_statistics_type_of`]).
     ///
-    /// The statistics it produces report the column's type as the name of the category
-    /// they were computed under — the `ColumnStatisticsType` the declared type maps to,
-    /// written in lower case — so a column of ANY integral declaration reports the one
-    /// name the integer-data statistics are generated under, and both halves of the entry
-    /// agree on what the figures are. (Statistics a caller SUBMITS are a different matter:
-    /// `UpdateColumnStatisticsForTable` stores the `ColumnType` stated for them and reads
-    /// it back unchanged.)
+    /// The statistics it produces report the column's type as the NAME of the type the
+    /// column was read as ([`generated_column_type_of`]), while the figures are carried
+    /// under the `ColumnStatisticsType` that type maps to — so an integral column of any
+    /// width reports the integer-data figures, and the entry still names the type the
+    /// catalog declared rather than the category.
     pub fn for_column(name: &str, declared_type: &str) -> Option<Self> {
         let statistics_type = column_statistics_type_of(declared_type)?;
+        let reported_type = generated_column_type_of(declared_type)?;
         let values = match statistics_type {
             COLUMN_STATISTICS_TYPE_BOOLEAN => ColumnValues::Boolean {
                 nulls: 0,
@@ -232,7 +270,7 @@ impl ColumnStatisticsAccumulator {
         };
         Some(Self {
             name: name.to_string(),
-            reported_type: statistics_type.to_ascii_lowercase(),
+            reported_type: reported_type.to_string(),
             values,
         })
     }

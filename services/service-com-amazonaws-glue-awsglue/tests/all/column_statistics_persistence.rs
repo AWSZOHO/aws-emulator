@@ -453,9 +453,15 @@ async fn statistics_written_for_a_column_are_read_back() {
 }
 
 /// One call writes up to the whole submitted list, and one read reports the columns it asked
-/// for in the order it asked for them — a column asked for twice is answered twice.
+/// for in the order the TABLE declares them — whatever order the request listed them in, and
+/// with a column asked for twice answered twice.
+///
+/// The rows differ along how many columns the read asks for, along how the request's order
+/// relates to the table's (the table's own, reversed, one of the caller's own), along
+/// repetition, and along a column the table declares NO column of, which follows the declared
+/// ones.
 #[tokio::test]
-async fn a_read_answers_every_requested_column_in_request_order() {
+async fn a_read_answers_every_requested_column_in_the_tables_column_order() {
     let router = emulator();
     seed(&router, "order_db", "events").await;
     let rows = statistics_cases();
@@ -470,7 +476,31 @@ async fn a_read_answers_every_requested_column_in_request_order() {
         reported_errors(&body).is_empty(),
         "every entry of the list is well formed, so nothing failed, got {body}"
     );
+    // A column the stored table declares none of, which the catalog still keeps statistics
+    // for: a write addresses a column by name alone.
+    let undeclared = StatisticsCase {
+        case: "a column the table declares none of",
+        column: "zz_not_in_the_schema",
+        column_type: "int",
+        statistics_type: "LONG",
+        analyzed_time: 1_680_000_000.0,
+        figures: json!({
+            "MinimumValue": 0,
+            "MaximumValue": 2,
+            "NumberOfNulls": 0,
+            "NumberOfDistinctValues": 3
+        }),
+    };
+    let (status, body) =
+        write_statistics(&router, "order_db", "events", &[entry_of(&undeclared)]).await;
+    assert_eq!(
+        status, 200,
+        "the write of an undeclared column's statistics must answer 200, got {status} with \
+         {body}"
+    );
 
+    // The order the stored table declares its columns in: the order the answer follows.
+    let declared: Vec<&str> = rows.iter().map(|row| row.column).collect();
     // (case, the columns the read asks for)
     let requests: Vec<(&str, Vec<&str>)> = vec![
         ("one column", vec![rows[0].column]),
@@ -483,8 +513,16 @@ async fn a_read_answers_every_requested_column_in_request_order() {
             vec![rows[1].column, rows[1].column],
         ),
         (
-            "every column the table declares",
-            rows.iter().map(|row| row.column).collect(),
+            "every column the table declares, in its own order",
+            declared.clone(),
+        ),
+        (
+            "every column the table declares, reversed",
+            declared.iter().rev().copied().collect(),
+        ),
+        (
+            "a column the table declares none of, asked for first",
+            vec![undeclared.column, rows[3].column, rows[0].column],
         ),
         ("no column at all", Vec::new()),
     ];
@@ -499,13 +537,23 @@ async fn a_read_answers_every_requested_column_in_request_order() {
             reported_errors(&answer).is_empty(),
             "case {case:?}: every requested column has statistics, got {answer}"
         );
+        // What the table's column order makes of this request: the requested names ordered by
+        // where the table declares each one, those it declares none of last, repetitions kept.
+        let mut expected: Vec<&str> = columns.clone();
+        expected.sort_by_key(|name| {
+            declared
+                .iter()
+                .position(|column| column == name)
+                .unwrap_or(declared.len())
+        });
         let reported: Vec<&str> = reported_statistics(&answer)
             .iter()
             .map(|entry| entry.get("ColumnName").and_then(Value::as_str).unwrap_or(""))
             .collect();
         assert_eq!(
-            reported, columns,
-            "case {case:?}: the answer follows the request's own list, got {answer}"
+            reported, expected,
+            "case {case:?}: the answer follows the table's column order; expected \
+             {expected:?}, got {answer}"
         );
     }
 }
