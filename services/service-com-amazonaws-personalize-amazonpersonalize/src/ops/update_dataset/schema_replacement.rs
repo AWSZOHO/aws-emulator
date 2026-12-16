@@ -809,3 +809,176 @@ async fn successive_replacements_each_become_the_latest_update() {
         previous_schema = replacement_arn;
     }
 }
+
+/// One row of the dataset-type partition: a dataset type, the casing the create writes it
+/// in, the upper-case name the service identifies it by, and whether a replacement is
+/// applied to a dataset of that type at all.
+struct DatasetTypeRow {
+    case: &'static str,
+    slug: &'static str,
+    /// The `datasetType` the create writes, in the casing this row exercises.
+    written_as: &'static str,
+    /// The upper-case spelling the service reports the type as, and names it by in the
+    /// refusal.
+    identified_as: &'static str,
+    /// Whether a replacement for a dataset of this type is applied rather than refused.
+    replaced: bool,
+}
+
+/// Every dataset type this service accepts, each row writing its type in a casing of its
+/// own, and whether `UpdateDataset` replaces the schema of a dataset of that type.
+///
+/// The five types are the whole set the model documents for the create's type member
+/// (`smithy_query(query="doc", shape="CreateDatasetRequest", member="datasetType")`: "One of
+/// the following (case insensitive) values: Interactions, Items, Users, Actions,
+/// Action_Interactions"), so this table is the partition itself rather than the types the
+/// recorded unit happened to use. The item-interaction records every model of a group is
+/// fitted to are the ones whose columns a later call does not redefine, so a dataset of that
+/// type is refused and one of each other type is replaced — and because the create matches
+/// the type case-insensitively, which side of the partition a dataset falls on, and the word
+/// the refusal names, do not depend on the casing the create was written in.
+const DATASET_TYPE_PARTITION: &[DatasetTypeRow] = &[
+    DatasetTypeRow {
+        case: "an Interactions dataset created with the documented spelling",
+        slug: "partition-interactions",
+        written_as: "Interactions",
+        identified_as: "INTERACTIONS",
+        replaced: false,
+    },
+    DatasetTypeRow {
+        case: "an Interactions dataset created in lower case",
+        slug: "partition-interactions-lower",
+        written_as: "interactions",
+        identified_as: "INTERACTIONS",
+        replaced: false,
+    },
+    DatasetTypeRow {
+        case: "an Interactions dataset created in upper case",
+        slug: "partition-interactions-upper",
+        written_as: "INTERACTIONS",
+        identified_as: "INTERACTIONS",
+        replaced: false,
+    },
+    DatasetTypeRow {
+        case: "an Items dataset created in mixed case",
+        slug: "partition-items",
+        written_as: "iTeMs",
+        identified_as: "ITEMS",
+        replaced: true,
+    },
+    DatasetTypeRow {
+        case: "a Users dataset created in lower case",
+        slug: "partition-users",
+        written_as: "users",
+        identified_as: "USERS",
+        replaced: true,
+    },
+    DatasetTypeRow {
+        case: "an Actions dataset created with the documented spelling",
+        slug: "partition-actions",
+        written_as: "Actions",
+        identified_as: "ACTIONS",
+        replaced: true,
+    },
+    DatasetTypeRow {
+        case: "an Action_Interactions dataset created in lower case",
+        slug: "partition-action-interactions",
+        written_as: "action_interactions",
+        identified_as: "ACTION_INTERACTIONS",
+        replaced: true,
+    },
+];
+
+/// Which dataset types a schema replacement is refused for, over the whole set of them.
+///
+/// One replacement shape — a document that only ADDS a field, which the superset rule
+/// accepts — asked of a dataset of every type in turn, so the only thing varying across the
+/// rows is the type of the dataset and the casing its create wrote that type in.
+#[tokio::test]
+async fn a_replacement_is_refused_for_exactly_the_unreplaceable_dataset_types() {
+    let emulator = Emulator::new();
+
+    for row in DATASET_TYPE_PARTITION {
+        let case = row.case;
+        let setup = fixture(&emulator, row.slug, row.written_as, &[], case).await;
+        let before = describe(&emulator, &setup.dataset_arn, case).await;
+        assert_eq!(
+            before["datasetType"].as_str(),
+            Some(row.identified_as),
+            "case {case:?}: expected the dataset to report its type as {:?}, got {before:?}",
+            row.identified_as
+        );
+
+        let (replacement_arn, replacement_document) = create_schema(
+            &emulator,
+            &format!("schema-{}-v2", row.slug),
+            row.written_as,
+            &["EXTRA_FIELD"],
+            case,
+        )
+        .await;
+        let (status, body) = emulator
+            .call(
+                "UpdateDataset",
+                json!({"datasetArn": setup.dataset_arn, "schemaArn": replacement_arn}),
+            )
+            .await;
+
+        if row.replaced {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected UpdateDataset to apply the replacement, got {status} \
+                 {body:?}"
+            );
+            let after = describe(&emulator, &setup.dataset_arn, case).await;
+            assert_eq!(
+                after["schemaArn"].as_str(),
+                Some(replacement_arn.as_str()),
+                "case {case:?}: expected the replacement schema to be reported, got {after:?}"
+            );
+            assert_eq!(
+                emulator.ingested_schema(&setup.dataset_arn),
+                Some(replacement_document),
+                "case {case:?}: expected the ingested columns to be the replacement's"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected UpdateDataset to refuse the replacement, got {status} \
+                 {body:?}"
+            );
+            assert!(
+                error_code(&body).contains("InvalidInputException"),
+                "case {case:?}: expected InvalidInputException, got {body:?}"
+            );
+            // The fixed sentence, whose variable parts are the ARN the request named and the
+            // type of the dataset it names.
+            let expected = format!(
+                "Failed to update dataset: {}. Updates to {} dataset is not supported.",
+                setup.dataset_arn, row.identified_as
+            );
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {case:?}: expected the message {expected:?}, got {body:?}"
+            );
+            let after = describe(&emulator, &setup.dataset_arn, case).await;
+            assert_eq!(
+                after["schemaArn"].as_str(),
+                Some(setup.schema_arn.as_str()),
+                "case {case:?}: expected the refused replacement to leave the schema, got \
+                 {after:?}"
+            );
+            assert_eq!(
+                after["latestDatasetUpdate"],
+                Value::Null,
+                "case {case:?}: expected no latestDatasetUpdate after a refusal, got {after:?}"
+            );
+            assert_eq!(
+                emulator.ingested_schema(&setup.dataset_arn),
+                Some(setup.schema_document.clone()),
+                "case {case:?}: expected the ingested columns to be unchanged"
+            );
+        }
+    }
+}
