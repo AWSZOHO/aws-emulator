@@ -56,3 +56,23 @@ The same check shows the preceding refusals are served correctly (ArchiveWave wi
    Observed: HTTP 200 with body '{}'.
    Expected: HTTP 409 ConflictException, __type 'com.amazon.mgn#ConflictException', x-amzn-errortype header, errors null, message 'Application <applicationID> is not associated with wave <waveID>.'
 7. Re-replay behavioral check mgn.archive-wave-with-active-application-rejected to confirm the fix.
+
+## Resolution
+Cause 1 is fixed: the membership precondition now lives in the resolution pass both wave-membership
+operations share (`src/state/waves.rs`, `WaveMembershipChange::refusal_for`'s Leave arm with
+`application_not_in_wave`), so a `DisassociateApplications` naming a pair the wave does not hold is
+refused with the modelled `ConflictException` (409, no `errors` entry) and writes nothing. That code
+landed with the related report `20261209T172621Z-mgn-conflict-and-validation-conditions-answered-as-success.md`
+(its Cause 4) before this report was picked up.
+
+Moved on TEST evidence rather than on a passing replay. The behavioural check
+`mgn.archive-wave-with-active-application-rejected` no longer reaches its assertion at all: its first
+call, `CreateWave`, is refused HTTP 400 `UninitializedAccountException` by this service's
+account-initialization gate, which comes up holding no onboarding and which the check never calls
+`InitializeService` for. That gate is a different defect, tracked by the open report
+`20261215T050221Z-mgn-reopens-mgn-account-initialization-gate-refuses-the-served.md`. The rule this
+report is about is pinned end to end over HTTP by
+`tests/all/wave_archival_and_membership_precondition.rs` (which drives the sequence above, including
+the archive/unarchive round trip, over a table of inputs) beside the existing
+`tests/all/wave_application_membership.rs` table and `tests/all/wave_membership_invariants.rs`
+property suite.
