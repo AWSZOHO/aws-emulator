@@ -172,6 +172,49 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     }
 }
 
+/// What a removal of a post-migration custom action did, as the store answers it.
+///
+/// The lookup of the source server and the removal happen under ONE borrow of the store
+/// (see
+/// [`ComAmazonawsMgnApplicationmigrationserviceState::remove_source_server_action`]), so
+/// a caller reports a removal only for a record the store no longer holds.
+#[derive(Debug, Clone)]
+pub enum SourceServerActionRemoval {
+    /// The server held an action under that `actionID` and holds it no longer: the record
+    /// that was dropped. Boxed, so the one variant that carries a record does not set the
+    /// size of every answer.
+    Removed(Box<SourceServerActionRecord>),
+    /// The server is this account's, and held no action under that `actionID` — so there
+    /// was nothing to drop and the store is unchanged.
+    NotHeld,
+    /// The `sourceServerID` names no source server of this account.
+    NoSuchSourceServer,
+}
+
+impl ComAmazonawsMgnApplicationmigrationserviceState {
+    /// Drop the post-migration custom action `action_id` names from the source server
+    /// `source_server_id` names within `account_id`, answering what the removal did.
+    ///
+    /// The server lookup and the removal happen in this ONE method, under one borrow, so
+    /// what the removal left is what every later reader of the same store reports. A
+    /// source server of ANOTHER account resolves to nothing here, exactly as it does on a
+    /// write: an id that is not this account's is not this account's to change.
+    pub fn remove_source_server_action(
+        &mut self,
+        account_id: &str,
+        source_server_id: &str,
+        action_id: &str,
+    ) -> SourceServerActionRemoval {
+        let Some(server) = self.source_server_of_mut(account_id, source_server_id) else {
+            return SourceServerActionRemoval::NoSuchSourceServer;
+        };
+        match server.post_migration_actions.remove(action_id) {
+            Some(removed) => SourceServerActionRemoval::Removed(Box::new(removed)),
+            None => SourceServerActionRemoval::NotHeld,
+        }
+    }
+}
+
 /// The modelled refusal for a write that would leave one source server holding more than
 /// [`SOURCE_SERVER_ACTION_QUOTA`] post-migration custom actions.
 ///

@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RemoveSourceServerAction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RemoveSourceServerAction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RemoveSourceServerAction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Drops ONE post-migration custom action from a source server of the account the request
+//! acts on, and answers the model's empty, no-content success (204).
+//!
+//! The action is addressed by `sourceServerID` and `actionID` and by nothing else, so the
+//! source server is what the request names that this service can report missing: a
+//! `sourceServerID` the account holds no record of (including one another account's
+//! server holds) is the modelled `ResourceNotFoundException` (404) naming the source
+//! server kind and the id the request asked for, however often the removal is retried,
+//! and an account this service is not initialized for is the modelled
+//! `UninitializedAccountException` (400) answered ahead of that lookup.
+//!
+//! On a source server the account DOES hold, the removal leaves the server holding no
+//! action under that `actionID`: a server that held one holds it no longer, and a server
+//! that held none already satisfies that, so a removal naming an `actionID` the server
+//! never held drops nothing and concludes in the same 204. The action is not a resource
+//! this API names by its own typed id (it lives within its source server, and this service
+//! publishes no read of one by id alone), so an id the server does not hold is not a
+//! missing resource this service words a refusal for.
 //!
 //! ## Shape of an operation
 //!
@@ -80,12 +90,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `RemoveSourceServerActionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#RemoveSourceServerAction")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#RemoveSourceServerAction",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum RemoveSourceServerActionErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -139,18 +156,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RemoveSourceServerAction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RemoveSourceServerActionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RemoveSourceServerAction"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            RemoveSourceServerActionErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The action is removed from a source server of the account the request named, or
+        // of the account it was signed for when it named none.
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check: the modelled
+        // field constraints were already refused at the boundary, so a well-formed
+        // request on an uninitialized account is refused here and nowhere else.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.source_server_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(
+                RemoveSourceServerActionErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        // The server lookup and the removal happen in the store's own method, under this
+        // one lock, so what this answer reports is what the store now holds.
+        let removal = store.remove_source_server_action(
+            &account,
+            &input.source_server_id,
+            &input.action_id,
+        );
+        match removal {
+            crate::state::SourceServerActionRemoval::NoSuchSourceServer => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.source_server_id,
+                    "refused: ResourceNotFoundException",
+                );
+                Err(
+                    RemoveSourceServerActionErrorModeled::ResourceNotFoundException(
+                        crate::state::source_server_not_found(&input.source_server_id),
+                    )
+                    .into(),
+                )
+            }
+            // Either the server held the action and holds it no longer, or it held none
+            // under that id and so already holds none: both leave what the removal asks
+            // for, and neither is a resource this service reports missing (module docs).
+            crate::state::SourceServerActionRemoval::Removed(_)
+            | crate::state::SourceServerActionRemoval::NotHeld => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.source_server_id,
+                    "removed source server action",
+                );
+                Ok(RemoveSourceServerActionOutput {})
+            }
+        }
     }
 }

@@ -52,12 +52,12 @@ const SOURCE_SERVER_KIND: &str = "Source server";
 
 /// A `sourceServerID` of the shape the model requires: `^s-[0-9a-zA-Z]{17}$`, length
 /// 19..19 — so every id seeded here is one the service could have minted.
-fn server_id(ordinal: usize) -> String {
+pub(crate) fn server_id(ordinal: usize) -> String {
     format!("s-{ordinal:017}")
 }
 
 /// Seed `count` source servers of `account` into the store, answering their ids.
-fn seed_source_servers(mgn: &Mgn, account: &str, count: usize) -> Vec<String> {
+pub(crate) fn seed_source_servers(mgn: &Mgn, account: &str, count: usize) -> Vec<String> {
     let store = mgn.store();
     let mut state = store.lock();
     (0..count)
@@ -461,7 +461,7 @@ async fn actions_are_listed_in_run_order_paged_and_filtered() {
 }
 
 /// The `actionID`s of a page, in the order it reports them.
-fn ids_of(page: &Value) -> Vec<String> {
+pub(crate) fn ids_of(page: &Value) -> Vec<String> {
     page["items"]
         .as_array()
         .map(|items| {
