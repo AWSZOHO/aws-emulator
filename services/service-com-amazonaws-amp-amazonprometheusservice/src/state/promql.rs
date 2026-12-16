@@ -21,12 +21,15 @@
 //!   ONE-TO-ONE vector matching PromQL defines, `on`/`ignoring` included
 //!   ([`QueryPlan::Binary`]). A match group that selects more than one series on a side is
 //!   the evaluation FAILURE Prometheus reports for it ([`QueryError::Evaluation`]), never a
-//!   result picked from the duplicates.
+//!   result picked from the duplicates;
+//! * `vector()` and `label_replace()`, the two functions that compute their result from
+//!   their own arguments rather than from a range of samples ([`QueryPlan::VectorOfScalar`],
+//!   [`QueryPlan::LabelReplace`]).
 //!
-//! A range selector, a function call, a subquery, a many-to-one match (`group_left` /
-//! `group_right`) and the two parameterised aggregations (`quantile`, `topk`/`bottomk`) are
-//! parsed and then reported as expressions this emulator does not evaluate — never answered
-//! with a result nothing computed.
+//! A range selector, a subquery, every other function call, a many-to-one match
+//! (`group_left` / `group_right`) and the two parameterised aggregations (`quantile`,
+//! `topk`/`bottomk`) are parsed and then reported as expressions this emulator does not
+//! evaluate — never answered with a result nothing computed.
 //!
 //! ## What bounds a query
 //!
@@ -44,7 +47,9 @@
 //!   PRODUCT the evaluation costs: at most that many matchers against each series the
 //!   workspace holds ([`crate::state::MAX_ACTIVE_SERIES`]);
 //! * a step and wall-clock [`Budget`], charged as the evaluation goes, so a query stops
-//!   where its budget runs out.
+//!   where its budget runs out — a relabelling charges the longest value it could write
+//!   ([`MAX_EXPANDED_VALUE_BYTES`]) before it builds it, so the bytes one expression
+//!   relabels are bounded by that budget too.
 //!
 //! The evaluation itself reads a SNAPSHOT
 //! ([`crate::state::IngestedMetrics::instant_snapshot`]) rather than the store, so none
@@ -83,8 +88,12 @@ pub const MAX_PARSED_DEPTH: usize = MAX_QUERY_BYTES / 2;
 /// complexity in the same spirit.
 pub const MAX_NESTING_DEPTH: usize = 32;
 
-/// The one PromQL function this plane evaluates — see [`QueryPlan::VectorOfScalar`].
+/// The two PromQL functions this plane evaluates — see [`QueryPlan::VectorOfScalar`] and
+/// [`QueryPlan::LabelReplace`]. Both compute their result from their own arguments rather
+/// than from a range of samples, which is what makes them evaluable here.
 const VECTOR_FUNCTION: &str = "vector";
+/// See [`VECTOR_FUNCTION`].
+const LABEL_REPLACE_FUNCTION: &str = "label_replace";
 
 /// How many label matchers one expression may carry, counted across its `or`
 /// alternatives.
@@ -228,6 +237,24 @@ pub enum QueryPlan {
     /// which is how PromQL defines that function — the one way an expression names a series
     /// no sample was written for.
     VectorOfScalar(Box<QueryPlan>),
+    /// `label_replace(v, dst, replacement, src, regex)`: every element of `v` whose `src`
+    /// label matches `regex` with its `dst` label set to the expansion of `replacement`,
+    /// and every element that does not match reported unchanged — which is how PromQL
+    /// defines that function.
+    LabelReplace {
+        inner: Box<QueryPlan>,
+        /// The label the expansion is written to. A `replacement` that expands to nothing
+        /// REMOVES it, as PromQL defines.
+        destination: String,
+        /// The expansion written there, with the regular expression's capturing groups
+        /// referenced as `$1`, `$2`, `${name}`.
+        replacement: String,
+        /// The label whose value the regular expression is matched against. A label the
+        /// element does not carry matches as the empty string, as PromQL defines.
+        source: String,
+        /// The regular expression, matched against the WHOLE value of the source label.
+        regex: ::regex::Regex,
+    },
 }
 
 impl QueryPlan {
@@ -251,6 +278,7 @@ impl QueryPlan {
                     pending.push(rhs);
                 }
                 Self::VectorOfScalar(inner) => pending.push(inner),
+                Self::LabelReplace { inner, .. } => pending.push(inner),
             }
         }
         total
@@ -697,11 +725,14 @@ fn plan_of(expr: &Expr) -> Result<QueryPlan, QueryError> {
         }
         Expr::MatrixSelector(_) => Err(QueryError::Unsupported("range selector")),
         Expr::Subquery(_) => Err(QueryError::Unsupported("subquery")),
-        // `vector()` is the one function this plane evaluates: it computes its instant
-        // vector from its own argument rather than from the samples held, which is what a
-        // rule stating a constant series needs. Every other function is reported as one
-        // this emulator does not evaluate.
+        // `vector()` and `label_replace()` are the two functions this plane evaluates: each
+        // computes its result from its own arguments rather than from a range of samples,
+        // which is what a rule stating a constant series — or labelling one — needs. Every
+        // other function is reported as one this emulator does not evaluate.
         Expr::Call(call) => {
+            if call.func.name == LABEL_REPLACE_FUNCTION {
+                return label_replace_of(&call.args.args);
+            }
             let [argument] = call.args.args.as_slice() else {
                 return Err(QueryError::Unsupported("function call"));
             };
@@ -753,6 +784,71 @@ fn plan_of(expr: &Expr) -> Result<QueryPlan, QueryError> {
         Expr::Unary(_) => Err(QueryError::Unsupported("unary operation")),
         Expr::StringLiteral(_) => Err(QueryError::Unsupported("string literal")),
         _ => Err(QueryError::Unsupported("expression")),
+    }
+}
+
+/// How big a compiled regular expression this plane holds for one `label_replace()`.
+///
+/// The EMULATOR's own bound: the pattern comes from the caller's expression, so what
+/// compiling it may cost is stated here rather than left to the engine's default. Far above
+/// any pattern a relabelling rule writes, and reachable only by one within
+/// [`MAX_QUERY_BYTES`].
+const MAX_PATTERN_PROGRAM_BYTES: usize = 1 << 20;
+
+/// The longest value one `label_replace()` writes into a label.
+///
+/// The EMULATOR's own bound: both the replacement and the value its capturing groups expand
+/// to come from the caller, so one element's new label value is capped here rather than left
+/// to be the product of the two. Far above any label value a relabelling rule writes, and
+/// what makes the WHOLE relabelling bounded: each element is charged the longest expansion it
+/// could produce against [`MAX_QUERY_STEPS`], so the bytes one query relabels are bounded by
+/// that budget whatever its expression and however many series the workspace holds.
+pub const MAX_EXPANDED_VALUE_BYTES: usize = 64 << 10;
+
+/// The plan for a `label_replace(v, dst, replacement, src, regex)` call.
+///
+/// Four of its five arguments are strings, so an expression stating anything else there is
+/// not a call this plane evaluates. The destination has to be a label name and the pattern
+/// has to compile: Prometheus reports either as the failure of the evaluation that stated
+/// it, naming the function, which is what a rule's diagnostic then carries.
+fn label_replace_of(arguments: &[Box<Expr>]) -> Result<QueryPlan, QueryError> {
+    let [inner, destination, replacement, source, pattern] = arguments else {
+        return Err(QueryError::Unsupported("function call"));
+    };
+    let destination = string_literal(destination)?;
+    let replacement = string_literal(replacement)?;
+    let source = string_literal(source)?;
+    let pattern = string_literal(pattern)?;
+    if !crate::state::is_label_name(&destination) {
+        return Err(QueryError::Evaluation(format!(
+            "invalid destination label name in label_replace(): {destination}"
+        )));
+    }
+    // Matched against the WHOLE value of the source label, which is how Prometheus anchors
+    // it; the pattern is grouped so one stating its own alternatives stays anchored.
+    let regex = ::regex::RegexBuilder::new(&format!("^(?:{pattern})$"))
+        .size_limit(MAX_PATTERN_PROGRAM_BYTES)
+        .build()
+        .map_err(|_| {
+            QueryError::Evaluation(format!(
+                "invalid regular expression in label_replace(): {pattern}"
+            ))
+        })?;
+    Ok(QueryPlan::LabelReplace {
+        inner: Box::new(plan_of(inner)?),
+        destination,
+        replacement,
+        source,
+        regex,
+    })
+}
+
+/// The text a STRING argument of a function call carries. Read off the grammar's own
+/// literal, so nothing here reads the expression's text.
+fn string_literal(expr: &Expr) -> Result<String, QueryError> {
+    match unparenthesised(expr) {
+        Expr::StringLiteral(literal) => Ok(literal.val.clone()),
+        _ => Err(QueryError::Unsupported("function call")),
     }
 }
 
@@ -875,7 +971,98 @@ pub fn evaluate(
                 }
             }
         }
+        // The labels of each element are rewritten from the element's OWN labels, so this
+        // function too computes its result from its argument rather than from the samples
+        // held — which is what lets a rule name a series by labelling a constant one.
+        QueryPlan::LabelReplace {
+            inner,
+            destination,
+            replacement,
+            source,
+            regex,
+        } => match evaluate(inner, snapshot, at, budget)? {
+            QueryValue::Vector(elements) => Ok(QueryValue::Vector(relabelled(
+                elements,
+                destination,
+                replacement,
+                source,
+                regex,
+                budget,
+            )?)),
+            // `label_replace()` takes an instant vector; a scalar there is an expression the
+            // grammar types differently, and this plane evaluates no such call.
+            QueryValue::Scalar(_) => Err(QueryError::Unsupported(
+                "label_replace() of anything but an instant vector",
+            )),
+        },
     }
+}
+
+/// Every element of `elements` with `destination` set to the expansion of `replacement`,
+/// where `regex` matches the whole value of the element's `source` label.
+///
+/// "If the regular expression doesn't match, then the time series is returned unchanged",
+/// and an expansion that is empty REMOVES the destination label — both as PromQL defines
+/// `label_replace`. A label the element does not carry is matched as the empty string, which
+/// is what lets a relabelling of a constant vector name a series of its own.
+///
+/// The metric name is kept: this relabels its input rather than computing a value from it.
+///
+/// What one element costs is charged BEFORE the expansion is built, and what it may come to
+/// is capped ([`MAX_EXPANDED_VALUE_BYTES`]): both the replacement and the value its
+/// capturing groups expand to are caller-supplied, so the PRODUCT of the elements, the
+/// group references one replacement carries and the length of the value they expand is what
+/// is bounded rather than each factor alone.
+fn relabelled(
+    elements: Vec<VectorSample>,
+    destination: &str,
+    replacement: &str,
+    source: &str,
+    regex: &::regex::Regex,
+    budget: &mut Budget,
+) -> Result<Vec<VectorSample>, QueryError> {
+    // At most this many of the replacement's bytes are a reference to a capturing group, so
+    // the longest expansion of it is the replacement plus that many copies of the matched
+    // value. Counted ONCE, not per element.
+    let references = replacement.matches('$').count();
+    let mut result: Vec<VectorSample> = Vec::with_capacity(elements.len());
+    for mut element in elements {
+        budget.charge(1)?;
+        let expanded = {
+            let carried = element.labels.get(source).map_or("", String::as_str);
+            // The longest the expansion can be, known before it is built: every group
+            // reference expands to a slice of the matched value, so this bounds it from
+            // above. It is charged as the work it is, and refused where it is past the
+            // longest value this plane writes into a label — so neither the bytes allocated
+            // nor the time spent allocating them can outrun the query's budget.
+            let longest = replacement
+                .len()
+                .saturating_add(references.saturating_mul(carried.len()));
+            if longest > MAX_EXPANDED_VALUE_BYTES {
+                return Err(QueryError::TooComplex(
+                    "a label_replace() expansion is longer than this emulator writes into a \
+                     label",
+                ));
+            }
+            budget.charge(longest as u64)?;
+            regex.captures(carried).map(|captures| {
+                let mut expanded = String::with_capacity(replacement.len());
+                captures.expand(replacement, &mut expanded);
+                expanded
+            })
+        };
+        match expanded {
+            Some(expansion) if expansion.is_empty() => {
+                element.labels.remove(destination);
+            }
+            Some(expansion) => {
+                element.labels.insert(destination.to_string(), expansion);
+            }
+            None => {}
+        }
+        result.push(element);
+    }
+    Ok(result)
 }
 
 /// The result of one binary operation over the two values its sides evaluated to.

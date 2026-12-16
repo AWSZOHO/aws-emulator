@@ -18,9 +18,11 @@
 //!   differ along what the rule generalises over: the Region the group and the workspace live
 //!   in, and the form of the group's name.
 //! * **The vended rules log.** With the configuration in force the workspace's ruler
-//!   evaluates the rules its rule groups namespaces declare and delivers a record for each
-//!   evaluation that FAILS — naming the rule — into the group the configuration CURRENTLY
-//!   names, while an evaluation that succeeds leaves no record at all. An update that
+//!   evaluates the rules its rule groups namespaces declare and delivers one record for each
+//!   evaluation that FAILS into the group the configuration CURRENTLY names — carrying the
+//!   workspace, the component that evaluated the rule and the diagnostic itself: the
+//!   severity, the rule's namespace, group and name, and the ruler's own line about the
+//!   failure — while an evaluation that succeeds leaves no record at all. An update that
 //!   repoints the configuration therefore moves the records to the new group and the first
 //!   group stops receiving them.
 //!
@@ -55,12 +57,13 @@ const DELIVERY_ACTIONS: &[&str] = &["logs:CreateLogStream", "logs:PutLogEvents"]
 const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(25);
 
-/// The rules file a workspace's namespace holds. Two groups, so the suite spans both ways a
+/// The rules file a workspace's namespace holds. Three groups, so the suite spans the ways a
 /// rule's input comes about: the first evaluates over the series written to the workspace's
-/// data plane, the second over the series its OWN recording rules record. In each, one rule
-/// can never be evaluated — a one-to-one vector match whose match group is empty, so both of
-/// its sides select both series — beside rules that always evaluate. Each group states its
-/// own evaluation interval, which is the interval its rules are evaluated on.
+/// data plane, the second over the series its OWN recording rules record, the third over the
+/// elements a relabelling of a constant vector names. In each, one rule can never be
+/// evaluated — a one-to-one vector match whose match group is empty, so both of its sides
+/// select every element — beside rules that always evaluate. Each group states its own
+/// evaluation interval, which is the interval its rules are evaluated on.
 const RULES_FILE: &str = concat!(
     "groups:\n",
     "  - name: written\n",
@@ -83,11 +86,22 @@ const RULES_FILE: &str = concat!(
     "          side: right\n",
     "      - record: ambiguous:pair\n",
     "        expr: pair / on () pair\n",
+    "  - name: relabelled\n",
+    "    interval: 1s\n",
+    "    rules:\n",
+    "      - record: ambiguous:relabelled\n",
+    "        expr: 'vector(1) + on() (label_replace(vector(1), \"side\", \"a\", \"\", \"\") ",
+    "or label_replace(vector(1), \"side\", \"b\", \"\", \"\"))'\n",
 );
 
-/// The rules of that file whose evaluation fails — one over the written series and one over
-/// the recorded ones — and the rules whose evaluation succeeds.
-const FAILING_RULES: &[&str] = &["ambiguous:ratio", "ambiguous:pair"];
+/// The rules of that file whose evaluation fails, each with the group that declares it — one
+/// over the written series, one over the recorded ones and one over the elements a
+/// relabelling names — and the rules whose evaluation succeeds.
+const FAILING_RULES: &[(&str, &str)] = &[
+    ("ambiguous:ratio", "written"),
+    ("ambiguous:pair", "recorded"),
+    ("ambiguous:relabelled", "relabelled"),
+];
 const SUCCEEDING_RULES: &[&str] = &["healthy:total", "pair"];
 
 /// The series the recording rules of that file record, and the rule group they are in.
@@ -487,7 +501,7 @@ fn records_about<'records>(
     rule: &'records str,
 ) -> impl Iterator<Item = &'records (String, Value)> {
     held.iter()
-        .filter(move |(_, record)| record["name"] == json!(rule))
+        .filter(move |(_, record)| record["message"]["name"] == json!(rule))
 }
 
 /// The ARN of the log group itself, which is the form a resource policy is attached to: the
@@ -807,33 +821,47 @@ async fn the_ruler_delivers_its_failing_evaluations_to_the_configured_group() {
     // more than one record about each of them — the written-series rule and the
     // recorded-series rule alike.
     let mut held = Vec::new();
-    for rule in FAILING_RULES {
+    for (rule, _) in FAILING_RULES {
         held = emulator
             .wait_for_records_about(case, REGION, FIRST_GROUP, rule, 2)
             .await;
     }
-    for rule in FAILING_RULES {
+    for (rule, group) in FAILING_RULES {
         for (stream, record) in records_about(&held, rule) {
             assert_eq!(
                 stream, &workspace_id,
                 "case {case:?}: the records are in the workspace's own stream, got {stream:?}"
             );
             assert_eq!(
-                record["level"],
-                json!("warn"),
-                "case {case:?}: a record is a warning, got {record}"
+                (record["workspaceId"].clone(), record["component"].clone()),
+                (json!(workspace_id), json!("ruler")),
+                "case {case:?}: a record names the workspace and the component that evaluated \
+                 the rule, got {record}"
             );
             assert_eq!(
-                record["rule_groups_namespace"],
-                json!(NAMESPACE),
-                "case {case:?}: a record names the namespace the rule is declared in, got \
-                 {record}"
+                record["message"]["level"],
+                json!("ERROR"),
+                "case {case:?}: an evaluation that produced no result is an error, got {record}"
+            );
+            assert_eq!(
+                (
+                    record["message"]["namespace"].clone(),
+                    record["message"]["group"].clone(),
+                    record["message"]["name"].clone(),
+                ),
+                (json!(NAMESPACE), json!(group), json!(rule)),
+                "case {case:?}: a record names the rule and where it is declared, got {record}"
+            );
+            let expected = format!(
+                "Evaluating rule failed, name={rule}, group={group}, namespace={NAMESPACE}, err="
             );
             assert!(
-                record["err"]
-                    .as_str()
-                    .is_some_and(|detail| detail.contains("duplicate series")),
-                "case {case:?}: a record says why the evaluation failed, got {record}"
+                record["message"]["log"].as_str().is_some_and(|line| {
+                    line.starts_with(&expected)
+                        && line.contains("many-to-many matching not allowed")
+                }),
+                "case {case:?}: the line states {expected:?} and the evaluation's own error, \
+                 got {record}"
             );
         }
     }
@@ -893,7 +921,7 @@ async fn the_ruler_delivers_its_failing_evaluations_to_the_configured_group() {
         .wait_for_active_logging(case, REGION, &workspace_id)
         .await;
     emulator
-        .wait_for_records_about(case, REGION, SECOND_GROUP, FAILING_RULES[0], 1)
+        .wait_for_records_about(case, REGION, SECOND_GROUP, FAILING_RULES[0].0, 1)
         .await;
 
     // From the first record delivered to the new group on, the old group is settled: a later
@@ -903,7 +931,7 @@ async fn the_ruler_delivers_its_failing_evaluations_to_the_configured_group() {
         .await
         .len();
     emulator
-        .wait_for_records_about(case, REGION, SECOND_GROUP, FAILING_RULES[0], 3)
+        .wait_for_records_about(case, REGION, SECOND_GROUP, FAILING_RULES[0].0, 3)
         .await;
     let after = emulator.delivered_records(case, REGION, FIRST_GROUP).await;
     assert_eq!(

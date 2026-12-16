@@ -51,6 +51,12 @@ prost = "0.14"
 # matching is linear in the input; the expression it is given is bounded before parsing
 # (see `MAX_QUERY_BYTES` in `src/service/prometheus_plane.rs`).
 promql-parser = "0.11"
+# Matches the regular expression a `label_replace()` call carries against a series' label
+# value, and expands the capturing groups into the label it writes. The SAME engine
+# `promql-parser` compiles a label matcher's expression with (it depends on this crate),
+# so both readings of a caller's regular expression behave alike; its matching is linear in
+# the input, and the pattern is bounded before it is compiled (see `MAX_QUERY_BYTES`).
+regex = "1"
 # Reads the RFC 3339 form of an instant query's `time` parameter, which the Prometheus
 # HTTP API accepts beside a Unix timestamp. Calendar arithmetic is what this crate is
 # for, so neither form is parsed by hand.

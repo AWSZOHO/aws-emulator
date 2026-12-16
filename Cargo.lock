@@ -11223,6 +11223,7 @@ dependencies = [
  "http",
  "promql-parser",
  "prost",
+ "regex",
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
  "service-common",

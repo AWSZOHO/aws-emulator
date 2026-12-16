@@ -27,7 +27,7 @@ use crate::workspace_lifecycle::{
     announced_prometheus_endpoint, text, wait_for_due_transition, Amp,
 };
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    promql::{MAX_MATCHERS, MAX_NESTING_DEPTH, MAX_QUERY_BYTES},
+    promql::{MAX_EXPANDED_VALUE_BYTES, MAX_MATCHERS, MAX_NESTING_DEPTH, MAX_QUERY_BYTES},
     remote_write::{WireLabel, WireSample, WireTimeSeries, WriteRequest},
     unix_millis, DEFAULT_RETENTION_PERIOD_IN_DAYS, METRIC_NAME_LABEL, PROMETHEUS_API_VERSION,
 };
@@ -744,6 +744,231 @@ async fn a_binary_operation_is_matched_and_combined_as_promql_defines_it() {
             "the failure must state {expected:?}, got {reason:?}"
         );
     }
+}
+
+/// RULE: `label_replace(v, dst, replacement, src, regex)` reports every element of `v` with
+/// `dst` set to the expansion of `replacement` where `regex` matches the WHOLE value of that
+/// element's `src` label, leaves an element the pattern does not match unchanged, and removes
+/// `dst` where the expansion is empty.
+///
+/// Source: PromQL's own definition of the function — "matches the regular expression `regex`
+/// against the value of the label `src_label`. If it matches, the value of the label
+/// `dst_label` in the returned timeseries will be the expansion of `replacement`, together
+/// with the original labels in the input. Capturing groups in the regular expression can be
+/// referenced with `$1`, `$2`, etc. If the regular expression doesn't match then the
+/// timeseries is returned unchanged."
+///
+/// The rows span what the rule generalises over: whether the pattern matches every element,
+/// one of them or none, whether the replacement carries a capturing group, whether it expands
+/// to nothing, and a source label no element carries at all.
+#[tokio::test]
+async fn a_label_replace_rewrites_the_label_it_names() {
+    let amp = Amp::new();
+    let workspace_id = amp.active_workspace(REGION, "relabel").await;
+    let at = now_ms();
+    // One series carries a long label value, so the cases that span the bound on what an
+    // expansion may come to have a value long enough to reach it.
+    const PAD_BYTES: usize = 2 << 10;
+    let pad = "a".repeat(PAD_BYTES);
+    let seed: &[SeriesCase<'_>] = &[
+        (
+            "requests",
+            &[("job", "api"), ("instance", "one")],
+            &[(at, 10.0)],
+        ),
+        (
+            "requests",
+            &[("job", "db"), ("instance", "two")],
+            &[(at, 4.0)],
+        ),
+        ("padded", &[("pad", pad.as_str())], &[(at, 1.0)]),
+    ];
+    let (status, body) = write(&amp, REGION, &direct_write_path(&workspace_id), seed).await;
+    assert_eq!(status, 204, "the seeding write must be accepted, got {body:?}");
+
+    // The two seeded series as the answer reports them, with the labels a case adds.
+    let series = |job: &str, instance: &str, added: &[(&str, &str)]| {
+        let mut carried: Vec<(&str, &str)> = vec![
+            (METRIC_NAME_LABEL, "requests"),
+            ("job", job),
+            ("instance", instance),
+        ];
+        carried.extend_from_slice(added);
+        labels(&carried)
+    };
+    let unchanged = vec![
+        (series("api", "one", &[]), 10.0),
+        (series("db", "two", &[]), 4.0),
+    ];
+
+    // (case, expression, the elements the answer must carry)
+    let rows: Vec<QueryCase<'_>> = vec![
+        (
+            "the whole source value copied into a label neither series carries",
+            r#"label_replace(requests, "service", "$1", "job", "(.*)")"#,
+            vec![
+                (series("api", "one", &[("service", "api")]), 10.0),
+                (series("db", "two", &[("service", "db")]), 4.0),
+            ],
+        ),
+        (
+            "a pattern that matches neither series leaves both unchanged",
+            r#"label_replace(requests, "service", "$1", "job", "api-(.*)")"#,
+            unchanged.clone(),
+        ),
+        (
+            "a pattern that matches one of them relabels only that one",
+            r#"label_replace(requests, "tier", "front", "instance", "one")"#,
+            vec![
+                (series("api", "one", &[("tier", "front")]), 10.0),
+                (series("db", "two", &[]), 4.0),
+            ],
+        ),
+        (
+            "a capturing group expanded into the destination",
+            r#"label_replace(requests, "half", "$2", "instance", "(o)(ne)")"#,
+            vec![
+                (series("api", "one", &[("half", "ne")]), 10.0),
+                (series("db", "two", &[]), 4.0),
+            ],
+        ),
+        (
+            "an expansion that is empty removes the destination label",
+            r#"label_replace(requests, "job", "", "job", "(.*)")"#,
+            vec![
+                (labels(&[(METRIC_NAME_LABEL, "requests"), ("instance", "one")]), 10.0),
+                (labels(&[(METRIC_NAME_LABEL, "requests"), ("instance", "two")]), 4.0),
+            ],
+        ),
+        (
+            "a source label no element carries is matched as the empty value",
+            r#"label_replace(vector(1), "side", "a", "", "")"#,
+            vec![(labels(&[("side", "a")]), 1.0)],
+        ),
+        (
+            "the destination a matching element already carries is overwritten",
+            r#"label_replace(requests, "instance", "$1-host", "instance", "(.*)")"#,
+            vec![
+                (series("api", "one-host", &[]), 10.0),
+                (series("db", "two-host", &[]), 4.0),
+            ],
+        ),
+    ];
+
+    for (case, expression, expected) in rows {
+        let expected = sorted(expected);
+        let (status, document) = query(&amp, REGION, &workspace_id, expression).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {expression:?} must be evaluated, got {document:?}"
+        );
+        let answered = vector_of(&document);
+        assert_eq!(
+            answered.len(),
+            expected.len(),
+            "case {case:?}: {expression:?} must answer {} element(s), got {document:?}",
+            expected.len()
+        );
+        for (index, ((answered_labels, answered_value), (labels, value))) in
+            answered.iter().zip(expected.iter()).enumerate()
+        {
+            assert_eq!(
+                answered_labels, labels,
+                "case {case:?}: element {index} of {expression:?} must carry {labels:?}, got \
+                 {document:?}"
+            );
+            assert!(
+                (answered_value - value).abs() < 1e-9,
+                "case {case:?}: element {index} of {expression:?} must be {value}, got \
+                 {answered_value}"
+            );
+        }
+    }
+
+    // A relabelling that names two series of one match group leaves a one-to-one match
+    // ambiguous, exactly as two written series do: the evaluation FAILS rather than being
+    // answered from either of them.
+    let ambiguous = concat!(
+        r#"vector(1) + on() (label_replace(vector(1), "side", "a", "", "") "#,
+        r#"or label_replace(vector(1), "side", "b", "", ""))"#,
+    );
+    let (status, document) = query(&amp, REGION, &workspace_id, ambiguous).await;
+    assert_eq!(
+        status, 422,
+        "an ambiguous match over relabelled elements must not be answered, got {document:?}"
+    );
+    let reason = text(&document["error"]);
+    assert!(
+        reason.contains("many-to-many matching not allowed"),
+        "the failure must state the ambiguity, got {reason:?}"
+    );
+
+    // (case, expression, the sentence the failure states)
+    let refused: &[(&str, &str, &str)] = &[
+        (
+            "a destination that is not a label name",
+            r#"label_replace(requests, "not a label", "x", "job", "(.*)")"#,
+            "invalid destination label name in label_replace(): not a label",
+        ),
+        (
+            "a pattern that does not compile",
+            r#"label_replace(requests, "service", "x", "job", "(")"#,
+            "invalid regular expression in label_replace(): (",
+        ),
+    ];
+    for (case, expression, sentence) in refused {
+        let (status, document) = query(&amp, REGION, &workspace_id, expression).await;
+        assert_eq!(
+            (status, text(&document["errorType"]).as_str()),
+            (422, "execution"),
+            "case {case:?}: {expression:?} must fail the evaluation, got {document:?}"
+        );
+        assert_eq!(
+            text(&document["error"]),
+            *sentence,
+            "case {case:?}: the failure must state {sentence:?}, got {document:?}"
+        );
+    }
+
+    // What the expansion may come to is this emulator's own bound, so the rows are the
+    // longest expansion it writes and one past it: every group reference of the replacement
+    // expands to the matched value, and the value matched here is the padded label.
+    let within = "$1".repeat(MAX_EXPANDED_VALUE_BYTES / PAD_BYTES / 2);
+    let past = "$1".repeat(MAX_EXPANDED_VALUE_BYTES / PAD_BYTES);
+    let (status, document) = query(
+        &amp,
+        REGION,
+        &workspace_id,
+        &format!(r#"label_replace(padded, "copy", "{within}", "pad", "(.*)")"#),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "an expansion within the bound must be evaluated, got {document:?}"
+    );
+    assert_eq!(
+        vector_of(&document)
+            .first()
+            .and_then(|(labels, _)| labels.get("copy").map(String::len)),
+        Some(MAX_EXPANDED_VALUE_BYTES / 2),
+        "the expansion writes one copy of the matched value per reference, got {document:?}"
+    );
+    let (status, document) = query(
+        &amp,
+        REGION,
+        &workspace_id,
+        &format!(r#"label_replace(padded, "copy", "{past}", "pad", "(.*)")"#),
+    )
+    .await;
+    assert_eq!(
+        (status, text(&document["errorType"]).as_str()),
+        (400, "bad_data"),
+        "an expansion past the bound must be refused, got {document:?}"
+    );
+    assert!(
+        text(&document["error"]).contains("label_replace() expansion is longer"),
+        "the refusal must state the bound it is past, got {document:?}"
+    );
 }
 
 /// What the data plane refuses, and with which status: one row per rule, each asserted

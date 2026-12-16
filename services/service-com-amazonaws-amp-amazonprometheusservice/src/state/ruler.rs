@@ -11,11 +11,16 @@
 //! What is delivered, and what is not:
 //!
 //! * A rule whose evaluation FAILS is diagnosed, once per evaluation, at the severity the
-//!   failure carries ([`WARNING_LEVEL`]). An evaluation that succeeds is not: there is
-//!   nothing wrong to report about it.
+//!   failure carries ([`ERROR_LEVEL`] for an evaluation that produced no result at all,
+//!   [`WARNING_LEVEL`] for a result the rule could not then record). An evaluation that
+//!   succeeds is not: there is nothing wrong to report about it.
 //! * Only the warning and error severities are vended ([`vended`]) — the severities a
 //!   diagnostic of a failing evaluation carries — so a group never fills with records about
 //!   healthy rules.
+//! * One failing evaluation is ONE log event, carrying the workspace it was evaluated for,
+//!   the component that evaluated it ([`RULER_COMPONENT`]) and the diagnostic itself
+//!   ([`log_record`]): the severity, the rule's namespace, group and name, and the ruler's
+//!   own line about the failure.
 //! * An evaluation FAILS when it does not produce the rule's result, which is both a failure
 //!   the evaluation itself reports and an expression this emulator's evaluator does not
 //!   answer for ([`evaluated_rule`]): the rule is configured and nothing computed its
@@ -92,13 +97,19 @@ pub const DEFAULT_EVALUATION_INTERVAL: Duration = Duration::from_secs(3);
 /// much work one round is.
 pub const MIN_EVALUATION_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The severity a diagnostic of a failing rule evaluation carries: the evaluation did not
-/// produce its series, and the rule itself is still configured, which is a warning about
-/// that evaluation rather than a failure of the workspace.
-pub const WARNING_LEVEL: &str = "warn";
+/// The severity a diagnostic carries when the evaluation itself produced the rule's result
+/// and the rule could not then record it: the expression was evaluated, so what is wrong is
+/// what the rule does with its result rather than the evaluation.
+pub const WARNING_LEVEL: &str = "WARN";
 
-/// The other severity a vended record may carry ([`vended`]).
-pub const ERROR_LEVEL: &str = "error";
+/// The severity a diagnostic of an evaluation that produced NO result carries: nothing
+/// computed what the rule is for, which is the failure a reader of the group acts on.
+pub const ERROR_LEVEL: &str = "ERROR";
+
+/// What produced the record: the ruler is the component of this service that evaluates a
+/// workspace's rules, and a reader of a group that carries records of several components
+/// tells them apart by this member.
+pub const RULER_COMPONENT: &str = "ruler";
 
 /// What ONE evaluation round may spend, whatever the stored rules files declare. The rules a
 /// file holds, the groups it declares and the namespaces a workspace holds are all
@@ -127,9 +138,9 @@ const EVALUATIONS_BETWEEN_YIELDS: usize = 16;
 /// Whether a record of this severity is VENDED into the configured log group.
 ///
 /// Only the warning and error severities are: the vended rules log carries what went wrong
-/// with an evaluation — an evaluation that ran and failed at [`WARNING_LEVEL`], one nothing
-/// evaluated at [`ERROR_LEVEL`] ([`evaluated_rule`]) — so a record of any other severity is
-/// not written at all.
+/// with an evaluation — an evaluation that produced no result at all at [`ERROR_LEVEL`]
+/// ([`evaluated_rule`]), a result the rule could not record at [`WARNING_LEVEL`] — so a
+/// record of any other severity is not written at all.
 #[must_use]
 pub fn vended(level: &str) -> bool {
     level == WARNING_LEVEL || level == ERROR_LEVEL
@@ -160,25 +171,40 @@ pub struct EvaluationDiagnostic {
     pub detail: String,
 }
 
-/// The record a diagnostic is delivered as: one JSON object per log event, naming the rule
-/// it is about and why its evaluation failed.
+/// The record a diagnostic is delivered as: one JSON object per log event, naming the
+/// workspace it was evaluated for, the component that evaluated it and the diagnostic
+/// itself.
 ///
-/// The rule, its group and its namespace are all named, because that is what a reader of the
-/// group has to act on — a metric filter or an operator looking for the rule that is
-/// failing finds it by name in the record.
+/// The diagnostic names the rule, its group and its namespace, because that is what a reader
+/// of the group has to act on — a metric filter or an operator looking for the rule that is
+/// failing finds it by name in the record — and carries the ruler's own line about the
+/// failure ([`diagnostic_line`]) beside them, which is what a reader that renders the record
+/// as text shows.
 #[must_use]
 pub fn log_record(diagnostic: &EvaluationDiagnostic) -> String {
     ::serde_json::json!({
-        "level": diagnostic.level,
-        "component": "rule_manager",
-        "msg": "Evaluating rule failed",
-        "workspace": diagnostic.workspace_id,
-        "rule_groups_namespace": diagnostic.namespace,
-        "rule_group": diagnostic.rule_group,
-        "name": diagnostic.rule,
-        "err": diagnostic.detail,
+        "workspaceId": diagnostic.workspace_id,
+        "component": RULER_COMPONENT,
+        "message": {
+            "level": diagnostic.level,
+            "group": diagnostic.rule_group,
+            "namespace": diagnostic.namespace,
+            "name": diagnostic.rule,
+            "log": diagnostic_line(diagnostic),
+        },
     })
     .to_string()
+}
+
+/// The ruler's own line about one failing evaluation: what failed, which rule it was, where
+/// that rule is declared, and the error the evaluation reported — the four the troubleshooting
+/// of a failing rule is done from, in the order the ruler states them.
+#[must_use]
+fn diagnostic_line(diagnostic: &EvaluationDiagnostic) -> String {
+    format!(
+        "Evaluating rule failed, name={}, group={}, namespace={}, err={}",
+        diagnostic.rule, diagnostic.rule_group, diagnostic.namespace, diagnostic.detail,
+    )
 }
 
 /// Deliver this workspace's rule-evaluation diagnostics into the log group its logging
@@ -412,8 +438,9 @@ async fn evaluating<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                                     None
                                 }
                                 // The evaluation itself succeeded and what it would record is
-                                // not a series set: that is a failure OF the rule, reported at
-                                // the severity its own evaluation failure would carry.
+                                // not a series set: the rule's result WAS computed, so what
+                                // is wrong is what the rule does with it — a warning about
+                                // this evaluation rather than an evaluation that failed.
                                 Err(detail) => Some((WARNING_LEVEL, detail)),
                             }
                         }
@@ -557,10 +584,9 @@ enum Evaluated {
     /// rules file the service would have refused when it was stored.
     NotPromQl,
     /// The evaluation did not produce the rule's result, at the severity that failure
-    /// carries and with the sentence saying why: the failure the evaluation itself reports
-    /// ([`WARNING_LEVEL`] — the rule is configured and its evaluation ran), or this
-    /// evaluator stating that it does not answer for an expression of that kind
-    /// ([`ERROR_LEVEL`] — nothing evaluated the rule at all).
+    /// carries ([`ERROR_LEVEL`] — nothing computed the rule's result, whether the evaluation
+    /// itself reported the failure or this evaluator does not answer for an expression of
+    /// that kind) and with the sentence saying why.
     Failed(&'static str, String),
     /// What the evaluation computed.
     Value(promql::QueryValue),
@@ -572,12 +598,13 @@ enum Evaluated {
 /// happens are reported as what they are:
 ///
 /// * the evaluation itself failed ([`promql::QueryError::Evaluation`]) — a match group that
-///   selects more than one series, which leaves a one-to-one vector match ambiguous. The
-///   rule ran, so the diagnostic is a warning about that evaluation;
+///   selects more than one series, which leaves a one-to-one vector match ambiguous — and
+///   reports the sentence saying so;
 /// * this emulator's evaluator does not answer for the expression — a kind it does not
-///   evaluate, one past the complexity it plans, or a budget it spent. NOTHING evaluated the
-///   rule, so the diagnostic is an error: reporting it as a success would say the rule is
-///   healthy when its result was never computed.
+///   evaluate, one past the complexity it plans, or a budget it spent.
+///
+/// Either way NOTHING computed the rule's result, so the diagnostic is an error: reporting
+/// it as a success would say the rule is healthy when its result was never computed.
 ///
 /// Text that is not PromQL is neither: there is no evaluation to report on.
 fn evaluated_rule(
@@ -592,9 +619,7 @@ fn evaluated_rule(
     };
     match promql::evaluate(&plan, snapshot, at, &mut promql::Budget::for_one_query()) {
         Ok(value) => Evaluated::Value(value),
-        Err(promql::QueryError::Evaluation(detail)) => {
-            Evaluated::Failed(WARNING_LEVEL, detail)
-        }
+        Err(promql::QueryError::Evaluation(detail)) => Evaluated::Failed(ERROR_LEVEL, detail),
         Err(refusal) => Evaluated::Failed(ERROR_LEVEL, not_evaluated(&refusal)),
     }
 }
@@ -774,41 +799,59 @@ mod tests {
         }
     }
 
-    /// RULE: a diagnostic names the rule it is about — its name, its group, its namespace
-    /// and the workspace — and says why the evaluation failed, so a reader of the group
-    /// finds the failing rule by name.
+    /// RULE: a record carries the workspace the rule was evaluated for, the component that
+    /// evaluated it and the diagnostic — the severity, the rule's namespace, group and name,
+    /// and the ruler's own line about the failure — so a reader of the group finds the
+    /// failing rule by name and reads why it failed. The rows span the record's members and
+    /// both severities a diagnostic carries.
     #[test]
     fn a_diagnostic_names_the_rule_and_the_failure() {
-        let diagnostic = EvaluationDiagnostic {
-            level: WARNING_LEVEL.to_string(),
-            workspace_id: "ws-0123".to_string(),
-            namespace: "rules".to_string(),
-            rule_group: "one-to-one".to_string(),
-            rule: "ambiguous:ratio".to_string(),
-            detail: "found duplicate series for the match group".to_string(),
-        };
-        let record: ::serde_json::Value = ::serde_json::from_str(&log_record(&diagnostic))
-            .expect("the record is a JSON document");
-        for (member, expected) in [
-            ("level", WARNING_LEVEL),
-            ("workspace", "ws-0123"),
-            ("rule_groups_namespace", "rules"),
-            ("rule_group", "one-to-one"),
-            ("name", "ambiguous:ratio"),
-        ] {
+        for level in [ERROR_LEVEL, WARNING_LEVEL] {
+            let diagnostic = EvaluationDiagnostic {
+                level: level.to_string(),
+                workspace_id: "ws-0123".to_string(),
+                namespace: "rules".to_string(),
+                rule_group: "one-to-one".to_string(),
+                rule: "ambiguous:ratio".to_string(),
+                detail: "found duplicate series for the match group".to_string(),
+            };
+            let record: ::serde_json::Value = ::serde_json::from_str(&log_record(&diagnostic))
+                .expect("the record is a JSON document");
+            for (member, expected) in [
+                ("workspaceId", "ws-0123"),
+                ("component", RULER_COMPONENT),
+            ] {
+                assert_eq!(
+                    record.get(member).and_then(::serde_json::Value::as_str),
+                    Some(expected),
+                    "case {level:?}/{member:?}: expected {expected:?}, got {record}"
+                );
+            }
+            for (member, expected) in [
+                ("level", level),
+                ("namespace", "rules"),
+                ("group", "one-to-one"),
+                ("name", "ambiguous:ratio"),
+            ] {
+                assert_eq!(
+                    record["message"]
+                        .get(member)
+                        .and_then(::serde_json::Value::as_str),
+                    Some(expected),
+                    "case {level:?}/{member:?}: expected {expected:?}, got {record}"
+                );
+            }
             assert_eq!(
-                record.get(member).and_then(::serde_json::Value::as_str),
-                Some(expected),
-                "case {member:?}: expected {expected:?}, got {record}"
+                record["message"]
+                    .get("log")
+                    .and_then(::serde_json::Value::as_str),
+                Some(
+                    "Evaluating rule failed, name=ambiguous:ratio, group=one-to-one, \
+                     namespace=rules, err=found duplicate series for the match group"
+                ),
+                "case {level:?}: the line states the rule and why it failed, got {record}"
             );
         }
-        assert!(
-            record
-                .get("err")
-                .and_then(::serde_json::Value::as_str)
-                .is_some_and(|detail| detail.contains("duplicate series")),
-            "the record states why the evaluation failed, got {record}"
-        );
     }
 
     /// RULE: a rule evaluation fails whenever it does not produce the rule's result — the
@@ -839,7 +882,7 @@ mod tests {
             (
                 "a one-to-one match whose group selects two series on each side",
                 "up / on () up",
-                Some(WARNING_LEVEL),
+                Some(ERROR_LEVEL),
             ),
             (
                 "the same match on the labels that distinguish the series",
