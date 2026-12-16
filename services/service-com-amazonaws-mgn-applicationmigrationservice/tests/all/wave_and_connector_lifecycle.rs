@@ -145,11 +145,13 @@ async fn a_wave_is_created_and_listed_through_state() {
             "case {case:?}: description must be the stored description, got {:?}",
             created["description"]
         );
+        // Creating a wave records no archival status, and `isArchived` is a modelled
+        // `Boolean` with no default, so the create's answer carries none at all.
         assert_eq!(
-            created["isArchived"],
-            json!(false),
-            "case {case:?}: a new wave is not archived, got {:?}",
-            created["isArchived"]
+            created.get("isArchived"),
+            None,
+            "case {case:?}: the create answer must carry no isArchived, got {:?}",
+            created.get("isArchived")
         );
         // The `tags` container is always reported, as the empty map when the create
         // named none.
@@ -191,16 +193,20 @@ async fn a_wave_is_created_and_listed_through_state() {
             "case {case:?}: a new wave holds no application, got {status_member:?}"
         );
 
-        // The listing reports exactly the created record.
+        // The listing reports exactly the created record, plus the archival status a read
+        // reports and a create records none of.
         let (status, listed) = mgn.call("ListWaves", &json!({})).await;
         assert_eq!(
             status, 200,
             "case {case:?}: ListWaves expected 200, got {status} with {listed:?}"
         );
+        let mut expected_listing = created.clone();
+        expected_listing["isArchived"] = json!(false);
         assert_eq!(
             listed["items"].as_array().map(Vec::as_slice),
-            Some([created.clone()].as_slice()),
-            "case {case:?}: ListWaves must report the created wave unchanged, got {listed:?}"
+            Some([expected_listing.clone()].as_slice()),
+            "case {case:?}: ListWaves must report the created wave as {expected_listing:?}, got \
+             {listed:?}"
         );
 
         // A filter on the minted id selects it; one on another id selects nothing.

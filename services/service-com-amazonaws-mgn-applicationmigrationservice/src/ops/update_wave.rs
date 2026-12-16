@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rename onto a name another of the account's waves carries conflicts with that
         // wave.
         let conflict = match store.wave_of(&account, &input.wave_id) {
-            Some(wave) if wave.is_archived => Some(crate::state::wave_archived(&input.wave_id)),
+            Some(wave) if wave.is_archived() => Some(crate::state::wave_archived(&input.wave_id)),
             Some(_) => input
                 .name
                 .as_ref()

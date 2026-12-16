@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule `ArchiveWave` acts on a wave by. Decided before anything is written.
         if store
             .wave_of(&account, &input.wave_id)
-            .is_none_or(|wave| !wave.is_archived)
+            .is_none_or(|wave| !wave.is_archived())
         {
             crate::state::audit(
                 ctx.parts(),

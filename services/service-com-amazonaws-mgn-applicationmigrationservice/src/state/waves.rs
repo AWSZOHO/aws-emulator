@@ -42,7 +42,14 @@ pub struct Wave {
     pub arn: String,
     pub name: String,
     pub description: Option<String>,
-    pub is_archived: bool,
+    /// The archival status the service has RECORDED for this wave: `Some(true)` once an
+    /// archive recorded one, `Some(false)` once an unarchive did, and `None` while
+    /// nothing has — the state a create leaves it in, because creating a wave records no
+    /// archival status.
+    ///
+    /// Read it as a status through [`Wave::is_archived`]: a wave nothing has archived is
+    /// not archived.
+    pub archival_status: Option<bool>,
     /// The stored half of the wave's `WaveAggregatedStatus`. The three members this
     /// carries are the same ones an application's aggregated status stores, and the
     /// model's `WaveHealthStatus` / `WaveProgressStatus` declare the same values as their
@@ -61,6 +68,12 @@ pub struct Wave {
 }
 
 impl Wave {
+    /// Whether this wave IS archived: the recorded archival status, and not archived
+    /// while nothing has recorded one.
+    pub fn is_archived(&self) -> bool {
+        self.archival_status.unwrap_or(false)
+    }
+
     /// The `tags` member: the wave's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
         tags_map_shape(&self.tags)
@@ -78,7 +91,7 @@ impl Wave {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             description: self.description.clone(),
-            is_archived: Some(self.is_archived),
+            is_archived: Some(self.is_archived()),
             wave_aggregated_status: Some(WaveAggregatedStatus {
                 last_update_date_time: Some(self.aggregated_status.last_update_date_time.clone()),
                 replication_started_date_time: self.replication_started_date_time.clone(),
@@ -89,6 +102,20 @@ impl Wave {
             creation_date_time: Some(self.creation_date_time.clone()),
             last_modified_date_time: Some(self.last_modified_date_time.clone()),
             tags: self.tags_shape(),
+        }
+    }
+
+    /// This wave as the answer to the call that CREATED it.
+    ///
+    /// The record as the create wrote it, which is [`Wave::to_shape`] except for
+    /// `isArchived`: a create records no archival status, and the member is a modelled
+    /// `Boolean` with no default, so the create's answer carries no archival status at
+    /// all rather than reporting one it did not record. Every READ of the wave reports
+    /// its status, which is not archived until an archive records otherwise.
+    pub fn to_created_shape(&self, total_applications: usize) -> CreateWaveOutput {
+        CreateWaveOutput {
+            is_archived: self.archival_status,
+            ..self.to_shape(total_applications)
         }
     }
 }
@@ -176,8 +203,8 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         at: &str,
     ) -> Option<CreateWaveOutput> {
         let wave = self.wave_of_mut(account_id, wave_id)?;
-        if wave.is_archived != archived {
-            wave.is_archived = archived;
+        if wave.is_archived() != archived {
+            wave.archival_status = Some(archived);
             wave.last_modified_date_time = at.to_string();
         }
         // Re-read through the shared renderer, so the record this answers carries the
@@ -230,6 +257,13 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// every operation that reports one reports the same members.
     pub fn wave_shape(&self, wave: &Wave) -> CreateWaveOutput {
         wave.to_shape(self.applications_in_wave(&wave.account_id, &wave.wave_id))
+    }
+
+    /// `wave` as the answer to the call that CREATED it — [`Self::wave_shape`] for the
+    /// one answer that reports the record as the create wrote it, archival status
+    /// included (see [`Wave::to_created_shape`]).
+    pub fn wave_created_shape(&self, wave: &Wave) -> CreateWaveOutput {
+        wave.to_created_shape(self.applications_in_wave(&wave.account_id, &wave.wave_id))
     }
 
     /// A fresh `waveID` no stored wave holds.
@@ -339,7 +373,7 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         let wave = self
             .wave_of(account_id, wave_id)
             .ok_or_else(|| WaveMembershipRefusal::NotFound(wave_not_found(wave_id)))?;
-        if wave.is_archived {
+        if wave.is_archived() {
             return Err(WaveMembershipRefusal::Conflict(wave_archived(wave_id)));
         }
         let mut targets: Vec<String> = Vec::with_capacity(application_ids.len());

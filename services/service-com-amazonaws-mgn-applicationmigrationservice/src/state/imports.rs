@@ -680,7 +680,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             wave_id: wave_id.clone(),
             name: name.to_string(),
             description: description.map(str::to_string),
-            is_archived: false,
+            // A row mints the wave exactly as `CreateWave` does, archival status
+            // included: nothing has recorded one.
+            archival_status: None,
             // Nothing is migrating yet and no application in the wave reports a
             // replication problem — exactly what `CreateWave` records.
             aggregated_status: AggregatedStatus::fresh(at.to_string()),

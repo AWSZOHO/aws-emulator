@@ -232,7 +232,7 @@ fn stored_is_archived(mgn: &Mgn, case: &str, account: &str, wave_id: &str) -> bo
         .lock()
         .wave_of(account, wave_id)
         .unwrap_or_else(|| panic!("case {case:?}: {wave_id:?} is in the store"))
-        .is_archived
+        .is_archived()
 }
 
 /// Put `count` applications in the wave and archive each of them, so the wave holds
@@ -397,7 +397,7 @@ async fn a_wave_id_naming_no_archived_wave_of_the_account_is_refused() {
             wave_id: other_account_wave.to_string(),
             arn: format!("arn:aws:mgn:{REGION}:{OTHER_ACCOUNT}:wave/{other_account_wave}"),
             name: "another account's wave".to_string(),
-            is_archived: true,
+            archival_status: Some(true),
             account_id: OTHER_ACCOUNT.to_string(),
             ..Wave::default()
         });

@@ -85,12 +85,12 @@ impl Sibling {
 
     /// The record its reader reports for the record `created` answered.
     ///
-    /// The same members, except that creating an application records no archival status
-    /// while a read of one reports its status: an application nothing has archived is not
+    /// The same members, except that creating an application or a wave records no archival
+    /// status while a read of one reports its status: a record nothing has archived is not
     /// archived.
     fn as_read(self, created: &Value) -> Value {
         let mut record = created.clone();
-        if self == Sibling::Application {
+        if self == Sibling::Application || self == Sibling::Wave {
             record["isArchived"] = json!(false);
         }
         record
@@ -250,7 +250,7 @@ async fn a_delete_leaves_the_account_initialized() {
     let waves = reported(&mgn, "after the deletes", Sibling::Wave.reader()).await;
     assert_eq!(
         waves.as_slice(),
-        [wave].as_slice(),
+        [Sibling::Wave.as_read(&wave)].as_slice(),
         "after the deletes the account must still serve other creates, got {waves:?}"
     );
 }

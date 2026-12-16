@@ -248,7 +248,7 @@ fn matches_filters(wave: &crate::state::Wave, filters: Option<&ListWavesRequestF
         }
     }
     if let Some(is_archived) = filters.is_archived {
-        if is_archived != wave.is_archived {
+        if is_archived != wave.is_archived() {
             return false;
         }
     }

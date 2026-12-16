@@ -19,6 +19,12 @@
 //! modelled `ServiceQuotaExceededException` (402), so a caller cannot grow the
 //! emulator's heap without end.
 //!
+//! Creating a wave records NO archival status — the status is what archiving the wave, or
+//! bringing it back, records — and `isArchived` is a modelled `Boolean` with no default, so
+//! this answer carries no archival status at all rather than reporting one nothing wrote.
+//! Every read of the wave reports its status, which is "not archived" until an archive
+//! records otherwise (see `crate::state::Wave::to_created_shape`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -240,7 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             wave_id,
             name: input.name.clone(),
             description: input.description.clone(),
-            is_archived: false,
+            // A create records no archival status: the status is what archiving the wave
+            // (or bringing it back) records, and nothing else.
+            archival_status: None,
             // Nothing is migrating yet and no application in the wave reports a problem.
             aggregated_status: crate::state::AggregatedStatus::fresh(now.clone()),
             // Nothing has started replicating for this wave.
@@ -251,7 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             account_id: account.clone(),
         };
 
-        let created = store.wave_shape(&wave);
+        let created = store.wave_created_shape(&wave);
         let stored = store.insert_wave(wave);
         debug_assert!(stored, "the store bound is checked above this insert");
         crate::state::audit(

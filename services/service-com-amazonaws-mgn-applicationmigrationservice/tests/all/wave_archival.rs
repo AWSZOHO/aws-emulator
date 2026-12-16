@@ -216,7 +216,7 @@ fn stored_is_archived(mgn: &Mgn, case: &str, wave_id: &str) -> bool {
         .lock()
         .wave_of(EMULATOR_ACCOUNT, wave_id)
         .unwrap_or_else(|| panic!("case {case:?}: {wave_id:?} is in the store"))
-        .is_archived
+        .is_archived()
 }
 
 /// Put `count` applications in the wave and archive each of them, so the wave holds
@@ -598,7 +598,7 @@ async fn a_wave_id_naming_no_unarchived_wave_of_the_account_is_refused() {
             .lock()
             .wave_of(OTHER_ACCOUNT, other_account_wave)
             .expect("the seeded wave is in the store")
-            .is_archived,
+            .is_archived(),
         "case {case:?}: a refused archive must not archive another account's wave"
     );
 }
