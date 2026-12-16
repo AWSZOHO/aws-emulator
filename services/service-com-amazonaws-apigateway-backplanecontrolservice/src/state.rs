@@ -2981,9 +2981,8 @@ pub fn stored_map<V>(
 
 impl ComAmazonawsApigatewayBackplanecontrolserviceState {
     /// Mint a fresh id of the shape API Gateway assigns a record the ACCOUNT holds under a
-    /// name of the whole service's — a `RestApi`, an `ApiKey`, a `UsagePlan`, a
-    /// `RequestValidator`, and the root resource a `RestApi` is created with — ten lowercase
-    /// alphanumeric characters.
+    /// name of the whole service's — a `RestApi`, an `ApiKey`, a `RequestValidator`, and the
+    /// root resource a `RestApi` is created with — ten lowercase alphanumeric characters.
     ///
     /// Every id is DRAWN character by character ([`identifier::drawn_id`]), so it is a
     /// function of nothing a caller can see: not of this record, not of how many records
@@ -2992,13 +2991,16 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
         identifier::drawn_id(identifier::ACCOUNT_RECORD_ID_LEN)
     }
 
-    /// Mint a fresh id of the shape API Gateway assigns a record created UNDER an existing
-    /// parent — a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a
-    /// `DocumentationPart` of one REST API, and a `ClientCertificate` of the account — six
-    /// lowercase alphanumeric characters; see [`Self::mint_id`] for how an id is drawn.
+    /// Mint a fresh id of the shape API Gateway assigns a record it addresses by that record's
+    /// own SHORT handle — a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a
+    /// `DocumentationPart` of one REST API, and a `ClientCertificate` or a `UsagePlan` of the
+    /// account — six lowercase alphanumeric characters; see [`Self::mint_id`] for how an id is
+    /// drawn.
     ///
-    /// The width belongs to the record KIND, not to the operation that creates it: a model an
-    /// import materialises is minted here exactly as `CreateModel` mints one.
+    /// The width belongs to the record KIND, not to the operation that creates it or to the
+    /// parent it hangs under: a model an import materialises is minted here exactly as
+    /// `CreateModel` mints one, and a usage plan — which the account holds, not one API — is
+    /// minted here because that is the width API Gateway publishes a usage plan's id at.
     pub fn mint_sub_resource_id(&mut self) -> String {
         identifier::drawn_id(identifier::SUB_RESOURCE_ID_LEN)
     }

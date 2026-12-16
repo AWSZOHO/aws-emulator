@@ -43,12 +43,13 @@ const REGION: &str = "us-east-1";
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
 /// How many characters an identifier API Gateway mints for a record the ACCOUNT holds under a
-/// name of the whole service's — an api, a key, a plan — carries: ten lowercase alphanumerics.
+/// name of the whole service's — an api, a key — carries: ten lowercase alphanumerics.
 const MINTED_ID_LEN: usize = 10;
 
-/// How many characters an identifier API Gateway mints for a record created UNDER an existing
-/// parent — an authorizer of one api — carries: six lowercase alphanumerics (that service's own
-/// state module mints each record kind's id at the width AWS writes that kind at).
+/// How many characters an identifier API Gateway mints for a record it addresses by that
+/// record's own SHORT handle — an authorizer of one api, a usage plan of the account — carries:
+/// six lowercase alphanumerics (that service's own state module mints each record kind's id at
+/// the width AWS writes that kind at).
 const MINTED_SUB_RESOURCE_ID_LEN: usize = 6;
 
 /// The emulator as it is ASSEMBLED, on one engine: the resources CloudFormation creates are
@@ -591,11 +592,11 @@ async fn a_stack_s_access_control_resources_are_created_in_api_gateway() {
         // Every published identifier is one API Gateway minted, not a label derived from the
         // declaration: the `<account>:<name>` form a stack with no provider falls back to
         // resolves to nothing in that service. Each is as wide as the KIND of record it names:
-        // the key and the plan are records of the account, the authorizer one created under the
-        // api.
+        // the key is a record of the account under a name of the whole service's, while the
+        // plan and the authorizer are records API Gateway addresses by their own short handle.
         for (what, id, width) in [
             ("the api key", &key_id, MINTED_ID_LEN),
-            ("the usage plan", &plan_id, MINTED_ID_LEN),
+            ("the usage plan", &plan_id, MINTED_SUB_RESOURCE_ID_LEN),
             (
                 "the authorizer",
                 &authorizer_id,
@@ -632,14 +633,22 @@ async fn a_stack_s_access_control_resources_are_created_in_api_gateway() {
         let (published_key, published_plan) = plan_key_id
             .split_once(':')
             .unwrap_or((plan_key_id.as_str(), ""));
-        for (what, id) in [
-            ("the usage plan key's key half", published_key),
-            ("the usage plan key's plan half", published_plan),
+        for (what, id, width) in [
+            (
+                "the usage plan key's key half",
+                published_key,
+                MINTED_ID_LEN,
+            ),
+            (
+                "the usage plan key's plan half",
+                published_plan,
+                MINTED_SUB_RESOURCE_ID_LEN,
+            ),
         ] {
             assert!(
-                is_minted_id(id, MINTED_ID_LEN),
+                is_minted_id(id, width),
                 "case {case:?}: expected {what} to be an identifier API Gateway minted \
-                 ({MINTED_ID_LEN} lowercase alphanumerics), got {id:?} out of {plan_key_id:?}"
+                 ({width} lowercase alphanumerics), got {id:?} out of {plan_key_id:?}"
             );
         }
 

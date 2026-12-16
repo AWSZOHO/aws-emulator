@@ -36,10 +36,15 @@ use crate::stack_lifecycle::{
     create_stack, output_value, router, settled_stack, xml_text,
 };
 
-/// How many characters a minted api-key or usage-plan id carries: API Gateway assigns a
-/// record of the account ten lowercase alphanumeric characters, the width its `RestApi` ids
-/// carry too.
+/// How many characters a minted api-key id carries: API Gateway assigns a record the account
+/// holds under a name of the whole service's ten lowercase alphanumeric characters, the width
+/// its `RestApi` ids carry too.
 const MINTED_ID_CHARACTERS: usize = 10;
+
+/// How many characters a minted usage-plan id carries: API Gateway assigns a record it
+/// addresses by that record's own SHORT handle — a usage plan, a deployment, a resource of one
+/// api — six lowercase alphanumeric characters.
+const MINTED_SHORT_ID_CHARACTERS: usize = 6;
 
 /// The stage the api is deployed to, which the plan meters.
 const STAGE: &str = "prod";
@@ -276,11 +281,14 @@ async fn a_declared_usage_plan_api_key_and_association_are_created_in_api_gatewa
             .unwrap_or_else(|| panic!("case {case:?}: no ApiKeyId output in {described}"));
         let plan_id = output_value(&described, "UsagePlanId")
             .unwrap_or_else(|| panic!("case {case:?}: no UsagePlanId output in {described}"));
-        for (what, id) in [("the api key", &key_id), ("the usage plan", &plan_id)] {
+        for (what, id, width) in [
+            ("the api key", &key_id, MINTED_ID_CHARACTERS),
+            ("the usage plan", &plan_id, MINTED_SHORT_ID_CHARACTERS),
+        ] {
             assert!(
-                is_api_gateway_id(id, MINTED_ID_CHARACTERS),
-                "case {case:?}: expected {what} to publish an id of the form API Gateway mints, \
-                 got {id:?}"
+                is_api_gateway_id(id, width),
+                "case {case:?}: expected {what} to publish an id of the form API Gateway mints \
+                 ({width} lowercase alphanumerics), got {id:?}"
             );
         }
 

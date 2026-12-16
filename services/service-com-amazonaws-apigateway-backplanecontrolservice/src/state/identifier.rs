@@ -22,14 +22,15 @@ use rand::Rng;
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// The width of an API Gateway id that names a record the ACCOUNT itself holds under a name
-/// of the whole service's — a `RestApi`, an `ApiKey`, a `UsagePlan`, a `RequestValidator` — or
-/// the ROOT RESOURCE a REST API is created with, which is minted with the API: ten characters.
+/// of the whole service's — a `RestApi`, an `ApiKey`, a `RequestValidator` — or the ROOT
+/// RESOURCE a REST API is created with, which is minted with the API: ten characters.
 pub const ACCOUNT_RECORD_ID_LEN: usize = 10;
 
-/// The width of an API Gateway id that names a record CREATED UNDER an existing parent — a
-/// `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a `DocumentationPart` of one REST
-/// API, and a `ClientCertificate` of the account: six characters, which is the width those
-/// records' ids are recorded at and the width a client that length-bounds one expects.
+/// The width of an API Gateway id that names a record the service addresses by its own SHORT
+/// handle — a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a `DocumentationPart`
+/// of one REST API, a `ClientCertificate` and a `UsagePlan` of the account: six characters,
+/// which is the width those records' ids are recorded at and the width a client that
+/// length-bounds one expects.
 ///
 /// The width is a property of the record KIND and of nothing else, so every operation that
 /// mints an id for a kind mints it at that kind's width: one created by importing a definition

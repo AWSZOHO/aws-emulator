@@ -10,11 +10,11 @@
 //! `execute_api_data_plane`.
 //!
 //! The RULE under test: an id API Gateway mints is lowercase alphanumeric, unique, and as
-//! wide as the KIND of record it names — six characters for a record created under an existing
-//! parent (a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a `DocumentationPart` of
-//! one REST API, a `ClientCertificate` of the account), ten for a record the account holds
-//! under a name of the whole service's (the `RestApi` itself, the root resource minted with it,
-//! an `ApiKey`) — and
+//! wide as the KIND of record it names — six characters for a record the service addresses by
+//! its own short handle (a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a
+//! `DocumentationPart` of one REST API, a `ClientCertificate` or a `UsagePlan` of the account),
+//! ten for a record the account holds under a name of the whole service's (the `RestApi`
+//! itself, the root resource minted with it, an `ApiKey`) — and
 //! every character position of it varies, so no part of an id is a fixed literal a client could
 //! read as meaning anything.
 //!
@@ -39,12 +39,16 @@ use crate::patch_updates::{patch_ok, replace};
 use crate::rest_api_lifecycle::{
     create_api, make_deployable, page_items, resource_under, string_member, Gateway,
 };
+use crate::tag_reads_by_arn::{apigateway_arn, get_tags};
+use crate::usage_plan_key_lifecycle::create_usage_plan_key;
+use crate::usage_plan_lifecycle::{create_usage_plan, get_usage_plan};
 
 /// How many records of each kind the tables walk: the id is derived from the creation
 /// sequence, so several in a row exercise consecutive seeds rather than one.
 const RECORDS_PER_KIND: usize = 12;
 
-/// The width of an id that names a record created inside one REST API.
+/// The width of an id that names a record API Gateway addresses by its own short handle —
+/// one created inside a REST API, and the account's client certificates and usage plans.
 const SUB_RESOURCE_ID_CHARS: usize = 6;
 
 /// The width of an id that names a record of the account, and of the root resource a REST
@@ -485,6 +489,118 @@ async fn a_documentation_part_of_an_api_is_identified_by_six_lowercase_alphanume
         ids.push(id.clone());
     }
     assert_every_position_varies("a minted documentation part id", &ids, SUB_RESOURCE_ID_CHARS);
+}
+
+/// One row of the usage-plan table: the case name, and the `CreateUsagePlan` request for the
+/// plan at that index.
+type PlanRow = (&'static str, fn(usize) -> Value);
+
+#[tokio::test]
+async fn a_usage_plan_of_the_account_is_identified_by_six_lowercase_alphanumerics() {
+    // Rows differ along what the rule generalises over: which optional members the create
+    // carries, since the width belongs to the record KIND and turns on no member of the
+    // request — walked for several plans in a row rather than sampled once.
+    let shapes: Vec<PlanRow> = vec![
+        ("only the required name", |index| {
+            json!({ "name": format!("plan-bare-{index}") })
+        }),
+        ("named and described", |index| {
+            json!({ "name": format!("plan-described-{index}"), "description": "the plan" })
+        }),
+        ("a throttle only", |index| {
+            json!({
+                "name": format!("plan-throttled-{index}"),
+                "throttle": { "burstLimit": 5, "rateLimit": 10.0 },
+            })
+        }),
+        ("a quota only", |index| {
+            json!({
+                "name": format!("plan-quota-{index}"),
+                "quota": { "limit": 100, "offset": 0, "period": "MONTH" },
+            })
+        }),
+        ("a tagged plan", |index| {
+            json!({ "name": format!("plan-tagged-{index}"), "tags": { "team": "api" } })
+        }),
+    ];
+
+    let gateway = Gateway::new();
+    let mut minted: BTreeSet<String> = BTreeSet::new();
+
+    let mut ids: Vec<String> = Vec::new();
+    for index in 0..RECORDS_PER_KIND {
+        let (shape, request) = &shapes[index % shapes.len()];
+        let case = format!("CreateUsagePlan({shape}, {index})");
+        let created = create_usage_plan(&gateway, &case, request(index)).await;
+        let id = string_member(&created, "id", &case);
+        assert_minted(&case, &id, SUB_RESOURCE_ID_CHARS, &mut minted);
+
+        // The id is what the record is addressed by: the read through it reports the same
+        // plan.
+        let read = get_usage_plan(&gateway, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: expected 200 from GetUsagePlan, got {} with {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            string_member(&read.body, "id", &case),
+            id,
+            "case {case}: GetUsagePlan must report the id it was addressed by, got {:?}",
+            read.body
+        );
+        ids.push(id);
+    }
+    assert_every_position_varies("a minted usage plan id", &ids, SUB_RESOURCE_ID_CHARS);
+
+    // The minted id is the handle the rest of the plan's surface takes: the key association
+    // created under it, and the tagging ARN a tag read is addressed by.
+    let plan = ids
+        .first()
+        .expect("the table above created at least one plan")
+        .clone();
+    let case = "the plan addressed by its minted id";
+    let key = create_key(
+        &gateway,
+        case,
+        json!({ "name": "metered-key", "enabled": true }),
+    )
+    .await;
+    let key_id = string_member(&key, "id", case);
+    // "Currently, the valid key type is `API_KEY`" (`UsagePlanKey$type`).
+    let associated = create_usage_plan_key(&gateway, &plan, &key_id, "API_KEY").await;
+    assert_eq!(
+        associated.status, 201,
+        "case {case}: expected 201 from CreateUsagePlanKey, got {} with {:?}",
+        associated.status, associated.body
+    );
+    assert_eq!(
+        string_member(&associated.body, "id", case),
+        key_id,
+        "case {case}: a usage plan key reports the API key's id, got {:?}",
+        associated.body
+    );
+
+    let tagged = create_usage_plan(
+        &gateway,
+        case,
+        json!({ "name": "plan-addressed-by-arn", "tags": { "team": "api" } }),
+    )
+    .await;
+    let tagged_id = string_member(&tagged, "id", case);
+    assert_minted(case, &tagged_id, SUB_RESOURCE_ID_CHARS, &mut minted);
+    let tags = get_tags(&gateway, &apigateway_arn(&format!("/usageplans/{tagged_id}"))).await;
+    assert_eq!(
+        tags.status, 200,
+        "case {case}: expected 200 from GetTags on the plan's ARN, got {} with {:?}",
+        tags.status, tags.body
+    );
+    assert_eq!(
+        tags.body["tags"],
+        json!({ "team": "api" }),
+        "case {case}: GetTags must report the tags of the plan the ARN names, got {:?}",
+        tags.body
+    );
 }
 
 #[tokio::test]

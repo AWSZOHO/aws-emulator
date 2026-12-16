@@ -55,9 +55,9 @@ fn acknowledged() -> Vec<(String, String)> {
 }
 
 /// How many characters a minted API Gateway identifier carries: that service assigns a record
-/// of the ACCOUNT ten lowercase alphanumeric characters, which is the width the `RestApi`,
-/// `ApiKey` and `UsagePlan` ids carry too — and the width "Ref returns the ID for the account"
-/// publishes.
+/// of the ACCOUNT held under a name of the whole service's ten lowercase alphanumeric
+/// characters, which is the width the `RestApi` and `ApiKey` ids carry too — and the width
+/// "Ref returns the ID for the account" publishes.
 const ACCOUNT_ID_CHARACTERS: usize = 10;
 
 /// How many reads a case gives a stack to reach its terminal status in: a stack is owed that

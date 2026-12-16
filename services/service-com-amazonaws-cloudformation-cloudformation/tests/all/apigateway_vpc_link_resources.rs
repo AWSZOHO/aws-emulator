@@ -46,8 +46,9 @@ use crate::stack_lifecycle::{
 };
 
 /// How many characters a minted VPC link id carries, and which they may be: API Gateway
-/// assigns a record of the ACCOUNT ten lowercase alphanumeric characters, the width the
-/// `RestApi`, `ApiKey` and `UsagePlan` ids of that service carry too.
+/// assigns a record of the ACCOUNT held under a name of the whole service's ten lowercase
+/// alphanumeric characters, the width the `RestApi` and `ApiKey` ids of that service carry
+/// too.
 const VPC_LINK_ID_CHARACTERS: usize = 10;
 
 /// The `status` a VPC link that finished being provisioned reports

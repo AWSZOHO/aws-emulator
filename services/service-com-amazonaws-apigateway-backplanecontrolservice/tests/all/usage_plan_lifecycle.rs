@@ -200,8 +200,8 @@ async fn a_created_usage_plan_is_persisted_and_read_back_member_for_member() {
         let created = create_usage_plan(&gateway, case, request.clone()).await;
         let id = string_member(&created, "id", case);
         assert!(
-            id.len() == 10 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
-            "case {case}: expected a ten-character lowercase alphanumeric id, got {id:?}"
+            id.len() == 6 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "case {case}: expected a six-character lowercase alphanumeric id, got {id:?}"
         );
 
         // Every echoed member reports what the request set, and nothing it did not.

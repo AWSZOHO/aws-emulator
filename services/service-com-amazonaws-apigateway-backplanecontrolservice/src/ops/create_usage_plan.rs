@@ -336,7 +336,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let id = store.mint_id();
+        // A usage plan is addressed by API Gateway's SHORT handle, the width the service
+        // publishes a usage plan's id at, so it is minted at that kind's own width rather
+        // than at the wider one a `RestApi` or an `ApiKey` carries.
+        let id = store.mint_sub_resource_id();
         let sequence = store.next_sequence();
         let entry = UsagePlanEntry {
             id: id.clone(),
