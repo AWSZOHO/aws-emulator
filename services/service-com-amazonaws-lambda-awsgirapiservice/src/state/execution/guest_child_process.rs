@@ -386,7 +386,7 @@ struct Child {
 /// performed.
 #[must_use]
 pub fn answered(document: &str) -> String {
-    answered_in(document, None)
+    answered_in(document, None, &[])
 }
 
 /// [`answered`] for an environment that PROVIDES PROGRAMS of its own beyond the sandbox's
@@ -400,10 +400,20 @@ pub fn answered(document: &str) -> String {
 /// state the one state behind both forms), and a name nothing provides is still the search
 /// ending with nothing. `None` is an environment whose programs are the sandbox's own alone,
 /// which is every managed runtime's ([`answered`]).
+///
+/// `mounts` are the filesystems the environment has MOUNTED, each as the tree it is
+/// ([`::service_common::posix_shell_volume::MountedTree`]): a child is a process of the same
+/// environment, so those filesystems are mounted into the tree it runs over — the shared trees
+/// themselves, so a path under one of them reads and writes the file system rather than a copy
+/// of it, and a program asking what is mounted there is answered what the environment reports.
 #[must_use]
-pub fn answered_in(document: &str, programs: Option<&Arc<dyn EnvironmentPrograms>>) -> String {
+pub fn answered_in(
+    document: &str,
+    programs: Option<&Arc<dyn EnvironmentPrograms>>,
+    mounts: &[(String, ::service_common::posix_shell_volume::MountedTree)],
+) -> String {
     let request = read_request(document);
-    let volume = child_volume(&request);
+    let volume = child_volume(&request, mounts);
     match resolve(&request, &volume, programs) {
         Resolved::Refused(failure) => refusal_document(&failure),
         Resolved::Line(line) => {
@@ -602,7 +612,10 @@ const NULL_DEVICE: &str = "/dev/null";
 /// is the environment's own and not a program's write: what the mounts carry is readable, and
 /// every write, creation and removal a program attempts under one of those roots then fails the
 /// way it fails on the real runtime.
-fn child_volume(request: &Request) -> ShellVolume {
+fn child_volume(
+    request: &Request,
+    mounts: &[(String, ::service_common::posix_shell_volume::MountedTree)],
+) -> ShellVolume {
     let mut volume = ShellVolume::new(child_volume_limits());
     // The discarding device of the environment the child runs in, which it has whether or not
     // the guest handed any file over ([`NULL_DEVICE`]).
@@ -619,6 +632,17 @@ fn child_volume(request: &Request) -> ShellVolume {
     }
     for root in &request.read_only_roots {
         volume.seal_directory(root);
+    }
+    // The filesystems the environment has MOUNTED, mounted into the child's own tree at the
+    // same points: the directory a filesystem is mounted over is made first, because a
+    // filesystem is mounted over a DIRECTORY and this tree holds only what the guest handed
+    // over. The mount WAITS for the filesystem — this tree is the child's own, so no lock of
+    // that filesystem is held here, and a filesystem another client of it is reading or writing
+    // at this instant is still the child's own filesystem. A mount this tree will not take is
+    // left out, which leaves whatever the guest handed over at that path standing.
+    for (point, tree) in mounts {
+        volume.make_directories(point);
+        volume.mount_waiting(point, tree.clone());
     }
     volume
 }

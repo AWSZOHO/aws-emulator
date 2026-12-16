@@ -142,6 +142,20 @@ pub struct FileSystemMount {
     pub device: u64,
     /// The file system's own files, shared with every other client that mounted it.
     pub files: efs::MountedFileSystem,
+    /// What a listing of the environment's mounts REPORTS this one as — the row the mount
+    /// table carries for it — for an environment whose mount was made by a `mount` command and
+    /// is held in a mount table of its own
+    /// ([`::service_common::posix_shell_volume::ShellVolume::mount_facts`]): a MACHINE's guest.
+    ///
+    /// `None` for a mount nothing reported, which is a function's own: Lambda mounts the access
+    /// point into the execution environment itself, and no command of that environment made the
+    /// mount or reports it.
+    ///
+    /// What it is for is a CHILD of a program of that environment: a child runs over a tree of
+    /// its own, and the filesystems the environment has mounted are mounted into it as the
+    /// filesystems they are, so a program of the guest that asks a child what is mounted at a
+    /// path is answered what the script around it is.
+    pub reported_as: Option<::service_common::posix_shell_volume::MountFacts>,
 }
 
 /// The file systems an invocation of a function configured by `config` mounts, in the order
@@ -219,6 +233,9 @@ pub fn mounted_file_systems<Eng: Send + Sync + 'static>(
             ),
             writable,
             files: access_point.files,
+            // Nothing of this environment made the mount with a command, so nothing holds a
+            // mount table reporting it (see the member's own docs).
+            reported_as: None,
         });
     }
     Ok(mounted)

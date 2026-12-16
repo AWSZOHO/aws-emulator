@@ -684,6 +684,290 @@ fn subnet_zone(
         .unwrap_or_else(|| panic!("case {case:?}: EC2 must report the zone of {subnet}"))
 }
 
+/// The block size an Amazon EFS mount reports: the transfer size the documented mount options
+/// negotiate ("we recommend using the following mount options … rsize=1048576, wsize=1048576",
+/// Amazon EFS User Guide, "Recommended NFS mount options"), which is what a statfs of a path on
+/// such a mount reports as its block size.
+const EFS_BLOCK_SIZE: i64 = 1_048_576;
+
+/// How large one record the probe program appends is, and how many of them it appends: a whole
+/// record is what an appending writer must never have split.
+const RECORD_BYTES: i64 = 512;
+const RECORDS: i64 = 4;
+
+/// The word the probe program's one result line starts with.
+const PROBE_MARKER: &str = "SIM2REAL";
+
+/// The program a client runs INSIDE the guest to see the mount its own script just made: the two
+/// documented probes of it (each started as a child of the program, the way a program asks the
+/// machine's own programs), the block size the filesystem reports, and the POSIX semantics of
+/// the shared file system its own calls depend on.
+///
+/// It reports everything on ONE line, as a client's in-guest driver does, and takes the mount
+/// point and a per-case prefix out of the environment the lines before it exported — so no value
+/// of the case is written into the program.
+const PROBE_PROGRAM: &[&str] = &[
+    "import errno, hashlib, json, os, subprocess",
+    "mount = os.environ[\"PROBE_MOUNT\"]",
+    "tag = os.environ[\"PROBE_TAG\"]",
+    "report = {}",
+    "",
+    "",
+    "def ran(argv):",
+    "    \"\"\"What one of the machine's own programs, started as this program's child, wrote.\"\"\"",
+    "    done = subprocess.run(argv, capture_output=True, text=True)",
+    "    return done.stdout.strip()",
+    "",
+    "",
+    "report[\"fstype\"] = ran([\"findmnt\", \"-no\", \"FSTYPE\", mount])",
+    "report[\"statfs_type\"] = ran([\"stat\", \"-f\", \"-c\", \"%T\", mount])",
+    "report[\"block_size\"] = os.statvfs(mount).f_bsize",
+    "# One writer appending whole records, each carrying the digest of its own ordinal.",
+    "log = mount + \"/\" + tag + \"-log\"",
+    "fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)",
+    "for index in range(int(os.environ[\"PROBE_RECORDS\"])):",
+    "    head = (\"%04d\" % index).encode()",
+    "    record = head + hashlib.sha256(head).hexdigest().encode()",
+    "    os.write(fd, record + b\".\" * (int(os.environ[\"PROBE_RECORD_BYTES\"]) - len(record)))",
+    "os.fsync(fd)",
+    "os.close(fd)",
+    "with open(log, \"rb\") as reading:",
+    "    held = reading.read()",
+    "report[\"appended\"] = len(held)",
+    "size = int(os.environ[\"PROBE_RECORD_BYTES\"])",
+    "pieces = [held[at:at + size] for at in range(0, len(held), size)]",
+    "report[\"every_record_whole\"] = all(",
+    "    hashlib.sha256(piece[:4]).hexdigest().encode() == piece[4:68] for piece in pieces",
+    ")",
+    "# What a CHILD of this program reads through the same mount point, which is one tree.",
+    "report[\"read_by_a_child\"] = len(ran([\"cat\", log]))",
+    "# Two names of one file, and what is left when one of them is taken away.",
+    "first = mount + \"/\" + tag + \"-first\"",
+    "second = mount + \"/\" + tag + \"-second\"",
+    "with open(first, \"w\") as writing:",
+    "    writing.write(\"linked\")",
+    "os.link(first, second)",
+    "report[\"linked\"] = [",
+    "    os.stat(first).st_ino == os.stat(second).st_ino,",
+    "    os.stat(first).st_nlink,",
+    "    os.stat(second).st_nlink,",
+    "]",
+    "os.unlink(first)",
+    "with open(second) as reading:",
+    "    report[\"after_unlink\"] = [os.stat(second).st_nlink, reading.read()]",
+    "# A rename over a live name.",
+    "live = mount + \"/\" + tag + \"-live\"",
+    "staged = mount + \"/\" + tag + \"-staged\"",
+    "for path, content in ((live, \"first\"), (staged, \"second\")):",
+    "    with open(path, \"w\") as writing:",
+    "        writing.write(content)",
+    "os.rename(staged, live)",
+    "with open(live) as reading:",
+    "    report[\"renamed\"] = reading.read()",
+    "# A directory that holds a file is not a directory `rmdir` takes away.",
+    "holding = mount + \"/\" + tag + \"-holding\"",
+    "os.makedirs(holding, exist_ok=True)",
+    "with open(holding + \"/occupant\", \"w\") as writing:",
+    "    writing.write(\"held\")",
+    "refused = \"none\"",
+    "try:",
+    "    os.rmdir(holding)",
+    "except OSError as error:",
+    "    refused = errno.errorcode.get(error.errno, str(error.errno))",
+    "report[\"rmdir\"] = [refused, sorted(os.listdir(holding))]",
+    "os.unlink(holding + \"/occupant\")",
+    "os.rmdir(holding)",
+    "report[\"rmdir_once_emptied\"] = os.path.exists(holding)",
+    "print(os.environ[\"PROBE_MARKER\"] + \" \" + json.dumps(report))",
+];
+
+/// The script that mounts the file system at `source`, runs [`PROBE_PROGRAM`] inside the guest
+/// over that mount with `tag` as its prefix, and unmounts again — the shape of the in-guest
+/// driver a client delivers through Run Command.
+fn probe_script(source: &str, tag: &str) -> Vec<String> {
+    let mut commands = vec![
+        "set -e".to_string(),
+        format!("mkdir -p {MOUNT_POINT}"),
+        format!("mount -t nfs4 -o {MOUNT_OPTIONS} {source}:/ {MOUNT_POINT}"),
+        format!("export PROBE_MOUNT={MOUNT_POINT}"),
+        format!("export PROBE_TAG={tag}"),
+        format!("export PROBE_RECORDS={RECORDS}"),
+        format!("export PROBE_RECORD_BYTES={RECORD_BYTES}"),
+        format!("export PROBE_MARKER={PROBE_MARKER}"),
+        "python3 - <<'PROBE'".to_string(),
+    ];
+    commands.extend(PROBE_PROGRAM.iter().map(|line| (*line).to_string()));
+    commands.push("PROBE".to_string());
+    commands.push(format!("umount {MOUNT_POINT}"));
+    commands
+}
+
+/// The one line [`PROBE_PROGRAM`] printed, parsed — `Value::Null` for an invocation that printed
+/// none, which every assertion below then reports as the value it did not find.
+fn probed(written: &str) -> Value {
+    written
+        .lines()
+        .find_map(|line| line.strip_prefix(PROBE_MARKER))
+        .and_then(|line| serde_json::from_str(line.trim_start()).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// RULE: a program RUNNING INSIDE the guest sees the filesystem its own script mounted exactly as
+/// that script does — the two documented probes of an Amazon EFS mount answer `nfs4` and `nfs`
+/// when the program starts them as children of its own, a statfs of a path on the mount reports
+/// the block size an Amazon EFS mount carries, and the POSIX semantics of the shared file system
+/// hold for the program's own calls: an appending writer's records are kept whole, two names of
+/// one file share an inode and report a link count of two (one after the other name is
+/// unlinked), a rename over a live name leaves the renamed-in content, and `rmdir` of a
+/// directory that holds a file is refused with `ENOTEMPTY` leaving the directory and its
+/// occupant as they were. What the program writes through the mount, a CHILD of it reads back
+/// through the same mount point, because both reach the one file system.
+///
+/// The rows span the NAME the `available` mount target is mounted by — the DNS name Amazon EFS
+/// publishes for the FILE SYSTEM, and the address the mount target itself reports — because what
+/// is reached is one file system either way.
+#[test]
+fn a_program_inside_the_guest_sees_the_filesystem_its_script_mounted() {
+    std::thread::Builder::new()
+        .name("efs-nfs-in-guest-program".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+
+            create_profile(&router, &runtime, "efs-probe-node", "efs-probe-role");
+            let image = image_id(&router, &runtime);
+            let [subnet, _unused] = dedicated_subnets(&router, &runtime);
+            let file_system = available_file_system(&router, &runtime, "efs-in-guest-program");
+            let address = available_mount_target(
+                &router,
+                &runtime,
+                "the mount target the program's node stands beside",
+                &file_system,
+                &subnet,
+            );
+            let node = launch(
+                &router,
+                &runtime,
+                "the node the program runs on",
+                &image,
+                &subnet,
+                "efs-probe-node",
+            );
+            when_managed(&router, &runtime, "the node the program runs on", &node);
+
+            // (the case, the name the mount is made by, the prefix its own files carry)
+            let rows: Vec<(&str, String, &str)> = vec![
+                (
+                    "the DNS name Amazon EFS publishes for the file system",
+                    published_name(&file_system),
+                    "by-name",
+                ),
+                (
+                    "the address the mount target reports",
+                    address.clone(),
+                    "by-address",
+                ),
+            ];
+
+            for (case, source, tag) in rows {
+                let report = ran_in_guest(
+                    &router,
+                    &runtime,
+                    case,
+                    &node,
+                    &probe_script(&source, tag),
+                );
+                assert_eq!(
+                    report["Status"].as_str(),
+                    Some(SUCCESS_STATUS),
+                    "case {case:?}: the script that mounts the file system and runs a program \
+                     over the mount must succeed, got {report}"
+                );
+                let output = written(&report);
+                let printed = probed(&output);
+                assert!(
+                    printed.is_object(),
+                    "case {case:?}: the program must report what it found on one line, got \
+                     {output:?}"
+                );
+                // (what is asserted, what the program reported, what the rule requires)
+                let checks: Vec<(&str, &Value, Value)> = vec![
+                    (
+                        "the type a listing of the mounts reports for it",
+                        &printed["fstype"],
+                        json!(MOUNT_FSTYPE),
+                    ),
+                    (
+                        "the type a statfs of a path on it reports",
+                        &printed["statfs_type"],
+                        json!(STATFS_TYPE),
+                    ),
+                    (
+                        "the block size that statfs reports",
+                        &printed["block_size"],
+                        json!(EFS_BLOCK_SIZE),
+                    ),
+                    (
+                        "the bytes an appending writer left",
+                        &printed["appended"],
+                        json!(RECORDS * RECORD_BYTES),
+                    ),
+                    (
+                        "every record of that writer whole",
+                        &printed["every_record_whole"],
+                        json!(true),
+                    ),
+                    (
+                        "the bytes a child of the program read back through the mount",
+                        &printed["read_by_a_child"],
+                        json!(RECORDS * RECORD_BYTES),
+                    ),
+                    (
+                        "two names of one file: one inode, two links",
+                        &printed["linked"],
+                        json!([true, 2, 2]),
+                    ),
+                    (
+                        "the survivor of the two names, with its content",
+                        &printed["after_unlink"],
+                        json!([1, "linked"]),
+                    ),
+                    (
+                        "what a reader finds after a rename over a live name",
+                        &printed["renamed"],
+                        json!("second"),
+                    ),
+                    (
+                        "rmdir of a directory holding a file, and what is left in it",
+                        &printed["rmdir"],
+                        json!(["ENOTEMPTY", ["occupant"]]),
+                    ),
+                    (
+                        "the same directory once it is empty",
+                        &printed["rmdir_once_emptied"],
+                        json!(false),
+                    ),
+                ];
+                for (asserted, reported, required) in checks {
+                    assert_eq!(
+                        reported, &required,
+                        "case {case:?}: {asserted} must be {required}, got {reported} of \
+                         {printed}"
+                    );
+                }
+            }
+        })
+        .expect("a sized thread")
+        .join()
+        .expect("the suite thread");
+}
+
 #[test]
 fn an_available_mount_target_is_mounted_written_and_read_from_inside_the_guest() {
     std::thread::Builder::new()

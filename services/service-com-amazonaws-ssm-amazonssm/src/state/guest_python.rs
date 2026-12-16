@@ -540,34 +540,53 @@ pub struct GuestInterpreter {
 ///
 /// A program running on a machine starts the machine's own programs: `subprocess.run(["aws",
 /// …])` in a guest runs the AWS CLI the image ships, exactly as the line `aws …` of the script
-/// around it does. So the catalog a child is resolved against is the WHOLE catalog of that
-/// guest — and this interpreter is one of its programs, which is why the catalog cannot be held
-/// here as the interpreter's own: it is filled in once the guest's catalog has been assembled
-/// ([`super::guest_execution::delivery_in_guest`]), and held WEAKLY, so the catalog that holds
-/// this interpreter is not kept alive by it.
+/// around it does — and `subprocess.run(["findmnt", …])` runs the machine's own program for it,
+/// which the service that owns the machine installs and this one does not hold. So the catalog
+/// a child is resolved against is the WHOLE catalog of the SESSION the program runs in, which
+/// cannot be held here as this crate's own: it is declared by the session as it takes the
+/// catalog ([`EnvironmentPrograms::installed_in_session`]), and held WEAKLY, so the catalog that
+/// holds this interpreter is not kept alive by it.
 ///
-/// A delivery that assembled no catalog at all, and one whose catalog has been given up, leave
-/// the interpreter's programs with no child catalog: a child then resolves against the
-/// environment's own utilities alone, which is what a program of an environment with nothing
-/// installed in it starts.
+/// The catalog of a session that still STANDS is the one a child resolves against: a session
+/// that is over holds nothing, and a child started from inside a program is always started while
+/// that program's own session stands. So a declaration made while a live one is held changes
+/// nothing — the session a program runs in installs its catalog before a line of the script is
+/// read, and the sessions a CHILD of that program runs in are inside it.
+///
+/// A delivery whose program was never installed in a session at all leaves the interpreter's
+/// programs with no child catalog: a child then resolves against the environment's own
+/// utilities alone, which is what a program of an environment with nothing installed in it
+/// starts.
 #[derive(Debug, Default)]
 pub struct MachinePrograms {
-    /// The guest's catalog, once it has been assembled.
-    held: ::std::sync::OnceLock<::std::sync::Weak<dyn EnvironmentPrograms>>,
+    /// The catalog of the session these programs are installed in, for as long as it stands.
+    held: ::std::sync::Mutex<Option<::std::sync::Weak<dyn EnvironmentPrograms>>>,
 }
 
 impl MachinePrograms {
-    /// Declare `catalog` the programs of the guest these programs are installed in.
+    /// Declare `catalog` the programs of the guest these programs are installed in, for as long
+    /// as the session holding it stands.
     ///
-    /// Called once, by the caller that assembled the catalog; a second call changes nothing,
-    /// because a guest has one catalog.
+    /// A declaration made while a catalog that still stands is held changes nothing (see the
+    /// type's own docs).
     pub fn installed_in(&self, catalog: &Arc<dyn EnvironmentPrograms>) {
-        let _ = self.held.set(Arc::downgrade(catalog));
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        if held.as_ref().and_then(::std::sync::Weak::upgrade).is_some() {
+            return;
+        }
+        *held = Some(Arc::downgrade(catalog));
     }
 
     /// The guest's catalog, for as long as it stands.
     fn catalog(&self) -> Option<Arc<dyn EnvironmentPrograms>> {
-        self.held.get().and_then(::std::sync::Weak::upgrade)
+        self.held
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(::std::sync::Weak::upgrade)
     }
 }
 
@@ -645,6 +664,10 @@ fn mounted_file_systems(
                 // (`::service_common::posix_shell_volume::ShellVolume::is_read_only`).
                 writable: !::service_common::posix_shell_mounts::is_read_only(&facts.options),
                 files: exported.files,
+                // ... and WHAT the machine's own mount table reports this mount as, which is
+                // what a CHILD of the program asks about it: the row the command that made the
+                // mount wrote.
+                reported_as: Some(facts),
             },
         );
     }
@@ -774,6 +797,13 @@ impl EnvironmentPrograms for GuestInterpreter {
             .lock()
             .unwrap_or_else(::std::sync::PoisonError::into_inner);
         ::std::mem::take(&mut *bound)
+    }
+
+    /// The catalog a CHILD of a program this interpreter runs is resolved against: the whole
+    /// catalog of the session the program runs in, which is the machine's own programs beside
+    /// the ones this service installed ([`MachinePrograms`]).
+    fn installed_in_session(&self, catalog: &Arc<dyn EnvironmentPrograms>) {
+        self.machine.installed_in(catalog);
     }
 }
 

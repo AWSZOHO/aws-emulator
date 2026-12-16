@@ -332,7 +332,7 @@ pub struct ShellSession {
     errors_ended_line: bool,
     /// The programs the environment this session runs in provides, asked for a command
     /// neither catalog names; `None` for a session whose environment provides none.
-    programs: Option<Box<dyn EnvironmentPrograms>>,
+    programs: Option<::std::sync::Arc<dyn EnvironmentPrograms>>,
     /// The tree this session's commands read and write when it runs in a MACHINE's one
     /// ([`Self::in_volume`]) — `None` for a session whose tree is its own
     /// ([`Self::files`]), which performs neither the file utilities nor the forms that reach
@@ -582,6 +582,10 @@ impl ProgramFiles for SessionFiles<'_> {
         self.session.tree_mount(path, tree)
     }
 
+    fn mount_waiting(&mut self, path: &str, tree: ShellMountedTree) -> bool {
+        self.session.tree_mount_waiting(path, tree)
+    }
+
     fn unmount(&mut self, path: &str) -> bool {
         self.session.tree_unmount(path)
     }
@@ -768,10 +772,7 @@ impl ShellSession {
         config: SessionConfig,
         programs: Box<dyn EnvironmentPrograms>,
     ) -> Self {
-        Self {
-            programs: Some(programs),
-            ..Self::new(variables, config)
-        }
+        Self::new(variables, config).with_environment_programs(programs)
     }
 
     /// A session holding `variables` that runs IN `volume`: a MACHINE's tree, which replaces
@@ -823,9 +824,17 @@ impl ShellSession {
     ///
     /// The same seam [`Self::with_programs`] fills: a command neither catalog names is asked
     /// of `programs` before it is reported as one this session could not run.
+    ///
+    /// The catalog is told that it is the WHOLE catalog of this session
+    /// ([`EnvironmentPrograms::installed_in_session`]) as it is installed: a program one of
+    /// those catalogs performs may start a CHILD, and the programs that child resolves against
+    /// are the whole environment's — the machine's own beside the ones a caller supplied — so
+    /// the catalog holding such a program is handed the one catalog this session asks.
     #[must_use]
     pub fn with_environment_programs(mut self, programs: Box<dyn EnvironmentPrograms>) -> Self {
-        self.programs = Some(programs);
+        let catalog: ::std::sync::Arc<dyn EnvironmentPrograms> = ::std::sync::Arc::from(programs);
+        catalog.installed_in_session(&catalog);
+        self.programs = Some(catalog);
         self
     }
 
@@ -2562,12 +2571,11 @@ impl ShellSession {
     ///
     /// The program is handed this session's own FILES ([`ProgramFiles`]), so a program whose
     /// work is to carry a file somewhere reads the one the commands around it wrote and
-    /// leaves the one they read back. The programs are taken OFF the session while it runs
-    /// and put back after, which is what lets it be handed the session's tree at the same
-    /// time; the VARIABLES the session holds travel the same way, because they are the
-    /// environment the program runs with ([`ProgramInvocation::environment`]) and the tree
-    /// is reached through the session itself. Nothing else of the session is reachable from
-    /// it.
+    /// leaves the one they read back. The catalog is held BESIDE the session while it runs,
+    /// which is what lets it be handed the session's tree at the same time; the VARIABLES the
+    /// session holds are taken off it and put back after, because they are the environment the
+    /// program runs with ([`ProgramInvocation::environment`]) and the tree is reached through
+    /// the session itself. Nothing else of the session is reachable from it.
     ///
     /// What the program wrote on EACH of its two streams is written where that stream goes
     /// ([`ProgramStreams`]): its output to standard output, and a diagnostic of its own to
@@ -2741,7 +2749,7 @@ impl ShellSession {
         arguments: &[String],
         redirections: &Redirections,
     ) -> Option<i32> {
-        let programs = self.programs.take()?;
+        let programs = ::std::sync::Arc::clone(self.programs.as_ref()?);
         // What the command would READ on standard input, left in place while the program is
         // asked: a name this environment provides no program for falls back to a utility of
         // this session, which reads that same input.
@@ -2779,7 +2787,6 @@ impl ShellSession {
         let runs_on = programs.runs_on(name, arguments);
         let trailing_newline = programs.writes_trailing_newline(name, arguments);
         self.variables = environment;
-        self.programs = Some(programs);
         let outcome = answered?;
         // A program of the environment RAN, so the status it exited with is its own answer
         // ([`Self::ran_a_program`]).

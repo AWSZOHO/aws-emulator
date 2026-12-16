@@ -165,6 +165,17 @@ impl EnvironmentPrograms for MountPrograms {
             _ => None,
         }
     }
+
+    /// The two programs this guest HAS, answered without performing anything: a program
+    /// running inside the guest starts them as CHILDREN of its own — the documented pair a
+    /// client confirms a mount with is asked from a script and from a program alike — and a
+    /// child is a command SEARCH before it is a run, so a guest that cannot say it has them
+    /// reports them as programs that are not there
+    /// ([`::service_common::posix_shell_session::EnvironmentPrograms::provides`]).
+    fn provides(&self, name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        matches!(name, FIND_MOUNT_PROGRAM | STATUS_PROGRAM)
+    }
 }
 
 /// Perform `findmnt`: write the columns asked for about the filesystem mounted at the path the

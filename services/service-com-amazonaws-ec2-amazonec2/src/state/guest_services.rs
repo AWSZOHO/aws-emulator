@@ -1339,6 +1339,24 @@ impl EnvironmentPrograms for UnitFilePrograms {
     fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
         self.inner.writes_trailing_newline(name, arguments)
     }
+
+    /// The layer below's: a program that starts a CHILD is one of the programs this layer sits
+    /// in front of, and what that child resolves against is the whole catalog of the session —
+    /// this layer included.
+    fn installed_in_session(
+        &self,
+        catalog: &::std::sync::Arc<dyn ::service_common::posix_shell_session::EnvironmentPrograms>,
+    ) {
+        self.inner.installed_in_session(catalog);
+    }
+
+    /// The init system's CONTROL PROGRAMS, which this layer performs itself
+    /// ([`Self::controlled`]), and every program the layer below provides: a child naming one of
+    /// them is a child of this guest, and a child is a command SEARCH before it is a run.
+    fn provides(&self, name: &str) -> bool {
+        let base = ::service_common::posix_shell_session::command_base_name(name);
+        matches!(base, INIT_CONTROL | SERVICE_CONTROL) || self.inner.provides(name)
+    }
 }
 
 impl UnitFilePrograms {

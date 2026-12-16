@@ -268,6 +268,17 @@ impl ShellSession {
             .is_some_and(|volume| volume.mount(&resolved, tree))
     }
 
+    /// [`Self::tree_mount`] for a filesystem SHARED with other clients, which the mount waits
+    /// for rather than failing because one of them was using it at that instant
+    /// ([`crate::posix_shell_volume::ShellVolume::mount_waiting`]). A session holds no lock of
+    /// such a filesystem: the tree it mounts one INTO is the session's own.
+    pub(super) fn tree_mount_waiting(&mut self, path: &str, tree: ShellMountedTree) -> bool {
+        let resolved = self.at(path);
+        self.volume
+            .as_mut()
+            .is_some_and(|volume| volume.mount_waiting(&resolved, tree))
+    }
+
     /// Take the filesystem mounted at `path` away again, answering whether one was mounted
     /// there.
     pub(super) fn tree_unmount(&mut self, path: &str) -> bool {

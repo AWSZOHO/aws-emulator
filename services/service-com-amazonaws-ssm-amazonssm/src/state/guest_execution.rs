@@ -521,8 +521,9 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // request's own context, for the reason everything else here is.
     let machine = machine_access(engine, ctx, instance_id, now);
     // The catalog of the guest's own programs, which a program the interpreter runs starts a
-    // CHILD out of ([`super::guest_python::MachinePrograms`]): the interpreter is one of those
-    // programs, so the catalog is declared to it once the whole of it has been assembled below.
+    // CHILD out of ([`super::guest_python::MachinePrograms`]): the SESSION a program of this
+    // delivery runs in declares its whole catalog to it, which is the machine's own programs
+    // beside the ones installed below.
     let machine_programs = ::std::sync::Arc::new(super::guest_python::MachinePrograms::default());
     let interpreter = Some(super::guest_python::interpreter_programs(
         programs,
@@ -546,15 +547,17 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // The one catalog every session of this delivery is given: the guest's shell, and the child
     // a program of that guest starts. It is held as one, so a program reached through either is
     // the same program answering out of the same state.
+    //
+    // What a CHILD of one of those programs resolves against is not this catalog but the WHOLE
+    // one of the session it runs in — these programs beside the machine's own, which the service
+    // that owns the machine installs — so the interpreter is told that catalog by the session
+    // itself, as it takes it ([`super::guest_python::MachinePrograms`]).
     let supplied: Option<::std::sync::Arc<dyn ::service_common::posix_shell_session::EnvironmentPrograms>> =
         [resolver, packages, s3_files, nfs, interpreter, command_line]
             .into_iter()
             .flatten()
             .reduce(::service_common::posix_shell_session::layered)
             .map(::std::sync::Arc::from);
-    if let Some(catalog) = supplied.as_ref() {
-        machine_programs.installed_in(catalog);
-    }
     GuestDelivery {
         supplied: supplied
             .as_ref()

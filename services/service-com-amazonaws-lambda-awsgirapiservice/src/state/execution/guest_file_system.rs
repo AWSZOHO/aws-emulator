@@ -54,9 +54,14 @@ use ::service_common::posix_shell_volume::{
 
 use crate::state::FileSystemMount;
 
-/// The size of a block this filesystem reports, which is also the longest path an Amazon EFS
-/// file system accepts.
-const BLOCK_SIZE: usize = 4096;
+/// The size of a block this filesystem reports — the block size of an Amazon EFS mount, which
+/// is the transfer size an NFS client of it negotiates: "we recommend using the following mount
+/// options … rsize=1048576, wsize=1048576" (Amazon EFS User Guide, "Recommended NFS mount
+/// options"), and the block size a `statfs` of an NFS mount reports is that transfer size. So a
+/// program that reads the block size of a path on one of these mounts — to size its own reads,
+/// or to compute the filesystem's capacity from its block count — reads one mebibyte, as it does
+/// on a mounted Amazon EFS file system.
+const BLOCK_SIZE: usize = 1024 * 1024;
 
 /// Who an entry of a mount belongs to when the access point enforces no identity: the user and
 /// group a Lambda execution environment runs as, which is the owner the environment's own
@@ -99,6 +104,9 @@ struct Attached {
     writable: bool,
     /// The device this filesystem reports itself as.
     device: u64,
+    /// What the environment's own mount table reports this mount as, for an environment that
+    /// holds one ([`FileSystemMount::reported_as`]).
+    reported_as: Option<::service_common::posix_shell_volume::MountFacts>,
     /// The file system's own files, shared with every other client that mounted it.
     files: efs::MountedFileSystem,
 }
@@ -206,8 +214,33 @@ impl GuestFileSystems {
             secondary_gids: mount.secondary_gids.clone(),
             writable: mount.writable,
             device: mount.device,
+            reported_as: mount.reported_as.clone(),
             files: mount.files.clone(),
         });
+    }
+
+    /// Each filesystem this environment has MOUNTED, as the tree a CHILD of one of its
+    /// programs runs over: the mount point, and the file system's own tree rooted where that
+    /// mount point shows — the shared tree itself, never a copy, so what the child writes
+    /// through the mount is a write to the file system.
+    ///
+    /// Only a mount the environment's own mount table REPORTS is one of these
+    /// ([`FileSystemMount::reported_as`]): what a mount of a child's tree reports is the row
+    /// the environment reports for it, so a mount nothing reported is left out rather than
+    /// mounted under facts nothing stated.
+    pub(super) fn mounted_trees(
+        &self,
+    ) -> Vec<(String, ::service_common::posix_shell_volume::MountedTree)> {
+        let mut trees = Vec::new();
+        for mount in &self.mounts {
+            let Some(facts) = mount.reported_as.clone() else {
+                continue;
+            };
+            if let Some(tree) = mount.files.mounted_tree(&mount.root, facts) {
+                trees.push((mount.path.clone(), tree));
+            }
+        }
+        trees
     }
 
     /// The mount table the GUEST is handed: where each file system is mounted, the identity
@@ -969,6 +1002,10 @@ _EFS_READ_ONLY = "Read-only file system"
 # The longest a path component of this filesystem may be, which is what it reports as its
 # `f_namemax`.
 _EFS_MAX_NAME = 255
+# The block size an Amazon EFS mount reports, which is the transfer size its NFS client
+# negotiates (the host's own `BLOCK_SIZE` states the source): the figure a `stat` of an entry
+# reports as the preferred size of an I/O on it.
+_EFS_BLOCK_SIZE = 1048576
 # How many bytes a stream asks the file system for while it looks for the end of a LINE: a
 # line is however far the next break is, so a chunk is read rather than the whole file.
 _EFS_LINE_CHUNK = 8192
@@ -1213,7 +1250,10 @@ def _efs_stat_result(resolved, entry):
             "st_atime_ns": nanoseconds,
             "st_mtime_ns": nanoseconds,
             "st_ctime_ns": nanoseconds,
-            "st_blksize": 4096,
+            # The block size this filesystem reports, which is the same one a `statvfs` of a
+            # path on it reports ([`_efs_statvfs`]): the transfer size an Amazon EFS mount is
+            # made with.
+            "st_blksize": _EFS_BLOCK_SIZE,
             "st_blocks": (size + 511) // 512,
         },
     )
@@ -2046,7 +2086,7 @@ pub(super) use file_system_source;
 
 #[cfg(test)]
 mod tests {
-    use super::{encoded, GuestFileSystems, BLOCK_SIZE};
+    use super::{encoded, GuestFileSystems};
     use crate::state::FileSystemMount;
     use ::serde_json::{json, Value};
 
@@ -2073,6 +2113,7 @@ mod tests {
             writable,
             device: 42,
             files: files.clone(),
+            reported_as: None,
         }
     }
 
@@ -2582,7 +2623,9 @@ mod tests {
         let reading = asked(&mut systems, &json!({"op": "statvfs", "path": "/mnt/data"}));
         assert_eq!(
             reading["blockSize"],
-            json!(BLOCK_SIZE),
+            // The block size an Amazon EFS mount reports, which is the transfer size its NFS
+            // client negotiates ([`super::BLOCK_SIZE`] states the source): one mebibyte.
+            json!(1_048_576),
             "the block size the filesystem reports, got {reading}"
         );
         assert!(

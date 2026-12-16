@@ -376,14 +376,17 @@ impl NfsClient {
             }));
         };
         // The SERVER's side of the mount: a path the file system does not hold is a path it
-        // exports none of, which the server is what refuses.
-        if !tree.can_be_mounted() {
+        // exports none of, which the server is what refuses. The question WAITS for the file
+        // system — this client holds no lock of it, and a file system other clients are reading
+        // and writing is exactly the one a mount is worth making
+        // ([`::service_common::posix_shell_volume::MountedTree::can_be_mounted_waiting`]).
+        if !tree.can_be_mounted_waiting() {
             return Some(failed_mount(MountDiagnostic::NotExported {
                 helper,
                 source: invocation.source.clone(),
             }));
         }
-        if !files.mount(&invocation.target, tree) {
+        if !files.mount_waiting(&invocation.target, tree) {
             return Some(failed_mount(MountDiagnostic::NoMountPoint {
                 target: invocation.target.clone(),
             }));

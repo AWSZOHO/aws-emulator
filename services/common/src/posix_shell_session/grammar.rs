@@ -215,6 +215,21 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Declare `catalog` the WHOLE catalog of the session these programs are installed in,
+    /// which the session does as it takes them ([`ShellSession::with_environment_programs`]).
+    ///
+    /// Nothing by default: a catalog whose programs start nothing has no use for it. What it is
+    /// for is a catalog one of whose programs starts a CHILD — an interpreter running a program
+    /// of a machine, which `subprocess` reaches the machine's own programs through — because
+    /// the child of a program is resolved against the WHOLE environment the program runs in,
+    /// and a catalog knows only its own half of it. An implementation keeps the catalog
+    /// WEAKLY: the catalog holds these programs, so holding it back would keep the two alive
+    /// forever, and what a child resolves against is the catalog of a session that still
+    /// stands.
+    fn installed_in_session(&self, catalog: &::std::sync::Arc<dyn EnvironmentPrograms>) {
+        let _ = catalog;
+    }
+
     /// Whether the program `name` with `arguments` ends what it writes with a LINE
     /// TERMINATOR, which is what a program that writes lines does — and what the session
     /// therefore does with the last of [`ProgramStreams::output`].
@@ -371,6 +386,13 @@ impl EnvironmentPrograms for LayeredPrograms {
         bound.extend(self.supplied.bound_served_programs());
         bound
     }
+
+    /// Both catalogs': each half of a layered catalog is installed in the same session, so
+    /// each is told what the whole of it is.
+    fn installed_in_session(&self, catalog: &::std::sync::Arc<dyn EnvironmentPrograms>) {
+        self.own.installed_in_session(catalog);
+        self.supplied.installed_in_session(catalog);
+    }
 }
 
 /// ONE catalog of programs, SHARED by several sessions.
@@ -437,6 +459,13 @@ impl EnvironmentPrograms for SharedPrograms {
 
     fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
         self.held.bound_served_programs()
+    }
+
+    /// The catalog it holds: a shared catalog is the same programs, so a session that takes it
+    /// tells them what the whole of its own catalog is, exactly as the session holding it
+    /// directly does.
+    fn installed_in_session(&self, catalog: &::std::sync::Arc<dyn EnvironmentPrograms>) {
+        self.held.installed_in_session(catalog);
     }
 }
 
@@ -560,6 +589,16 @@ pub trait ProgramFiles {
     fn mount(&mut self, path: &str, tree: crate::posix_shell_volume::MountedTree) -> bool {
         let _ = (path, tree);
         false
+    }
+
+    /// [`Self::mount`] for a program mounting a filesystem SHARED with other clients: the mount
+    /// waits for that filesystem rather than failing because one of them was reading or writing
+    /// at that instant ([`crate::posix_shell_volume::ShellVolume::mount_waiting`], where the
+    /// difference between the two is stated).
+    ///
+    /// The default is [`Self::mount`], which is what a tree that cannot wait for one does.
+    fn mount_waiting(&mut self, path: &str, tree: crate::posix_shell_volume::MountedTree) -> bool {
+        self.mount(path, tree)
     }
 
     /// Take the filesystem mounted at `path` away again, answering whether one was mounted

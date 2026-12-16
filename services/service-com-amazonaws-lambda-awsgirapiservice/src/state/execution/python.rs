@@ -1475,6 +1475,17 @@ impl Session {
             .table()
     }
 
+    /// The filesystems this environment has MOUNTED, as the trees a CHILD of one of its
+    /// programs runs over ([`super::guest_file_system::GuestFileSystems::mounted_trees`]): a
+    /// child of a program is a process of the same environment, so a path under one of those
+    /// mounts is the file system's own for it too.
+    fn mounted_trees(&self) -> Vec<(String, ::service_common::posix_shell_volume::MountedTree)> {
+        self.file_systems
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mounted_trees()
+    }
+
     /// Hold `files` as the files of this environment's own mounts, for the guest to read
     /// through the two calls below ([`MountedFiles`]).
     fn mount(&self, files: MountedFiles) {
@@ -3299,6 +3310,10 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
                 .new_str(super::guest_child_process::answered_in(
                     &document,
                     starting.programs(),
+                    // ... over the filesystems this environment has MOUNTED, which are the
+                    // child's own too: a program a child runs reads and writes the file system
+                    // through the same mount point the program that started it does.
+                    &starting.mounted_trees(),
                 ))
                 .into())
         },

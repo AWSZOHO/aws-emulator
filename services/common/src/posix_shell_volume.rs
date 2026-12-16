@@ -207,6 +207,14 @@ pub fn stream_address(path: &str) -> Option<(String, u16)> {
 /// own in-process network ([`StreamSink`], [`DatagramSink`] — "nothing here opens a socket,
 /// resolves a name or reaches the host"), it answers out of the account's own interfaces, and
 /// no socket of this host is opened for any destination, permitted or not.
+///
+/// A host is therefore either a NAME of the account's own network, which the stack resolves out
+/// of its own interfaces, or an ADDRESS, which is held to the rule above. A host written as
+/// digits alone — in any of the forms an address can be written in that are not the dotted-quad
+/// or colon-hexadecimal ones ([`::std::net::IpAddr`] reads), such as a bare 32-bit number or
+/// octal octets — is an ADDRESS this rule cannot read rather than a name: a host name "cannot
+/// consist of all numeric values" (RFC 1123 §2.1), so it is denied too, and the denials above
+/// cannot be reached by writing the same address another way.
 #[must_use]
 pub fn carried_destination(host: &str, port: u16) -> Option<(String, u16)> {
     if port == 0 {
@@ -216,9 +224,18 @@ pub fn carried_destination(host: &str, port: u16) -> Option<(String, u16)> {
     if named.is_empty() {
         return None;
     }
-    if let Ok(address) = named.parse::<::std::net::IpAddr>() {
-        if !carries_to(address) {
-            return None;
+    match named.parse::<::std::net::IpAddr>() {
+        Ok(address) => {
+            if !carries_to(address) {
+                return None;
+            }
+        }
+        // Not an address this rule can read: a NAME carries alphabetic characters, and a host
+        // that carries none is an address written in a form this rule does not read.
+        Err(_) => {
+            if !named.chars().any(|character| character.is_ascii_alphabetic()) {
+                return None;
+            }
         }
     }
     Some((host.to_string(), port))
@@ -254,6 +271,11 @@ fn carries_to(address: ::std::net::IpAddr) -> bool {
 /// keeps — which address of the account is there, what the filters between the two admit, and
 /// what is listening at the port — and nothing here opens a socket, resolves a name or reaches
 /// the host: a connection this process decides travels inside it.
+///
+/// That is the CONTRACT, not an observation: an implementation MUST answer out of the
+/// emulator's own records, and MUST NOT open a socket of this host, ask this host's resolver or
+/// reach any destination outside this process. A caller that needs a real connection does not
+/// belong here.
 pub trait StreamSink: ::std::fmt::Debug + Send + Sync {
     /// Whether a connection to `port` at `host` is made, which is what the redirection opening
     /// it succeeds or fails by.
@@ -269,6 +291,10 @@ pub trait StreamSink: ::std::fmt::Debug + Send + Sync {
 /// socket, resolves a name or reaches the host: a datagram this process delivers travels inside
 /// it, and one nothing is listening for is dropped, which is what a datagram sent to a port
 /// nothing listens on does.
+///
+/// That is the CONTRACT, not an observation: an implementation MUST deliver out of the
+/// emulator's own records, and MUST NOT open a socket of this host, ask this host's resolver or
+/// send anything outside this process.
 pub trait DatagramSink: ::std::fmt::Debug + Send + Sync {
     /// Take the datagram `payload` addressed to `port` at `host`, answering whether the SEND
     /// happened — `false` being what the command performing it reports as its own failure.
@@ -441,17 +467,39 @@ impl MountedTree {
     /// directory the mount names, and one that already MOUNTS something itself would make the
     /// mount a chain rather than one filesystem at one directory.
     ///
-    /// Asked WITHOUT waiting for the mounted tree's lock ([`Self::unlocked_files`]): the only
-    /// way that lock is already held at this point is that the filesystem being mounted is the
-    /// one being mounted INTO, or one reached through it, which is a mount this tree will not
-    /// make rather than one it blocks for — a lock of this kind is not reentrant, so waiting
-    /// for it would wedge the thread for good. A filesystem something else is working on at
-    /// this instant is answered the same way, and the command that asked for the mount reports
-    /// the failure as its own.
+    /// Asked WITHOUT waiting for the mounted tree's lock ([`Self::unlocked_files`]): a caller
+    /// that may already HOLD that lock — the filesystem being mounted is the one being mounted
+    /// INTO, or one reached through it — asks this form, because a lock of this kind is not
+    /// reentrant and waiting for it would wedge the thread for good. A filesystem something
+    /// else is working on at this instant is answered the same way, and the command that asked
+    /// for the mount reports the failure as its own. A caller that cannot be holding the lock
+    /// asks [`Self::can_be_mounted_waiting`] instead, which waits for it.
     #[must_use]
     pub fn can_be_mounted(&self) -> bool {
-        self.unlocked_files()
-            .is_some_and(|files| files.mounts.is_empty() && files.is_directory(&self.root))
+        self.can_be_mounted_with(false)
+    }
+
+    /// [`Self::can_be_mounted`] for a caller that holds NO lock of this filesystem, so the
+    /// question WAITS for it rather than being answered "no" because another client of the
+    /// filesystem was reading or writing at that instant — see [`ShellVolume::mount_waiting`],
+    /// which is the mount this form belongs to.
+    #[must_use]
+    pub fn can_be_mounted_waiting(&self) -> bool {
+        self.can_be_mounted_with(true)
+    }
+
+    /// [`Self::can_be_mounted`] as the two mount forms ask it
+    /// ([`ShellVolume::mount`], [`ShellVolume::mount_waiting`]): `waiting` says whether this
+    /// filesystem's own lock may be WAITED for, which a caller that cannot be holding it
+    /// already asks.
+    #[must_use]
+    fn can_be_mounted_with(&self, waiting: bool) -> bool {
+        let held = if waiting {
+            Some(self.files())
+        } else {
+            self.unlocked_files()
+        };
+        held.is_some_and(|files| files.mounts.is_empty() && files.is_directory(&self.root))
     }
 
     /// The mounted tree, with a lock poisoned by an earlier panic taken rather than
@@ -800,6 +848,26 @@ impl ShellVolume {
     /// path operation to two locks and makes a mount of a filesystem into itself a refusal
     /// rather than a thread that never returns).
     pub fn mount(&mut self, path: &str, tree: MountedTree) -> bool {
+        self.mounted(path, tree, false)
+    }
+
+    /// [`Self::mount`] for a caller that holds NO lock of the filesystem being mounted — a tree
+    /// it owns outright, into which another component's filesystem is mounted — so the mount
+    /// WAITS for that filesystem instead of being refused because another client of it was
+    /// reading or writing at that instant.
+    ///
+    /// That difference is the whole of it: a shared filesystem is shared, so something else is
+    /// using it exactly when a mount is a mount worth making, and a mount refused for that
+    /// reason would make mounting a busy file system fail at random. The refusal
+    /// [`Self::mount`] keeps is for the caller that may already HOLD the lock — a tree being
+    /// mounted into itself — where waiting would be a thread that never returns.
+    pub fn mount_waiting(&mut self, path: &str, tree: MountedTree) -> bool {
+        self.mounted(path, tree, true)
+    }
+
+    /// The two forms above, with `waiting` saying whether the mounted filesystem's own lock may
+    /// be WAITED for.
+    fn mounted(&mut self, path: &str, tree: MountedTree, waiting: bool) -> bool {
         let Some(point) = self.resolve(path) else {
             return false;
         };
@@ -809,7 +877,7 @@ impl ShellVolume {
         if self.mounts.iter().any(|mount| mount.point == point) {
             return false;
         }
-        if !tree.can_be_mounted() {
+        if !tree.can_be_mounted_with(waiting) {
             return false;
         }
         self.mounts.push(Mount { point, tree });
@@ -1175,7 +1243,9 @@ impl ShellVolume {
         // A READ of one of the machine's STREAM addresses is a connection too — the form
         // `</dev/tcp/<host>/<port>` a probe is written in — so it answers the bytes a stream
         // nothing has sent on carries, which is none of them, exactly when the connection is
-        // made, and nothing at all when it is not.
+        // made, and nothing at all when it is not. The connection is the emulator's own
+        // in-process network's, over the destinations [`carried_destination`] admits
+        // ([`StreamSink`]).
         if let Some(sink) = self.streams.as_ref() {
             if let Some((host, port)) = stream_address(&resolved) {
                 return sink.connect(&host, port).then(Vec::new);
@@ -1328,6 +1398,14 @@ impl ShellVolume {
         // ([`DATAGRAM_PATH_PREFIX`]): it is handed to the machine's own network stack, and this
         // tree keeps no file at that path. A tree whose owner gave it no stack keeps the write
         // as the file it is here.
+        //
+        // That stack is the emulator's OWN in-process network and never this host's
+        // ([`DatagramSink`], whose contract is that an implementation opens no socket, asks no
+        // resolver of this host and reaches nothing outside this process): what it carries are
+        // the addresses of the account's own interfaces, so a destination the account does not
+        // hold receives nothing. The destinations a path may name at all are decided before the
+        // stack is asked ([`carried_destination`]), and the bytes one write hands it are
+        // bounded below.
         if let Some(sink) = self.datagrams.clone() {
             if let Some((host, port)) = datagram_address(&resolved) {
                 // A datagram carries the TEXT of those bytes, which is what the stack this
@@ -1343,7 +1421,9 @@ impl ShellVolume {
         // A write to one of the machine's STREAM addresses is a CONNECTION rather than storage
         // ([`STREAM_PATH_PREFIX`]): what the write answers is whether the connection was made,
         // which is what the redirection opening it succeeds or fails by, and this tree keeps no
-        // file at that path either way.
+        // file at that path either way. The connection is one the emulator's own in-process
+        // network decides and nothing this host dials ([`StreamSink`], same contract as above),
+        // over the destinations [`carried_destination`] admits.
         if let Some(sink) = self.streams.clone() {
             if let Some((host, port)) = stream_address(&resolved) {
                 return sink.connect(&host, port);
@@ -2051,6 +2131,24 @@ mod tests {
             ("the unspecified address", "/dev/tcp/0.0.0.0/80", None),
             ("the broadcast address", "/dev/tcp/255.255.255.255/80", None),
             ("the documentation block", "/dev/tcp/203.0.113.9/80", None),
+            // The same denied address, written in the forms an address takes that are not the
+            // dotted-quad one: a host of digits alone is an address this rule does not read
+            // rather than a name, so it cannot carry a program past the denials above.
+            (
+                "the metadata address as one number",
+                "/dev/tcp/2852039166/80",
+                None,
+            ),
+            (
+                "the link-local block in octal octets",
+                "/dev/tcp/0251.0376.0000.0001/80",
+                None,
+            ),
+            (
+                "a dotted quad with a segment too many",
+                "/dev/tcp/169.254.169.1.0/80",
+                None,
+            ),
             ("a port of zero", "/dev/tcp/10.0.1.7/0", None),
             ("no port at all", "/dev/tcp/10.0.1.7", None),
             ("a path of this tree", "/var/tmp/held", None),
@@ -2366,6 +2464,57 @@ mod tests {
         assert!(
             volume.exists(ROOT),
             "the root is the tree itself and is never removed"
+        );
+    }
+
+    /// RULE: mounting a filesystem SHARED with other clients does not depend on winning a race
+    /// with them — the waiting form of the mount waits for the filesystem, so a mount of one
+    /// another client is reading or writing at that instant is still made; the form for a
+    /// caller that may already hold that filesystem's lock is the one that refuses instead of
+    /// waiting, because waiting there would never return.
+    ///
+    /// Nothing here waits a fixed time: the mounting thread is held by the lock itself, and the
+    /// case joins it rather than timing it.
+    #[test]
+    fn a_mount_of_a_shared_filesystem_waits_for_it_instead_of_racing_it() {
+        let shared = ::std::sync::Arc::new(::std::sync::Mutex::new(ShellVolume::default()));
+        let facts = super::MountFacts {
+            file_system_type: "nfs4".to_string(),
+            statfs_type: "nfs".to_string(),
+            source: "10.0.1.5:/".to_string(),
+            options: "rw".to_string(),
+        };
+        let tree = super::MountedTree::new(::std::sync::Arc::clone(&shared), ROOT, facts)
+            .expect("the root of a filesystem is a path to mount it at");
+        // Another client of the filesystem, working on it at this instant.
+        let working = shared.lock().expect("the filesystem's own lock");
+        // The form for a caller that may hold the lock itself refuses rather than waiting.
+        let mut refusing = ShellVolume::default();
+        refusing.make_directories("/mnt/shared");
+        assert!(
+            !refusing.mount("/mnt/shared", tree.clone()),
+            "a mount that must not wait is refused while the filesystem is in use"
+        );
+        // The waiting form is held by the lock until this client is done with the filesystem.
+        let waiting = ::std::thread::spawn(move || {
+            let mut volume = ShellVolume::default();
+            volume.make_directories("/mnt/shared");
+            let mounted = volume.mount_waiting("/mnt/shared", tree);
+            (mounted, volume)
+        });
+        drop(working);
+        let (mounted, volume) = waiting.join().expect("the mounting thread");
+        assert!(
+            mounted,
+            "a mount of a filesystem another client was using must still be made"
+        );
+        assert_eq!(
+            volume
+                .mount_facts("/mnt/shared")
+                .map(|facts| facts.file_system_type.clone()),
+            Some("nfs4".to_string()),
+            "the mount that waited reports the filesystem it mounted, got {:?}",
+            volume.mount_facts("/mnt/shared")
         );
     }
 }
