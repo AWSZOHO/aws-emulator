@@ -161,6 +161,9 @@ mod snapshot_backups;
 /// The datashares of this account, and the namespaces a datashare operation
 /// names one of.
 mod data_shares;
+/// The internal producer datashare a namespace registration creates, and the
+/// authorization of it the clock owes.
+mod namespace_data_shares;
 /// The node configurations `DescribeNodeConfigurationOptions` offers for an
 /// action, computed from the published orderable catalog.
 mod node_configurations;
@@ -178,6 +181,7 @@ pub use cluster_data::*;
 pub use endpoint_plane::*;
 pub use clusters::*;
 pub use data_shares::*;
+pub use namespace_data_shares::*;
 pub use table_restores::*;
 pub use ec2_subnets::*;
 pub use derived::*;
@@ -2841,6 +2845,18 @@ pub struct StoredNamespaceRegistration {
     /// deregister that asked for it and `None` while the namespace is
     /// registered. See [`NAMESPACE_REGISTRATION_SPAN`].
     pub removed_at: Option<Instant>,
+    /// The `DataShareArn` of the internal producer datashare this registration
+    /// created (see [`open_namespace_data_share`]), or `None` when the control
+    /// plane that owns the namespace reported no ARN to produce under.
+    ///
+    /// [`open_namespace_data_share`]:
+    /// ComAmazonawsRedshiftRedshiftserviceversion20121201State::open_namespace_data_share
+    pub data_share_arn: Option<String>,
+    /// When the clock-owed move of that datashare's association to
+    /// [`DATA_SHARE_AUTHORIZED`] falls due — the same instant the registration
+    /// itself is made ([`NAMESPACE_REGISTRATION_SPAN`]), because it is the same
+    /// change.
+    pub data_share_authorized_at: Instant,
 }
 
 /// A cluster as this service stores it: the modelled projection a response is
@@ -3621,11 +3637,15 @@ pub struct ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     /// Every datashare of this account, keyed by `DataShareArn`, in the order the
     /// store holds them.
     ///
-    /// Neither seeded nor grown by any operation of this service: a datashare is
-    /// created on the producer's DATABASE and Amazon Redshift publishes no API
-    /// that creates one (see [`StoredDataShare`]), so an account that has created
-    /// none holds none and every operation that acts on one answers
-    /// `InvalidDataShareFault` for an ARN that resolves to nothing.
+    /// A datashare is otherwise created on the producer's DATABASE, which this
+    /// control plane does not reach (see [`StoredDataShare`]) — the ONE operation
+    /// of this service that creates one is `RegisterNamespace`, which the model
+    /// names as the maker of an INTERNAL datashare (see
+    /// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::open_namespace_data_share`]).
+    /// So an account that has neither created a
+    /// datashare on a database nor registered a namespace holds none, and every
+    /// operation that acts on one answers `InvalidDataShareFault` for an ARN that
+    /// resolves to nothing.
     pub data_shares: Vec<StoredDataShare>,
     /// Where the health series of each cluster has got to, and the one in-process
     /// clock that advances them: the schedule the AWS/Redshift `HealthStatus`

@@ -37,6 +37,7 @@ use crate::cluster_lifecycle::Emulator;
 use crate::namespace_registration::{
     call, deregister, provisioned, register, serverless, settle, stored,
 };
+use crate::namespace_registration_data_shares::{assert_association, only_share};
 
 /// The consumer account every case registers its namespace to: one of the
 /// example account ids, so the rows differ along the target rather than along
@@ -325,4 +326,77 @@ async fn a_serverless_pair_is_refused_once_the_workgroup_it_names_is_deleted() {
             refused.body
         );
     }
+}
+
+/// The ARN the control plane that OWNS a serverless namespace minted for it,
+/// read back through that service's own `GetNamespace`.
+async fn owned_namespace_arn(emulator: &Emulator, name: &str) -> String {
+    let (status, body) = emulator
+        .call_serverless("GetNamespace", &serde_json::json!({ "namespaceName": name }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case read the namespace {name}: expected 200, got {status} with {body}"
+    );
+    body["namespace"]["namespaceArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case read the namespace {name}: expected a namespaceArn in {body}"))
+        .to_string()
+}
+
+/// Registering a SERVERLESS namespace creates the same internal producer
+/// datashare a provisioned one does
+/// ([`crate::namespace_registration_data_shares`]), produced under the ARN that
+/// namespace's own control plane minted for it rather than one this service made
+/// up — which is why the read that names that ARN finds it.
+#[tokio::test]
+async fn a_registered_serverless_namespace_produces_its_own_internal_datashare() {
+    let emulator = Emulator::with_serverless();
+    create_namespace(&emulator, "nsreg-share-ns").await;
+    create_workgroup(&emulator, "nsreg-share-wg", "nsreg-share-ns").await;
+    let producer_arn = owned_namespace_arn(&emulator, "nsreg-share-ns").await;
+    let namespace = serverless("nsreg-share-ns", "nsreg-share-wg");
+
+    let registered = register(&emulator, &namespace, CONSUMER).await;
+    assert_eq!(
+        registered.status, 200,
+        "case seed the registration: expected 200, got {} with body {}",
+        registered.status, registered.body
+    );
+    settle(&emulator);
+
+    let reported = emulator
+        .call(
+            "DescribeDataSharesForProducer",
+            &[("ProducerArn", &producer_arn)],
+        )
+        .await;
+    let share = only_share("a registered serverless namespace", &reported, &producer_arn);
+    assert_association(
+        "a registered serverless namespace",
+        &share,
+        CONSUMER,
+        state::DATA_SHARE_AUTHORIZED,
+    );
+
+    // And the release takes it away again, exactly as it does for a provisioned
+    // namespace.
+    let released = deregister(&emulator, &namespace, CONSUMER).await;
+    assert_eq!(
+        released.status, 200,
+        "case the release: expected 200, got {} with body {}",
+        released.status, released.body
+    );
+    settle(&emulator);
+    let after = emulator
+        .call(
+            "DescribeDataSharesForProducer",
+            &[("ProducerArn", &producer_arn)],
+        )
+        .await;
+    assert!(
+        after.text("DataShareArn").is_none(),
+        "case the release once it fell due: expected the namespace to produce no datashare, got body {}",
+        after.body
+    );
 }

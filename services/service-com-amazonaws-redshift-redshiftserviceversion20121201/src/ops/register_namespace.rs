@@ -11,7 +11,12 @@
 //! (`crate::state::REGISTER_NAMESPACE_UNSUPPORTED`) rather than as a cluster-state
 //! fault. The registration is then recorded in this service's
 //! store, which is what makes a later `DeregisterNamespace` of the same pair a release
-//! of something rather than a release of nothing. The cluster of a provisioned namespace
+//! of something rather than a release of nothing. Recording it CREATES the internal
+//! producer datashare the model names this operation as the maker of
+//! (`DataShare$DataShareType`), on the registered namespace and for the Data Catalog of
+//! the consumer account the request names, which is what every datashare read of this
+//! service then reports for that producer; its association is authorized once the
+//! registration falls due. The cluster of a provisioned namespace
 //! is being modified from this call until the change falls due, applied by the store's
 //! clock-owed settle.
 //!
@@ -192,12 +197,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The namespace has to be one a registration change is admitted for,
         // through the rule this operation shares with `DeregisterNamespace`.
         // The SERVERLESS arm of that rule is a question for the control plane
-        // that owns the pair, so it is asked first, with no lock held.
-        st::serverless::resolve_registration_target(ctx, &input.namespace_identifier)
-            .await
-            .map_err(refused)?;
+        // that owns the pair, so it is asked first, with no lock held — and its
+        // answer carries the ARN that namespace produces under.
+        let serverless_namespace_arn =
+            st::serverless::resolve_registration_target(ctx, &input.namespace_identifier)
+                .await
+                .map_err(refused)?;
 
         let started = ::service_common::clock::now(&*self.engine);
+        let recorded_at = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         let mut store = state.lock();
         store.settle(started);
 
@@ -207,7 +215,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .registration_target(&input.namespace_identifier)
             .map_err(refused)?;
 
-        match store.namespace_registration_position(&namespace, &consumer_identifier) {
+        // Where this (namespace, consumer) pair already sits, if the store holds
+        // it: one pair is one registration, so a pair it holds is the record this
+        // call puts back under way rather than a second one.
+        let position = store.namespace_registration_position(&namespace, &consumer_identifier);
+        // A registration is a record this request creates, so the collection is
+        // bounded rather than grown without end. The model declares no quota
+        // fault for this operation, so the refusal is the 400
+        // `InvalidParameterValue` Amazon Redshift answers a request it cannot
+        // honour with. Decided BEFORE anything is written, so a refused request
+        // leaves neither a registration nor a datashare behind.
+        if position.is_none()
+            && store.namespace_registrations.len() >= st::NAMESPACE_REGISTRATION_QUOTA
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                format!(
+                    "The request would exceed the allowed number of namespace registrations ({}).",
+                    st::NAMESPACE_REGISTRATION_QUOTA
+                ),
+            ));
+        }
+
+        // Registering the namespace CREATES the internal datashare the model
+        // names this operation as the maker of, on the namespace the request
+        // registers and for the Data Catalog of the consumer account it names.
+        // The producer is that namespace's own ARN, as the control plane that
+        // owns it reports it.
+        let producer_arn = store.registered_namespace_arn(&namespace, serverless_namespace_arn);
+        let data_share_arn = producer_arn.map(|producer_arn| {
+            store.open_namespace_data_share(&producer_arn, &consumer_identifier, recorded_at)
+        });
+        let data_share_authorized_at = started + st::NAMESPACE_REGISTRATION_SPAN;
+
+        match position {
             // The same namespace registered to the same consumer again is the
             // registration that is already there, put back under way: one pair
             // is one registration.
@@ -215,21 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let stored = &mut store.namespace_registrations[position];
                 stored.status = st::NAMESPACE_REGISTERING.to_string();
                 stored.removed_at = None;
+                stored.data_share_arn = data_share_arn;
+                stored.data_share_authorized_at = data_share_authorized_at;
             }
             None => {
-                // A registration is a record this request creates, so the
-                // collection is bounded rather than grown without end. The
-                // model declares no quota fault for this operation, so the
-                // refusal is the 400 `InvalidParameterValue` Amazon Redshift
-                // answers a request it cannot honour with.
-                if store.namespace_registrations.len() >= st::NAMESPACE_REGISTRATION_QUOTA {
-                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                        format!(
-                            "The request would exceed the allowed number of namespace registrations ({}).",
-                            st::NAMESPACE_REGISTRATION_QUOTA
-                        ),
-                    ));
-                }
                 store
                     .namespace_registrations
                     .push(st::StoredNamespaceRegistration {
@@ -237,6 +266,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         consumer_identifier,
                         status: st::NAMESPACE_REGISTERING.to_string(),
                         removed_at: None,
+                        data_share_arn,
+                        data_share_authorized_at,
                     });
             }
         }

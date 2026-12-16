@@ -653,6 +653,10 @@ async fn the_registrations_a_caller_can_create_are_bounded() {
                     consumer_identifier: "111122223333".to_string(),
                     status: state::NAMESPACE_REGISTERING.to_string(),
                     removed_at: None,
+                    // Seeded records stand for the COUNT the bound caps, so they
+                    // carry no datashare of their own and nothing is owed on one.
+                    data_share_arn: None,
+                    data_share_authorized_at: ::service_common::clock::now(&*emulator.engine),
                 });
         }
     }

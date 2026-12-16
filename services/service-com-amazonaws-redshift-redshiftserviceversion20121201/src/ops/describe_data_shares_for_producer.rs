@@ -161,7 +161,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     /// Report the datashares the producer namespace the request names produces.
     ///
-    /// A READ: nothing is written. The namespace is resolved BEFORE the datashares
+    /// A READ: the only write is the store's clock-owed settle, which materialises
+    /// the authorization a namespace registration already owed at this instant —
+    /// nothing a later caller could not already have observed. The namespace is
+    /// resolved BEFORE the datashares
     /// are walked, so a request naming a namespace that does not exist is refused
     /// rather than served an empty page — and the resolution is the shared rule
     /// every datashare operation that names a namespace uses, which is why the
@@ -209,7 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let store = state.lock();
+        let mut store = state.lock();
+        store.settle(::service_common::clock::now(&*self.engine));
         let matched: Vec<st::StoredDataShare> = match input.producer_arn.as_deref() {
             Some(producer_arn) => store
                 .data_shares_of_producer(producer_arn)

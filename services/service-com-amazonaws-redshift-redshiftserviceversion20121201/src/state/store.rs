@@ -171,6 +171,12 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
                 stored.node.state = Some(RESERVED_NODE_STATE_RETIRED.to_string());
             }
         }
+        // The datashare a namespace registration created is AUTHORIZED once that
+        // registration's span has passed, and the one a deregistration released
+        // is gone once the release's span has passed — both due at this instant
+        // whether or not anybody called, and both read off the registration
+        // records the loop below then prunes.
+        self.settle_namespace_data_shares(now, wall);
         // A registration a deregister reported as leaving is GONE once that
         // call's span has passed: the namespace is registered to that consumer
         // no longer, and that was due at this instant whether or not anybody

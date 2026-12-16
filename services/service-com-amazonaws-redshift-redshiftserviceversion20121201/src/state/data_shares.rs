@@ -240,32 +240,16 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
             .iter_mut()
             .find(|held| held.data_share_arn.as_deref() == Some(data_share_arn))?;
         let associations = held.data_share_associations.get_or_insert_default();
-        let position = associations
-            .iter()
-            .position(|association| association.consumer_identifier.as_deref() == Some(consumer));
         match change.status() {
             // A disassociation removes the association rather than moving its
             // status: "removes association of a datashare from the consumer".
             None => {
-                if let Some(position) = position {
-                    associations.remove(position);
-                }
+                associations.retain(|association| {
+                    association.consumer_identifier.as_deref() != Some(consumer)
+                });
             }
             Some(status) => {
-                let association = match position {
-                    Some(position) => &mut associations[position],
-                    None => {
-                        associations.push(crate::ops::types::DataShareAssociation {
-                            consumer_identifier: Some(consumer.to_string()),
-                            created_date: Some(now),
-                            ..Default::default()
-                        });
-                        // Pushed just above, so the last entry is this one.
-                        associations.last_mut()?
-                    }
-                };
-                association.status = Some(status.to_string());
-                association.status_change_date = Some(now);
+                let association = association_entry(associations, consumer, status, now);
                 association.consumer_region = consumer_region
                     .map(str::to_string)
                     .or_else(|| association.consumer_region.clone());
@@ -321,6 +305,42 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     }
 }
 
+/// The association of a datashare with `consumer`, moved to `status` at `now` —
+/// created, dated and pushed when the datashare has none with that consumer yet.
+///
+/// ONE rule for what an association of this service looks like, so the five
+/// datashare writes ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::change_data_share`])
+/// and the namespace registration that CREATES a datashare
+/// ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::open_namespace_data_share`])
+/// cannot record the same thing differently: an association carries the consumer
+/// it is with, the status it is in, the date it was created on and the date that
+/// status last moved. What is particular to each write — the writes the producer
+/// or the consumer allowed, the consumer's Region — is set by the caller on the
+/// association this answers.
+pub fn association_entry<'a>(
+    associations: &'a mut Vec<crate::ops::types::DataShareAssociation>,
+    consumer: &str,
+    status: &str,
+    now: ::aws_smithy_types::DateTime,
+) -> &'a mut crate::ops::types::DataShareAssociation {
+    let position = associations
+        .iter()
+        .position(|association| association.consumer_identifier.as_deref() == Some(consumer))
+        .unwrap_or_else(|| {
+            associations.push(crate::ops::types::DataShareAssociation {
+                consumer_identifier: Some(consumer.to_string()),
+                created_date: Some(now),
+                ..Default::default()
+            });
+            // Pushed just above, so the last entry is this one.
+            associations.len() - 1
+        });
+    let association = &mut associations[position];
+    association.status = Some(status.to_string());
+    association.status_change_date = Some(now);
+    association
+}
+
 /// What one datashare write does to the association it names.
 ///
 /// The five writes of this family, as the one rule that applies them
@@ -358,7 +378,7 @@ impl DataShareChange {
     /// ([`crate::ops::types::DATA_SHARE_STATUS_VALUES`]).
     fn status(self) -> Option<&'static str> {
         match self {
-            Self::Authorize { .. } => Some("AUTHORIZED"),
+            Self::Authorize { .. } => Some(DATA_SHARE_AUTHORIZED),
             Self::Deauthorize => Some("DEAUTHORIZED"),
             Self::Associate { .. } => Some("ACTIVE"),
             Self::Reject => Some("REJECTED"),

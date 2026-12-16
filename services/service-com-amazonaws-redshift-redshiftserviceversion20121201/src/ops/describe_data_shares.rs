@@ -150,8 +150,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     /// Report the datashares the request asks about.
     ///
-    /// A READ: it writes nothing at all — a datashare carries no status the clock
-    /// moves, so there is not even a settle to make.
+    /// A READ: the only write is the store's clock-owed settle, which materialises
+    /// the authorization a namespace registration already owed at this instant —
+    /// a datashare carries no other status the clock moves.
     ///
     /// "Shows the status of all datashares of the account" for a request that
     /// names none, and the one its `DataShareArn` names otherwise — an ARN that
@@ -178,7 +179,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let store = state.lock();
+        let mut store = state.lock();
+        store.settle(::service_common::clock::now(&*self.engine));
         let matched: Vec<st::StoredDataShare> = match input.data_share_arn.as_deref() {
             Some(data_share_arn) => {
                 let Some(held) = store.data_share(data_share_arn) else {

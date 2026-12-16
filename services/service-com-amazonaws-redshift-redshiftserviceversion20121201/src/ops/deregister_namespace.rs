@@ -196,8 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // namespace that could take no registration cannot take its release
         // either, and both answer the same error for the same cause: the
         // serverless arm asked of the control plane that owns the pair with no
-        // lock held, the provisioned arm of this store under the lock.
-        st::serverless::resolve_registration_target(ctx, &input.namespace_identifier)
+        // lock held, the provisioned arm of this store under the lock. The ARN
+        // that arm answers with is what the REGISTRATION produces under, and the
+        // release reaches the datashare through the record it stored instead.
+        let _ = st::serverless::resolve_registration_target(ctx, &input.namespace_identifier)
             .await
             .map_err(refused)?;
 
@@ -226,6 +228,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for it.
             stored.removed_at = Some(started + st::NAMESPACE_REGISTRATION_SPAN);
         }
+        // The internal datashare the registration created goes with it: once the
+        // release falls due the namespace shares nothing with that Data Catalog
+        // consumer any more. Applied by the store's clock-owed settle, off the
+        // registration record this call just marked, so the datashare and the
+        // registration leave at the same instant.
 
         // The call asks the CLUSTER of a provisioned namespace for the change
         // whether or not a registration was there to release, exactly as making

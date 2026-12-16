@@ -51,8 +51,11 @@ const PAIR_NEGATIVE_ERROR_CODES: &[&str] = &["ResourceNotFoundException", "Valid
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerlessTarget {
     /// That control plane holds the workgroup the request names, and the
-    /// namespace that workgroup belongs to is the one the request names.
-    Resolved,
+    /// namespace that workgroup belongs to is the one the request names. It
+    /// carries that namespace's own ARN as that service reported it, which is the
+    /// ARN the registered namespace PRODUCES under, or `None` when the answer
+    /// named the pair without it.
+    Resolved(Option<String>),
     /// That control plane was asked and holds no such pair, so the request names
     /// no namespace a registration could be made against.
     Absent,
@@ -93,12 +96,17 @@ pub fn workgroup_not_found_message(owner: &str, workgroup_identifier: &str) -> S
 /// awsQuery code `ClusterNotFound`), the same fault the provisioned arm answers
 /// for a `ClusterIdentifier` that names no cluster: ONE rule for both arms, so
 /// no registration is ever recorded against a target that does not exist.
+/// Answers the namespace's own ARN for a serverless pair that resolves, so the
+/// datashare the registration creates is produced under the ARN that service
+/// minted for the namespace; the provisioned arm answers `None`, because its
+/// namespace ARN is this store's own
+/// ([`super::ComAmazonawsRedshiftRedshiftserviceversion20121201State::registered_namespace_arn`]).
 pub async fn resolve_registration_target(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     identifier: &NamespaceIdentifierUnion,
-) -> Result<(), NamespaceRefusal> {
+) -> Result<Option<String>, NamespaceRefusal> {
     let NamespaceIdentifierUnion::ServerlessIdentifier(serverless) = identifier else {
-        return Ok(());
+        return Ok(None);
     };
 
     // The model bounds both members only by length, so a blank one passes the
@@ -115,7 +123,7 @@ pub async fn resolve_registration_target(
     }
 
     match resolve(ctx, serverless).await {
-        ServerlessTarget::Resolved => Ok(()),
+        ServerlessTarget::Resolved(namespace_arn) => Ok(namespace_arn),
         ServerlessTarget::Absent => Err(NamespaceRefusal::ClusterNotFound(
             workgroup_not_found_message(
                 ::engine::emulator_account_id(),
@@ -131,7 +139,7 @@ pub async fn resolve_registration_target(
                 reason = %reason,
                 "the serverless namespace a registration change names could not be resolved"
             );
-            Ok(())
+            Ok(None)
         }
     }
 }
@@ -146,6 +154,11 @@ pub async fn resolve_registration_target(
 /// namespace is matched against either of its own unique identifiers, the name
 /// it is addressed by or the id the service minted for it, because the model
 /// calls the member a unique identifier and a namespace has both.
+///
+/// The namespace itself is then read for the ARN that service minted for it,
+/// which is the ARN a registration of this namespace produces datashares under.
+/// A pair the workgroup already settled by NAME stays resolved even when that
+/// read fails: the ARN is what is missing, not the namespace.
 async fn resolve(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     serverless: &ServerlessIdentifier,
@@ -172,13 +185,12 @@ async fn resolve(
             "the workgroup was reported without the namespace it belongs to".to_string(),
         );
     };
-    if namespace_name == serverless.namespace_identifier {
-        return ServerlessTarget::Resolved;
-    }
+    let named = namespace_name == serverless.namespace_identifier;
 
     // The request may name that same namespace by the id the service minted for
     // it rather than by its name, so the namespace the workgroup belongs to is
-    // read and its id compared before the pair is called absent.
+    // read: its id is compared before the pair is called absent, and its ARN is
+    // the one the namespace produces under.
     match client
         .get_namespace()
         .namespace_name(namespace_name)
@@ -186,15 +198,32 @@ async fn resolve(
         .await
     {
         Ok(answer) => {
-            if answer
-                .namespace()
-                .and_then(::aws_sdk_redshiftserverless::types::Namespace::namespace_id)
-                .is_some_and(|id| id == serverless.namespace_identifier)
-            {
-                ServerlessTarget::Resolved
+            let namespace = answer.namespace();
+            let identified = named
+                || namespace
+                    .and_then(::aws_sdk_redshiftserverless::types::Namespace::namespace_id)
+                    .is_some_and(|id| id == serverless.namespace_identifier);
+            if identified {
+                ServerlessTarget::Resolved(
+                    namespace
+                        .and_then(::aws_sdk_redshiftserverless::types::Namespace::namespace_arn)
+                        .map(str::to_string),
+                )
             } else {
                 ServerlessTarget::Absent
             }
+        }
+        // The workgroup named the namespace the request named, so the pair is
+        // resolved whatever the namespace read answered; only the ARN is unknown.
+        // Visible at default verbosity, for the same reason every other degraded
+        // path here is: a registration recorded without the ARN its namespace
+        // produces under creates no datashare at all.
+        Err(error) if named => {
+            ::tracing::warn!(
+                reason = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the ARN of the serverless namespace a registration change names could not be read"
+            );
+            ServerlessTarget::Resolved(None)
         }
         Err(error) => absent_or_unresolvable(&error),
     }

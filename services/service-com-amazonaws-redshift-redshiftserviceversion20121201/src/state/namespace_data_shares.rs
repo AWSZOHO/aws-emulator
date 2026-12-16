@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The producer datashare a NAMESPACE REGISTRATION creates, and the
+//! authorization of it the clock owes.
+//!
+//! `DataShare$DataShareType` is documented as "the type of the datashare created
+//! by RegisterNamespace" (`smithy_query(query="shape", shape="DataShare")`), so
+//! registering a namespace to a consumer account's Glue Data Catalog —
+//! `RegisterNamespace` "registers a cluster or serverless namespace to the Amazon
+//! Web Services Glue Data Catalog" — CREATES one internal datashare on the
+//! registered namespace, associated with that catalog consumer. That datashare is
+//! what every datashare read of this service then reports for the producer
+//! namespace, and what the registration's release takes away again.
+//!
+//! The datashare is held where every other datashare of this account is held
+//! ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::data_shares`]), so
+//! one record serves `DescribeDataShares`, `DescribeDataSharesForProducer`,
+//! `DescribeDataSharesForConsumer` and the five datashare writes alike; the
+//! registration record that created it
+//! ([`StoredNamespaceRegistration`]) carries its ARN and the instant its
+//! authorization falls due, which is what ties the two together without a second
+//! copy of either.
+
+use super::*;
+
+/// How an association names the Glue Data Catalog of a consumer account.
+///
+/// `RegisterNamespace` registers the namespace "to the Amazon Web Services Glue
+/// Data Catalog" of the account `ConsumerIdentifiers` names, so the consumer of
+/// the datashare that registration creates is that account's CATALOG rather than
+/// the account itself — named, as recorded behaviour shows, by the catalog and
+/// the account it belongs to. `DataShareAssociation$ConsumerIdentifier` is "the
+/// name of the consumer accounts that have an association with a producer
+/// datashare", which is this name.
+pub const DATA_CATALOG_CONSUMER_PREFIX: &str = "DataCatalog/";
+
+/// The consumer one namespace registration's datashare is associated with: the
+/// Glue Data Catalog of `consumer_account`. See [`DATA_CATALOG_CONSUMER_PREFIX`].
+#[must_use]
+pub fn data_catalog_consumer(consumer_account: &str) -> String {
+    format!("{DATA_CATALOG_CONSUMER_PREFIX}{consumer_account}")
+}
+
+/// `DataShare$DataShareType` of a datashare a registration created.
+///
+/// Source: `smithy_query(query="shape", shape="DataShareType")` — the enum
+/// carries exactly one value, and the member is documented as the type of the
+/// datashare `RegisterNamespace` creates
+/// ([`crate::ops::types::DATA_SHARE_TYPE_VALUES`]).
+pub const DATA_SHARE_TYPE_INTERNAL: &str = "INTERNAL";
+
+/// `DataShareAssociation$Status` while the authorization of a registration's
+/// datashare is still being made.
+///
+/// Source: `smithy_query(query="shape", shape="DataShareStatus")`
+/// ([`crate::ops::types::DATA_SHARE_STATUS_VALUES`]). The registration is made
+/// asynchronously — `RegisterNamespace` answers
+/// [`NAMESPACE_REGISTERING`] rather than a terminal status — so the association
+/// the call creates carries this transient status until the registration's own
+/// span has passed.
+pub const DATA_SHARE_PENDING_AUTHORIZATION: &str = "PENDING_AUTHORIZATION";
+
+/// `DataShareAssociation$Status` of the association once that registration is
+/// made: the producer has authorized the consumer the registration named. Same
+/// source as [`DATA_SHARE_PENDING_AUTHORIZATION`], and the status
+/// `AuthorizeDataShare` leaves an association at, because it is the same state.
+pub const DATA_SHARE_AUTHORIZED: &str = "AUTHORIZED";
+
+/// `DataShareAssociation$ProducerAllowedWrites` of the association a namespace
+/// registration creates.
+///
+/// The member is "specifies whether write operations were allowed during data
+/// share authorization", and the registration request carries no member to ask
+/// for or withhold them (`smithy_query(query="operation",
+/// operation="RegisterNamespace")` — the input is the namespace and the consumer
+/// account alone), so the value is a property of the operation rather than of the
+/// request: registering a namespace with a Data Catalog consumer authorizes that
+/// consumer to write to the registered namespace, which is what recorded catalog
+/// registrations report.
+pub const REGISTRATION_ALLOWS_PRODUCER_WRITES: bool = true;
+
+/// `DataShare$AllowPubliclyAccessibleConsumers` of a datashare a registration
+/// created.
+///
+/// The member is "a value that specifies whether the datashare can be shared to a
+/// publicly accessible cluster", and nothing in a registration request asks for
+/// that, so the datashare this service creates itself is shared with the catalog
+/// consumer the registration named and with no publicly accessible cluster.
+pub const REGISTRATION_ALLOWS_PUBLIC_CONSUMERS: bool = false;
+
+/// The resource prefixes a namespace ARN of either control plane writes its
+/// namespace token behind.
+///
+/// Source: the `TargetArn` @pattern quoted in [`super::serverless`] —
+/// `^arn:aws[a-z\-]*:redshift(-serverless)?:[a-z0-9\-]+:[0-9]{12}:(namespace\/|namespace:)[a-z0-9\-]+$`.
+const NAMESPACE_PREFIXES: [&str; 2] = ["namespace/", "namespace:"];
+
+/// The Region field of `arn`, which the datashare a registration mints is minted
+/// in: a datashare of a namespace lives in the Region that namespace does.
+fn arn_region(arn: &str) -> &str {
+    arn.split(':').nth(3).unwrap_or_default()
+}
+
+/// The namespace token of a namespace ARN of either control plane — the part
+/// behind [`NAMESPACE_PREFIXES`] — or the whole resource field when the ARN is
+/// written in neither form.
+fn namespace_token(namespace_arn: &str) -> &str {
+    let resource = namespace_arn.splitn(6, ':').nth(5).unwrap_or_default();
+    NAMESPACE_PREFIXES
+        .iter()
+        .find_map(|prefix| resource.strip_prefix(prefix))
+        .unwrap_or(resource)
+}
+
+/// The name the datashare a registration creates carries in its ARN.
+///
+/// A datashare ARN names the producer namespace and the datashare's own name
+/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`). Amazon
+/// Redshift publishes no naming rule for the datashare a registration mints, so
+/// the name is the emulator's own and says what the share is: the one that
+/// registers this namespace with a Data Catalog.
+const REGISTRATION_DATA_SHARE_NAME: &str = "datacatalog";
+
+/// The ARN of the datashare the registration of the namespace `producer_arn`
+/// creates.
+///
+/// ONE datashare per registered namespace, in the Region and account of the
+/// namespace that produces it: the datashare is an object OF that namespace and
+/// each consumer it is registered to is an association on it
+/// (`DataShare$DataShareAssociations` is "a value that specifies when the
+/// datashare has an association between producer and data consumers"), so
+/// registering the same namespace to a second consumer adds an association rather
+/// than a second datashare. Derived from the namespace alone, so the same
+/// namespace always names the same datashare and nothing here is a per-run value.
+///
+/// The service field is this control plane's own for either arm: a datashare is a
+/// resource of the Amazon Redshift datashare API — the one `DescribeDataShares`
+/// answers and the five datashare writes act on — whichever control plane the
+/// namespace that produces it belongs to.
+#[must_use]
+pub fn namespace_data_share_arn(producer_arn: &str) -> String {
+    ::engine::emulator_arn(
+        "redshift",
+        arn_region(producer_arn),
+        &format!(
+            "datashare:{}/{REGISTRATION_DATA_SHARE_NAME}",
+            namespace_token(producer_arn)
+        ),
+    )
+}
+
+impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
+    /// The ARN of the namespace `namespace` names, as the control plane that owns
+    /// it reports it: a provisioned cluster's `Cluster$ClusterNamespaceArn` out of
+    /// this store, and a serverless namespace's own ARN as Amazon Redshift
+    /// Serverless answered it (`serverless_namespace_arn`, from
+    /// [`serverless::resolve_registration_target`]).
+    ///
+    /// `None` when the owning control plane reported none — a cluster this store
+    /// no longer holds, or a serverless namespace that could not be resolved — in
+    /// which case there is no producer to mint a datashare under.
+    #[must_use]
+    pub fn registered_namespace_arn(
+        &self,
+        namespace: &RegisteredNamespace,
+        serverless_namespace_arn: Option<String>,
+    ) -> Option<String> {
+        match namespace {
+            RegisteredNamespace::Provisioned { cluster_identifier } => self
+                .cluster(cluster_identifier)
+                .and_then(|stored| stored.cluster.cluster_namespace_arn.clone()),
+            RegisteredNamespace::Serverless { .. } => serverless_namespace_arn,
+        }
+    }
+
+    /// Record the internal producer datashare the registration of the namespace
+    /// `producer_arn` to `consumer_account` creates, and answer its ARN.
+    ///
+    /// The association it carries is the one between this producer namespace and
+    /// that account's Data Catalog, created in the status the authorization is
+    /// still being made in ([`DATA_SHARE_PENDING_AUTHORIZATION`]); the move to
+    /// [`DATA_SHARE_AUTHORIZED`] is what the clock owes, applied by
+    /// [`Self::settle_namespace_data_shares`] once the registration's span has
+    /// passed.
+    ///
+    /// The namespace has ONE such datashare however many consumers it is
+    /// registered to (see [`namespace_data_share_arn`]), so a second consumer adds
+    /// a second association to it. Registering the same pair again is the SAME
+    /// association put back under way, exactly as it is the same registration
+    /// record: it keeps the date it was created on and its status change is dated
+    /// now.
+    pub fn open_namespace_data_share(
+        &mut self,
+        producer_arn: &str,
+        consumer_account: &str,
+        wall: ::aws_smithy_types::DateTime,
+    ) -> String {
+        let consumer = data_catalog_consumer(consumer_account);
+        let data_share_arn = namespace_data_share_arn(producer_arn);
+        let held = match self
+            .data_shares
+            .iter()
+            .position(|held| held.data_share_arn.as_deref() == Some(data_share_arn.as_str()))
+        {
+            Some(position) => &mut self.data_shares[position],
+            None => {
+                self.data_shares.push(StoredDataShare {
+                    data_share_arn: Some(data_share_arn.clone()),
+                    producer_arn: Some(producer_arn.to_string()),
+                    allow_publicly_accessible_consumers: Some(
+                        REGISTRATION_ALLOWS_PUBLIC_CONSUMERS,
+                    ),
+                    data_share_associations: Some(Vec::new()),
+                    managed_by: None,
+                    data_share_type: Some(DATA_SHARE_TYPE_INTERNAL.to_string()),
+                });
+                self.data_shares
+                    .last_mut()
+                    .expect("the datashare pushed just above")
+            }
+        };
+        // The association itself is written through the ONE rule every datashare
+        // write of this service records an association by
+        // ([`association_entry`]); what is this operation's own is the writes the
+        // producer allowed on it.
+        let association = association_entry(
+            held.data_share_associations.get_or_insert_default(),
+            &consumer,
+            DATA_SHARE_PENDING_AUTHORIZATION,
+            wall,
+        );
+        association.producer_allowed_writes = Some(REGISTRATION_ALLOWS_PRODUCER_WRITES);
+        data_share_arn
+    }
+
+    /// Materialise what the clock owes the datashares namespace registrations
+    /// created, at `now`.
+    ///
+    /// Two things fall due, both started by the call that asked for them and both
+    /// owed at this instant whether or not anybody called: the authorization a
+    /// registration started is in force once the registration's span has passed,
+    /// and the association a deregistration released is GONE once that release's
+    /// span has passed — the namespace shares nothing with that catalog consumer
+    /// any more, and the datashare itself goes with the last association on it.
+    pub(super) fn settle_namespace_data_shares(
+        &mut self,
+        now: Instant,
+        wall: ::aws_smithy_types::DateTime,
+    ) {
+        let authorized: Vec<(String, String)> = self
+            .namespace_registrations
+            .iter()
+            .filter(|registration| {
+                registration.removed_at.is_none() && now >= registration.data_share_authorized_at
+            })
+            .filter_map(|registration| {
+                Some((
+                    registration.data_share_arn.clone()?,
+                    data_catalog_consumer(&registration.consumer_identifier),
+                ))
+            })
+            .collect();
+        for (data_share_arn, consumer) in authorized {
+            let Some(held) = self
+                .data_shares
+                .iter_mut()
+                .find(|held| held.data_share_arn.as_deref() == Some(data_share_arn.as_str()))
+            else {
+                continue;
+            };
+            for association in held
+                .data_share_associations
+                .get_or_insert_default()
+                .iter_mut()
+                .filter(|association| {
+                    association.consumer_identifier.as_deref() == Some(consumer.as_str())
+                        && association.status.as_deref() == Some(DATA_SHARE_PENDING_AUTHORIZATION)
+                })
+            {
+                association.status = Some(DATA_SHARE_AUTHORIZED.to_string());
+                association.status_change_date = Some(wall);
+            }
+        }
+
+        let released: Vec<(String, String)> = self
+            .namespace_registrations
+            .iter()
+            .filter(|registration| registration.removed_at.is_some_and(|due| now >= due))
+            .filter_map(|registration| {
+                Some((
+                    registration.data_share_arn.clone()?,
+                    data_catalog_consumer(&registration.consumer_identifier),
+                ))
+            })
+            .collect();
+        for (data_share_arn, consumer) in released {
+            let Some(position) = self
+                .data_shares
+                .iter()
+                .position(|held| held.data_share_arn.as_deref() == Some(data_share_arn.as_str()))
+            else {
+                continue;
+            };
+            let associations = self.data_shares[position]
+                .data_share_associations
+                .get_or_insert_default();
+            associations
+                .retain(|association| association.consumer_identifier.as_deref() != Some(consumer.as_str()));
+            // A datashare the registration created and no consumer is registered
+            // to any more is a datashare nothing shares: it goes with its last
+            // association.
+            if associations.is_empty() {
+                self.data_shares.remove(position);
+            }
+        }
+    }
+}

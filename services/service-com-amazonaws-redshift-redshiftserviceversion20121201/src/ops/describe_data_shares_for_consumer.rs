@@ -198,7 +198,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let store = state.lock();
+        let mut store = state.lock();
+        store.settle(::service_common::clock::now(&*self.engine));
         let matched: Vec<st::StoredDataShare> = match input.consumer_arn.as_deref() {
             Some(consumer_arn) => store
                 .data_shares_of_consumer(consumer_arn)
