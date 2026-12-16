@@ -32,6 +32,13 @@
 //! have, and an `Action` that api does not publish at all, which is refused by its routing
 //! rather than by a handler — plus the SERVED call, whose document is the same envelope's
 //! other form. Each row also pins that the queue holds only what the served rows sent.
+//!
+//! WHICH integration response maps that answer is the second table here: the one whose
+//! `selectionPattern` matches the status the backend answered and, where none does, the one
+//! declaring NO pattern — the api's default, whose own `statusCode` is then what the client
+//! is answered with. A stage declaring ONLY that default forwards a refusal under a status
+//! that says nothing about the outcome, which is the configuration in which the document is
+//! the only thing that tells the client the send failed.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -119,7 +126,8 @@ const MAPPED_STATUSES: &[(&str, Option<&str>)] = &[
 ];
 
 /// One `POST /{part}` method whose `AWS` integration renders `template` against the queue
-/// `uri` names, under the role `credentials` — answering the resource path it is reached at.
+/// `uri` names, under the role `credentials`, declaring [`MAPPED_STATUSES`] — answering the
+/// resource path it is reached at.
 async fn queue_method(
     router: &MultiServiceRouter,
     api: &str,
@@ -128,6 +136,32 @@ async fn queue_method(
     uri: &str,
     credentials: &str,
     template: &str,
+) -> String {
+    queue_method_declaring(
+        router,
+        api,
+        root,
+        part,
+        uri,
+        credentials,
+        template,
+        MAPPED_STATUSES,
+    )
+    .await
+}
+
+/// The same method, declaring exactly the integration `responses` the row names — each a
+/// `(statusCode, selectionPattern)`, the pattern absent for the api's pattern-less DEFAULT.
+#[allow(clippy::too_many_arguments)]
+async fn queue_method_declaring(
+    router: &MultiServiceRouter,
+    api: &str,
+    root: &str,
+    part: &str,
+    uri: &str,
+    credentials: &str,
+    template: &str,
+    responses: &[(&str, Option<&str>)],
 ) -> String {
     let resource_id = resource(router, api, root, part).await;
     let method = format!("/restapis/{api}/resources/{resource_id}/methods/POST");
@@ -165,7 +199,7 @@ async fn queue_method(
         201,
     )
     .await;
-    for (status, pattern) in MAPPED_STATUSES {
+    for (status, pattern) in responses {
         apigw(
             router,
             part,
@@ -504,28 +538,245 @@ async fn a_stage_forwards_the_queue_services_own_query_document() {
             "the standard order",
         ),
     ] {
-        let held = sqs(
-            &router,
-            case,
-            "ReceiveMessage",
-            &json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
-        )
-        .await;
-        let bodies: Vec<String> = held
-            .get("Messages")
-            .and_then(Value::as_array)
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter_map(|message| message.get("Body").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let bodies = held_bodies(&router, case, url).await;
         assert_eq!(
             bodies,
             vec![expected.to_string()],
-            "case {case:?}: expected only the message the served row sent, got {held}"
+            "case {case:?}: expected only the message the served row sent, got {bodies:?}"
         );
     }
+}
+
+/// The bodies the queue at `url` holds, in the order it hands them over.
+async fn held_bodies(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<String> {
+    let held = sqs(
+        router,
+        case,
+        "ReceiveMessage",
+        &json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
+    )
+    .await;
+    held.get("Messages")
+        .and_then(Value::as_array)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message.get("Body").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The statuses the methods below declare their ONE, pattern-less integration response
+/// under: a success, and another status in the same class, so the status a client is
+/// answered is the one the default NAMES rather than the one the backend answered or a
+/// constant.
+const DEFAULT_ONLY_STATUSES: &[&str] = &["200", "202"];
+
+/// The body of the send each declared status serves, so neither is suppressed as a resend of
+/// the other by the queue's content deduplication.
+fn served_body(status: &str) -> String {
+    format!("the order sent through the {status} default")
+}
+
+/// One row of the default-only table: the method it is sent through, whether its template
+/// names a message group — which is what decides whether that api serves or refuses the send
+/// — and the status the method's one, pattern-less integration response declares.
+struct DefaultOnlyRow {
+    case: String,
+    names_a_group: bool,
+    status: String,
+    route: String,
+    declared: u16,
+}
+
+/// RULE: the integration response that maps a backend answer is the one whose
+/// `selectionPattern` matches the status the backend answered and, where none does, the one
+/// declaring NO pattern — the api's DEFAULT — whose own `statusCode` is then the status the
+/// client is answered with, while the body and the media type stay the integrated service's
+/// own. A stage declaring only that default therefore forwards Amazon SQS's refusal document
+/// unchanged under a status that says nothing about the outcome, so the DOCUMENT is the only
+/// thing that tells such a client the send failed — which is why it has to be the document
+/// that api answers and not an unreadable one.
+///
+/// The rows cross the status the default declares with the outcome the api answered: a FIFO
+/// send naming no message group, which that api refuses with HTTP 400, and the same send
+/// naming one, which it serves — so neither half of the envelope can be forwarded on its own.
+/// Each row also pins that only the served sends reached the queue.
+#[tokio::test]
+async fn a_stage_declaring_only_a_default_response_forwards_the_document_under_its_status() {
+    let router = emulator();
+
+    let fifo_name = "stage-default-only.fifo";
+    let created = sqs(
+        &router,
+        "the FIFO queue",
+        "CreateQueue",
+        &json!({
+            "QueueName": fifo_name,
+            "Attributes": { "FifoQueue": "true", "ContentBasedDeduplication": "true" },
+        }),
+    )
+    .await;
+    let fifo_url = created["QueueUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup CreateQueue({fifo_name}): no QueueUrl in {created}"))
+        .to_string();
+    let account = {
+        let attributes = sqs(
+            &router,
+            "the FIFO queue's ARN",
+            "GetQueueAttributes",
+            &json!({ "QueueUrl": fifo_url, "AttributeNames": ["QueueArn"] }),
+        )
+        .await;
+        attributes["Attributes"]["QueueArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup GetQueueAttributes: no QueueArn in {attributes}"))
+            .split(':')
+            .nth(4)
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    let sender = role(
+        &router,
+        "stage-default-only-sender",
+        APIGATEWAY_TRUST,
+        Some(&policy(
+            "sqs:*",
+            &format!("arn:aws:sqs:{REGION}:{account}:*"),
+        )),
+    )
+    .await;
+
+    let api_created = apigw(
+        &router,
+        "CreateRestApi",
+        "POST",
+        "/restapis",
+        Some(json!({ "name": "queue-default-only" })),
+        201,
+    )
+    .await;
+    let api = api_created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup CreateRestApi: no id in {api_created}"))
+        .to_string();
+    let root = api_created["rootResourceId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup CreateRestApi: no rootResourceId in {api_created}"))
+        .to_string();
+
+    let uri = format!("arn:aws:apigateway:{REGION}:sqs:path/{account}/{fifo_name}");
+    let send_template = "Action=SendMessage&MessageBody=$util.urlEncode($input.body)";
+    let grouped_template =
+        format!("Action=SendMessage&MessageGroupId={GROUP}&MessageBody=$util.urlEncode($input.body)");
+
+    // One method per (declared default status, outcome): each declares exactly one
+    // integration response, with no selectionPattern at all.
+    let mut routes: Vec<DefaultOnlyRow> = Vec::new();
+    for status in DEFAULT_ONLY_STATUSES {
+        let declared = status
+            .parse::<u16>()
+            .expect("the declared status is a number");
+        for (names_a_group, leg, template) in [
+            (false, "ungrouped", send_template.to_string()),
+            (true, "grouped", grouped_template.clone()),
+        ] {
+            let route = queue_method_declaring(
+                &router,
+                &api,
+                &root,
+                &format!("default-{status}-{leg}"),
+                &uri,
+                &sender,
+                &template,
+                &[(status, None)],
+            )
+            .await;
+            routes.push(DefaultOnlyRow {
+                case: format!(
+                    "a {leg} send through a stage declaring only its {status} default"
+                ),
+                names_a_group,
+                status: (*status).to_string(),
+                route,
+                declared,
+            });
+        }
+    }
+
+    apigw(
+        &router,
+        "CreateDeployment",
+        "POST",
+        &format!("/restapis/{api}/deployments"),
+        Some(json!({ "stageName": STAGE })),
+        201,
+    )
+    .await;
+
+    for row in &routes {
+        let (case, status) = (&row.case, &row.status);
+        let sent = match row.names_a_group {
+            true => served_body(status),
+            false => format!("the order refused under the {status} default"),
+        };
+        let answered = invoke(&router, &api, &row.route, &sent).await;
+        let text = &answered.text;
+        assert_eq!(
+            (answered.status, answered.content_type.as_deref()),
+            (row.declared, Some(JSON_CONTENT_TYPE)),
+            "case {case:?}: expected the status the default declares and the media type that \
+             api's documents are carried under, got {} with {:?} and {text:?}",
+            answered.status,
+            answered.content_type
+        );
+        let document = crate::sqs_query_documents::document(case, text);
+        match row.names_a_group {
+            true => {
+                let result = &document["SendMessageResponse"]["SendMessageResult"];
+                assert!(
+                    result["MessageId"].as_str().is_some_and(|id| !id.is_empty())
+                        && result["SequenceNumber"]
+                            .as_str()
+                            .is_some_and(|number| !number.is_empty()),
+                    "case {case:?}: expected the id the queue minted and the sequence number a \
+                     FIFO queue states, under the operation's own envelope, got {text:?}"
+                );
+            }
+            false => {
+                let (fault, code, sentence) = crate::sqs_query_documents::refusal(case, text);
+                assert_eq!(
+                    (fault.as_str(), code.as_str(), sentence.as_str()),
+                    (
+                        SENDER_FAULT,
+                        MISSING_PARAMETER,
+                        missing_parameter_sentence("MessageGroupId").as_str()
+                    ),
+                    "case {case:?}: expected the refusal document the api answered, which is the \
+                     only thing that says this send failed, got {text:?}"
+                );
+                assert!(
+                    document["RequestId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty()),
+                    "case {case:?}: expected the document to name the request, got {text:?}"
+                );
+            }
+        }
+    }
+
+    // What the queue HOLDS: only the sends its served rows made, because a refused call
+    // enqueues nothing whatever status the stage answered it under.
+    assert_eq!(
+        held_bodies(&router, "the FIFO queue after the default-only rows", &fifo_url).await,
+        DEFAULT_ONLY_STATUSES
+            .iter()
+            .map(|status| served_body(status))
+            .collect::<Vec<String>>(),
+        "expected the queue to hold only the sends that named a message group"
+    );
 }
