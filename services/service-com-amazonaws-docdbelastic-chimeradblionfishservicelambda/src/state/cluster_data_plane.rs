@@ -97,6 +97,13 @@ pub const AUTH_PLAIN_TEXT: &str = "PLAIN_TEXT";
 /// Cloneable, because the socket, the store and every open connection hold the same storage:
 /// each member is behind its own handle, so a write one session makes is what the next session
 /// reads.
+///
+/// LOCK ORDER: every member is behind a plain, non-reentrant lock, so a path that holds more
+/// than one of them at a time takes them in ONE order and never the reverse — this service's
+/// control-plane store first (the facts), then the shard keys, then the documents, the order
+/// the command layer declares and holds ([`commands`]). Two paths taking two of them in
+/// opposite orders would each end up waiting on the lock the other holds, and the thread
+/// stuck that way takes the store lock it entered with down with it.
 #[derive(Clone, Default)]
 pub struct ClusterStorage {
     /// The databases, collections and documents this cluster holds.
@@ -183,11 +190,18 @@ impl ClusterStorage {
     /// record of the cluster's data: a later write through the cluster's endpoint does not
     /// reach it, and neither does the delete that closes the endpoint and drops the volume
     /// behind it.
+    ///
+    /// Both halves are taken at ONE instant, so what the snapshot carries is a volume and the
+    /// keys the collections in it were sharded on as they stood together. The two locks are
+    /// therefore held at once, and so are taken in the order every path that holds both takes
+    /// them in — the shard keys first, then the documents ([`commands`]).
     #[must_use]
     pub fn capture(&self) -> SnapshotData {
+        let shard_keys = self.lock_shard_keys();
+        let documents = self.lock_documents();
         Arc::new(CapturedData {
-            documents: self.lock_documents().duplicate(),
-            shard_keys: self.lock_shard_keys().clone(),
+            documents: documents.duplicate(),
+            shard_keys: shard_keys.clone(),
         })
     }
 
