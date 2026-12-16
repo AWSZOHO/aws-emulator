@@ -58,7 +58,11 @@
 //!   permissions: it is reported as the success that made no request, with the one
 //!   optional output member left out because no record was stored. Answering an
 //!   unmodelled `DryRunOperation` code, or inventing a record id for a record that
-//!   does not exist, would both be worse.
+//!   does not exist, would both be worse. What `DryRun` governs is the WRITE alone:
+//!   every answer this request takes from the ledger as it already stands — what a
+//!   consumed `ClientToken` stands for, and what the hour it reports already holds — is
+//!   a pure read, so a dry run takes it exactly as the report that would write, and the
+//!   duplicate rules above hold with no dry-run exception.
 //!
 //! ## Shape of an operation
 //!
@@ -429,15 +433,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // `DryRun` checks the request and stops: nothing is written, so neither this
-        // operation's de-duplication nor `BatchMeterUsage` can ever see it, and there is
-        // no stored record to name a `MeteringRecordId` for.
-        if input.dry_run.unwrap_or(false) {
-            return Ok(MeterUsageOutput {
-                metering_record_id: None,
-            });
-        }
-
         // WHICH duplicate validation this request is subject to is decided by whether it
         // carries an idempotency token, because the model gives the operation two regimes
         // and says which applies when:
@@ -477,8 +472,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .cloned()
         };
-        let metering_record_id = match already_metered {
-            Some(entry) if entry.quantity != quantity => {
+        // What the hour already holds is READ from the ledger, so — exactly as for the
+        // `ClientToken` lookup above, and for the same reason — both answers it yields are
+        // given to every call reporting that hour, whatever mode that call runs in: the
+        // record was there before this request arrived, looking it up writes nothing, and
+        // neither answer depends on whether this call goes on to write. So a dry run of an
+        // hour already metered with a different quantity is refused like the report that
+        // would write, and a dry run repeating the quantity the hour holds replays the id
+        // stored for it rather than claiming the hour is free.
+        if let Some(entry) = already_metered {
+            if entry.quantity != quantity {
                 return Err(MeterUsageErrorModeled::DuplicateRequestException(
                     DuplicateRequestException {
                         message: Some(format!(
@@ -489,26 +492,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            Some(entry) => entry.metering_record_id,
-            None => {
-                let metering_record_id = state.mint_metering_record_id();
-                state.record_usage(crate::state::MeteringRecord {
-                    metering_record_id: metering_record_id.clone(),
-                    product_code: input.product_code.clone(),
-                    license_arn: None,
-                    // The caller signs as the buyer, so the record names it by the only
-                    // form a signed call carries: its AWS account id.
-                    customer_identifier: String::new(),
-                    customer_aws_account_id: Some(customer.clone()),
-                    dimension: input.usage_dimension.clone(),
-                    quantity,
-                    timestamp_secs,
-                    usage_allocations: allocations,
-                    created_at: ::std::time::SystemTime::now(),
-                });
-                metering_record_id
-            }
-        };
+            return Ok(MeterUsageOutput {
+                metering_record_id: Some(entry.metering_record_id),
+            });
+        }
+
+        // `DryRun` checks the request and stops HERE — after every answer the ledger
+        // already holds for it has been given, and before the only thing the mode governs,
+        // the write: nothing is written, so neither this operation's de-duplication nor
+        // `BatchMeterUsage` can ever see this request, and there is no stored record to
+        // name a `MeteringRecordId` for.
+        if input.dry_run.unwrap_or(false) {
+            return Ok(MeterUsageOutput {
+                metering_record_id: None,
+            });
+        }
+
+        let metering_record_id = state.mint_metering_record_id();
+        state.record_usage(crate::state::MeteringRecord {
+            metering_record_id: metering_record_id.clone(),
+            product_code: input.product_code.clone(),
+            license_arn: None,
+            // The caller signs as the buyer, so the record names it by the only form a
+            // signed call carries: its AWS account id.
+            customer_identifier: String::new(),
+            customer_aws_account_id: Some(customer.clone()),
+            dimension: input.usage_dimension.clone(),
+            quantity,
+            timestamp_secs,
+            usage_allocations: allocations,
+            created_at: ::std::time::SystemTime::now(),
+        });
 
         if let Some(token) = input.client_token {
             state.idempotency.record(

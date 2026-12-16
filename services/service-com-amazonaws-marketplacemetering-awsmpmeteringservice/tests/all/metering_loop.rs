@@ -49,6 +49,12 @@ mod record_time_de_duplication;
 #[path = "metering_loop/redeemed_tokens.rs"]
 mod redeemed_tokens;
 
+/// What a `DryRun` report of an already metered hour is answered — the mode governs the
+/// WRITE, so the answers the ledger already holds are given whatever mode a call runs in.
+/// A `#[path]` child of this suite for the same reason as the module above.
+#[path = "metering_loop/dry_run_de_duplication.rs"]
+mod dry_run_de_duplication;
+
 /// What a `BatchMeterUsage` request that names a `ProductCode` BESIDE the licenses its
 /// records carry is answered — the migration the member's own documentation describes.
 /// A `#[path]` child of this suite for the same reason as the modules above.
