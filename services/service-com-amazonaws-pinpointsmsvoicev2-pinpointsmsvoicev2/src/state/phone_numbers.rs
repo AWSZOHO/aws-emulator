@@ -169,9 +169,10 @@ pub struct PhoneNumberRecord {
     /// keyword is held once however it is spelled, and a `BTreeMap` so a read walks them
     /// in a stable order a page boundary can be taken in.
     ///
-    /// A keyword belongs to the origination identity it was put on, so it is held ON the
-    /// record: releasing the number takes its keywords with it. Bounded by
-    /// [`MAX_KEYWORDS_PER_ORIGINATION_IDENTITY`], enforced by `PutKeyword`.
+    /// A fresh lease holds the keywords every origination identity is provisioned with
+    /// ([`reserved_keywords`]); every other keyword belongs to the origination identity it
+    /// was put on, so it is held ON the record: releasing the number takes its keywords with
+    /// it. Bounded by [`MAX_KEYWORDS_PER_ORIGINATION_IDENTITY`], enforced by `PutKeyword`.
     pub keywords: BTreeMap<String, KeywordRecord>,
     pub created_timestamp: SystemTime,
     /// Which lease this is, from the store's monotonic counter: the order the account
@@ -316,9 +317,10 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             pool_id: None,
             registration_id: None,
             tags: Vec::new(),
-            // A fresh lease holds no keyword configuration of its own: a keyword exists
-            // once a caller puts one on the number.
-            keywords: BTreeMap::new(),
+            // A fresh lease holds the keyword configurations EVERY origination identity is
+            // provisioned with ([`reserved_keywords`]) and nothing else: every other keyword
+            // exists once a caller puts one on the number.
+            keywords: reserved_keywords(),
             created_timestamp: now,
             lease_sequence: sequence,
         };

@@ -40,6 +40,34 @@ const ACCOUNT_ID: &str = emulator_server::EMULATOR_ACCOUNT_ID;
 /// One keyword as a read reports it: `(Keyword, KeywordMessage, KeywordAction)`.
 type ReportedKeyword = (String, String, String);
 
+/// What a read reports for an identity that also holds `own`: the keyword configurations
+/// EVERY origination identity is provisioned with
+/// (`sms_voice::state::RESERVED_KEYWORDS`), with `own` applied over them, in the stable
+/// case-folded order a read walks them in.
+///
+/// A keyword's identity is its text without regard to case, so a keyword in `own` spelled
+/// like a provisioned one replaces it rather than adding a second entry.
+fn with_reserved(own: &[ReportedKeyword]) -> Vec<ReportedKeyword> {
+    let mut held: std::collections::BTreeMap<String, ReportedKeyword> =
+        sms_voice::state::RESERVED_KEYWORDS
+            .iter()
+            .map(|(keyword, message, action)| {
+                (
+                    keyword.to_uppercase(),
+                    (
+                        (*keyword).to_string(),
+                        (*message).to_string(),
+                        (*action).to_string(),
+                    ),
+                )
+            })
+            .collect();
+    for row in own {
+        held.insert(row.0.to_uppercase(), row.clone());
+    }
+    held.into_values().collect()
+}
+
 /// One emulator: the shared engine plus a router with only this service mounted.
 ///
 /// The engine handle is kept alongside the router so a test can write a number's pool
@@ -246,7 +274,7 @@ async fn a_put_persists_its_keyword_and_reads_back_through_describe() {
     let cases: &[PutCase] = &[
         (
             "no action named/by id",
-            "HELP",
+            "INFO",
             "Reply STOP to unsubscribe",
             None,
             DEFAULT_KEYWORD_ACTION,
@@ -254,7 +282,7 @@ async fn a_put_persists_its_keyword_and_reads_back_through_describe() {
         ),
         (
             "opt out/lower case keyword/by arn",
-            "stop",
+            "quit",
             "You will receive no further messages",
             Some("OPT_OUT"),
             "OPT_OUT",
@@ -341,12 +369,12 @@ async fn a_put_persists_its_keyword_and_reads_back_through_describe() {
         );
 
         // The round trip: the configuration outlives the put, and the identity reports it
-        // however the read names that identity.
-        let expected = vec![(
+        // however the read names that identity, beside the keywords it was provisioned with.
+        let expected = with_reserved(&[(
             (*keyword).to_string(),
             (*message).to_string(),
             (*stored_action).to_string(),
-        )];
+        )]);
         for reader in [&id, &arn, &identity] {
             let reported = emulator.described(reader).await;
             assert_eq!(
@@ -356,12 +384,13 @@ async fn a_put_persists_its_keyword_and_reads_back_through_describe() {
         }
 
         // A second identity holds none of it: a keyword belongs to the identity it was put
-        // on.
+        // on, so that identity reports only what it was provisioned with.
         let (other_id, _, _) = emulator.lease().await;
         let reported = emulator.described(&other_id).await;
-        assert!(
-            reported.is_empty(),
-            "case {case:?}: another identity holds no keyword, got {reported:?}"
+        assert_eq!(
+            reported,
+            with_reserved(&[]),
+            "case {case:?}: another identity holds no keyword of this one's, got {reported:?}"
         );
     }
 }
@@ -375,13 +404,15 @@ async fn a_put_persists_its_keyword_and_reads_back_through_describe() {
 #[tokio::test]
 async fn a_second_put_of_one_keyword_replaces_the_configuration_held() {
     // (case, the first put's keyword, the second put's keyword, the two name one keyword).
+    // None of them is a keyword the identity is provisioned with: those cannot be modified,
+    // which `a_write_addressed_at_a_reserved_keyword_is_refused` pins.
     let cases: &[(&str, &str, &str, bool)] = &[
-        ("the same spelling", "STOP", "STOP", true),
-        ("lower then upper", "stop", "STOP", true),
-        ("upper then mixed", "STOP", "Stop", true),
-        ("mixed then lower", "StOp", "stop", true),
-        ("a different keyword", "STOP", "HALT", false),
-        ("a keyword that differs by one letter", "STOP", "STOPS", false),
+        ("the same spelling", "HOURS", "HOURS", true),
+        ("lower then upper", "hours", "HOURS", true),
+        ("upper then mixed", "HOURS", "Hours", true),
+        ("mixed then lower", "HoUrS", "hours", true),
+        ("a different keyword", "HOURS", "HALT", false),
+        ("a keyword that differs by one letter", "HOURS", "HOURSE", false),
     ];
 
     for (case, first, second, one_keyword) in cases {
@@ -410,13 +441,13 @@ async fn a_second_put_of_one_keyword_replaces_the_configuration_held() {
 
         let reported = emulator.described(&id).await;
         let expected: Vec<ReportedKeyword> = if *one_keyword {
-            vec![(
+            with_reserved(&[(
                 (*second).to_string(),
                 "the second message".to_string(),
                 "AUTOMATIC_RESPONSE".to_string(),
-            )]
+            )])
         } else {
-            let mut both = vec![
+            with_reserved(&[
                 (
                     (*first).to_string(),
                     "the first message".to_string(),
@@ -427,10 +458,7 @@ async fn a_second_put_of_one_keyword_replaces_the_configuration_held() {
                     "the second message".to_string(),
                     "AUTOMATIC_RESPONSE".to_string(),
                 ),
-            ];
-            // A read walks the identity's keywords in their stable, case-folded order.
-            both.sort_by_key(|(keyword, _, _)| keyword.to_uppercase());
-            both
+            ])
         };
         assert_eq!(
             reported, expected,
@@ -476,10 +504,11 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
     let (id, _, _) = emulator.lease().await;
 
     // Five keywords, deliberately put out of order, with the actions spread over the
-    // model's catalog so a filter selects a strict subset.
+    // model's catalog so a filter selects a strict subset. None of them is a keyword the
+    // identity is provisioned with, which a put cannot modify.
     let put: &[(&str, &str, &str)] = &[
-        ("stop", "no more messages", "OPT_OUT"),
-        ("HELP", "we can help", "AUTOMATIC_RESPONSE"),
+        ("halt", "no more messages", "OPT_OUT"),
+        ("HOURS", "we open at nine", "AUTOMATIC_RESPONSE"),
         ("Join", "welcome", "OPT_IN"),
         ("quit", "goodbye", "OPT_OUT"),
         ("info", "here is the info", "AUTOMATIC_RESPONSE"),
@@ -497,7 +526,9 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
             )
         })
         .collect();
-    all.sort_by_key(|(keyword, _, _)| keyword.to_uppercase());
+    // The identity also holds what it was provisioned with; the puts above spell two of the
+    // five like a provisioned keyword, so those replace it rather than adding an entry.
+    all = with_reserved(&all);
 
     let reported = emulator.described(&id).await;
     assert_eq!(
@@ -506,13 +537,15 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
          {reported:?}"
     );
 
-    // `Keywords` SELECTS, in the order the request names them, however it spells them.
+    // `Keywords` SELECTS, in the order the request names them, however it spells them — a
+    // keyword the caller put and one the identity was provisioned with alike.
     let selections: &[&[&str]] = &[
-        &["HELP"],
-        &["help"],
-        &["stop", "HELP"],
+        &["HOURS"],
+        &["hours"],
+        &["halt", "HOURS"],
         &["JOIN", "quit", "Info"],
-        &["Stop", "STOP"],
+        &["Halt", "HALT"],
+        &["HELP", "stop", "info"],
     ];
     for selection in selections {
         let described = emulator
@@ -540,7 +573,7 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
     }
 
     // A selection naming a keyword the identity does not hold is the modelled not-found.
-    for absent in ["UNUSED", "stopp"] {
+    for absent in ["UNUSED", "haltt"] {
         let (status, body) = emulator
             .call(
                 "DescribeKeywords",
@@ -642,7 +675,8 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
         "a made-up NextToken is refused, got {status} with {body}"
     );
 
-    // An identity that holds no keyword reports an empty list, not a refusal.
+    // An identity nothing has been put on reports the keywords it was provisioned with, and
+    // reports them as a list rather than a refusal.
     let (fresh, fresh_arn, _) = emulator.lease().await;
     let described = emulator
         .ok(
@@ -655,8 +689,8 @@ async fn describe_keywords_narrows_by_selection_filter_and_page() {
             reported_keywords(&described),
             member(&described, "OriginationIdentity"),
         ),
-        (Vec::new(), fresh.clone()),
-        "a fresh identity holds no keyword, got {described}"
+        (with_reserved(&[]), fresh.clone()),
+        "a fresh identity holds the reserved keywords, got {described}"
     );
 }
 
@@ -668,9 +702,7 @@ async fn a_put_against_an_identity_the_account_does_not_hold_is_not_found() {
     // A stored number with a keyword throughout, so the refusals are about the identity
     // named rather than about an empty store.
     let (held, _, _) = emulator.lease().await;
-    emulator
-        .put_ok(&held, "HELP", "we can help", None)
-        .await;
+    emulator.put_ok(&held, "INFO", "we can help", None).await;
 
     let absent_number = "phone-ffffffffffffffffffffffffffffffff";
     let absent_pool = "pool-ffffffffffffffffffffffffffffffff";
@@ -716,7 +748,7 @@ async fn a_put_against_an_identity_the_account_does_not_hold_is_not_found() {
             let body = if operation == "PutKeyword" {
                 serde_json::json!({
                     "OriginationIdentity": identity,
-                    "Keyword": "HELP",
+                    "Keyword": "INFO",
                     "KeywordMessage": "we can help",
                 })
             } else {
@@ -750,15 +782,15 @@ async fn a_put_against_an_identity_the_account_does_not_hold_is_not_found() {
     }
 
     // Nothing the refusals touched was written: the stored identity still holds exactly the
-    // one keyword it was given.
+    // keyword it was given, beside the ones it was provisioned with.
     let reported = emulator.described(&held).await;
     assert_eq!(
         reported,
-        vec![(
-            "HELP".to_string(),
+        with_reserved(&[(
+            "INFO".to_string(),
             "we can help".to_string(),
             DEFAULT_KEYWORD_ACTION.to_string(),
-        )],
+        )]),
         "a refused put leaves the store as it was, got {reported:?}"
     );
 }
@@ -773,15 +805,15 @@ async fn a_put_on_a_number_that_belongs_to_a_pool_conflicts() {
     // (case, the keyword the put names, it is one the number already holds).
     let cases: &[(&str, &str, bool)] = &[
         ("a keyword the number does not hold", "QUIT", false),
-        ("the keyword the number already holds", "HELP", true),
-        ("that keyword spelled differently", "help", true),
+        ("the keyword the number already holds", "INFO", true),
+        ("that keyword spelled differently", "info", true),
     ];
 
     for (case, keyword, held_already) in cases {
         let emulator = Emulator::new();
         let (id, arn, _) = emulator.lease().await;
         // The number holds one keyword from before it joined the pool.
-        emulator.put_ok(&id, "HELP", "we can help", None).await;
+        emulator.put_ok(&id, "INFO", "we can help", None).await;
         let before = emulator.described(&id).await;
         emulator.join_pool(&id, "pool-00000000000000000000000000000001");
 
@@ -833,7 +865,10 @@ async fn a_put_on_a_number_that_belongs_to_a_pool_conflicts() {
 async fn the_per_identity_keyword_quota_refuses_one_more_keyword() {
     let emulator = Emulator::new();
     let (id, _, _) = emulator.lease().await;
-    for index in 0..MAX_KEYWORDS_PER_ORIGINATION_IDENTITY {
+    // The identity is provisioned with keywords of its own, which count against the quota
+    // like any other, so the puts fill what is left of it.
+    let provisioned = sms_voice::state::RESERVED_KEYWORDS.len();
+    for index in 0..(MAX_KEYWORDS_PER_ORIGINATION_IDENTITY - provisioned) {
         emulator
             .put_ok(&id, &format!("KEY{index}"), "a message", None)
             .await;

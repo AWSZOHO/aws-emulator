@@ -231,9 +231,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         return Err(DescribeKeywordsErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
                                 message: Some(crate::state::resource_not_found_message(
-                                    "keyword", keyword,
+                                    crate::state::KEYWORD_RESOURCE_TYPE,
+                                    keyword,
                                 )),
-                                resource_type: Some("keyword".to_string()),
+                                resource_type: Some(
+                                    crate::state::KEYWORD_RESOURCE_TYPE.to_string(),
+                                ),
                                 resource_id: Some(keyword.clone()),
                             },
                         )

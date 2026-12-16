@@ -11,6 +11,9 @@
 //! so a delete finds the configuration however the request spells it; a keyword the identity
 //! holds none under is the modelled not-found, and a number that belongs to a pool is not
 //! where its keywords live, so a delete addressed at such a number is the modelled conflict.
+//! The keywords every origination identity is provisioned with
+//! ([`crate::state::RESERVED_KEYWORDS`]) cannot be deleted, so a delete addressed at one of
+//! them is the modelled conflict and removes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -99,8 +102,9 @@
 use super::types::*;
 
 /// The `ResourceType` a keyword configuration is named by, one of the model's `ResourceType`
-/// values.
-const KEYWORD_RESOURCE: &str = "keyword";
+/// values. The one definition lives in [`crate::state`], where every operation that names a
+/// keyword in a refusal reads it.
+const KEYWORD_RESOURCE: &str = crate::state::KEYWORD_RESOURCE_TYPE;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -217,6 +221,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 reason: Some(crate::state::POOLED_NUMBER_REASON.to_string()),
                 resource_type: Some(identity.resource_type.clone()),
                 resource_id: Some(identity.id.clone()),
+            })
+            .into());
+        }
+
+        // "Keywords \"HELP\" and \"STOP\" can't be deleted or modified" (`DeleteKeyword`): the
+        // two are provisioned with the origination identity and go with it, so a delete
+        // addressed at one of them — however it is spelled — is refused and removes nothing.
+        if crate::state::is_reserved_keyword(&input.keyword) {
+            return Err(DeleteKeywordErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    crate::state::RESERVED_KEYWORD_DELETE_REASON,
+                    KEYWORD_RESOURCE,
+                    &input.keyword,
+                )),
+                reason: Some(crate::state::RESERVED_KEYWORD_DELETE_REASON.to_string()),
+                resource_type: Some(KEYWORD_RESOURCE.to_string()),
+                resource_id: Some(input.keyword),
             })
             .into());
         }

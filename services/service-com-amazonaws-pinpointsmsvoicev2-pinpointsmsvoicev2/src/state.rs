@@ -691,6 +691,88 @@ impl ConfigurationSet {
 /// recipient".
 pub const DEFAULT_KEYWORD_ACTION: &str = "AUTOMATIC_RESPONSE";
 
+/// The `KeywordAction` that opts the end recipient out of receiving further messages — the
+/// action the reserved `STOP` keyword stands for ([`RESERVED_KEYWORDS`]).
+///
+/// One of the model's `KeywordAction` values
+/// (`smithy_query(query="shape",shape="KeywordAction")`), alongside
+/// [`DEFAULT_KEYWORD_ACTION`].
+pub const OPT_OUT_KEYWORD_ACTION: &str = "OPT_OUT";
+
+/// The keywords EVERY origination identity is provisioned with, as
+/// `(keyword, keyword message, keyword action)`.
+///
+/// `DeleteKeyword` documents that the keywords `HELP` and `STOP` "can't be deleted or
+/// modified", so the two are not configurations a caller puts on an identity: they exist on
+/// it for as long as the identity does, which is why they are written where the identity is
+/// minted rather than by `PutKeyword`. `HELP` answers the end recipient with a message
+/// ([`DEFAULT_KEYWORD_ACTION`]) and `STOP` opts them out ([`OPT_OUT_KEYWORD_ACTION`]) —
+/// the two actions `SelfManagedOptOutsEnabled` describes this service taking "when an end
+/// recipient sends a message that begins with HELP or STOP".
+///
+/// Each one's `KeywordMessage` is the text the identity answers that keyword with. AWS lets
+/// an account customise it and publishes no value every identity starts at, so the wording
+/// here is this emulator's own.
+pub const RESERVED_KEYWORDS: &[(&str, &str, &str)] = &[
+    (
+        "HELP",
+        "Reply STOP to stop receiving messages. Message and data rates may apply.",
+        DEFAULT_KEYWORD_ACTION,
+    ),
+    (
+        "STOP",
+        "You are now opted out and will receive no further messages. Reply HELP for help.",
+        OPT_OUT_KEYWORD_ACTION,
+    ),
+];
+
+/// Whether `keyword` names one of the keywords every origination identity is provisioned
+/// with ([`RESERVED_KEYWORDS`]), which AWS documents as neither deletable nor modifiable.
+///
+/// A keyword's identity is case-insensitive ([`keyword_key`]), so a request naming one of
+/// them in any spelling names the reserved configuration.
+pub fn is_reserved_keyword(keyword: &str) -> bool {
+    let key = keyword_key(keyword);
+    RESERVED_KEYWORDS
+        .iter()
+        .any(|(reserved, _, _)| keyword_key(reserved) == key)
+}
+
+/// The `ConflictExceptionReason` a DELETE addressed at a reserved keyword carries: the
+/// keyword is a resource of the identity that cannot be removed from it
+/// ([`is_reserved_keyword`]).
+pub const RESERVED_KEYWORD_DELETE_REASON: &str = "RESOURCE_DELETION_NOT_ALLOWED";
+
+/// The `ConflictExceptionReason` a PUT addressed at a reserved keyword carries, as against
+/// [`RESERVED_KEYWORD_DELETE_REASON`] for a delete: the model names one reason per kind of
+/// write the resource does not allow.
+pub const RESERVED_KEYWORD_MODIFY_REASON: &str = "RESOURCE_MODIFICATION_NOT_ALLOWED";
+
+/// The `ResourceType` a refusal about one keyword names.
+pub const KEYWORD_RESOURCE_TYPE: &str = "keyword";
+
+/// The keyword configurations a NEW origination identity holds: one record per
+/// [`RESERVED_KEYWORDS`] entry, keyed exactly as a caller's keyword is ([`keyword_key`]).
+///
+/// Every origination identity is minted with these and a pool inherits the whole keyword set
+/// of the identity it is created around, so the one place each kind of identity is minted
+/// calls this rather than starting from an empty map.
+pub fn reserved_keywords() -> BTreeMap<String, KeywordRecord> {
+    RESERVED_KEYWORDS
+        .iter()
+        .map(|(keyword, message, action)| {
+            (
+                keyword_key(keyword),
+                KeywordRecord {
+                    keyword: (*keyword).to_string(),
+                    keyword_message: (*message).to_string(),
+                    keyword_action: (*action).to_string(),
+                },
+            )
+        })
+        .collect()
+}
+
 /// The key a keyword configuration is held under on its origination identity: the keyword
 /// text folded to upper case.
 ///

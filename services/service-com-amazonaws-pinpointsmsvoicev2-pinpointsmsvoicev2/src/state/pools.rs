@@ -98,10 +98,12 @@ pub struct PoolRecord {
     /// The keyword configurations this pool holds, keyed and ordered exactly as a phone
     /// number's are ([`super::PhoneNumberRecord::keywords`]).
     ///
-    /// A FRESH pool holds none: a keyword configured on an origination identity before the
-    /// pool existed is not one the pool holds — the recorded answer to a read that names such
-    /// a keyword on the new pool is the not-found — so a pool's keyword set starts empty and
-    /// `PutKeyword` addressed at the pool is what grows it. Bounded by
+    /// A fresh pool holds the WHOLE keyword set of the origination identity it was created
+    /// around: "the new pool inherits its configuration from the specified origination
+    /// identity. This includes keywords …" (`CreatePool`), so a keyword configured on the
+    /// identity before the pool existed is held by the pool afterwards — the reserved ones
+    /// among them ([`super::reserved_keywords`]) — and `PutKeyword` addressed at the pool is
+    /// what grows the set from there. Bounded by
     /// [`super::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY`], enforced by `PutKeyword`.
     pub keywords: BTreeMap<String, KeywordRecord>,
     pub created_timestamp: SystemTime,
@@ -241,10 +243,10 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// Open a pool around the phone number `phone_number_id` names, answering its `PoolId`.
     ///
     /// The ONE place a pool is minted. The pool INHERITS the number's messaging
-    /// configuration — "this includes … message type, opt-out list, two-way configuration, and
-    /// self-managed opt-out configuration" (`CreatePool`) — while deletion protection comes
-    /// from the create, which that same sentence excludes from the inheritance, and the
-    /// keyword set starts EMPTY ([`PoolRecord::keywords`]).
+    /// configuration — "this includes keywords, message type, opt-out list, two-way
+    /// configuration, and self-managed opt-out configuration" (`CreatePool`), the keyword set
+    /// included ([`PoolRecord::keywords`]) — while deletion protection comes from the create,
+    /// which that same sentence excludes from the inheritance.
     ///
     /// The number becomes an origination identity OF the pool, which is what makes the pool
     /// the holder of the keyword configuration addressed through that identity from then on.
@@ -285,7 +287,11 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             shared_routes_enabled: false,
             deletion_protection_enabled,
             tags,
-            keywords: BTreeMap::new(),
+            // "The new pool inherits its configuration from the specified origination
+            // identity. This includes keywords": the identity's whole keyword set is the
+            // pool's from the moment the pool exists, so a keyword put on the number before
+            // the create is one a read addressed at the pool resolves.
+            keywords: source.keywords.clone(),
             created_timestamp: now,
         };
         self.pools.insert(id.clone(), record);

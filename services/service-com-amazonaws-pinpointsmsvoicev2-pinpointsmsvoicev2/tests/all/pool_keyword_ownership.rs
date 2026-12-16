@@ -11,9 +11,10 @@
 //! The rules under test:
 //!
 //! * `CreatePool` makes the phone number it names an origination identity OF the new pool and
-//!   the pool inherits that identity's messaging configuration, so the pool is a keyword
-//!   holder in its own right — one holding no keyword configuration until a put gives it one
-//!   — and the number's membership is reported by every later read;
+//!   the pool inherits that identity's messaging configuration — "this includes keywords …"
+//!   — so the pool is a keyword holder in its own right, holding the identity's whole keyword
+//!   set from the moment it exists, and the number's membership is reported by every later
+//!   read;
 //! * while a phone number is an origination identity of a pool, the POOL owns the keyword
 //!   configuration: a keyword write addressed at the number is refused with the modelled
 //!   conflict naming the number, whatever the keyword and whichever form names the number,
@@ -313,6 +314,23 @@ fn error_code(body: &serde_json::Value) -> String {
     raw.rsplit('#').next().unwrap_or(raw).to_string()
 }
 
+/// What a read reports for an identity that also holds `own`: the keywords EVERY
+/// origination identity is provisioned with, with `own` applied over them, in the stable
+/// case-folded order a read walks them in.
+///
+/// A keyword's identity is its text without regard to case, so a keyword in `own` spelled
+/// like a provisioned one replaces it rather than adding a second entry.
+fn with_reserved(own: &[&str]) -> Vec<String> {
+    let mut held: std::collections::BTreeMap<String, String> = sms_voice::state::RESERVED_KEYWORDS
+        .iter()
+        .map(|(keyword, _, _)| (keyword.to_uppercase(), (*keyword).to_string()))
+        .collect();
+    for keyword in own {
+        held.insert(keyword.to_uppercase(), (*keyword).to_string());
+    }
+    held.into_values().collect()
+}
+
 /// The `Keyword` of every entry a `DescribeKeywords` response reports, in its order.
 fn reported_keywords(body: &serde_json::Value) -> Vec<String> {
     body.get("Keywords")
@@ -324,15 +342,15 @@ fn reported_keywords(body: &serde_json::Value) -> Vec<String> {
 }
 
 /// A pool created around a phone number is an origination identity of its own: it inherits
-/// the number's messaging configuration, holds no keyword configuration until a put gives it
-/// one, the number reports its membership, and the pool reads back through `DescribePools`
-/// exactly as the create answered it.
+/// the number's messaging configuration — its keyword set included — the number reports its
+/// membership, and the pool reads back through `DescribePools` exactly as the create answered
+/// it.
 #[tokio::test]
 async fn a_pool_inherits_the_configuration_of_the_number_it_is_created_around() {
     let emulator = Emulator::new();
     let (id, _, _) = emulator.lease().await;
-    // A keyword the number holds before the pool exists, which is not one the pool holds.
-    let (put_status, put_body) = emulator.put_keyword(&id, "HELP", "we can help").await;
+    // A keyword the number holds before the pool exists, which the pool therefore holds too.
+    let (put_status, put_body) = emulator.put_keyword(&id, "OFFERS", "this week's offers").await;
     assert_eq!(
         put_status, 200,
         "the put on a standalone number is served, got {put_body}"
@@ -379,28 +397,32 @@ async fn a_pool_inherits_the_configuration_of_the_number_it_is_created_around() 
         "the pool reaches the status the clock owes it, got {active}"
     );
 
-    // The pool holds no keyword configuration of its own — the one the number held before the
-    // pool existed is not the pool's — and the number now reports the pool it is an
-    // origination identity of.
+    // The pool holds the keyword configuration of the identity it was created around — the
+    // one the number was given before the pool existed among the provisioned ones — and the
+    // number now reports the pool it is an origination identity of.
     let on_pool = emulator.describe_keywords(&pool_id, None).await;
     assert_eq!(
         (on_pool.0, reported_keywords(&on_pool.1)),
-        (200, Vec::<String>::new()),
-        "a fresh pool holds no keyword configuration, got {:?}",
+        (200, with_reserved(&["OFFERS"])),
+        "the pool holds the identity's whole keyword set, got {:?}",
         on_pool.1
     );
     let (named_status, named_body) = emulator
-        .describe_keywords(&pool_id, Some(&["HELP"]))
+        .describe_keywords(&pool_id, Some(&["offers"]))
         .await;
     assert_eq!(
-        (named_status, error_code(&named_body).as_str()),
-        (400, "ResourceNotFoundException"),
-        "a keyword the identity held before the pool existed is not one the pool holds, got \
+        (
+            named_status,
+            member(&named_body["Keywords"][0], "Keyword"),
+            member(&named_body["Keywords"][0], "KeywordMessage"),
+        ),
+        (200, "OFFERS".to_string(), "this week's offers".to_string()),
+        "a keyword the identity held before the pool existed is resolved through the pool, got \
          {named_status} with {named_body}"
     );
-    // A put addressed at the pool is what configures a keyword on it.
+    // A put addressed at the pool is what configures a further keyword on it.
     let (pool_put_status, pool_put_body) = emulator
-        .put_keyword(&pool_id, "HELP", "the pool can help")
+        .put_keyword(&pool_id, "HOURS", "the pool opens at nine")
         .await;
     assert_eq!(
         (
@@ -411,14 +433,14 @@ async fn a_pool_inherits_the_configuration_of_the_number_it_is_created_around() 
         (
             200,
             pool_id.clone(),
-            "the pool can help".to_string(),
+            "the pool opens at nine".to_string(),
         ),
         "a put on the pool is served and reports the pool, got {pool_put_body}"
     );
     let configured = emulator.describe_keywords(&pool_id, None).await;
     assert_eq!(
         (configured.0, reported_keywords(&configured.1)),
-        (200, vec!["HELP".to_string()]),
+        (200, with_reserved(&["OFFERS", "HOURS"])),
         "the pool reports the keyword that was put on it, got {:?}",
         configured.1
     );
@@ -442,12 +464,12 @@ async fn a_keyword_write_on_a_pooled_number_is_refused_in_favour_of_its_pool() {
     // along whether the POOL already holds a configuration under it: membership refuses the
     // write on the number either way.
     emulator
-        .put_keyword(&pool_id, "HELP", "we can help")
+        .put_keyword(&pool_id, "OFFERS", "this week's offers")
         .await;
     let keywords: &[(&str, &str)] = &[
         ("a keyword nothing is configured under", "QUIT"),
-        ("one the pool holds", "HELP"),
-        ("one the pool holds, spelled differently", "help"),
+        ("one the pool holds", "OFFERS"),
+        ("one the pool holds, spelled differently", "offers"),
         ("one carrying a space", "CALL ME"),
     ];
     // Each of the three forms `PhoneOrPoolIdOrArn` accepts for one number.
@@ -492,14 +514,14 @@ async fn a_keyword_write_on_a_pooled_number_is_refused_in_favour_of_its_pool() {
     let on_number = emulator.describe_keywords(&id, None).await;
     assert_eq!(
         (on_number.0, reported_keywords(&on_number.1)),
-        (200, Vec::<String>::new()),
-        "the refused puts left the number's record empty, got {:?}",
+        (200, with_reserved(&[])),
+        "the refused puts left the number's record as it was, got {:?}",
         on_number.1
     );
     let on_pool = emulator.describe_keywords(&pool_id, None).await;
     assert_eq!(
         (on_pool.0, reported_keywords(&on_pool.1)),
-        (200, vec!["HELP".to_string()]),
+        (200, with_reserved(&["OFFERS"])),
         "the pool holds the keyword that was put on it, got {:?}",
         on_pool.1
     );
@@ -513,10 +535,12 @@ async fn an_explicitly_named_keyword_the_identity_does_not_hold_is_not_found() {
     let emulator = Emulator::new();
     let (pooled, pooled_arn, _) = emulator.lease().await;
     let pool_id = member(&emulator.create_pool_ok(&pooled).await, "PoolId");
-    emulator.put_keyword(&pool_id, "HELP", "we can help").await;
+    // A keyword put on the POOL after the create, so it is the pool's alone: the number was
+    // an origination identity of it by then, and inheritance ran at the create.
+    emulator.put_keyword(&pool_id, "OFFERS", "this week's offers").await;
     let (standalone, _, _) = emulator.lease().await;
     emulator
-        .put_keyword(&standalone, "STOP", "you are opted out")
+        .put_keyword(&standalone, "HOURS", "we open at nine")
         .await;
 
     // (case, the identity the read names, the keywords it names, the one the refusal names).
@@ -530,32 +554,32 @@ async fn an_explicitly_named_keyword_the_identity_does_not_hold_is_not_found() {
         (
             "the second of two named keywords, the first of which the pool holds",
             pool_id.as_str(),
-            &["HELP", "QUIT"],
+            &["OFFERS", "QUIT"],
             "QUIT",
         ),
         (
             "a keyword the POOL holds, read on the pooled number that does not",
             pooled.as_str(),
-            &["HELP"],
-            "HELP",
+            &["OFFERS"],
+            "OFFERS",
         ),
         (
             "the same, spelled differently and named by the number's ARN",
             pooled_arn.as_str(),
-            &["help"],
-            "help",
+            &["offers"],
+            "offers",
         ),
         (
             "a keyword another identity holds, read on a standalone number",
             standalone.as_str(),
-            &["HELP"],
-            "HELP",
+            &["OFFERS"],
+            "OFFERS",
         ),
         (
             "the keyword a standalone number holds, spelled with trailing text",
             standalone.as_str(),
-            &["STOPPED"],
-            "STOPPED",
+            &["HOURSES"],
+            "HOURSES",
         ),
     ];
 
@@ -582,8 +606,13 @@ async fn an_explicitly_named_keyword_the_identity_does_not_hold_is_not_found() {
     }
 
     // A read that names a keyword the identity DOES hold is still served, so the refusal is
-    // about the keyword and not about the identity.
-    for (identity, keyword) in [(pool_id.as_str(), "HELP"), (standalone.as_str(), "stop")] {
+    // about the keyword and not about the identity — whether the keyword was put on it or
+    // provisioned with it.
+    for (identity, keyword) in [
+        (pool_id.as_str(), "OFFERS"),
+        (standalone.as_str(), "hours"),
+        (pooled.as_str(), "HELP"),
+    ] {
         let (status, body) = emulator
             .describe_keywords(identity, Some(&[keyword]))
             .await;
@@ -743,8 +772,8 @@ async fn a_deleted_keyword_is_gone_and_a_delete_that_cannot_remove_one_is_refuse
     // (case, the keyword the put configures, the spelling the delete names it by). The rows
     // differ along the spelling, which the keyword's identity does not depend on.
     let cases: &[(&str, &str, &str)] = &[
-        ("named exactly as it was put", "HELP", "HELP"),
-        ("named in another case", "STOP", "stop"),
+        ("named exactly as it was put", "OFFERS", "OFFERS"),
+        ("named in another case", "HOURS", "hours"),
         ("put in lower case, named in upper", "join", "JOIN"),
     ];
 
@@ -789,8 +818,9 @@ async fn a_deleted_keyword_is_gone_and_a_delete_that_cannot_remove_one_is_refuse
         let remaining = emulator.describe_keywords(&pool_id, None).await;
         assert_eq!(
             (remaining.0, reported_keywords(&remaining.1)),
-            (200, Vec::<String>::new()),
-            "case {case:?}: the delete left the pool holding nothing, got {:?}",
+            (200, with_reserved(&[])),
+            "case {case:?}: the delete left the pool holding what it was provisioned with, got \
+             {:?}",
             remaining.1
         );
 
@@ -817,9 +847,9 @@ async fn a_deleted_keyword_is_gone_and_a_delete_that_cannot_remove_one_is_refuse
     // A delete addressed at the pooled NUMBER is the same conflict a put is: the pool is
     // where the keyword lives.
     emulator
-        .put_keyword(&pool_id, "HELP", "the pool can help")
+        .put_keyword(&pool_id, "OFFERS", "this week's offers")
         .await;
-    let (refused_status, refused) = emulator.delete_keyword(&number, "HELP").await;
+    let (refused_status, refused) = emulator.delete_keyword(&number, "OFFERS").await;
     assert_eq!(
         (
             refused_status,
@@ -839,7 +869,7 @@ async fn a_deleted_keyword_is_gone_and_a_delete_that_cannot_remove_one_is_refuse
     let kept = emulator.describe_keywords(&pool_id, None).await;
     assert_eq!(
         (kept.0, reported_keywords(&kept.1)),
-        (200, vec!["HELP".to_string()]),
+        (200, with_reserved(&["OFFERS"])),
         "the refused delete removed nothing, got {:?}",
         kept.1
     );
@@ -854,7 +884,7 @@ async fn deleting_a_pool_frees_the_origination_identities_it_held() {
     let (number, _, _) = emulator.lease().await;
     let pool_id = member(&emulator.create_pool_ok(&number).await, "PoolId");
     emulator
-        .put_keyword(&pool_id, "HELP", "the pool can help")
+        .put_keyword(&pool_id, "OFFERS", "this week's offers")
         .await;
 
     let (deleted_status, deleted) = emulator.delete_pool(&pool_id).await;
@@ -900,7 +930,7 @@ async fn deleting_a_pool_frees_the_origination_identities_it_held() {
         "the freed number reports no pool"
     );
     let (put_status, put_body) = emulator
-        .put_keyword(&number, "HELP", "the number can help")
+        .put_keyword(&number, "HOURS", "the number opens at nine")
         .await;
     assert_eq!(
         (put_status, member(&put_body, "OriginationIdentity")),

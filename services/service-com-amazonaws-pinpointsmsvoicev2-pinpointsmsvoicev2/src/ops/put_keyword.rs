@@ -12,6 +12,9 @@
 //!
 //! A number that belongs to a pool is NOT such an identity: the pool it is an origination
 //! identity of owns its keyword configuration, so a put addressed at the number is refused.
+//! The keywords every origination identity is provisioned with
+//! ([`crate::state::RESERVED_KEYWORDS`]) cannot be modified, so a put addressed at one of
+//! them is the modelled conflict and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +234,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 reason: Some(POOLED_NUMBER_REASON.to_string()),
                 resource_type: Some(identity.resource_type.clone()),
                 resource_id: Some(identity.id.clone()),
+            })
+            .into());
+        }
+
+        // "Keywords \"HELP\" and \"STOP\" can't be deleted or modified" (`DeleteKeyword`): the
+        // two are provisioned with the origination identity, so a put addressed at one of
+        // them — however it is spelled — is refused and writes nothing.
+        if crate::state::is_reserved_keyword(&input.keyword) {
+            return Err(PutKeywordErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    crate::state::RESERVED_KEYWORD_MODIFY_REASON,
+                    crate::state::KEYWORD_RESOURCE_TYPE,
+                    &input.keyword,
+                )),
+                reason: Some(crate::state::RESERVED_KEYWORD_MODIFY_REASON.to_string()),
+                resource_type: Some(crate::state::KEYWORD_RESOURCE_TYPE.to_string()),
+                resource_id: Some(input.keyword),
             })
             .into());
         }
