@@ -1464,29 +1464,33 @@ async fn get_plan_execution_for_an_unknown_execution_is_resource_not_found() {
 }
 
 /// One row of the client-token fingerprint table: two parameter sets a naive
-/// separator-joined fingerprint renders identically.
+/// separator-joined fingerprint renders identically. Each side is a `comment` and the
+/// `latestVersion` beside it, which is carried at all only when it is `Some`.
 struct TokenPair {
     case: &'static str,
-    first: (&'static str, &'static str),
-    second: (&'static str, &'static str),
+    first: (&'static str, Option<&'static str>),
+    second: (&'static str, Option<&'static str>),
 }
 
-/// A `clientToken` is bound to the whole parameter set, including free-form members a
+/// A `clientToken` is bound to the whole parameter set, including the free-form `comment` a
 /// caller can fill with any byte — so parameter sets that only differ in where a
-/// separator falls are still different parameter sets.
+/// separator falls, or in whether the member after the comment is carried at all, are
+/// still different parameter sets.
 #[tokio::test]
 async fn a_client_token_distinguishes_parameter_sets_that_share_a_separator() {
-    // In each row the bytes move between `comment` and `latestVersion`.
+    // In each row the separator and the bytes after it move between `comment` and
+    // `latestVersion`, whose value is a boolean (`crate::start_plan_execution_latest_version`
+    // is the rule) — so the second side carries the member not at all.
     let cases = [
         TokenPair {
             case: "a unit separator inside the comment",
-            first: ("x\u{1f}y", "z"),
-            second: ("x", "y\u{1f}z"),
+            first: ("x", Some("true")),
+            second: ("x\u{1f}true", None),
         },
         TokenPair {
             case: "an empty field beside a separator",
-            first: ("", "a\u{1f}b"),
-            second: ("\u{1f}a", "b"),
+            first: ("", Some("TRUE")),
+            second: ("\u{1f}TRUE", None),
         },
     ];
     for TokenPair {
@@ -1497,16 +1501,19 @@ async fn a_client_token_distinguishes_parameter_sets_that_share_a_separator() {
     {
         let router = router();
         let plan_arn = create_plan(&router, "separator", ["us-east-1", "us-west-2"]).await;
-        let request = |comment: &str, latest: &str| {
-            json!({
+        let request = |comment: &str, latest: Option<&str>| {
+            let mut body = json!({
                 "planArn": plan_arn,
                 "targetRegion": "us-west-2",
                 "action": "activate",
                 "mode": "graceful",
                 "clientToken": "token-one",
                 "comment": comment,
-                "latestVersion": latest,
-            })
+            });
+            if let Some(latest) = latest {
+                body["latestVersion"] = json!(latest);
+            }
+            body
         };
 
         let (status, started) =

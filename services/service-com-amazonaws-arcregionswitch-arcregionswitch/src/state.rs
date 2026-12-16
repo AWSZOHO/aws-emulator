@@ -521,6 +521,57 @@ fn is_region_label(value: &str) -> bool {
         && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Why the `latestVersion` a start of the plan `plan_arn` carries cannot be served, or
+/// `None` when it asks for the plan's latest version (and for a request that carries none,
+/// which asks for no other version).
+///
+/// `latestVersion` is typed `String` and documented "A boolean value indicating whether to
+/// use the latest version of the plan. If set to false, you must specify a specific
+/// version", so the value is read as a boolean rather than kept as free text: a value that
+/// is not one is not a value the member admits. `true` asks for the version that is latest
+/// when the execution starts, which is the version the execution is pinned to and reports.
+/// `false` declines that version and makes a specific version REQUIRED — and
+/// `StartPlanExecutionRequest` carries no member naming one
+/// (`smithy_query(query="operation", operation="StartPlanExecution", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`),
+/// so such a request names no version to run and is refused rather than served against the
+/// version it just declined.
+///
+/// Each sentence names the plan the request addressed and what to supply, and interpolates
+/// nothing else: the value the caller sent is in the request it sent. Their wording is the
+/// service's own reading of the member's documented requirement — the boolean values it
+/// admits, and the specific version `false` makes required — in the same voice as the other
+/// argument refusals of this operation ([`recovery_execution_id_rejection`]).
+pub fn latest_version_rejection(plan_arn: &str, latest_version: Option<&str>) -> Option<String> {
+    match boolean_value(latest_version?) {
+        Some(true) => None,
+        Some(false) => Some(format!(
+            "The latestVersion is false for the {plan_arn} and no specific version was \
+             specified. Please provide latestVersion 'true' to execute the latest version of \
+             the plan."
+        )),
+        None => Some(format!(
+            "The latestVersion is not a boolean value for the {plan_arn}. Please provide \
+             'true' or 'false' for latestVersion."
+        )),
+    }
+}
+
+/// `value` read as the boolean a member documented as "a boolean value" carries, or `None`
+/// for a value that is not one.
+///
+/// A boolean travels on the wire as `true`/`false`; the comparison ignores ASCII case, so a
+/// caller spelling it `True` is understood, and nothing else is — neither a number, nor a
+/// surrounding space, nor the empty string.
+fn boolean_value(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The `ResourceNotFoundException` message for a plan ARN this emulator cannot resolve a
 /// plan from, built from the ARN the REQUEST carried.
 ///

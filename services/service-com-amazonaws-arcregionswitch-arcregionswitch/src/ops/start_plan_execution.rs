@@ -13,6 +13,15 @@
 //! execution named by `recoveryExecutionId`, which the model documents as "Required when
 //! starting a post-recovery execution" — so it reports neither Region.
 //!
+//! `latestVersion` selects WHICH version of the plan the execution runs: it is documented
+//! as a boolean value, so it is read as one
+//! ([`crate::state::latest_version_rejection`]) rather than carried as free text. Asking
+//! for the latest version — or asking for no version at all — runs the version that is
+//! latest when the execution starts, which is the version the record pins and every read of
+//! the execution reports; declining it requires a specific version, which this request
+//! carries no member for, so such a start is refused rather than served against the version
+//! it declined.
+//!
 //! The execution is stored `pending`, with every step of the workflow the requested
 //! action runs recorded `notStarted`, and the clock owes it its first step transition
 //! after [`crate::state::EXECUTION_START_SPAN`]. From there the workflow progresses one
@@ -135,9 +144,10 @@ const ACTION_DEACTIVATE: &str = "deactivate";
 /// is a replay only when the fingerprint matches.
 fn request_fingerprint(input: &StartPlanExecutionInput) -> String {
     // Length-prefixed, so the encoding is unambiguous however a caller fills the
-    // free-form members: `comment` and `latestVersion` may contain ANY byte, separator
-    // included, so a plain join would let two distinct parameter sets render to one
-    // fingerprint and a different request be answered as a replay.
+    // free-form member `comment`, which may contain ANY byte, separator included, and
+    // whether or not a member beside it is carried at all: a plain join would let two
+    // distinct parameter sets render to one fingerprint and a different request be
+    // answered as a replay.
     let mut fingerprint = String::new();
     for field in [
         input.plan_arn.as_str(),
@@ -311,6 +321,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // The version that is latest right now, which is the version `latestVersion`
+            // asks for: pinned onto the record below, so a later write of the plan does not
+            // change which version this execution ran.
             let plan_version = plan.version();
             let plan_regions = plan.plan.regions.clone();
             let counterpart_region = plan.counterpart_region(&input.target_region);
@@ -328,6 +341,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(StartPlanExecutionErrorModeled::IllegalArgumentException(
                     IllegalArgumentException { message: violation },
+                )
+                .into());
+            }
+
+            // `latestVersion` says which version of the plan to run, as a boolean value:
+            // a value that is not one, and one that declines the latest version without a
+            // specific version to run instead, are both refused. Worded once in
+            // `crate::state::latest_version_rejection`.
+            if let Some(rejection) = crate::state::latest_version_rejection(
+                &input.plan_arn,
+                input.latest_version.as_deref(),
+            ) {
+                return Err(StartPlanExecutionErrorModeled::IllegalArgumentException(
+                    IllegalArgumentException { message: rejection },
                 )
                 .into());
             }
