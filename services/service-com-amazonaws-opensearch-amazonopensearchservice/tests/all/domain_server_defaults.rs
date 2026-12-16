@@ -112,7 +112,12 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             "OffPeakWindowOptions",
             json!({
                 "Enabled": true,
-                "OffPeakWindow": { "WindowStartTime": { "Hours": 6, "Minutes": 0 } },
+                // "If you don't specify a window start time, it defaults to 10:00 P.M.
+                // local time", reported as a time of the UTC day: this harness signs every
+                // request for `REGION`, whose standard time runs five hours behind UTC, so
+                // ten at night there is three in the morning UTC.
+                // [`crate::off_peak_window_default`] holds that rule across Regions.
+                "OffPeakWindow": { "WindowStartTime": { "Hours": 3, "Minutes": 0 } },
             }),
         ),
         ("SnapshotOptions", json!({ "AutomatedSnapshotStartHour": 0 })),

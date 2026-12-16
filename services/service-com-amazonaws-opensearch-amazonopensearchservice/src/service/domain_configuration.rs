@@ -47,6 +47,9 @@ use crate::state::{
 
 use ::serde_json::Value;
 
+/// How the window a domain comes up with is derived from the Region it lives in.
+pub mod off_peak_window;
+
 /// `ConfigChangeStatus`'s `Pending` (one of
 /// `crate::ops::types::CONFIG_CHANGE_STATUS_VALUES`): the change has been accepted and
 /// the service has not begun applying it.
@@ -136,24 +139,6 @@ const GP3_BASELINE_IOPS: i32 = 3_000;
 /// The baseline throughput, in MiB/s, such a volume is provisioned with when the
 /// request names none — likewise that volume type's published `MinimumThroughput`.
 const GP3_BASELINE_THROUGHPUT_MIB: i32 = 125;
-
-/// The hour of the UTC day a domain's off-peak window opens when the create named no
-/// start time — the window `Domain::next_off_peak_window_start` reads for a domain that
-/// configured no custom start.
-///
-/// The service assigns every new domain "a custom 10-hour, low-traffic window during
-/// which OpenSearch Service can perform mandatory configuration changes", and the start
-/// time it assigns is the SERVICE's, not the shape's: `WindowStartTime$Hours` carries a
-/// modelled default of zero, which is what an absent member decodes as, while a domain
-/// that named no window comes up with the window the service picked for it.
-///
-/// WHICH hour that is follows the documented rule: "If you don't specify a window start
-/// time, it defaults to 10:00 P.M. local time" (`smithy_query(query="doc",
-/// shape="OffPeakWindow")`). `WindowStartTime$Hours` is reported as an hour of the UTC
-/// day, and the hour the service is recorded assigning is this one. What the caller can
-/// rely on is that the domain carries a window it did not ask for, that it opens on the
-/// hour, and that every read of every such domain reports the same one.
-const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 6;
 
 /// The hour of the UTC day the daily automated snapshot is taken at when the create
 /// names none: `SnapshotOptions$AutomatedSnapshotStartHour` documents "Default is
@@ -336,19 +321,15 @@ pub fn apply_server_defaults(domain: &mut Domain) {
     );
 
     // "All domains created after [February 16, 2023] have an off-peak window by
-    // default", opening at the hour of the UTC day the service assigns one that named
-    // no start time ([`DEFAULT_OFF_PEAK_WINDOW_HOUR`]) — the window
-    // `Domain::next_off_peak_window_start` reads.
+    // default", opening at ten at night of the DOMAIN'S OWN Region, read as a time of the
+    // UTC day ([`off_peak_window::default_window_start_time`]) — the window
+    // `Domain::next_off_peak_window_start` reads. The start time a request named is left
+    // exactly as it came.
+    let default_start = off_peak_window::default_window_start_time(&domain.region);
     let off_peak = container(&mut domain.off_peak_window_options);
     default_to(&mut off_peak.enabled, true);
     let window = container(&mut off_peak.off_peak_window);
-    default_to(
-        &mut window.window_start_time,
-        WindowStartTime {
-            hours: DEFAULT_OFF_PEAK_WINDOW_HOUR,
-            minutes: 0,
-        },
-    );
+    default_to(&mut window.window_start_time, default_start);
 
     default_to(
         &mut container(&mut domain.snapshot_options).automated_snapshot_start_hour,

@@ -52,10 +52,13 @@ fn service_default_catalog() -> Value {
     json!({ "Enabled": false })
 }
 
-/// The off-peak window start such a domain is given, as `(Hours, Minutes)` — the hour of
-/// the UTC day the service is recorded assigning a domain that asked for no window, which
-/// [`crate::domain_descriptor_projection`] states beside every window a caller can ask for.
-const SERVICE_WINDOW_START: (i64, i64) = (6, 0);
+/// The off-peak window start such a domain is given, as `(Hours, Minutes)` — ten at night
+/// of the Region the domain lives in, read as a time of the UTC day, which
+/// [`crate::domain_descriptor_projection`] states beside every window a caller can ask for
+/// and [`crate::off_peak_window_default`] holds across Regions. This harness signs every
+/// request for `crate::domain_lifecycle::REGION`, whose standard time runs five hours behind
+/// UTC.
+const SERVICE_WINDOW_START: (i64, i64) = (3, 0);
 
 /// One domain to read: the name a failure reports the case by, the domain it mints, the
 /// `CreateDomain` body it sends, and what every reader of that domain has to report for the

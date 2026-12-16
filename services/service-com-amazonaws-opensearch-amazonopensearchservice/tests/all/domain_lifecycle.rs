@@ -364,16 +364,44 @@ impl Emulator {
         uri: &str,
         body: Option<Value>,
     ) -> Answer {
+        self.signed_call(access_key_id, REGION, method, uri, body).await
+    }
+
+    /// The same request, signed for `region` — the Region a call is signed for is the
+    /// Region the resource it creates lives in, so a suite about a value that follows from
+    /// the Region drives each one through this seam rather than a second copy of the
+    /// request.
+    pub(crate) async fn call_in_region(
+        &self,
+        region: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
+        self.signed_call(DEFAULT_ACCESS_KEY_ID, region, method, uri, body)
+            .await
+    }
+
+    /// The one place this harness builds a signed control-plane request: `method uri` with
+    /// `body`, signed by `access_key_id` for `region` at that Region's own endpoint.
+    async fn signed_call(
+        &self,
+        access_key_id: &str,
+        region: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
         let payload = body.map(|value| value.to_string()).unwrap_or_default();
         let request = http::Request::builder()
             .method(method)
             .uri(uri)
-            .header("host", "es.us-east-1.amazonaws.com")
+            .header("host", format!("es.{region}.amazonaws.com"))
             .header(
                 "authorization",
                 format!(
                     "AWS4-HMAC-SHA256 \
-                     Credential={access_key_id}/20260101/{REGION}/es/aws4_request, \
+                     Credential={access_key_id}/20260101/{region}/es/aws4_request, \
                      SignedHeaders=host, Signature=0"
                 ),
             )

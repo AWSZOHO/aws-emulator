@@ -52,9 +52,12 @@ use super::published_domain_address::addresses_the_domains_plane;
 /// can perform mandatory configuration changes", and the start time it assigns is the
 /// SERVICE's — not the zero `WindowStartTime`'s members are modelled to default to. "If you
 /// don't specify a window start time, it defaults to 10:00 P.M. local time"
-/// (`smithy_query(query="doc", shape="OffPeakWindow")`), reported as an hour of the UTC day,
-/// and every reader of the domain reports that one.
-const SERVICE_OFF_PEAK_START: (i64, i64) = (6, 0);
+/// (`smithy_query(query="doc", shape="OffPeakWindow")`), reported as a time of the UTC day,
+/// and every reader of the domain reports that one. This harness signs every request for
+/// `crate::domain_lifecycle::REGION`, whose standard time runs five hours behind UTC, so ten
+/// at night there is three in the morning UTC; [`crate::off_peak_window_default`] holds the
+/// rule itself across Regions.
+const SERVICE_OFF_PEAK_START: (i64, i64) = (3, 0);
 
 /// `PropertyValueType`'s two values, as `ModifyingProperties$ValueType` reports them
 /// (`smithy_query(query="shape",shape="com.amazonaws.opensearch#PropertyValueType")`).
