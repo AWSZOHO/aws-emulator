@@ -955,24 +955,45 @@ pub fn missing_custom_policy_details(source: &Source) -> bool {
     source.owner.trim() == OWNER_CUSTOM_POLICY && source.custom_policy_details.is_none()
 }
 
-/// Why the Config rule `name`, defined by `source` and scoped by `scope`, is not one this
-/// account can create, or `None` for one it can.
+/// Why the Config rule `name`, described by `description`, parameterised by
+/// `input_parameters`, defined by `source` and scoped by `scope`, is not one this account
+/// can create, or `None` for one it can.
 ///
-/// These are the preconditions `PutConfigRule` enforces on a rule a caller writes directly
-/// — an owner the model does not declare ([`unmodelled_rule_owner`]), a rule that names
-/// neither an evaluator ([`missing_source_identifier`]) nor the policy that is one
-/// ([`missing_custom_policy_details`]), and a scope selecting along both of its dimensions
+/// These are the readings a rule a caller writes directly is held to before it is created
+/// — the bounds the model puts on the members of the definition itself
+/// ([`undeclarable_rule_member`]), which the REQUEST BOUNDARY holds a caller's own request
+/// to; and the preconditions `PutConfigRule` itself enforces: an owner the model does not
+/// declare ([`unmodelled_rule_owner`]), a rule that names neither an evaluator
+/// ([`missing_source_identifier`]) nor the policy that is one
+/// ([`missing_custom_policy_details`]) and a scope naming both of a scope's dimensions
 /// ([`scope_names_both_dimensions`]) — stated in ONE place so a rule a conformance pack's
-/// template declares is judged by exactly the same rules: nothing can create a Config rule
-/// a create of it would refuse, the way [`unusable_remediation`] is the one reading for a
+/// template declares is judged by the same readings: nothing can create a Config rule a
+/// create of it would refuse, the way [`unusable_remediation`] is the one reading for a
 /// declared remediation action. The one precondition that is not here is the rule's
 /// evaluator itself, which is another service's answer rather than a reading of the
 /// definition ([`unusable_rule_evaluator`]).
 ///
+/// [`unselectable_scope`] is read on the DECLARATION path alone: the two requirements it
+/// holds to are documented on the `Scope` members rather than modelled as constraints, so
+/// no request boundary holds a direct caller to them and `PutConfigRule` does not read them
+/// either — a scope they refuse is a scope a template's author cannot see the service refuse,
+/// which is what makes the deployment the place to report it.
+///
 /// The answer is a REASON for a deployment that could not be performed rather than the
 /// refusal the API answers a caller with, because that is what the caller of this reports;
 /// it names the rule that was declared and what about it cannot be created.
-pub fn unusable_config_rule(name: &str, source: &Source, scope: Option<&Scope>) -> Option<String> {
+pub fn unusable_config_rule(
+    name: &str,
+    description: Option<&str>,
+    input_parameters: Option<&str>,
+    source: &Source,
+    scope: Option<&Scope>,
+) -> Option<String> {
+    if let Some(detail) =
+        undeclarable_rule_member(name, description, input_parameters, source, scope)
+    {
+        return Some(detail);
+    }
     if let Some(owner) = unmodelled_rule_owner(source) {
         return Some(format!(
             "the Config rule {name} is owned by '{owner}', which is none of the owners a \
@@ -993,11 +1014,188 @@ pub fn unusable_config_rule(name: &str, source: &Source, scope: Option<&Scope>) 
              {OWNER_CUSTOM_POLICY} is evaluated by",
         ));
     }
-    scope_names_both_dimensions(scope).then(|| {
-        format!(
+    if scope_names_both_dimensions(scope) {
+        return Some(format!(
             "the Config rule {name} is scoped by both a resource and a tag, and a scope \
              selects resources along one of those dimensions only"
-        )
-    })
+        ));
+    }
+    unselectable_scope(scope).map(|detail| format!("the Config rule {name} {detail}"))
 }
+
+/// Why the `Scope` `scope` selects no set of resources Config makes, beyond naming both of
+/// a scope's dimensions ([`scope_names_both_dimensions`]), or `None` for one it does.
+///
+/// Two readings, each the documented requirement of the member that carries it
+/// (`smithy_query(query="shape", shape="Scope")`):
+///
+/// * `Scope$ComplianceResourceId` — "The ID of the only Amazon Web Services resource that
+///   you want to trigger an evaluation for the rule. If you specify a resource ID, you must
+///   specify one resource type for `ComplianceResourceTypes`": a resource id names ONE
+///   resource, so the type of that resource has to be the one type the scope names, and a
+///   scope naming an id beside no type, or beside several, names no resource.
+/// * `Scope$TagValue` — "If you specify a value for `TagValue`, you must also specify a
+///   value for `TagKey`": a tag value on its own names no tag, because which tag it is a
+///   value of is the key.
+///
+/// The answer is the clause a reason is built around, naming what about the scope cannot be
+/// created and nothing of the rule it belongs to.
+pub fn unselectable_scope(scope: Option<&Scope>) -> Option<String> {
+    let scope = scope?;
+    let resource_types = scope
+        .compliance_resource_types
+        .iter()
+        .flatten()
+        .filter(|resource_type| names_a_value(Some(resource_type)))
+        .count();
+    if names_a_value(scope.compliance_resource_id.as_deref()) && resource_types != 1 {
+        return Some(format!(
+            "is scoped to one resource id beside {resource_types} resource type(s), and a \
+             scope naming a resource id names the one type that resource is of"
+        ));
+    }
+    if names_a_value(scope.tag_value.as_deref()) && !names_a_value(scope.tag_key.as_deref()) {
+        return Some(
+            "is scoped to a tag value with no tag key, and a tag value names no tag without \
+             the key it is a value of"
+                .to_string(),
+        );
+    }
+    None
+}
+
+/// Why a member of a declared Config rule carries a value no `ConfigRule` member may carry,
+/// or `None` when every one of them is a value it may.
+///
+/// The model bounds each member of the definition — `ConfigRuleName` `@length(1, 128)`
+/// `@pattern("\\S")`, `Description` `@length(0, 256)`, `InputParameters` `@length(1, 1024)`
+/// "A string, in JSON format", `Source$SourceIdentifier` `@length(1, 256)` and the
+/// `Scope` members' own lengths (`smithy_query(query="shape", shape="ConfigRule")`). Every
+/// value a CALLER sends is held to those bounds at the request boundary before
+/// `PutConfigRule` ever runs, so a create carrying one of them would be refused; a rule a
+/// conformance pack's TEMPLATE declares reaches the deployment through no request boundary
+/// at all, so the same bounds are read here — which is what keeps the deployment from
+/// creating a rule no `PutConfigRule` could have.
+///
+/// The length of the declared NAME is not read here: the name a pack's rule is deployed
+/// under is the declared name and the pack's own suffix together, which is what
+/// [`super::unnameable_conformance_pack_rule`] holds to that bound.
+fn undeclarable_rule_member(
+    name: &str,
+    description: Option<&str>,
+    input_parameters: Option<&str>,
+    source: &Source,
+    scope: Option<&Scope>,
+) -> Option<String> {
+    if name.trim().is_empty() {
+        return Some(
+            "a Config rule the template declares is named by no non-whitespace character, \
+             and every Config rule carries a name"
+                .to_string(),
+        );
+    }
+    let too_long = |member: &str, value: Option<&str>, max: usize| -> Option<String> {
+        let length = value?.chars().count();
+        (length > max).then(|| {
+            format!(
+                "the Config rule {name} declares {member} as {length} characters, and that \
+                 member carries at most {max}"
+            )
+        })
+    };
+    if let Some(detail) = too_long("a Description", description, DESCRIPTION_MAX_CHARS)
+        .or_else(|| too_long("InputParameters", input_parameters, INPUT_PARAMETERS_MAX_CHARS))
+        .or_else(|| {
+            too_long(
+                "a SourceIdentifier",
+                source.source_identifier.as_deref(),
+                SOURCE_IDENTIFIER_MAX_CHARS,
+            )
+        })
+        .or_else(|| {
+            too_long(
+                "a ComplianceResourceId",
+                scope.and_then(|scope| scope.compliance_resource_id.as_deref()),
+                COMPLIANCE_RESOURCE_ID_MAX_CHARS,
+            )
+        })
+        .or_else(|| {
+            too_long(
+                "a TagKey",
+                scope.and_then(|scope| scope.tag_key.as_deref()),
+                TAG_KEY_MAX_CHARS,
+            )
+        })
+        .or_else(|| {
+            too_long(
+                "a TagValue",
+                scope.and_then(|scope| scope.tag_value.as_deref()),
+                TAG_VALUE_MAX_CHARS,
+            )
+        })
+    {
+        return Some(detail);
+    }
+    // The resource types a scope narrows to are a LIST, so both the list's own length and
+    // each entry's are bounds a declaration has to fit (`Scope$ComplianceResourceTypes`
+    // `@length(0, 100)` over `StringWithCharLimit256` members).
+    let resource_types: Vec<&String> = scope
+        .and_then(|scope| scope.compliance_resource_types.as_ref())
+        .map(|types| types.iter().collect())
+        .unwrap_or_default();
+    if resource_types.len() > COMPLIANCE_RESOURCE_TYPES_MAX_ENTRIES {
+        return Some(format!(
+            "the Config rule {name} is scoped to {} resource types, and a scope narrows to at \
+             most {COMPLIANCE_RESOURCE_TYPES_MAX_ENTRIES}",
+            resource_types.len(),
+        ));
+    }
+    if let Some(detail) = resource_types.iter().find_map(|resource_type| {
+        too_long(
+            "a ComplianceResourceType",
+            Some(resource_type),
+            COMPLIANCE_RESOURCE_TYPE_MAX_CHARS,
+        )
+    }) {
+        return Some(detail);
+    }
+
+    // "A string, in JSON format, that is passed to the Config rule Lambda function": the
+    // parameters are a JSON document, and text that is not one is no document to pass on —
+    // which is also what the member's own minimum length says of text that is not there at
+    // all.
+    if let Some(parameters) = input_parameters {
+        if ::serde_json::from_str::<::serde_json::Value>(parameters).is_err() {
+            return Some(format!(
+                "the Config rule {name} declares InputParameters that are not the JSON \
+                 document that member carries"
+            ));
+        }
+    }
+    None
+}
+
+/// The most characters `ConfigRule$Description` carries (`EmptiableStringWithCharLimit256`,
+/// `@length(0, 256)`).
+const DESCRIPTION_MAX_CHARS: usize = 256;
+/// The most characters `ConfigRule$InputParameters` carries (`StringWithCharLimit1024`,
+/// `@length(1, 1024)`).
+const INPUT_PARAMETERS_MAX_CHARS: usize = 1_024;
+/// The most characters `Source$SourceIdentifier` carries (`StringWithCharLimit256`,
+/// `@length(1, 256)`).
+const SOURCE_IDENTIFIER_MAX_CHARS: usize = 256;
+/// The most characters `Scope$ComplianceResourceId` carries (`BaseResourceId`,
+/// `@length(1, 768)`).
+const COMPLIANCE_RESOURCE_ID_MAX_CHARS: usize = 768;
+/// The most characters `Scope$TagKey` carries (`StringWithCharLimit128`, `@length(1, 128)`).
+const TAG_KEY_MAX_CHARS: usize = 128;
+/// The most characters `Scope$TagValue` carries (`StringWithCharLimit256`,
+/// `@length(1, 256)`).
+const TAG_VALUE_MAX_CHARS: usize = 256;
+/// The most resource types `Scope$ComplianceResourceTypes` carries (`@length(0, 100)`).
+const COMPLIANCE_RESOURCE_TYPES_MAX_ENTRIES: usize = 100;
+/// The most characters one `Scope$ComplianceResourceTypes` entry carries
+/// (`StringWithCharLimit256`, `@length(1, 256)`).
+const COMPLIANCE_RESOURCE_TYPE_MAX_CHARS: usize = 256;
+
 

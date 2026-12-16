@@ -1419,7 +1419,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in the modelled `CREATE_FAILED` carrying this reason, rather than reporting a
         // deployment that created a resource no create would have accepted.
         let mut deployment_failure: Option<String> = None;
+        // Two rules deployed under ONE name are one rule: the deployment would create the
+        // second over the first, so the pack would report rules it does not hold. A
+        // template declaring the same rule name twice therefore declares resources the
+        // account could not create either — the second create would be a redefinition of
+        // the first — and the deployment is not performed
+        // ([`crate::state::twice_declared_conformance_pack_rule`]).
+        if let Some(detail) = crate::state::twice_declared_conformance_pack_rule(
+            declared.iter().filter_map(|resource| match resource {
+                DeclaredResource::Rule(rule) => Some(rule.declared_name.as_str()),
+                DeclaredResource::Remediation(_) => None,
+            }),
+        ) {
+            deployment_failure =
+                Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
+        }
         for resource in &declared {
+            if deployment_failure.is_some() {
+                break;
+            }
             let DeclaredResource::Rule(rule) = resource else {
                 continue;
             };
@@ -1428,6 +1446,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the template's author cannot fix a name they never wrote.
             if let Some(detail) = crate::state::unusable_config_rule(
                 &rule.declared_name,
+                rule.description.as_deref(),
+                rule.input_parameters.as_deref(),
                 &rule.source,
                 rule.scope.as_ref(),
             ) {

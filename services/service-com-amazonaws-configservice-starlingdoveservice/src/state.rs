@@ -707,12 +707,39 @@ pub fn unnameable_conformance_pack_rule(declared: &str, pack_id: &str) -> Option
     ))
 }
 
+/// Why the rule names a conformance pack template declares are not names the deployment can
+/// create a rule under each of, or `None` when they are.
+///
+/// Config names every rule a pack deploys after the name its template declared for it
+/// ([`conformance_pack_rule_name`]), so two rules declared under ONE name are deployed as
+/// one rule: the second create is a redefinition of the first, and the pack would report
+/// rules the account does not hold. A declaration the account could not create twice is a
+/// declaration it could not create, the way a rule whose definition no create would accept
+/// is ([`unusable_config_rule`]) — so the deployment is not performed, and the reason names
+/// the rule name the template declared more than once.
+///
+/// The names are read in the order the template declares them, so the reason names the
+/// first name a second declaration was found for.
+pub fn twice_declared_conformance_pack_rule<'a>(
+    declared: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for name in declared {
+        if !seen.insert(name) {
+            return Some(format!(
+                "the Config rule {name} is declared twice, and a conformance pack deploys one \
+                 rule of that name"
+            ));
+        }
+    }
+    None
+}
+
 /// The most characters the reason a conformance pack reports its deployment failed for may
 /// carry: `ConformancePackStatusDetail$ConformancePackStatusReason` is `@length(0, 2000)`,
 /// so a reason built from what the pack's template declared stays within the member that
 /// reports it.
 pub const CONFORMANCE_PACK_STATUS_REASON_MAX_CHARS: usize = 2_000;
-
 /// How Config words the `ConformancePackStatusReason` of a deployment that could not be
 /// performed: the fixed sentence that a deployment did not happen, and `detail` — what
 /// about the pack's template the deployment could not create
