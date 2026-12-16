@@ -347,8 +347,8 @@ pub type TrajectoryKey = (String, String);
 
 /// The key the trajectory of `job_arn` / `trajectory_id` is held under.
 ///
-/// A trajectory belongs to the JOB a call resolves to, and this crate resolves a `JobArn`
-/// against the shared directory, which identifies a job by the `<category>/<name>` resource
+/// A trajectory belongs to the JOB a call names, and this crate reads WHICH job that is the
+/// way the shared directory identifies one: by the `<category>/<name>` resource
 /// path of its ARN alone ([`::service_common::agentic_rft_jobs::job_identity_of_arn`]): the
 /// partition and the account an ARN was addressed through identify no job, so
 /// they cannot distinguish one job's trajectories either. Keying by the identity rather than
@@ -359,9 +359,8 @@ pub type TrajectoryKey = (String, String);
 /// category no job is created under addresses no job of this endpoint at all and is refused
 /// before any of this, by `crate::service`.)
 ///
-/// A value naming no job resource has no identity to key by and is held under itself; every
-/// operation refuses such a call before it reaches the store, because no job can resolve for
-/// it ([`job_exists`]).
+/// What a value naming no `job` resource is keyed under, and what reading the identity does
+/// and does not decide, is stated once, where that reading is ([`job_identity`]).
 #[must_use]
 pub fn trajectory_key(job_arn: &str, trajectory_id: &str) -> TrajectoryKey {
     (job_identity(job_arn).to_string(), trajectory_id.to_string())
@@ -379,9 +378,20 @@ pub fn trajectory_key(job_arn: &str, trajectory_id: &str) -> TrajectoryKey {
 /// [`trajectory_key`] and [`Trajectory::new`] for where a turn is stored, [`completion_id`]
 /// and [`completion_envelope`] for what a served turn reports.
 ///
-/// A value naming no job resource has no identity to key or report by and stands for
-/// itself; every operation refuses such a call before it reaches the store, because no job
-/// can resolve for it ([`job_exists`]).
+/// A value naming no `job` resource has no identity to key or report by and stands for
+/// itself. That fallback is unreachable from the wire: `JobArn` is patterned
+/// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`
+/// on all four operations (`smithy_query(query="shape",shape="JobArn")`) and that constraint
+/// is enforced at the boundary, so every value reaching a handler already names a `job`
+/// resource carrying a `<category>/<name>` path.
+///
+/// Reading the identity is not a job resolution and guards no store: WHETHER a job of that
+/// identity exists is a separate question, asked only by the calls that have to route the
+/// request to the job ([`job_exists`], from [`serve_sampling_turn`]). The
+/// rollout-lifecycle pair routes nothing and is served from this store's own records
+/// whatever the directory holds ([`serve_rollout_trajectory`]), so the mark that
+/// establishes a trajectory reaches the store under this identity for a job no create ever
+/// minted.
 #[must_use]
 pub fn job_identity(job_arn: &str) -> &str {
     ::service_common::agentic_rft_jobs::job_identity_of_arn(job_arn).unwrap_or(job_arn)
@@ -1802,5 +1812,306 @@ pub fn sample_stream_response_body(
         prompt,
         created,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::{
+        job_identity, job_not_found_message, serve_rollout_trajectory, serve_sampling_turn,
+        service_state, trajectory_key, trajectory_not_found_message, CompletionStatus,
+        MissingTrajectory, SamplingRefusal, TrajectoryStatus, TurnRequest, DEFAULT_REGION,
+    };
+
+    /// The two job categories these rows address a job under, from the shared catalog the
+    /// control plane creates jobs under
+    /// (`::service_common::agentic_rft_jobs::JOB_CATEGORIES`).
+    const ROLLOUT_CATEGORY: &str = ::service_common::agentic_rft_jobs::JOB_CATEGORIES[0];
+    const EVALUATION_CATEGORY: &str = ::service_common::agentic_rft_jobs::JOB_CATEGORIES[3];
+
+    /// The account the control plane of this emulator mints an ARN in.
+    const ACCOUNT: &str = "000000000000";
+
+    /// One `JobArn` as a caller spells it, in the Region the call is served in.
+    fn job_arn(account: &str, category: &str, name: &str) -> String {
+        format!("arn:aws:sagemaker:{DEFAULT_REGION}:{account}:job/{category}/{name}")
+    }
+
+    /// An engine with nothing on it: this service's store and the shared job directory are
+    /// both empty until something writes them, which is what a `JobArn` naming no created
+    /// job means.
+    fn mounted() -> ::engine::InMemoryEngine {
+        ::engine::InMemoryEngine::new()
+    }
+
+    /// Record the job `category` / `name` in the shared directory, as the SageMaker control
+    /// plane's own create does — the only thing that makes a `JobArn` resolve here.
+    fn register_job(engine: &::engine::InMemoryEngine, category: &str, name: &str, arn: &str) {
+        engine
+            .state::<::service_common::agentic_rft_jobs::JobDirectory>()
+            .lock()
+            .register(::service_common::agentic_rft_jobs::JobRecord {
+                name: name.to_string(),
+                category: category.to_string(),
+                arn: arn.to_string(),
+            });
+    }
+
+    /// One row: the ARN a first call carries, the ARN a later call carries, and whether the
+    /// two name one job.
+    struct Row {
+        case: &'static str,
+        first: String,
+        later: String,
+        same_job: bool,
+    }
+
+    /// Rows differ along what the identity rule generalises over — the account an ARN was
+    /// addressed through (which names no job), the job category, and the job name and its
+    /// length, up to the 63-character maximum the member's `@pattern` admits.
+    fn rows() -> Vec<Row> {
+        let at_max_name = format!("r{}", "a".repeat(62));
+        vec![
+            Row {
+                case: "the very spelling the control plane minted",
+                first: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-1"),
+                later: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-1"),
+                same_job: true,
+            },
+            Row {
+                case: "the same job addressed through another account",
+                first: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-2"),
+                later: job_arn("210987654321", ROLLOUT_CATEGORY, "rollout-2"),
+                same_job: true,
+            },
+            Row {
+                case: "an evaluation job, whose name is at the pattern's maximum",
+                first: job_arn("123456789012", EVALUATION_CATEGORY, &at_max_name),
+                later: job_arn("210987654321", EVALUATION_CATEGORY, &at_max_name),
+                same_job: true,
+            },
+            Row {
+                case: "a one-character job name, addressed through another account",
+                first: job_arn(ACCOUNT, EVALUATION_CATEGORY, "r"),
+                later: job_arn("123456789012", EVALUATION_CATEGORY, "r"),
+                same_job: true,
+            },
+            Row {
+                case: "another job name, which is another job",
+                first: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-5"),
+                later: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-6"),
+                same_job: false,
+            },
+            Row {
+                case: "the same job name under another job category",
+                first: job_arn(ACCOUNT, ROLLOUT_CATEGORY, "rollout-7"),
+                later: job_arn(ACCOUNT, EVALUATION_CATEGORY, "rollout-7"),
+                same_job: false,
+            },
+        ]
+    }
+
+    /// RULE: reading WHICH job an ARN names ([`job_identity`], the one reading
+    /// [`trajectory_key`] keys by) decides the key and nothing about whether that job
+    /// exists, so the rollout-lifecycle path `CompleteRollout` and `UpdateReward` are served
+    /// by reaches this store under that key with no job resolved at all: the mark that
+    /// establishes a trajectory is served for a job the directory holds none of, and the
+    /// record it leaves is reachable through every spelling of that job's ARN and through no
+    /// other job's.
+    #[test]
+    fn the_rollout_path_keys_the_store_by_the_job_identity_with_no_job_resolved() {
+        for Row {
+            case,
+            first,
+            later,
+            same_job,
+        } in rows()
+        {
+            let engine = mounted();
+            let state = service_state(&engine).expect("the engine holds this service's store");
+            // Nothing is registered: the directory holds no job for either spelling.
+            let sealed = serve_rollout_trajectory(
+                &state,
+                DEFAULT_REGION,
+                &first,
+                "traj-1",
+                MissingTrajectory::Create,
+                |trajectory, now| {
+                    trajectory.status = TrajectoryStatus::Failed;
+                    trajectory.completion_status = Some(CompletionStatus::Failed);
+                    trajectory.updated_at = now;
+                    trajectory.job.clone()
+                },
+            );
+            let stored_job = sealed.unwrap_or_else(|refusal| {
+                panic!(
+                    "case {case:?}: expected the failed mark to be served for a job no create \
+                     minted, got {:?}",
+                    refusal.into_message()
+                )
+            });
+            assert_eq!(
+                stored_job,
+                job_identity(&first),
+                "case {case:?}: expected the record to be held under the job identity {:?}, got \
+                 {stored_job:?}",
+                job_identity(&first)
+            );
+
+            let guard = state.lock();
+            let keys: Vec<super::TrajectoryKey> = guard.trajectories.keys().cloned().collect();
+            assert_eq!(
+                keys,
+                vec![trajectory_key(&first, "traj-1")],
+                "case {case:?}: expected exactly the one key the identity builds, got {keys:?}"
+            );
+            let reached = guard.trajectory(&later, "traj-1").is_some();
+            assert_eq!(
+                reached, same_job,
+                "case {case:?}: expected the later spelling {later:?} to reach the record \
+                 ({same_job}), got {reached}"
+            );
+        }
+    }
+
+    /// RULE: whether the job EXISTS is a separate question, asked only by the calls that
+    /// route the request to it. The sampling path `Sample` and `SampleWithResponseStream`
+    /// are served by refuses an ARN the directory holds no job for — naming that ARN, and
+    /// writing nothing — and, once the control plane has created the job, captures the turn
+    /// under the same job-identity key the rollout path used, whichever spelling of that
+    /// job's ARN carries it.
+    #[test]
+    fn the_sampling_path_resolves_the_job_before_it_reaches_the_store() {
+        for Row {
+            case,
+            first,
+            later,
+            same_job,
+        } in rows()
+        {
+            let engine = mounted();
+            let state = service_state(&engine).expect("the engine holds this service's store");
+            let headers = ::http::HeaderMap::new();
+            let body = br#"{"messages":[{"role":"user","content":"go"}]}"#;
+            let turn = |arn: &str| {
+                serve_sampling_turn(
+                    &engine,
+                    &state,
+                    DEFAULT_REGION,
+                    &TurnRequest {
+                        job_arn: arn,
+                        trajectory_id: "traj-1",
+                        request_body: body,
+                        headers: &headers,
+                        streamed: false,
+                        at: SystemTime::now(),
+                    },
+                    |_index| Ok((b"{}".to_vec(), "application/json".to_string())),
+                )
+            };
+
+            let refused = turn(&first)
+                .err()
+                .map(SamplingRefusal::into_message)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a turn for an unresolved job to be refused")
+                });
+            assert_eq!(
+                refused,
+                job_not_found_message(&first),
+                "case {case:?}: expected the refusal to name the ARN that resolved to no job, \
+                 got {refused:?}"
+            );
+            let held = state.lock().trajectories.len();
+            assert_eq!(
+                held, 0,
+                "case {case:?}: expected the refused turn to reach no store, got {held} \
+                 trajectory/ies"
+            );
+
+            // The control plane creates the job each spelling names, so what a row still
+            // varies is only whether the two spellings name ONE job.
+            for arn in [&first, &later] {
+                let identity = job_identity(arn);
+                let (category, name) = identity
+                    .split_once('/')
+                    .expect("a job ARN's resource path is <category>/<name>");
+                register_job(&engine, category, name, arn);
+            }
+            turn(&first).unwrap_or_else(|refusal| {
+                panic!(
+                    "case {case:?}: expected the turn to be captured once the job resolves, got \
+                     {:?}",
+                    refusal.into_message()
+                )
+            });
+            turn(&later).unwrap_or_else(|refusal| {
+                panic!(
+                    "case {case:?}: expected the later spelling's turn to be captured, got {:?}",
+                    refusal.into_message()
+                )
+            });
+
+            let guard = state.lock();
+            let turns = guard
+                .trajectory(&first, "traj-1")
+                .map_or(0, |trajectory| trajectory.turns.len());
+            let expected_turns = if same_job { 2 } else { 1 };
+            assert_eq!(
+                turns, expected_turns,
+                "case {case:?}: expected {expected_turns} turn(s) under {first:?}, got {turns}"
+            );
+            let expected_records = if same_job { 1 } else { 2 };
+            assert_eq!(
+                guard.trajectories.len(),
+                expected_records,
+                "case {case:?}: expected {expected_records} record(s) for one trajectory id \
+                 across {first:?} and {later:?}, got {}",
+                guard.trajectories.len()
+            );
+        }
+    }
+
+    /// RULE: a rollout-lifecycle call that is served only by a record this store already
+    /// holds reports the trajectory's absence — never the job's — for a pair nothing has
+    /// established, whatever the directory holds.
+    #[test]
+    fn the_rollout_path_reports_the_trajectory_absent_and_never_the_job() {
+        for Row { case, first, .. } in rows() {
+            for registered in [false, true] {
+                let engine = mounted();
+                let state = service_state(&engine).expect("the engine holds this service's store");
+                if registered {
+                    let identity = job_identity(&first);
+                    let (category, name) = identity
+                        .split_once('/')
+                        .expect("a job ARN's resource path is <category>/<name>");
+                    register_job(&engine, category, name, &first);
+                }
+                let refusal = serve_rollout_trajectory(
+                    &state,
+                    DEFAULT_REGION,
+                    &first,
+                    "traj-1",
+                    MissingTrajectory::Refuse,
+                    |_trajectory, _now| (),
+                )
+                .expect_err("a pair this store holds nothing under is refused");
+                assert_eq!(
+                    refusal.into_message(),
+                    trajectory_not_found_message("traj-1"),
+                    "case {case:?} (job registered={registered}): expected the trajectory-absent \
+                     sentence"
+                );
+                let held = state.lock().trajectories.len();
+                assert_eq!(
+                    held, 0,
+                    "case {case:?} (job registered={registered}): expected the refused call to \
+                     write nothing, got {held} trajectory/ies"
+                );
+            }
+        }
+    }
 }
 
