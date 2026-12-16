@@ -262,7 +262,9 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// [`unused_minted_id`] and the ARN is built from it, so no two leases collide on
     /// either; and every member a fresh lease does not get from its request starts at
     /// the value the model declares as that member's default. A caller-driven lease
-    /// overwrites the optional members on the stored record afterwards.
+    /// overwrites the optional members on the stored record afterwards; the number itself is
+    /// the one the request selected out of the inventory ([`RequestedNumber::selected`]) when
+    /// it named a `NumberPreference`, and a synthetic one otherwise.
     pub fn lease_phone_number(
         &mut self,
         region: &str,
