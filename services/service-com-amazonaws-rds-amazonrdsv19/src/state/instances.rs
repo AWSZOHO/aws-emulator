@@ -1286,14 +1286,26 @@ impl DbInstanceRecord {
     /// ([`restore_time_after_the_window_message`]).
     ///
     /// `None` for an instance that keeps no continuous backup, which is the case
-    /// `RestoreDBInstanceToPointInTime` answers `PointInTimeRestoreNotEnabled` for.
+    /// `RestoreDBInstanceToPointInTime` answers `PointInTimeRestoreNotEnabled` for, and for one
+    /// whose backups cover no span yet: the window reaches back no further than the instant the
+    /// instance was created — the earliest instant its backups hold any data from, the same
+    /// bound a RETAINED backup's window is held to
+    /// ([`super::instance_automated_backups::restore_window`]) — so an instance whose published
+    /// point has not moved past its own creation can be restored to no instant at all.
     pub fn restorable_window(
         &self,
     ) -> Option<(::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime)> {
         let published = self.latest_restorable_time()?;
         let retention = f64::from(self.backup_retention_period) * 24.0 * 60.0 * 60.0;
+        let earliest =
+            (published.as_secs_f64() - retention).max(self.instance_create_time.as_secs_f64());
+        // A window whose two ends are one instant covers nothing, so there is no instant to
+        // restore to rather than a span a caller could target.
+        if earliest >= published.as_secs_f64() {
+            return None;
+        }
         Some((
-            ::aws_smithy_types::DateTime::from_secs_f64(published.as_secs_f64() - retention),
+            ::aws_smithy_types::DateTime::from_secs_f64(earliest),
             published,
         ))
     }

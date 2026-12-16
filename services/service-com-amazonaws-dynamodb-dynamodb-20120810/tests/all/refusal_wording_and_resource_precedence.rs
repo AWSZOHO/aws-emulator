@@ -240,11 +240,17 @@ async fn the_selector_check_answers_both_ends_of_the_members_declared_bound() {
 }
 
 // ===========================================================================
-// 2. The table-ARN member's declared minimum
+// 2. The table-ARN member of no characters: the operation decides which answers
 // ===========================================================================
 
 /// The operations whose member takes a TABLE's ARN and nothing else.
 const TABLE_ARN_ADDRESSED: &[&str] = &["ExportTableToPointInTime", "ListExports", "ListImports"];
+
+/// The operations of that set which hold a value of NO CHARACTERS to the `@length` minimum
+/// the model declares on the member, stating the validating walk's own clause about it; the
+/// rest answer their ARN resolution's own sentence for it, as they do for every other value
+/// that is no table ARN.
+const TABLE_ARN_FLOOR_ADDRESSED: &[&str] = &["ListExports", "ListImports"];
 
 /// One request of `operation` carrying `value` for that member.
 fn arn_addressing(operation: &str, value: &str) -> Value {
@@ -258,12 +264,20 @@ fn arn_addressing(operation: &str, value: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_table_arn_member_of_no_characters_is_refused_by_its_declared_minimum() {
+async fn a_table_arn_member_of_no_characters_is_refused_as_its_operation_states_it() {
     let router = emulator();
 
     let floor = "1 validation error detected: Value '' at 'tableArn' failed to satisfy \
                  constraint: Member must have length greater than or equal to 1";
+    let resolution = "Invalid TableArn: Invalid Table ARN";
     for operation in TABLE_ARN_ADDRESSED {
+        // The two listings over a table's tasks state the declared minimum's clause; the
+        // export states the sentence its own ARN resolution words, for the empty value as for
+        // any other that is no table ARN.
+        let expected = match TABLE_ARN_FLOOR_ADDRESSED.contains(operation) {
+            true => floor,
+            false => resolution,
+        };
         let (code, stated) = refusal(
             &router,
             "a table ARN of no characters",
@@ -273,15 +287,15 @@ async fn a_table_arn_member_of_no_characters_is_refused_by_its_declared_minimum(
         .await;
         assert_eq!(
             (code.as_str(), stated.as_str()),
-            ("ValidationException", floor),
-            "case \"a table ARN of no characters\" ({operation}): expected the declared \
-             minimum's clause, got {code} with {stated:?}"
+            ("ValidationException", expected),
+            "case \"a table ARN of no characters\" ({operation}): expected {expected:?}, got \
+             {code} with {stated:?}"
         );
     }
 
     // Every value the member CAN carry is resolved as an ARN, and the refusal is that
-    // resolution's own sentence — at every length, so the clause above is the member's
-    // declared minimum and nothing else.
+    // resolution's own sentence — at every length, on every one of these operations, so what
+    // the clause above is about is the one value the member cannot carry.
     for (case, value) in [
         ("one character", "z".to_string()),
         ("a short value", "z".repeat(40)),
@@ -296,7 +310,7 @@ async fn a_table_arn_member_of_no_characters_is_refused_by_its_declared_minimum(
                 .await;
             assert_eq!(
                 (code.as_str(), stated.as_str()),
-                ("ValidationException", "Invalid TableArn: Invalid Table ARN"),
+                ("ValidationException", resolution),
                 "case {case:?} ({operation}): expected the ARN resolution's own sentence, got \
                  {code} with {head:?}",
                 head = head_of(&stated)
@@ -306,18 +320,25 @@ async fn a_table_arn_member_of_no_characters_is_refused_by_its_declared_minimum(
 }
 
 // ===========================================================================
-// 3. The vector search's refusals are not aggregated
+// 3. The vector search states the clause about the index it addresses bare
 // ===========================================================================
 
+/// The published `@length` maximum of the vector a search is run with
+/// (`smithy_query(query="operation", operation="SearchVectors")` gives `SearchVector` a
+/// `@length` 1..4096).
+const SEARCH_VECTOR_CEILING: usize = 4096;
+
 #[tokio::test]
-async fn the_vector_searchs_refusals_carry_no_counting_envelope() {
+async fn the_vector_searchs_refusals_carry_the_envelope_except_about_the_index_it_addresses() {
     let router = emulator();
     table(&router).await;
 
-    // Rows differ in the MEMBER and in the constraint it breaks, so the rule is about the
-    // operation rather than about one member: the index name's pattern, its length floor, and
-    // the page size's range.
-    let rows: Vec<(&str, Value, String)> = vec![
+    // Rows differ in the MEMBER and in the constraint it breaks: the clause about the member
+    // this surface ADDRESSES its index by is stated bare, whichever constraint of it was
+    // broken — its pattern and its length floor — while the constraints the model declares on
+    // the search's own parameters are counted in the envelope like every other declared bound
+    // of this service.
+    let bare: Vec<(&str, Value, String)> = vec![
         (
             "an index name outside the declared pattern",
             json!({"TableName": TABLE, "IndexName": "vec.idx_1+a",
@@ -337,16 +358,8 @@ async fn the_vector_searchs_refusals_carry_no_counting_envelope() {
              greater than or equal to 3"
                 .to_string(),
         ),
-        (
-            "a page size below the declared minimum",
-            json!({"TableName": TABLE, "IndexName": "by-vector",
-                   "SearchVector": [{"N": "0.5"}], "TopK": 0}),
-            "Value at 'TopK' failed to satisfy constraint: Member must have value greater than \
-             or equal to 1"
-                .to_string(),
-        ),
     ];
-    for (case, request, clause) in rows {
+    for (case, request, clause) in bare {
         let (code, stated) = refusal(&router, case, "SearchVectors", request).await;
         assert_eq!(
             (code.as_str(), stated.as_str()),
@@ -356,6 +369,40 @@ async fn the_vector_searchs_refusals_carry_no_counting_envelope() {
         assert!(
             !stated.contains("validation error"),
             "case {case:?}: expected no counting envelope, got {stated:?}"
+        );
+    }
+
+    // The search's OWN parameters: the number of neighbours asked for, below its declared
+    // `@range`, and the vector itself past its declared `@length` — each counted.
+    let counted: Vec<(&str, Value, String)> = vec![
+        (
+            "a page size below the declared minimum",
+            json!({"TableName": TABLE, "IndexName": "by-vector",
+                   "SearchVector": [{"N": "0.5"}], "TopK": 0}),
+            "Value at 'TopK' failed to satisfy constraint: Member must have value greater than \
+             or equal to 1"
+                .to_string(),
+        ),
+        (
+            "a search vector past the declared maximum",
+            json!({"TableName": TABLE, "IndexName": "by-vector",
+                   "SearchVector": vec![json!({"N": "0.5"}); SEARCH_VECTOR_CEILING + 1],
+                   "TopK": 1}),
+            format!(
+                "Value at 'SearchVector' failed to satisfy constraint: Member must have \
+                 length less than or equal to {SEARCH_VECTOR_CEILING}"
+            ),
+        ),
+    ];
+    for (case, request, clause) in counted {
+        let (code, stated) = refusal(&router, case, "SearchVectors", request).await;
+        assert_eq!(
+            (code.as_str(), stated.as_str()),
+            (
+                "ValidationException",
+                format!("1 validation error detected: {clause}").as_str()
+            ),
+            "case {case:?}: expected the counting envelope, got {code} with {stated:?}"
         );
     }
 
@@ -392,7 +439,7 @@ async fn the_vector_searchs_refusals_carry_no_counting_envelope() {
 }
 
 // ===========================================================================
-// 4. A key schema's clauses come before the attribute definitions'
+// 4. Which of a declaration's two attribute-name lists is stated first
 // ===========================================================================
 
 /// A name one character past the 255 an attribute name of a key schema or a definition may
@@ -402,16 +449,21 @@ fn over_long_attribute(filler: char) -> String {
 }
 
 #[tokio::test]
-async fn a_declarations_key_schema_is_stated_before_its_attribute_definitions() {
+async fn each_declaration_states_its_two_attribute_name_lists_in_its_own_order() {
     let router = emulator();
 
     // Both lists carry an attribute name past the bound, so one refusal counts two clauses —
     // and the rows drive the same declaration where a table CREATE carries it and where an
-    // IMPORT carries it nested in the parameters it declares its table with.
+    // IMPORT carries it nested in the parameters it declares its table with, plus the import
+    // whose over-long name sits in a secondary INDEX's own key schema.
     let schema_name = over_long_attribute('k');
     let definition_name = over_long_attribute('d');
+    // Each row: the case, the operation, the request, and the two member paths in the ORDER
+    // that operation states them in.
     let rows: Vec<(&str, &str, Value, String, String)> = vec![
         (
+            // The create states the SCHEMA's clause first, though the model declares the
+            // definitions before it.
             "a table create",
             "CreateTable",
             json!({
@@ -425,6 +477,8 @@ async fn a_declarations_key_schema_is_stated_before_its_attribute_definitions() 
             "attributeDefinitions.1.member.attributeName".to_string(),
         ),
         (
+            // The import states the DEFINITIONS' clause first, which is the order its
+            // table-creation parameters declare the two lists in.
             "an import's table-creation parameters",
             "ImportTable",
             json!({
@@ -438,12 +492,38 @@ async fn a_declarations_key_schema_is_stated_before_its_attribute_definitions() 
                     "BillingMode": "PAY_PER_REQUEST",
                 },
             }),
+            "tableCreationParameters.attributeDefinitions.1.member.attributeName".to_string(),
             "tableCreationParameters.keySchema.1.member.attributeName".to_string(),
+        ),
+        (
+            // And the import states a clause about an INDEX's own key schema ahead of the
+            // definitions', which is where that list sits in the same order.
+            "an import whose index key schema carries the name",
+            "ImportTable",
+            json!({
+                "S3BucketSource": {"S3Bucket": "declaration-order"},
+                "InputFormat": "DYNAMODB_JSON",
+                "TableCreationParameters": {
+                    "TableName": "DeclarationOrder.Indexed",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": definition_name,
+                                              "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "GlobalSecondaryIndexes": [{
+                        "IndexName": "by-indexed",
+                        "KeySchema": [{"AttributeName": schema_name, "KeyType": "HASH"}],
+                        "Projection": {"ProjectionType": "KEYS_ONLY"},
+                    }],
+                },
+            }),
+            "tableCreationParameters.globalSecondaryIndexes.1.member.keySchema.1.member\
+             .attributeName"
+                .to_string(),
             "tableCreationParameters.attributeDefinitions.1.member.attributeName".to_string(),
         ),
     ];
 
-    for (case, operation, request, schema_path, definitions_path) in rows {
+    for (case, operation, request, first_path, second_path) in rows {
         let (code, stated) = refusal(&router, case, operation, request).await;
         assert_eq!(
             code, "ValidationException",
@@ -455,11 +535,11 @@ async fn a_declarations_key_schema_is_stated_before_its_attribute_definitions() 
             "case {case:?}: expected both clauses counted in one envelope, got {head:?}",
             head = head_of(&stated)
         );
-        let schema_at = stated.find(schema_path.as_str());
-        let definitions_at = stated.find(definitions_path.as_str());
+        let first_at = stated.find(first_path.as_str());
+        let second_at = stated.find(second_path.as_str());
         assert!(
-            schema_at.is_some_and(|schema| definitions_at.is_some_and(|defs| schema < defs)),
-            "case {case:?}: expected the key schema's clause before the definitions', got \
+            first_at.is_some_and(|first| second_at.is_some_and(|second| first < second)),
+            "case {case:?}: expected {first_path} before {second_path}, got \
              {head:?}",
             head = head_of(&stated)
         );

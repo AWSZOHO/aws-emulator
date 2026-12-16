@@ -57,6 +57,12 @@ const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Al
 /// implementation: what these suites pin is the code a client branches on.
 const VALUE_REFUSAL_CODE: &str = "ValidationError";
 
+/// The wire code the listings of the managed policies ATTACHED to an IAM entity answer an
+/// unissued pagination `Marker` with: their modelled `InvalidInputException`, whose
+/// `awsQueryError` renders `<Code>InvalidInput</Code>`. Written out rather than read from the
+/// implementation, for the reason above.
+const ATTACHED_LISTING_MARKER_CODE: &str = "InvalidInput";
+
 /// AWS's sentence for a value outside the character class published for an entity NAME,
 /// with the member it was supplied for in place of `{member}`.
 ///
@@ -396,9 +402,10 @@ async fn a_marker_this_service_did_not_issue_is_refused_with_awss_fixed_sentence
     let policy_arn = format!("arn:aws:iam::{}:policy/marker-policy", account_id());
 
     // Rows span the collection being paged — an account-wide listing, a listing scoped to
-    // one entity, a tag listing and a policy's versions — and every one of them answers the
-    // refused marker with the query protocol's service-common validation fault, the code IAM
-    // answers a marker it did not issue with whichever collection was paged.
+    // one entity, a tag listing and a policy's versions — and each answers the refused marker
+    // with the code ITS operation states for one: the query protocol's service-common
+    // validation fault for every listing but the three over the managed policies ATTACHED to
+    // an entity, which answer their own modelled invalid-input error.
     let rows = vec![
         MarkerCase {
             action: "ListUsers",
@@ -438,7 +445,12 @@ async fn a_marker_this_service_did_not_issue_is_refused_with_awss_fixed_sentence
         MarkerCase {
             action: "ListAttachedUserPolicies",
             extra: vec![param("UserName", "marker-user")],
-            code: VALUE_REFUSAL_CODE,
+            code: ATTACHED_LISTING_MARKER_CODE,
+        },
+        MarkerCase {
+            action: "ListAttachedGroupPolicies",
+            extra: vec![param("GroupName", "marker-group")],
+            code: ATTACHED_LISTING_MARKER_CODE,
         },
         MarkerCase {
             action: "ListPolicyVersions",

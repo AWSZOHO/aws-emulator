@@ -18,6 +18,10 @@
 /// state this service reports as a null.
 pub mod package_records_wire;
 
+/// The cross-cluster connection records the destination owner's side answers with, on the
+/// same terms.
+pub mod connection_records_wire;
+
 /// The published instance-type catalog entries, on the same terms.
 pub mod instance_type_records_wire;
 

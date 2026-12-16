@@ -264,11 +264,12 @@ impl Connection {
             connection_id: Some(self.connection_id.clone()),
             connection_status: Some(InboundConnectionStatus {
                 status_code: Some(self.inbound_status().to_string()),
-                // "Information about the connection": carried only where the status
-                // has something to say the code does not, exactly as the source
-                // owner's view carries it ([`Connection::to_outbound`]). Where there
-                // is nothing to say the member is absent, never a rendering of its
-                // own absence.
+                // "Information about the connection": the detail where the status has
+                // something to say the code does not, exactly as the source owner's view
+                // carries it ([`Connection::to_outbound`]). The member is REPORTED whatever
+                // the status holds — as an explicit null where there is nothing to say —
+                // which the answers carrying this record are what write
+                // ([`crate::service::types_local::connection_records_wire`]).
                 message: self.status_message.clone(),
             }),
             connection_mode: Some(self.connection_mode.clone()),

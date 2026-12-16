@@ -50,6 +50,10 @@
 /// this service, recorded in the account's event history where CloudTrail's `LookupEvents`
 /// reads it.
 pub mod management_events;
+
+/// The idempotency token every create of this service is SERVED only with
+/// ([`idempotency_token`]): the model leaves the member optional, and the service requires it.
+pub mod idempotency_token;
 mod request_input;
 mod unapplied_patterns;
 mod validation;

@@ -137,7 +137,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for RejectInboundConnection<Eng>
 {
     type Input = RejectInboundConnectionInput;
-    type Output = RejectInboundConnectionOutput;
+    type Output = crate::service::types_local::connection_records_wire::RejectInboundConnectionAnswer;
     type Error = RejectInboundConnectionError;
 
     const NAME: &'static str = "RejectInboundConnection";
@@ -182,9 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled refusal. Decided from the status the INBOUND view reports, which is
         // the view this caller has of the connection.
         if inbound_decision_in_force(connection.inbound_status(), InboundDecision::Refused) {
-            return Ok(RejectInboundConnectionOutput {
-                connection: Some(connection.to_inbound()),
-            });
+            return Ok(
+                crate::service::types_local::connection_records_wire::RejectInboundConnectionAnswer(
+                    RejectInboundConnectionOutput {
+                        connection: Some(connection.to_inbound()),
+                    },
+                ),
+            );
         }
         if connection.inbound_status() != CONNECTION_STATUS_PENDING_ACCEPTANCE {
             let status = connection.inbound_status().to_string();
@@ -215,8 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Answered from the STORED record, through the same projection the inbound
         // report describes it with, so this answer and a later read of the connection
         // cannot disagree.
-        Ok(RejectInboundConnectionOutput {
-            connection: Some(connection.to_inbound()),
-        })
+        Ok(
+            crate::service::types_local::connection_records_wire::RejectInboundConnectionAnswer(
+                RejectInboundConnectionOutput {
+                    connection: Some(connection.to_inbound()),
+                },
+            ),
+        )
     }
 }

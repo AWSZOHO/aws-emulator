@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DeleteInboundConnection<Eng>
 {
     type Input = DeleteInboundConnectionInput;
-    type Output = DeleteInboundConnectionOutput;
+    type Output = crate::service::types_local::connection_records_wire::DeleteInboundConnectionAnswer;
     type Error = DeleteInboundConnectionError;
 
     const NAME: &'static str = "DeleteInboundConnection";
@@ -220,8 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Answered from the STORED record, through the same projection the inbound
         // report describes it with, so this answer and a later read of the connection
         // cannot disagree.
-        Ok(DeleteInboundConnectionOutput {
-            connection: Some(connection.to_inbound()),
-        })
+        Ok(
+            crate::service::types_local::connection_records_wire::DeleteInboundConnectionAnswer(
+                DeleteInboundConnectionOutput {
+                    connection: Some(connection.to_inbound()),
+                },
+            ),
+        )
     }
 }

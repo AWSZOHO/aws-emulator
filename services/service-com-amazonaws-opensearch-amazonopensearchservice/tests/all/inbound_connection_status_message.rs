@@ -11,10 +11,13 @@
 //!
 //! RULE: a connection status's `Message` is the information the service HAS about that
 //! status beyond its code ("Information about the connection"); where the service has
-//! none the member is absent from the answer, never filled with a rendering of its own
-//! absence. The member is optional in the model (`InboundConnectionStatus$Message` and
+//! none it adds nothing, and never a rendering of its own absence. The destination owner's
+//! view — `InboundConnectionStatus` — REPORTS the member whatever the status holds, as an
+//! explicit null where there is nothing to add, so a client reading it to decide whether a
+//! status carries detail always finds it; the source owner's view omits it where it adds
+//! nothing. The member is optional in the model (`InboundConnectionStatus$Message` and
 //! `OutboundConnectionStatus$Message` target `ConnectionStatusMessage`, neither
-//! required nor defaulted), so absence is how "nothing to add" is reported, and both
+//! required nor defaulted), and both
 //! views of one connection report the one record's information.
 //!
 //! The rule is asserted in both directions and over a SET of inputs:
@@ -25,7 +28,10 @@
 //!   projects a status (the two reports, the accept, the reject and the delete), a
 //!   connection the service has nothing to say about carries no `Message` at all;
 //! * a connection the service DOES have something to say about — one whose validation
-//!   failed — reports that information verbatim.
+//!   failed — reports that information verbatim;
+//! * and over every operation of the destination owner's side — the report, the accept, the
+//!   reject and the delete — the `Message` member is PRESENT in the answer whatever the
+//!   status holds, carrying null where there is nothing to add.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -198,6 +204,86 @@ async fn a_status_the_service_has_nothing_to_say_about_carries_no_message() {
         "DescribeInboundConnections(the deleted connection, at rest)",
     )
     .await;
+}
+
+#[tokio::test]
+async fn an_inbound_status_reports_its_message_member_whatever_the_status_holds() {
+    let emulator = Emulator::new();
+    for domain in ["present-source", "present-destination"] {
+        created_domain(&emulator, domain).await;
+    }
+
+    // Two connections, so every operation of the destination owner's side is driven: the
+    // report of a connection waiting to be decided, the accept and the delete of one, and the
+    // reject of the other.
+    let accepted = connect(
+        &emulator,
+        "msg-present-accepted",
+        "present-source",
+        "present-destination",
+    )
+    .await;
+    let refused = connect(
+        &emulator,
+        "msg-present-refused",
+        "present-source",
+        "present-destination",
+    )
+    .await;
+    for (id, case) in [
+        (&accepted, "the connection to be accepted"),
+        (&refused, "the connection to be refused"),
+    ] {
+        awaited_status(
+            &emulator,
+            id,
+            CONNECTION_STATUS_PENDING_ACCEPTANCE,
+            &format!("DescribeInboundConnections({case}, waiting to be decided)"),
+        )
+        .await;
+        let connection = inbound_view(&emulator, id)
+            .await
+            .unwrap_or_else(|| panic!("case {case}: the connection must have an inbound view"));
+        assert_reports_the_member(&connection, case);
+    }
+
+    // The three calls that answer with ONE connection, each read the same way.
+    let decided: [(&str, Value); 3] = [
+        (
+            "AcceptInboundConnection",
+            accept(&emulator, &accepted).await.body,
+        ),
+        (
+            "RejectInboundConnection",
+            reject(&emulator, &refused).await.body,
+        ),
+        (
+            "DeleteInboundConnection",
+            delete_inbound(&emulator, &accepted).await.body,
+        ),
+    ];
+    for (case, body) in decided {
+        assert_reports_the_member(&body["Connection"], case);
+    }
+}
+
+/// Assert `connection`'s status carries the `Message` member at all — present in the answer,
+/// whatever it holds — and that a status the service has nothing to add to carries it as an
+/// explicit null rather than as a value.
+fn assert_reports_the_member(connection: &Value, case: &str) {
+    let status = connection["ConnectionStatus"]
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case}: expected a ConnectionStatus, got {connection:?}"));
+    assert!(
+        status.contains_key("Message"),
+        "case {case}: the status must report its Message member whatever it holds, got {status:?}"
+    );
+    let message = &status["Message"];
+    assert!(
+        message.is_null(),
+        "case {case}: the service has nothing to add to this status, so the member carries \
+         null, got {message:?}"
+    );
 }
 
 #[tokio::test]

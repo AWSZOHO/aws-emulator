@@ -552,8 +552,8 @@ async fn list_attached_group_policies_refuses_a_marker_it_did_not_issue() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {token:?}: expected ValidationError, got {:?}",
+            "InvalidInput",
+            "case {token:?}: expected InvalidInput, got {:?}",
             error_code(&body)
         );
     }

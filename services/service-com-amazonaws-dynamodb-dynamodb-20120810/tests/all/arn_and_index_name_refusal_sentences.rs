@@ -16,10 +16,11 @@
 //!    the value echoed. A WELL-FORMED, in-scope ARN naming nothing is the lookup miss each
 //!    operation models instead, so the sentence is about the value's FORM and nothing else.
 //!    The member that takes a TABLE's ARN carries NOTHING at no characters at all, which is
-//!    the one value its declared `@length` minimum turns down
+//!    also the one value its declared `@length` minimum turns down
 //!    (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives `@length`
-//!    1..1024): there is no ARN text to resolve, so that minimum answers for it as the
-//!    validating walk's own clause, which is the one length this rule does not cover.
+//!    1..1024): WHICH of the two answers for that one value follows the operation — the two
+//!    listings over a table's tasks state the walk's own clause about that minimum, and the
+//!    export states its resolution's sentence as it does at every other length.
 //! 2. The last segment of a backup's ARN is a backup ID — the instant the backup was
 //!    requested, a hyphen and a hexadecimal suffix, the form `CreateBackup` mints — so a
 //!    value of any other shape names no backup that could ever exist and earns rule 1's
@@ -182,21 +183,28 @@ async fn an_arn_addressed_member_is_refused_by_its_own_sentence_at_every_length(
         }
     }
 
-    // The one length the resolution does NOT answer for: a member that carries no characters
-    // at all carries no ARN to resolve, and no characters is the one value the `@length`
-    // minimum the member declares turns down — so the clause about that minimum is what the
-    // request earns, with the member path the validating walk reports and the empty value
-    // quoted.
+    // The one length the resolution's sentence is not what every one of these operations
+    // answers with: a member that carries no characters at all is also the one value the
+    // `@length` minimum the member declares turns down, and the two LISTINGS over a table's
+    // tasks state the clause about that minimum for it — with the member path the validating
+    // walk reports and the empty value quoted — while the EXPORT states its own resolution's
+    // sentence, as it does for every other value that is no table ARN.
     let empty_table_arn = format!(
         "1 validation error detected: Value '' at 'tableArn' failed to satisfy constraint: {}",
         "Member must have length greater than or equal to 1"
     );
+    // The operations of this set that hold the empty value to that declared minimum.
+    const FLOOR_ADDRESSED: &[&str] = &["ListExports", "ListImports"];
     for operation in TABLE_ARN_ADDRESSED {
         let case = "a TableArn of no characters";
         let stated = refusal(&router, case, operation, addressing(operation, "")).await;
+        let expected = match FLOOR_ADDRESSED.contains(operation) {
+            true => empty_table_arn.clone(),
+            false => INVALID_TABLE_ARN.to_string(),
+        };
         assert_eq!(
-            stated, empty_table_arn,
-            "case {case:?} ({operation}): expected the declared minimum's clause, got {stated:?}"
+            stated, expected,
+            "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"
         );
     }
 }

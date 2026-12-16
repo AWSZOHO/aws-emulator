@@ -4,20 +4,21 @@
 //! file into an asset.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document` and the one member this service
-//! maintains in it — `mimeType` — is the generic media type of the FORM the file's content was
-//! stored in: text is the markdown this plane's assets are authored in, opaque bytes are a
-//! binary stream. Neither the suffix of the path the file is stored under nor the syntax its
-//! content happens to parse as re-types it, and a media type the caller wrote into the file's
-//! own metadata document is their declaration and is served unchanged.
+//! maintains in it — `mimeType` — is the media type the file's own NAME identifies, falling
+//! back on the generic media type of the FORM the content was stored in (text is the markdown
+//! this plane's assets are authored in, opaque bytes are a binary stream) only where the name
+//! identifies none. The syntax the
+//! content happens to parse as never re-types it, and a media type the caller wrote into the
+//! file's own metadata document is their declaration and is served unchanged.
 //!
 //! What this suite adds to the other media-type suites is the AXIS the rule has to hold over
 //! here: the write a file arrived through. Every row stores its file through a different one —
 //! the content a `CreateAsset` carries, a `CreateAssetFile`, an `UpdateAssetFile` that rewrites
 //! one, the content an `UpdateAsset` replaces, and an entry of a zip bundle an asset's content
 //! arrived as — and every row stores it under a name whose suffix the IANA media-type registry
-//! publishes a DIFFERENT type for, so a write path that typed the file by its name could not
-//! pass. Each row is read back through `GetAssetFile` and through the `ListAssetFiles` summary,
-//! which must agree.
+//! publishes a type for, so a write path that typed the file by the form its content arrived
+//! in could not pass. Each row is read back through `GetAssetFile` and through the
+//! `ListAssetFiles` summary, which must agree.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -39,8 +40,8 @@ const AUTHORIZATION: &str = concat!(
 );
 
 /// A media type a CALLER may declare for a file of their own (IANA `text/plain`), which this
-/// service maintains for no stored file — so a file reporting it can only be reporting the
-/// caller's own document.
+/// service maintains for none of the files stored below — none of their names publishes it —
+/// so a file reporting it can only be reporting the caller's own document.
 const DECLARED_PLAIN_TEXT: &str = "text/plain";
 
 /// One emulator: a single shared engine behind the production router.
@@ -161,7 +162,8 @@ struct WriteRow {
     case: &'static str,
     written_by: WrittenBy,
     /// The path the file is stored at. Every one of them carries a suffix the IANA
-    /// media-type registry publishes a type for, and that type is never what the row expects.
+    /// media-type registry publishes a type for, and that type is what the row expects unless
+    /// the write declared one of its own.
     path: &'static str,
     /// The `AssetFileBody` the content travels in.
     content: Value,
@@ -185,7 +187,7 @@ fn rows() -> Vec<WriteRow> {
             path: "data.json",
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            expected: MEDIA_TYPE_MARKDOWN,
+            expected: "application/json",
         },
         WriteRow {
             case: "the file plane's create, as text at a JSON name",
@@ -193,7 +195,7 @@ fn rows() -> Vec<WriteRow> {
             path: "config/settings.json",
             content: json!({"text": "{\"replicas\": 2}"}),
             described: None,
-            expected: MEDIA_TYPE_MARKDOWN,
+            expected: "application/json",
         },
         WriteRow {
             case: "the file plane's create, as opaque bytes at an image name",
@@ -201,7 +203,7 @@ fn rows() -> Vec<WriteRow> {
             path: "images/pixels.png",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            expected: MEDIA_TYPE_OCTET_STREAM,
+            expected: "image/png",
         },
         WriteRow {
             case: "an update that rewrites a text file as bytes, at a markdown name",
@@ -209,7 +211,7 @@ fn rows() -> Vec<WriteRow> {
             path: "docs/rewritten.md",
             content: json!({"bytes": "BAUGBw=="}),
             described: None,
-            expected: MEDIA_TYPE_OCTET_STREAM,
+            expected: MEDIA_TYPE_MARKDOWN,
         },
         WriteRow {
             case: "an update that replaces an asset's content, as text at an image name",
@@ -217,7 +219,7 @@ fn rows() -> Vec<WriteRow> {
             path: "replaced.png",
             content: json!({"text": "# replaced"}),
             described: None,
-            expected: MEDIA_TYPE_MARKDOWN,
+            expected: "image/png",
         },
         WriteRow {
             case: "an entry of the bundle an asset's content arrived as, at a JSON name",
@@ -225,7 +227,7 @@ fn rows() -> Vec<WriteRow> {
             path: "bundled/entry.json",
             content: json!({"text": "{\"bundled\": true}"}),
             described: None,
-            expected: MEDIA_TYPE_OCTET_STREAM,
+            expected: "application/json",
         },
         WriteRow {
             case: "the file plane's create, with a media type the caller declared",
@@ -419,26 +421,37 @@ async fn create_skill_asset(router: &MultiServiceRouter, space: &str, case: &str
     minted_asset(case, &created)
 }
 
-/// RULE: the `mimeType` this service maintains for a stored asset file is the generic media
-/// type of the FORM its content was stored in — text is the markdown this plane's assets are
-/// authored in, opaque bytes are a binary stream — whatever the file is named and whatever its
-/// content parses as, and a media type the caller declared in the file's own metadata document
+/// RULE: the `mimeType` this service maintains for a stored asset file is the media type the
+/// file's own NAME identifies — falling back on the generic media type of the FORM its content
+/// was stored in only where the name identifies none — whatever its content parses as, and a
+/// media type the caller declared in the file's own metadata document
 /// is served unchanged. The write a file arrived through does not change any of that.
 #[tokio::test]
-async fn every_write_path_reports_the_form_its_content_is_held_in() {
+async fn every_write_path_reports_the_media_type_its_name_identifies() {
     let router = new_router();
     let space = create_space(&router, "media-type-across-write-paths").await;
 
     for row in rows() {
         let case = row.case;
-        // The rows are discriminating: the media type the registry publishes for each row's
-        // suffix is not the media type the row expects, so a service reading the name would
-        // fail the row.
+        // The rows are discriminating along the OTHER axis these suites could be answered
+        // from: no row's expected type is the generic type of the form its content was stored
+        // in, so a write path that typed the file by that form would fail the row.
         assert_ne!(
-            registry_media_type_of_path(row.path),
-            Some(row.expected),
-            "case {case:?}: the name {:?} publishes the very type the row expects, so the row \
-             cannot tell a name reader apart",
+            row.expected,
+            if row.content.get("text").is_some() {
+                MEDIA_TYPE_MARKDOWN
+            } else {
+                MEDIA_TYPE_OCTET_STREAM
+            },
+            "case {case:?}: the row expects the very type the stored form would answer, so it \
+             cannot tell a form reader apart"
+        );
+        // And every row's name publishes a type, so each is answered from the name rather
+        // than from the fallback.
+        assert!(
+            registry_media_type_of_path(row.path).is_some(),
+            "case {case:?}: the name {:?} publishes no media type, so the row cannot show the \
+             name being read",
             row.path
         );
 

@@ -189,7 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeInboundConnections<Eng>
 {
     type Input = DescribeInboundConnectionsInput;
-    type Output = DescribeInboundConnectionsOutput;
+    // Answered as [`DescribeInboundConnectionsAnswer`], so every listed connection's
+    // `ConnectionStatus.Message` is written whatever the status holds — the detail where
+    // there is one, an explicit null where there is none
+    // ([`crate::service::types_local::connection_records_wire`]).
+    type Output = crate::service::types_local::connection_records_wire::DescribeInboundConnectionsAnswer;
     type Error = DescribeInboundConnectionsError;
 
     const NAME: &'static str = "DescribeInboundConnections";
@@ -266,20 +270,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let end = start.saturating_add(page_size).min(matching.len());
 
-        Ok(DescribeInboundConnectionsOutput {
-            connections: Some(
-                matching[start..end]
-                    .iter()
-                    .map(|connection| connection.to_inbound())
-                    .collect(),
+        Ok(
+            crate::service::types_local::connection_records_wire::DescribeInboundConnectionsAnswer(
+                DescribeInboundConnectionsOutput {
+                    connections: Some(
+                        matching[start..end]
+                            .iter()
+                            .map(|connection| connection.to_inbound())
+                            .collect(),
+                    ),
+                    // "When nextToken is returned, there are more results available": the
+                    // token is the next connection in the set, and there is none once this
+                    // page ended the set.
+                    next_token: matching
+                        .get(end)
+                        .map(|connection| connection.connection_id.clone()),
+                },
             ),
-            // "When nextToken is returned, there are more results available": the
-            // token is the next connection in the set, and there is none once this
-            // page ended the set.
-            next_token: matching
-                .get(end)
-                .map(|connection| connection.connection_id.clone()),
-        })
+        )
     }
 }
 

@@ -9,8 +9,8 @@
 //! the member declares, and refused `400` `InvalidInputException` outside them, in AWS's
 //! constraint envelope naming the member, quoting the value as submitted and stating each
 //! requirement it broke. A request that states the member NOT AT ALL states no value for those
-//! constraints to hold, and is SERVED — the member is optional in the model
-//! (`crate::a_call_omitting_the_idempotency_token_is_served` spans that half). Every refusal
+//! constraints to hold, and is refused for the parameter itself, in this service's own sentence
+//! for it (`crate::an_idempotency_token_is_required` spans that half). Every refusal
 //! here is decided from the request alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
@@ -27,7 +27,7 @@
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over
+//!   (`crate::an_idempotency_token_is_required` spans the omitted half over
 //!   every call that takes it, the rotation of a webhook credential included);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
@@ -49,6 +49,8 @@ use crate::modelled_input_refusal::{
     INVALID_INPUT_EXCEPTION,
 };
 
+use eventsv2::service::idempotency_token::CLIENT_TOKEN_REQUIRED;
+
 /// The status a refusal is served on: `InvalidInputException`'s own `@httpError(400)`.
 const INVALID_INPUT_STATUS: u16 = 400;
 
@@ -66,6 +68,10 @@ enum Answer {
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
+    /// The member is stated NOT AT ALL: the call requires the parameter and is refused for it,
+    /// in this service's own sentence rather than in a constraint envelope — the request
+    /// carried no value for a constraint to be stated about.
+    Required,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -86,11 +92,12 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The member stated not at all: the model tags it `@idempotencyToken` and leaves it
-            // optional, so there is no value for the member's constraints to hold and the call
-            // is served, idempotent on nothing it could have replayed.
+            // optional, and the service requires it of the calls that declare it, so there is no
+            // value for the member's constraints to hold and the call is refused for the
+            // parameter.
             case: "the member omitted",
             token: None,
-            answer: Answer::Served,
+            answer: Answer::Required,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -174,6 +181,17 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
                 Some(&constraint_envelope(clauses)),
+            );
+            false
+        }
+        Answer::Required => {
+            assert_refused(
+                case,
+                status,
+                body,
+                INVALID_INPUT_STATUS,
+                INVALID_INPUT_EXCEPTION,
+                Some(CLIENT_TOKEN_REQUIRED),
             );
             false
         }

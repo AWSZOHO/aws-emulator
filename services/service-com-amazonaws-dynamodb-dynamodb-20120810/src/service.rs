@@ -840,7 +840,8 @@ fn masks_other_members_with_the_selector(operation: &str) -> bool {
         .is_ok()
 }
 
-/// The operations whose refusals are NOT AGGREGATED: a refusal about one member states that
+/// The operations whose refusals are NOT AGGREGATED for the members named in
+/// [`UNAGGREGATED_REFUSAL_MEMBERS`]: a refusal about one such member states that
 /// member's clause BARE, outside the `<N> validation error(s) detected: ` envelope every other
 /// operation of this service counts its clauses in.
 ///
@@ -864,9 +865,54 @@ fn masks_other_members_with_the_selector(operation: &str) -> bool {
 /// `unaggregated_refusal_operations_are_sorted` pins.
 const UNAGGREGATED_REFUSAL_OPERATIONS: &[&str] = &["SearchVectors"];
 
+/// The members an [`UNAGGREGATED_REFUSAL_OPERATIONS`] operation states a clause about bare.
+///
+/// The member the search ADDRESSES its index by is the one observed stated that way; the
+/// constraints the model declares on the search's own parameters — the `@length` of the vector
+/// the search is run with and the `@range` of the number of neighbours it asks for
+/// (`smithy_query(query="operation", operation="SearchVectors")` gives `SearchVector` a
+/// `@length` 1..4096 and `TopK` a `@range` 1..1000) — are counted in the envelope like every
+/// other declared bound of this service. The leaf of the member path is what is matched, so an
+/// entry answers for the member wherever in the input it is declared.
+const UNAGGREGATED_REFUSAL_MEMBERS: &[&str] = &["indexName"];
+
+/// Whether a clause about the member at `path` is one such operation states bare
+/// ([`UNAGGREGATED_REFUSAL_MEMBERS`]).
+fn states_this_member_unaggregated(path: &str) -> bool {
+    path.rsplit('.')
+        .next()
+        .is_some_and(|leaf| UNAGGREGATED_REFUSAL_MEMBERS.contains(&leaf))
+}
+
 /// Whether `operation` states such a clause bare.
 fn states_refusals_unaggregated(operation: &str) -> bool {
     UNAGGREGATED_REFUSAL_OPERATIONS
+        .binary_search(&operation)
+        .is_ok()
+}
+
+/// The operations that refuse a member taking a TABLE's ARN which the request carries NO
+/// characters for by the `@length` MINIMUM the model declares on it
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives `@length`
+/// 1..1024), stated as the validating walk's own clause about the member, rather than by that
+/// member's own ARN resolution.
+///
+/// The two LISTINGS over a table's tasks are such operations: the value of no characters is the
+/// one value that declared minimum turns down, and they are observed to state its clause for it
+/// (`Value '' at 'tableArn' failed to satisfy constraint: Member must have length greater than
+/// or equal to 1`). The EXPORT reads the same member as the ARN of the table it is to run on,
+/// and answers its own resolution's sentence for a value of no characters as for any other value
+/// that is no table ARN — one kind of member, two readings, which is why the difference is
+/// recorded per operation here rather than derived from the ARN rule they share.
+/// `tests/all/arn_and_index_name_refusal_sentences.rs` reads the two readings back side by side.
+///
+/// Sorted, which [`states_the_table_arn_floor`] relies on for `binary_search` and
+/// `table_arn_floor_operations_are_sorted` pins.
+const DECLARED_FLOOR_TABLE_ARN_OPERATIONS: &[&str] = &["ListExports", "ListImports"];
+
+/// Whether `operation` holds a table ARN of no characters to the member's declared minimum.
+fn states_the_table_arn_floor(operation: &str) -> bool {
+    DECLARED_FLOOR_TABLE_ARN_OPERATIONS
         .binary_search(&operation)
         .is_ok()
 }
@@ -1551,6 +1597,10 @@ struct ClauseForms {
     /// the `<N> validation error(s) detected: ` envelope that counts clauses
     /// ([`UNAGGREGATED_REFUSAL_OPERATIONS`]).
     states_refusals_unaggregated: bool,
+    /// Whether this operation refuses a member taking a TABLE's ARN that the request carries
+    /// NO characters for by the declared `@length` minimum of that member rather than by its
+    /// own ARN resolution ([`DECLARED_FLOOR_TABLE_ARN_OPERATIONS`]).
+    states_the_table_arn_floor: bool,
     /// Whether this operation's own check of the table-naming selector answers a value past
     /// the MAXIMUM that member declares as well as one below its minimum
     /// ([`SELECTOR_CEILING_OPERATIONS`]).
@@ -1630,6 +1680,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
     let masks_the_name_form = masks_the_name_form(operation);
     let selector_masks_other_members = masks_other_members_with_the_selector(operation);
     let states_refusals_unaggregated = states_refusals_unaggregated(operation);
+    let states_the_table_arn_floor = states_the_table_arn_floor(operation);
     let states_the_selector_ceiling = states_the_selector_ceiling(operation);
     CLAUSE_FORMS
         .iter()
@@ -1643,6 +1694,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 masks_the_name_form,
                 selector_masks_other_members,
                 states_refusals_unaggregated,
+                states_the_table_arn_floor,
                 states_the_selector_ceiling,
             },
             |(_, stated, otherwise)| ClauseForms {
@@ -1653,6 +1705,7 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 masks_the_name_form,
                 selector_masks_other_members,
                 states_refusals_unaggregated,
+                states_the_table_arn_floor,
                 states_the_selector_ceiling,
             },
         )
@@ -1828,6 +1881,17 @@ fn served_states_unusable_table_name_clause() -> bool {
 /// answer every operation that list does not name gives.
 fn served_states_unaggregated_refusals() -> bool {
     served_clause_form().states_refusals_unaggregated
+}
+
+/// Whether the operation this task is serving holds a member taking a TABLE's ARN that the
+/// request carries no characters for to the `@length` minimum the model declares on it
+/// ([`DECLARED_FLOOR_TABLE_ARN_OPERATIONS`]). Absent altogether is a refusal raised outside an
+/// operation's run, where the member's own resolution is what words it — the answer every
+/// operation that list does not name gives.
+fn served_states_the_table_arn_floor() -> bool {
+    SERVED_CLAUSE_FORM
+        .try_with(|form| form.states_the_table_arn_floor)
+        .unwrap_or(false)
 }
 
 /// The clauses the `TableName` of the request this task is serving earns for breaking the
@@ -2753,23 +2817,19 @@ impl SelfWordedMember {
     /// MODEL declares on the member answers instead.
     ///
     /// The member that takes a TABLE's ARN and nothing else resolves the TEXT the request
-    /// sent: it reads the `arn:` prefix, the fields behind it and the table they name. A
-    /// request that carries NO characters for it sent no such text — and the value of no
-    /// characters is the one value that member's declared `@length` minimum turns down
+    /// sent: it reads the `arn:` prefix, the fields behind it and the table they name, and a
+    /// request that carries NO characters for it sent no such text, which is the one value
+    /// that member's declared `@length` minimum turns down as well
     /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives `@length`
-    /// 1..1024) — so what refuses it is that declared minimum, stated as the validating walk's
-    /// own clause about the member. Every value the member CAN carry reaches the resolution,
-    /// which is what words its refusal.
-    ///
-    /// Only that member, because the other ARN-resolved members are observed to state their
-    /// resolution's sentence for a value of no characters too
-    /// (`tests/all/arn_and_index_name_refusal_sentences.rs` reads the table member's rows back
-    /// beside the backup and export members', `tests/all/bulk_operation_management.rs` the
-    /// bulk-operation member and `tests/all/restore_source_table_arn_is_read_as_an_arn.rs` the
-    /// restore's source) — one kind of member, two readings, which is why the difference is
-    /// recorded per member here rather than derived from the ARN rule they share.
+    /// 1..1024). Which of the two answers for it follows the OPERATION served
+    /// ([`DECLARED_FLOOR_TABLE_ARN_OPERATIONS`]): the listings over a table's tasks state that
+    /// declared minimum's clause, and every other operation — the export that runs on the
+    /// table the member names among them — states the resolution's own sentence, as the other
+    /// ARN-resolved members do for a value of no characters.
     fn resolves(&self, submitted: &str) -> bool {
-        !submitted.is_empty() || !matches!(self, Self::TableArn)
+        !submitted.is_empty()
+            || !matches!(self, Self::TableArn)
+            || !served_states_the_table_arn_floor()
     }
 
     /// The whole message the refusal of this member carries: the sentence that member's own
@@ -3063,12 +3123,16 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // by the operations that state such a clause bare ([`BARE_CLAUSE_OPERATIONS`]), and
     // inside the envelope by every other operation. Anything else — a bound the
     // validating walk found, or several members at once — is stated inside the envelope
-    // whichever operation was served, EXCEPT on the operations whose refusals are not
-    // aggregated at all ([`UNAGGREGATED_REFUSAL_OPERATIONS`]).
+    // whichever operation was served, EXCEPT a clause about one of the members the operations
+    // whose refusals are not aggregated state bare ([`UNAGGREGATED_REFUSAL_OPERATIONS`],
+    // [`UNAGGREGATED_REFUSAL_MEMBERS`]).
     if let [clause] = clauses.as_slice() {
         if (all_service_checked_enums(violations) && served_states_clause_bare())
             || all_bare_enum_members(violations, &enums.bare)
-            || served_states_unaggregated_refusals()
+            || (served_states_unaggregated_refusals()
+                && reported
+                    .iter()
+                    .all(|violation| states_this_member_unaggregated(&violation.path)))
         {
             return Some(clause.clone());
         }
@@ -3209,13 +3273,11 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // SCHEMA's clauses first — so one over-long attribute name, which breaks a bound in both
     // lists, is reported under the key schema before the definitions. Named by the two LIST
     // members, so a clause about one of their elements is ordered by the list it belongs to
-    // whichever position and member inside the element it is about — and wherever the
-    // declaration stands, the table-creation parameters an IMPORT declares its table with
-    // included, where the two lists are reported under
-    // `tableCreationParameters.globalSecondaryIndexes.<i>.member.keySchema…` and
-    // `tableCreationParameters.attributeDefinitions.<i>.member.attributeName`
-    // (`smithy_query(query="shape",
-    // shape="com.amazonaws.dynamodb#TableCreationParameters")` declares the same two lists).
+    // whichever position and member inside the element it is about. The table-creation
+    // parameters an IMPORT declares its table with carry the same two lists
+    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableCreationParameters")`)
+    // and are stated in an order of their own, which is why that operation has its own row
+    // ([`OPERATION_STATED_ORDERS`]) and is matched ahead of this table.
     &["keySchema", "attributeDefinitions"],
 ];
 
@@ -3259,6 +3321,25 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
     ("PutItem", &["item", "tableName"]),
     ("DeleteItem", &["key", "tableName"]),
+    // The table-creation parameters an IMPORT declares its table with, whose two attribute-name
+    // lists the shape declares as `AttributeDefinitions` then `KeySchema` and whose secondary
+    // indexes it declares last (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#TableCreationParameters")`): the import states a clause
+    // about an index's OWN key schema first, then the definitions', then the declaration's own
+    // key schema — so one over-long attribute name in an index's key schema is reported before
+    // the definitions', while one in the declaration's key schema is reported after them. The
+    // table CREATE states the same two lists the other way round ([`STATED_MEMBER_ORDERS`]'s
+    // declaration entry), which is why the order is recorded per operation here. Named by the
+    // LIST members, so a clause about one of their elements is ordered by the list it belongs
+    // to whichever position and member inside the element it is about.
+    (
+        "ImportTable",
+        &[
+            "globalSecondaryIndexes",
+            "attributeDefinitions",
+            "keySchema",
+        ],
+    ),
 ];
 
 /// The order `operation` states its own members in, or `None` for an operation with no row:

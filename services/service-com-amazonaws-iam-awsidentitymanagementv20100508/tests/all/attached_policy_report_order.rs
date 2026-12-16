@@ -514,8 +514,8 @@ async fn a_marker_from_another_identity_is_refused() {
             );
             assert_eq!(
                 crate::user_lifecycle::error_code(&body),
-                "ValidationError",
-                "case {}/{token:?}: expected ValidationError, got {:?}",
+                "InvalidInput",
+                "case {}/{token:?}: expected InvalidInput, got {:?}",
                 kind.label,
                 crate::user_lifecycle::error_code(&body)
             );

@@ -52,16 +52,16 @@
 //! states only what the model requires, each value inside its declared constraints, is
 //! delegated to the handler whatever else it omits.
 //!
-//! That holds for the idempotency token in particular (`ClientToken`, `@idempotencyToken`),
-//! which this service once refused a request for omitting. The model marks that member
-//! optional and documents "The SDK generates one automatically when the field is omitted", so
-//! a request reaching this service without it is a request the service serves: the call is
-//! simply idempotent on nothing, and the create it carries mints its resource once, exactly as
-//! a create under a token never seen before does. A request stating a value the member cannot
-//! carry — outside its `@length` 1..64 or its `@pattern` — is still refused by the member's
-//! OWN constraints, in the constraint envelope every other bad value is stated in. The token a
-//! request DOES state is read once, by the handlers, where it decides replay
-//! (`crate::state::idempotency_token_of`).
+//! That leaves the idempotency token (`ClientToken`, `@idempotencyToken`) to the calls that
+//! declare it: the model marks the member optional and documents "The SDK generates one
+//! automatically when the field is omitted", so this door states nothing about a request that
+//! omits it, and a request stating a value the member cannot carry — outside its `@length`
+//! 1..64 or its `@pattern` — is refused by the member's OWN constraints, in the constraint
+//! envelope every other bad value is stated in. The service nevertheless requires the token:
+//! a call whose input declares it and whose request states none is refused for that parameter
+//! by the call itself, ahead of every resource the request names
+//! ([`super::idempotency_token`]). The token a request DOES state is read once more by the
+//! handlers, where it decides replay (`crate::state::idempotency_token_of`).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -361,7 +361,8 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     }
     // Every operation the model declares, each served through the same front door, which states
     // that operation's modelled rules and nothing besides them — so a request omitting a member
-    // the input shape leaves optional, the idempotency token among them, is delegated.
+    // the input shape leaves optional is delegated, and the idempotency token a create requires
+    // of its own accord is what that create answers for ([`super::idempotency_token`]).
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

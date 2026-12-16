@@ -4,8 +4,10 @@
 //! the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **a create this service's model accepts is SERVED — 200 carrying the
-//! whole minted bus — whatever other optional members the request states or omits, the
-//! idempotency token among them; the 400 class of this operation is reserved for an input the
+//! whole minted bus — whatever other optional members the request states or omits, as long as
+//! it states the idempotency token this service requires of it
+//! (`crate::an_idempotency_token_is_required`); the 400 class of this operation is reserved for
+//! an input the
 //! MODEL itself refuses (`InvalidInputException`) and for a breach of the account's quota
 //! (`LimitExceededException`), and every other refusal it serves carries its own modelled
 //! status.**
@@ -22,10 +24,11 @@
 //!
 //! The rows span what the rule generalises over:
 //!
-//! * which optional members a served create states — only the member the model requires, each
-//!   of the others, the token at each published bound of its `@length` and at both ends of its
-//!   `@pattern`'s character range, and the token stated not at all (whose whole rule is
-//!   `crate::a_call_omitting_the_idempotency_token_is_served`);
+//! * which optional members a served create states — only the member the model requires beside
+//!   the token this service does, each of the others, and the token at each published bound of
+//!   its `@length` and at both ends of its `@pattern`'s character range (a create stating no
+//!   token at all is refused for the parameter, whose whole rule is
+//!   `crate::an_idempotency_token_is_required`);
 //! * the published bounds of the name grammar and of the retention period;
 //! * which CONSTRAINT a refused create breaks, over three different members and both
 //!   constraint kinds (`@length`/`@range` and `@pattern`), so the 400 is keyed to the model
@@ -89,22 +92,13 @@ const IDEMPOTENT_PARAMETER_MISMATCH_EXCEPTION: &str = "IdempotentParameterMismat
 const CONFLICT_STATUS: u16 = 409;
 
 /// A create naming `name` and stating a fresh idempotency token — the member the model
-/// declares for a retry to replay on — and nothing else: no storage
+/// declares for a retry to replay on, and which this service requires of every create
+/// ([`crate::an_idempotency_token_is_required`]) — and nothing else: no storage
 /// configuration, no description and no tags.
 fn create(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
         client_token: Some(fresh_client_token()),
-        ..Default::default()
-    }
-}
-
-/// A create naming `name` and stating no idempotency token at all, which the model leaves
-/// optional and this service therefore serves
-/// ([`crate::a_call_omitting_the_idempotency_token_is_served`]).
-fn create_stating_no_token(name: &str) -> CreateEventBusInput {
-    CreateEventBusInput {
-        name: name.to_string(),
         ..Default::default()
     }
 }
@@ -156,13 +150,6 @@ fn accepted_rows() -> Vec<Accepted> {
                 client_token: Some("!~".to_string()),
                 ..create("token-at-the-grammar-ends")
             },
-            retention: DEFAULT_RETENTION,
-        },
-        Accepted {
-            // The member the model leaves optional and documents the SDK filling in: a create
-            // stating it not at all is served and mints its bus, idempotent on nothing.
-            case: "stating no idempotency token at all",
-            request: create_stating_no_token("no-token-at-all"),
             retention: DEFAULT_RETENTION,
         },
         Accepted {

@@ -3629,12 +3629,14 @@ pub fn decode_marker(scope: &str, marker: &str) -> Option<String> {
 /// sentence, carrying nothing of the token the request supplied and nothing of the
 /// collection being paged.
 ///
-/// ONE wording, shared by every operation that takes a `Marker` and answers it under its own
-/// modelled client-input error, so a caller matching IAM's text sees the same sentence
-/// whichever of those listings it was paging: what the refusal states is that the token names
-/// no page of this service, which is the same fact in every one of them. The
-/// DELEGATION-REQUEST listing is the one that states it otherwise
-/// ([`INVALID_PAGINATION_MARKER`]).
+/// ONE wording, shared by every operation that takes a `Marker`, so a caller matching IAM's
+/// text sees the same sentence whichever of those listings it was paging: what the refusal
+/// states is that the token names no page of this service, which is the same fact in every one
+/// of them. The CODE it travels under is the operation's own: the listings of the managed
+/// policies ATTACHED to an entity answer their modelled `InvalidInputException`
+/// (`<Code>InvalidInput</Code>`) and every other listing the `<Code>ValidationError</Code>` a
+/// refused input value carries. The DELEGATION-REQUEST listing is the one that states the
+/// sentence itself otherwise ([`INVALID_PAGINATION_MARKER`]).
 pub const INVALID_MARKER: &str = "Invalid Marker.";
 
 /// The message the DELEGATION-REQUEST listing refuses a `Marker` it did not issue with, and

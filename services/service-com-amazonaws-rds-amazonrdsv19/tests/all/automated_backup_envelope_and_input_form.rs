@@ -16,7 +16,9 @@
 //! * `RestoreWindow` — "the earliest and latest time a DB instance can be restored to" — is
 //!   the backup's own structure, published whatever the backup covers, and carries NEITHER
 //!   time while the backup is still `creating` ("waiting for the first automated snapshot to
-//!   be available") rather than a span whose two ends are the same instant;
+//!   be available") rather than a span whose two ends are the same instant; once it covers a
+//!   span, that span reaches back no further than the instant the source instance was created,
+//!   which is the earliest instant the backup holds any data from;
 //! * `DBInstanceAutomatedBackupsArn` names the backup by an id of its OWN form — the `ab-`
 //!   prefix and a fixed-width token of the lowercase base32 alphabet — unique to the
 //!   backup and stable across reads;
@@ -301,13 +303,19 @@ async fn a_backup_with_nothing_to_restore_to_yet_reports_an_empty_restore_window
          {first}"
     );
 
-    // Once the instance is up, the backup covers a window — polled for, never waited out.
+    // Once the instance is up and its backup has covered a span, the backup reports the window
+    // that span is — polled for, never waited out: a backup whose published point has not moved
+    // past the instance's own creation covers nothing yet and still carries neither time.
     let query = params!["DbiResourceId" => &resource_id];
     let (reported, _) = poll_until(
         case,
-        "the backup reaching active",
+        "the backup covering a window",
         || describe_backups(&router, &query),
-        |status, body| status == 200 && optional_text(body, "Status").as_deref() == Some(ACTIVE),
+        |status, body| {
+            status == 200
+                && optional_text(body, "Status").as_deref() == Some(ACTIVE)
+                && optional_text(body, "EarliestTime").is_some()
+        },
     )
     .await;
     let backup = the_backup(case, &reported);
@@ -324,6 +332,16 @@ async fn a_backup_with_nothing_to_restore_to_yet_reports_an_empty_restore_window
         earliest < latest,
         "case {case:?}: expected EarliestTime strictly before LatestTime, got {earliest} and \
          {latest}"
+    );
+    // And the window reaches back no further than the instance itself: the backup holds no
+    // data from before the instance existed, so the retention period measured back from the
+    // published point is bounded by the instance's own creation — never a span a day wide on
+    // an instance that is seconds old.
+    let created = text(&backup, "InstanceCreateTime");
+    assert!(
+        earliest >= created,
+        "case {case:?}: expected EarliestTime no earlier than the instance's \
+         InstanceCreateTime {created}, got {earliest}"
     );
 }
 

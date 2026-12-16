@@ -326,8 +326,16 @@ fn create(
 
     // The parameter this create is idempotent ON is decided before the bus below is resolved:
     // a request stating no value that member could carry — the member left out, or a value its
-    // own constraints exclude — is refused for the parameter at this service's
-    // input-validation front door (`crate::service::validation`), from the request alone.
+    // own constraints exclude — is refused for the parameter, from the request alone
+    // ([`crate::service::idempotency_token`]).
+    if !crate::service::idempotency_token::states_a_client_token(input.client_token.as_deref()) {
+        return Err(CreateSubscriberErrorModeled::InvalidInputException(
+            InvalidInputException {
+                message: Some(crate::service::idempotency_token::CLIENT_TOKEN_REQUIRED.to_string()),
+            },
+        )
+        .into());
+    }
 
     state.settle_lifecycles(now);
 

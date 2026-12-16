@@ -39,20 +39,18 @@ pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 /// refused.
 ///
 /// The requirement here is one the ACCOUNT has to satisfy — that it hold an instance profile
-/// of that name — rather than one the request broke, and that class is recorded in the colon
-/// rendering of a refused parameter value, `Invalid parameter value for <member>:
-/// <requirement>`
-/// (`::service_common::validation_message::invalid_parameter_value`). Every other parameter
-/// value this service refuses keeps the sentence rendering it is recorded in
-/// (`::service_common::validation_message::parameter_value_mismatch`) — a modelled constraint,
+/// of that name — rather than one the request broke, and this service states it in the same
+/// SENTENCE rendering it states every other refused parameter value in, `The value supplied
+/// for parameter '<member>' is not valid. <requirement>`
+/// (`::service_common::validation_message::parameter_value_mismatch`): a modelled constraint,
 /// a document the request carried, an opaque token, and the component source
-/// ([`super::COMPONENT_URI_MEMBER`]) that resolves to nothing — so the rendering is a property
-/// of the refusal CLASS, stated where the requirement is, and not of the service. The member
+/// ([`super::COMPONENT_URI_MEMBER`]) that resolves to nothing are all recorded in it, and so is
+/// this one. The member
 /// the value arrived in is the only variable part: nothing of the name the request carried,
 /// and no id, ARN or timestamp, appears in it, and the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
-    ::service_common::validation_message::invalid_parameter_value(
+    ::service_common::validation_message::parameter_value_mismatch(
         member,
         MISSING_INSTANCE_PROFILE_REQUIREMENT,
     )
@@ -121,8 +119,9 @@ mod tests {
     use super::*;
 
     /// RULE: the refusal of a name this account holds no instance profile under states the
-    /// member the value arrived in BARE, then the requirement that value had to satisfy,
-    /// introduced by a colon — the member being the only variable part.
+    /// member the value arrived in QUOTED inside the sentence this service states a refused
+    /// parameter value in, then the requirement that value had to satisfy — the member being
+    /// the only variable part.
     #[test]
     fn the_member_is_the_only_variable_part_of_the_refusal() {
         // The member a request carries such a value in is read from the request, so the
@@ -135,7 +134,8 @@ mod tests {
         for (case, member) in rows {
             let stated = missing_instance_profile_message(member);
             let expected = format!(
-                "Invalid parameter value for {member}: {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
+                "The value supplied for parameter '{member}' is not valid. \
+                 {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
             );
             assert_eq!(
                 stated, expected,
@@ -144,8 +144,8 @@ mod tests {
             // A client recovers the refused member by splitting the fixed opening off the
             // front and the requirement off the back.
             let named = stated
-                .strip_prefix("Invalid parameter value for ")
-                .and_then(|rest| rest.split_once(": "))
+                .strip_prefix("The value supplied for parameter '")
+                .and_then(|rest| rest.split_once("' is not valid. "))
                 .map(|(named, _)| named);
             assert_eq!(
                 named,
