@@ -28,6 +28,11 @@
 //!   ([`PUBLISHED_ENUM_ORDERS`]) rather than the model's declaration order, wherever the
 //!   value sat.
 //!
+//! One class is not a difference in a clause's halves but in WHERE the clause is stated: a
+//! constraint one of a list's ELEMENTS broke is stated at the LIST member, over the element
+//! shape's whole declared constraint set, which [`super::element_clauses`] owns and
+//! [`stated_clause`] asks before any of the rules above.
+//!
 //! The one clause that KEEPS the `null` the framework writes is an absent member whose model
 //! type is a COLLECTION ([`names_a_collection`]): a list or a map has no scalar rendering, so
 //! the clause states the absence itself, where a scalar member's clause states nothing at
@@ -103,7 +108,11 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
 ///
 /// The match is on membership and size, never on position, so a model that reordered its
 /// own declaration of the same enum would still be stated in the published order.
-fn published_enum_order(allowed: &[String]) -> Option<&'static [&'static str]> {
+///
+/// Read by the clause stated at a COLLECTION member as well ([`super::element_clauses`]),
+/// whose nested set states an enumerated element's admissible values: the order belongs to
+/// the enum, so it is the same wherever the set is stated.
+pub(super) fn published_enum_order(allowed: &[String]) -> Option<&'static [&'static str]> {
     PUBLISHED_ENUM_ORDERS.iter().copied().find(|published| {
         published.len() == allowed.len()
             && published
@@ -290,7 +299,15 @@ fn enum_clause(violation: &Violation, allowed: &[String]) -> Option<String> {
 /// covers — a repeated element of a `@uniqueItems` collection — keeps the framework's own
 /// clause, and so does any clause the restating could not read the value half out of, so a
 /// renderer that worded that half differently loses the restatement rather than the clause.
+///
+/// A constraint one of a list's ELEMENTS broke is stated at the LIST member, over the
+/// element shape's whole declared set, whichever constraint the element broke
+/// ([`super::element_clauses`]) — so that grouping is asked FIRST, before the per-class
+/// rules below, which state a clause about the element itself.
 pub(super) fn stated_clause(violation: &Violation) -> String {
+    if let Some(grouped) = super::element_clauses::stated_clause(violation) {
+        return grouped;
+    }
     let stated = match &violation.kind {
         ViolationKind::MissingRequiredMember => absent_member_clause(violation),
         ViolationKind::Pattern(pattern) => pattern_clause(violation, pattern),

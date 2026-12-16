@@ -13,11 +13,15 @@
 //! * a delegation request is listed only if it has an OWNER — "if a delegation request
 //!   has no owner, even if it is assigned to a specific account, it will not be part of
 //!   the ListDelegationRequests output for that account";
-//! * `OwnerId` narrows the listing to the requests held under exactly that owner;
+//! * `OwnerId` narrows the listing to the requests held under exactly that owner, and names
+//!   that owner by ARN, so a value inside the member's published bounds that cannot be read
+//!   as an ARN, and one naming an owner of another account, are each refused before anything
+//!   is reported;
 //! * the selection is paged by `MaxItems` and `Marker` the way every IAM collection is:
 //!   each request reported exactly once across the pages, in the store's own key order,
 //!   with a `Marker` naming a POSITION rather than an entity;
-//! * a `Marker` this service did not issue is refused as an invalid input parameter;
+//! * a `Marker` this service did not issue is refused in this family's own pagination
+//!   sentence, under the code a refused input value carries;
 //! * the listing is a report: it leaves the account holding what it held.
 //!
 //! Each suite is a TABLE whose rows differ along what those rules generalise over: which
@@ -37,6 +41,11 @@ use crate::user_lifecycle::{
 };
 
 /// The owners the suite spans, each as a `(case, owner id)` row.
+///
+/// Every row names an owner of the account this emulator serves: the listing's `OwnerId`
+/// filter takes the owner's ARN against that account
+/// (`state::names_the_served_account`), so an owner of another account is a refusal row
+/// instead ([`owners_of_another_account`]).
 ///
 /// Source: `ownerIdType` on `smithy_query(query="operation",
 /// operation="ListDelegationRequests")` — length 20..2048, pattern
@@ -60,13 +69,10 @@ fn owners() -> Vec<(&'static str, String)> {
                 account_id()
             ),
         ),
-        // The published minimum length (20 characters), which a unique id rather than an
-        // ARN is the shortest owner handle at.
-        ("an owner id at the published minimum length", "AIDAOWNEREXAMPLE1234".to_string()),
         // Every character class the published pattern admits.
         (
             "the whole published alphabet",
-            "arn:aws:iam::123456789012:user/Dev_Ops+Lead=1,2.3@x-y/z".to_string(),
+            format!("arn:aws:iam::{}:user/Dev_Ops+Lead=1,2.3@x-y/z", account_id()),
         ),
     ]
 }
@@ -251,19 +257,17 @@ async fn the_owner_id_filter_selects_exactly_the_requests_held_under_that_owner(
         }
     }
 
-    // An owner the account holds no request under, and a held owner's id in the other
+    // An owner the account holds no request under, and a held owner's handle in another
     // case: both select nothing, because an owner id is a handle compared verbatim.
-    let held_owner = owners()
-        .into_iter()
-        .map(|(_, owner)| owner)
-        .next()
-        .expect("the suite spans at least one owner");
     for (case, owner) in [
         (
             "an owner nothing is held under",
             format!("arn:aws:iam::{}:user/nobody-at-all", account_id()),
         ),
-        ("a held owner in the other case", held_owner.to_uppercase()),
+        (
+            "a held owner whose resource is in another case",
+            format!("arn:aws:iam::{}:user/APPROVER", account_id()),
+        ),
     ] {
         let (status, body) = list(&router, None, &[("OwnerId", owner.as_str())]).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status}: {body}");
@@ -283,6 +287,204 @@ async fn the_owner_id_filter_selects_exactly_the_requests_held_under_that_owner(
             elements(&body, "Marker")
         );
     }
+}
+
+/// The whole sentence IAM refuses a member documented as an ARN with when the value it was
+/// given cannot be read as one: the ARN it managed to read sits between `Invalid ARN:` and
+/// `Could not be parsed!`, one space on either side, so a value nothing can be read from
+/// fills that slot with nothing. Written out rather than read from the implementation.
+const NOT_AN_ARN: &str = "Invalid ARN:  Could not be parsed!";
+
+/// The code this service answers a value whose FORM is wrong for the member it was supplied
+/// for with — the one a client branches on.
+const VALUE_REFUSAL_CODE: &str = "ValidationError";
+
+/// The whole sentence this family refuses a pagination token it did not issue with, written
+/// out rather than read from the implementation: what this suite pins is the sentence AWS
+/// answers. IAM's long-standing listings answer a different one (`Invalid Marker.`), which
+/// `tests/all/member_format_refusal_wording.rs` pins for them.
+const INVALID_PAGINATION_MARKER: &str = "Invalid pagination marker";
+
+/// The whole sentence this family refuses a listing whose `OwnerId` names an owner the
+/// calling account does not speak for with — fixed text, naming neither handle.
+const OWNER_ID_NOT_THE_CALLER: &str = "Owner ID does not match the caller";
+
+/// The owner handles that are inside `ownerIdType`'s published length and alphabet and are
+/// still not ARNs, each as a `(case, value)` row.
+///
+/// Source: `ownerIdType` (length 20..2048, pattern `^[a-zA-Z0-9:/+=,.@_-]+$`) with
+/// `DelegationRequest$OwnerId` ("ARN of the owner of this delegation request"), so every row
+/// satisfies the published bounds and misses the ARN frame in a different way: no frame at
+/// all, a frame that does not open with `arn`, and a frame with a field missing.
+fn owners_that_are_not_arns() -> Vec<(&'static str, String)> {
+    vec![
+        ("a unique id at the published minimum length", "AIDAOWNEREXAMPLE1234".to_string()),
+        ("a bare account number, padded to the published minimum", "123456789012345678901".to_string()),
+        ("a friendly name of no particular form", "owner-of-this-request-99".to_string()),
+        (
+            "an ARN frame that does not open with arn",
+            format!("aws:iam::{}:user/approver", account_id()),
+        ),
+        ("an ARN frame with only four fields", "arn:aws:iam:user/approver".to_string()),
+        (
+            "an ARN frame with only five fields",
+            format!("arn:aws:iam::{}", account_id()),
+        ),
+    ]
+}
+
+/// RULE: `OwnerId` names an owner by ARN, so a value inside the member's published bounds
+/// that cannot be read as an ARN at all is refused 400 under the one code this service names
+/// a wrong form with, in IAM's one sentence for an ARN it could not parse — and nothing is
+/// reported, while a value that IS an ARN is taken as a filter whatever it names.
+#[tokio::test]
+async fn an_owner_id_that_cannot_be_read_as_an_arn_is_refused() {
+    let (router, engine) = router_with_fixture();
+
+    for (case, owner) in owners_that_are_not_arns() {
+        let (status, body) = list(&router, None, &[("OwnerId", owner.as_str())]).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, VALUE_REFUSAL_CODE,
+            "case {case:?}: expected the code {VALUE_REFUSAL_CODE:?}, got {code:?}: {body}"
+        );
+        let message = element(&body, "Message");
+        assert_eq!(
+            message, NOT_AN_ARN,
+            "case {case:?}: expected {NOT_AN_ARN:?}, got {message:?}"
+        );
+        assert!(
+            !body.contains(&owner),
+            "case {case:?}: the sentence states nothing of the value, got {body}"
+        );
+        assert!(
+            elements(&body, "DelegationRequestId").is_empty(),
+            "case {case:?}: a refused request reports nothing, got {body}"
+        );
+    }
+
+    // An ARN of the served account that holds no delegation request — of another vendor, and
+    // of another resource type — is a form the member CAN take, so it is served and simply
+    // selects nothing: what the filter is taken against is the account, not what the ARN
+    // goes on to name.
+    for (case, owner) in [
+        (
+            "an ARN of another vendor",
+            format!("arn:aws:sns:us-east-1:{}:a-topic", account_id()),
+        ),
+        (
+            "an ARN of another IAM resource type",
+            format!("arn:aws:iam::{}:policy/a-policy", account_id()),
+        ),
+    ] {
+        let (status, body) = list(&router, None, &[("OwnerId", owner.as_str())]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an ARN is a form the member can take, got {status}: {body}"
+        );
+        assert!(
+            elements(&body, "DelegationRequestId").is_empty(),
+            "case {case:?}: expected no request to be selected, got {body}"
+        );
+    }
+
+    // Not one of those calls changed what the account holds.
+    assert_eq!(
+        held_delegation_requests(&engine).len(),
+        fixture().len(),
+        "a refused listing persists nothing, got {:?}",
+        held_delegation_requests(&engine)
+    );
+}
+
+/// The owners that are well-formed ARNs and name no owner of the account this emulator
+/// serves, each as a `(case, value)` row.
+///
+/// The account field of an ARN is the account that owns the named resource, so the rows
+/// differ along the ways that field can fail to be this account's: another account's number,
+/// no account at all (including the shortest value `ownerIdType`'s published minimum length
+/// admits), and another account's number in another vendor's namespace.
+fn owners_of_another_account() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "an IAM user of another account",
+            "arn:aws:iam::123456789012:user/approver".to_string(),
+        ),
+        (
+            "an IAM role of another account",
+            "arn:aws:iam::210987654321:role/partner-approver".to_string(),
+        ),
+        (
+            "a session of another account",
+            "arn:aws:sts::123456789012:assumed-role/partner-approver/review".to_string(),
+        ),
+        // An ARN naming NO account, at `ownerIdType`'s published minimum length (20
+        // characters), which no ARN of this account can be written in: its account-bearing
+        // prefix alone is longer than that.
+        (
+            "an account-less ARN at the published minimum length",
+            "arn:aws:iam:::user/x".to_string(),
+        ),
+    ]
+}
+
+/// RULE: the owners a caller may filter by are its own account's, so an `OwnerId` that is a
+/// well-formed ARN of another account is refused 400 with that family's modelled
+/// invalid-input error and the one sentence for it, reporting nothing — while an owner of the
+/// served account is taken as a filter.
+#[tokio::test]
+async fn an_owner_id_of_another_account_is_refused() {
+    let (router, engine) = router_with_fixture();
+
+    for (case, owner) in owners_of_another_account() {
+        let (status, body) = list(&router, None, &[("OwnerId", owner.as_str())]).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status}: {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidInput",
+            "case {case:?}: expected the modelled invalid-input code, got {code:?}: {body}"
+        );
+        let message = element(&body, "Message");
+        assert_eq!(
+            message, OWNER_ID_NOT_THE_CALLER,
+            "case {case:?}: expected {OWNER_ID_NOT_THE_CALLER:?}, got {message:?}"
+        );
+        assert!(
+            elements(&body, "DelegationRequestId").is_empty(),
+            "case {case:?}: a refused request reports nothing, got {body}"
+        );
+    }
+
+    // Every owner of the served account is still taken as a filter, and a listing that names
+    // no owner at all is unaffected.
+    for (case, owner) in owners() {
+        let (status, body) = list(&router, None, &[("OwnerId", owner.as_str())]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an owner of the served account must be filtered by, got \
+             {status}: {body}"
+        );
+    }
+    let (status, body) = list(&router, None, &[("MaxItems", "1000")]).await;
+    assert_eq!(
+        status, 200,
+        "a listing naming no owner is unaffected, got {status}: {body}"
+    );
+
+    // Not one of those calls changed what the account holds.
+    assert_eq!(
+        held_delegation_requests(&engine).len(),
+        fixture().len(),
+        "a refused listing persists nothing, got {:?}",
+        held_delegation_requests(&engine)
+    );
 }
 
 /// RULE: `MaxItems` and `Marker` page the selection — every selected request is reported
@@ -386,10 +588,10 @@ async fn the_listing_pages_through_every_selected_request_exactly_once() {
 }
 
 /// RULE: a `Marker` this service did not issue for this collection names no position in
-/// it, so the call is refused as an invalid input parameter (HTTP 400, awsQuery code
-/// `InvalidInput`) rather than silently answered from the beginning; a token that DOES
-/// decode names a position, which stays usable even once the request it was cut at is
-/// gone.
+/// it, so the call is refused (HTTP 400) in the pagination layer's own sentence, under the
+/// code a refused input value carries, rather than silently answered from the beginning; a
+/// token that DOES decode names a position, which stays usable even once the request it was
+/// cut at is gone.
 #[tokio::test]
 async fn a_marker_this_service_did_not_issue_for_this_collection_is_refused() {
     let (router, engine) = router_with_fixture();
@@ -409,16 +611,20 @@ async fn a_marker_this_service_did_not_issue_for_this_collection_is_refused() {
         assert_eq!(status, 400, "case {case:?}: expected 400, got {status}: {body}");
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {case:?}: expected InvalidInput, got {:?}: {body}",
+            VALUE_REFUSAL_CODE,
+            "case {case:?}: expected {VALUE_REFUSAL_CODE:?}, got {:?}: {body}",
             error_code(&body)
         );
         assert_eq!(
             element(&body, "Message"),
-            "Invalid Marker.",
-            "case {case:?}: the refusal must be IAM's one sentence for a marker it did \
-             not issue, got {:?}",
+            INVALID_PAGINATION_MARKER,
+            "case {case:?}: the refusal must be this family's one sentence for a marker it \
+             did not issue, got {:?}",
             element(&body, "Message")
+        );
+        assert!(
+            !body.contains(&bogus),
+            "case {case:?}: the sentence states nothing of the token, got {body}"
         );
     }
 

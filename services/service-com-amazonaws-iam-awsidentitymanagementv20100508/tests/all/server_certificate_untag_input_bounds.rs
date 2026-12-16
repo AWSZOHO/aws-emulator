@@ -48,6 +48,7 @@ use std::collections::BTreeMap;
 
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state::MAX_TAGS_PER_ENTITY;
 
+use crate::collection_element_constraint_sets::{element_set_message, TAG_KEY_ELEMENT_SET};
 use crate::role_tag_removal::{fixture, keys};
 use crate::role_tags::expected_map;
 use crate::server_certificate_tag_removal::untag_certificate;
@@ -73,27 +74,6 @@ fn one_unechoed_violation(member: &str, requirement: &str) -> String {
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          {requirement}"
     )
-}
-
-/// The envelope the boundary walk states for ONE broken requirement whose value it KEEPS:
-/// a value reached INSIDE one of the input's collections, which the restating leaves the
-/// framework's own clause for — the value it carried and the model's expression as written
-/// (`src/service/refusal_clauses.rs`'s `pattern_clause`, whose class
-/// `tests/all/nested_member_clause_wording.rs` owns).
-fn one_echoed_violation(member: &str, value: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
-         constraint: {requirement}"
-    )
-}
-
-/// The requirement clause a value outside its member's `@pattern` states, quoting
-/// `expression`: the expression the model declares, as written for a value reached inside a
-/// collection, and without the pair of anchors the model writes around a whole-value one for
-/// a member of the input itself
-/// (`src/service/refusal_clauses.rs`, whose rule `tests/all/range_refusal_wording.rs` owns).
-fn outside_the_pattern(expression: &str) -> String {
-    format!("Member must satisfy regular expression pattern: {expression}")
 }
 
 /// The requirement clause a value over a declared `@length` maximum states.
@@ -211,6 +191,11 @@ struct KeyCase {
 
 /// The rows: a key over the published key length, at each position a list can carry it in,
 /// and a key outside the published key alphabet.
+///
+/// Every row states the SAME message: a constraint one of a list's elements breaks is stated
+/// once at the list member, over `tagKeyType`'s whole declared set
+/// (`tests/all/collection_element_constraint_sets.rs` owns that rule), so neither which
+/// requirement the key broke nor the position it arrived at reaches the clause.
 fn key_cases() -> Vec<KeyCase> {
     let one_over = "k".repeat(MAX_TAG_KEY_CHARACTERS + 1);
     let far_over = "k".repeat(MAX_TAG_KEY_CHARACTERS * 4);
@@ -219,65 +204,46 @@ fn key_cases() -> Vec<KeyCase> {
     // character from outside that class — including `,`, which the ENTITY-name alphabet
     // admits and this one does not.
     let outside_the_alphabet = ["no*stars", "no%percent", "no,commas", "no#hashes"];
+    let stated = element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET);
 
     let mut rows = vec![
         KeyCase {
             case: "a key one character over the published length".to_string(),
             named: vec![one_over.clone()],
-            expected: one_unechoed_violation(
-                "tagKeys.1.member",
-                &above_length(MAX_TAG_KEY_CHARACTERS),
-            ),
+            expected: stated.clone(),
         },
         KeyCase {
             case: "a key far over the published length".to_string(),
             named: vec![far_over],
-            expected: one_unechoed_violation(
-                "tagKeys.1.member",
-                &above_length(MAX_TAG_KEY_CHARACTERS),
-            ),
+            expected: stated.clone(),
         },
-        // The clause names the POSITION the offending key arrived at, so the same key is
-        // stated against a different path further down the list.
+        // The clause names the list MEMBER, so the same key further down the list is stated
+        // against the same path.
         KeyCase {
             case: "an over-long key second in the list".to_string(),
             named: vec!["key-00".to_string(), one_over.clone()],
-            expected: one_unechoed_violation(
-                "tagKeys.2.member",
-                &above_length(MAX_TAG_KEY_CHARACTERS),
-            ),
+            expected: stated.clone(),
         },
         KeyCase {
             case: "an over-long key third in the list".to_string(),
             named: vec!["key-00".to_string(), "key-01".to_string(), one_over],
-            expected: one_unechoed_violation(
-                "tagKeys.3.member",
-                &above_length(MAX_TAG_KEY_CHARACTERS),
-            ),
+            expected: stated.clone(),
         },
     ];
     for key in outside_the_alphabet {
         rows.push(KeyCase {
             case: format!("a key carrying {key:?}, outside the published alphabet"),
             named: vec![key.to_string()],
-            // A tag key is a value reached INSIDE the key list, so the restating leaves it
-            // the framework's own clause: the value the request carried, and the model's
-            // expression as written. A member of the input itself is the one stated with
-            // neither (`src/service/refusal_clauses.rs`).
-            expected: one_echoed_violation(
-                "tagKeys.1.member",
-                key,
-                &outside_the_pattern(r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]+$"),
-            ),
+            expected: stated.clone(),
         });
     }
     rows
 }
 
 /// RULE: each key in the list is taken against `tagKeyType`'s own published length and
-/// alphabet, so a key outside either is refused with the member path naming the position it
-/// arrived at, and no key of that request — not even a held one named beside it — is
-/// removed.
+/// alphabet, so a key outside either is refused with the clause stated at the key list over
+/// that shape's whole declared set, and no key of that request — not even a held one named
+/// beside it — is removed.
 #[tokio::test]
 async fn a_key_outside_its_published_form_is_refused_and_removes_nothing() {
     let held = fixture(4);

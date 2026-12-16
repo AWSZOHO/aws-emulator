@@ -3,14 +3,17 @@
 //! How a `@pattern` clause is worded depending on WHERE the refused value was reached, end
 //! to end over the awsQuery wire.
 //!
-//! RULE under test: a `@pattern` clause about a value reached INSIDE one of an operation's
-//! input collections keeps the framework's own clause — the value the request carried, and
+//! RULE under test: a `@pattern` clause about a value reached INSIDE a STRUCTURE element of
+//! an input collection keeps the framework's own clause — the value the request carried, and
 //! the expression exactly as the model declares it — while a clause about a member of the
 //! input ITSELF states neither: no value, and the expression as AWS publishes one for a
 //! member, without the pair of anchors the model writes around a whole-value expression.
 //! So the position a value arrived at, not the operation and not the member's name, decides
 //! which of the two clauses answers it. Both are HTTP 400 under the one code this service
-//! names an input refusal with.
+//! names an input refusal with. A value that is a SCALAR ELEMENT of a list is a third
+//! position, stated at the LIST member over the element shape's whole declared set
+//! (`tests/all/collection_element_constraint_sets.rs` owns that rule), which the rows below
+//! carry too so the three are told apart by one table.
 //!
 //! `tests/all/validation_error_clauses.rs` owns the restated form over the input's OWN
 //! members (and `tests/all/range_refusal_wording.rs` the bound clauses), and
@@ -31,6 +34,9 @@
 //! HTTP behaviour (status, awsQuery error code, `Message`). The awsQuery harness is the one
 //! `tests/all/user_lifecycle.rs` owns and every suite in this crate shares.
 
+use crate::collection_element_constraint_sets::{
+    element_set_message, SERVICE_NAMESPACE_ELEMENT_SET, TAG_KEY_ELEMENT_SET,
+};
 use crate::role_lifecycle::{borrowed, param};
 use crate::user_lifecycle::{account_id, call, element, elements, error_code, router};
 
@@ -45,9 +51,6 @@ const TAG_KEY_PATTERN_AS_MODELLED: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]+$";
 /// `tagValueType`'s `@pattern`, as the model declares it. The same class as a key's, over
 /// zero or more characters, because a stored tag value may be empty.
 const TAG_VALUE_PATTERN_AS_MODELLED: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$";
-
-/// `serviceNamespaceType`'s `@pattern`, as the model declares it.
-const SERVICE_NAMESPACE_PATTERN_AS_MODELLED: &str = r"^[\w-]*$";
 
 /// `instanceProfileNameType`'s `@pattern` as AWS publishes it for a member: the model's
 /// `^[\w+=,.@-]+$` without the whole-value anchor pair.
@@ -89,8 +92,10 @@ struct ClauseCase {
     params: Vec<(String, String)>,
     expected: String,
     rejected: String,
-    /// The value was reached INSIDE one of the input's collections, so the clause keeps it.
-    reached_inside_a_collection: bool,
+    /// The value was reached inside a STRUCTURE element, so the clause keeps it and quotes
+    /// the model's expression as written. A member of the input itself and a scalar ELEMENT
+    /// of a list both state neither.
+    states_the_submitted_value: bool,
 }
 
 /// The `TagKeys.member.N` parameters of an awsQuery tag-key list, after `leading`.
@@ -118,21 +123,18 @@ fn role_arn() -> String {
 /// on, and over two members of an operation's own input.
 fn clause_cases() -> Vec<ClauseCase> {
     vec![
-        // A string list: one key of `tagKeys`, at the first position.
+        // A string list: one key of `tagKeys`, at the first position — a SCALAR element, so
+        // the clause is stated at the list member over the whole set.
         ClauseCase {
             case: "a tag key outside its alphabet, first in the key list",
             action: "UntagUser",
             params: with_key_params(vec![param("UserName", "a-user")], &["no*stars"]),
-            expected: clause_keeping_the_value(
-                "tagKeys.1.member",
-                "no*stars",
-                TAG_KEY_PATTERN_AS_MODELLED,
-            ),
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
             rejected: "no*stars".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: false,
         },
         // The same list on another operation, with the offending key further down it: the
-        // clause names the position it arrived at.
+        // clause names the member either way, so the position does not reach it.
         ClauseCase {
             case: "a tag key outside its alphabet, second in the key list",
             action: "UntagRole",
@@ -140,13 +142,9 @@ fn clause_cases() -> Vec<ClauseCase> {
                 vec![param("RoleName", "a-role")],
                 &["team", "no%percent"],
             ),
-            expected: clause_keeping_the_value(
-                "tagKeys.2.member",
-                "no%percent",
-                TAG_KEY_PATTERN_AS_MODELLED,
-            ),
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
             rejected: "no%percent".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: false,
         },
         ClauseCase {
             case: "a tag key outside its alphabet, third in the key list",
@@ -155,13 +153,9 @@ fn clause_cases() -> Vec<ClauseCase> {
                 vec![param("InstanceProfileName", "a-profile")],
                 &["team", "env", "no#hashes"],
             ),
-            expected: clause_keeping_the_value(
-                "tagKeys.3.member",
-                "no#hashes",
-                TAG_KEY_PATTERN_AS_MODELLED,
-            ),
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
             rejected: "no#hashes".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: false,
         },
         // A list of STRUCTURES: the key of a tag the request nested under `tags`.
         ClauseCase {
@@ -177,7 +171,7 @@ fn clause_cases() -> Vec<ClauseCase> {
                 TAG_KEY_PATTERN_AS_MODELLED,
             ),
             rejected: "no*stars".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: true,
         },
         // The OTHER member of that structure, which publishes a different expression, at
         // the second position.
@@ -194,7 +188,7 @@ fn clause_cases() -> Vec<ClauseCase> {
                 TAG_VALUE_PATTERN_AS_MODELLED,
             ),
             rejected: "no%percent".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: true,
         },
         // A string list of another shape entirely, so the rule is not about tagging.
         ClauseCase {
@@ -204,13 +198,9 @@ fn clause_cases() -> Vec<ClauseCase> {
                 param("Arn", &role_arn()),
                 param("ServiceNamespaces.member.1", "s3 storage"),
             ],
-            expected: clause_keeping_the_value(
-                "serviceNamespaces.1.member",
-                "s3 storage",
-                SERVICE_NAMESPACE_PATTERN_AS_MODELLED,
-            ),
+            expected: element_set_message("serviceNamespaces", &SERVICE_NAMESPACE_ELEMENT_SET),
             rejected: "s3 storage".to_string(),
-            reached_inside_a_collection: true,
+            states_the_submitted_value: false,
         },
         // A member of the input ITSELF: the value is dropped and the expression published
         // without its anchors.
@@ -223,7 +213,7 @@ fn clause_cases() -> Vec<ClauseCase> {
                 ENTITY_NAME_PATTERN_AS_PUBLISHED,
             ),
             rejected: "has space".to_string(),
-            reached_inside_a_collection: false,
+            states_the_submitted_value: false,
         },
         // Another member of an input, on an operation whose OTHER members are inside their
         // forms, so one request can be refused either way depending only on which member
@@ -238,14 +228,15 @@ fn clause_cases() -> Vec<ClauseCase> {
             ],
             expected: clause_dropping_the_value("marker", MARKER_PATTERN_AS_PUBLISHED),
             rejected: "page\u{20AC}".to_string(),
-            reached_inside_a_collection: false,
+            states_the_submitted_value: false,
         },
     ]
 }
 
-/// RULE: the position the value arrived at decides the clause — a value reached inside one
-/// of the input's collections keeps the framework's clause, with the value and the model's
-/// expression as written, and a member of the input itself states neither.
+/// RULE: the position the value arrived at decides the clause — a value reached inside a
+/// structure element keeps the framework's clause, with the value and the model's expression
+/// as written, while a member of the input itself and a scalar element of a list each state
+/// neither.
 #[tokio::test]
 async fn where_the_value_was_reached_decides_how_its_pattern_clause_is_worded() {
     let router = router();
@@ -255,7 +246,7 @@ async fn where_the_value_was_reached_decides_how_its_pattern_clause_is_worded() 
         params,
         expected,
         rejected,
-        reached_inside_a_collection,
+        states_the_submitted_value,
     } in clause_cases()
     {
         let (status, body) = call(&router, action, &borrowed(&params)).await;
@@ -274,10 +265,10 @@ async fn where_the_value_was_reached_decides_how_its_pattern_clause_is_worded() 
             message, expected,
             "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
-        if reached_inside_a_collection {
+        if states_the_submitted_value {
             assert!(
                 message.contains(&rejected),
-                "case {case:?}: a value reached inside a collection is stated, so the \
+                "case {case:?}: a value reached inside a structure element is stated, so the \
                  clause must carry {rejected:?}, got {message:?}"
             );
             assert!(
@@ -288,8 +279,8 @@ async fn where_the_value_was_reached_decides_how_its_pattern_clause_is_worded() 
         } else {
             assert!(
                 !body.contains(&rejected),
-                "case {case:?}: a member of the input itself states nothing of its value, \
-                 so the refusal must not carry {rejected:?}, got {body}"
+                "case {case:?}: this clause states nothing of its value, so the refusal must \
+                 not carry {rejected:?}, got {body}"
             );
             assert!(
                 !message.contains('^') && !message.contains('$'),

@@ -120,6 +120,7 @@
 //! one code path for every operation rather than a recording written into each handler.
 
 pub mod management_events;
+mod element_clauses;
 mod refusal_clauses;
 
 use aws_smithy_runtime_api::http::Request as RtRequest;
@@ -296,7 +297,17 @@ fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
         // chooses.
         .take(::service_common::validation::MAX_VIOLATIONS)
         .map(refusal_clauses::stated_clause)
-        .collect();
+        // An identical clause is stated ONCE: a clause stated at a COLLECTION member names
+        // that member and the set its elements have to satisfy, so however many of one
+        // list's elements the walk reported, the request broke one requirement of one
+        // member and the envelope counts one validation error
+        // ([`refusal_clauses::stated_clause`], which owns that grouping).
+        .fold(Vec::new(), |mut stated: Vec<String>, clause| {
+            if !stated.contains(&clause) {
+                stated.push(clause);
+            }
+            stated
+        });
     Some(Refused {
         code: VALUE_REFUSAL_CODE.to_string(),
         message: ::service_common::validation_message::envelope_over(&clauses)?,

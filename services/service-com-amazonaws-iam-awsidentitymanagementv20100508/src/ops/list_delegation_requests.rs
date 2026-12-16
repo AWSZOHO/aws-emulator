@@ -16,7 +16,15 @@
 //!   request acquires an owner by carrying — `OwnerAccountId` alone is the "assigned to a
 //!   specific account" case that sentence excludes.
 //! * `OwnerId` is "the owner ID to filter delegation requests by", so a request naming
-//!   one narrows the page to the requests held under exactly that owner.
+//!   one narrows the page to the requests held under exactly that owner. It is an ARN —
+//!   `DelegationRequest$OwnerId` is the "ARN of the owner of this delegation request" — so a
+//!   value that cannot be read as one names no owner at all and is refused before anything
+//!   is reported, in the one sentence this crate states an unreadable ARN with
+//!   ([`crate::state::ARN_UNPARSEABLE`]) and under the code IAM answers a value whose form
+//!   is wrong for its member with. The one owner a caller may ask about is ITSELF: a request
+//!   whose `OwnerId` names another principal is refused
+//!   ([`crate::state::OWNER_ID_NOT_THE_CALLER`]) rather than answered with what that
+//!   principal owns.
 //!
 //! `MaxItems` and `Marker` page that selection the way every other IAM list operation
 //! pages its own collection: at most `MaxItems` items, 100 by default, `isTruncated` set
@@ -24,10 +32,13 @@
 //! page resumes strictly after.
 //!
 //! The model names the error SHAPES but not their codes or wording: a `Marker` this
-//! service's encoding cannot have produced is "an invalid or out-of-range value ... for an
-//! input parameter", so it is `400` `<Code>InvalidInput</Code>` rather than a silent
-//! restart from the beginning. A caller whose identity-based policies do not permit the
-//! call is refused before any request is reported, `403` `<Code>AccessDenied</Code>`
+//! service's encoding cannot have produced names no page of this collection, and this family
+//! states that refusal in the pagination layer's own sentence
+//! ([`crate::state::INVALID_PAGINATION_MARKER`]) under the code a refused input value
+//! carries, rather than as the modelled "invalid or out-of-range value ... for an input
+//! parameter" IAM's long-standing listings answer one with. A caller whose identity-based
+//! policies do not permit the call is refused before any request is reported, `403`
+//! `<Code>AccessDenied</Code>`
 //! ([`crate::state::authorization::authorize`]).
 //!
 //! This operation REPORTS: it leaves the account holding exactly the delegation requests
@@ -194,12 +205,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `OwnerId` names an owner by ARN (`DelegationRequest$OwnerId`: "ARN of the owner of
+        // this delegation request"), and `ownerIdType` bounds only the length and the
+        // alphabet, so the FORM is read here: a value this crate's one reading of the ARN
+        // frame cannot read (`crate::state::is_arn`) names no owner any account could hold,
+        // which is a wrong form for the member rather than a filter that selects nothing. It
+        // carries the generic ARN parser's own sentence, which quotes nothing of the value
+        // (`crate::state::ARN_UNPARSEABLE`), under the code every wrong form of a member
+        // carries.
+        if let Some(owner_id) = input.owner_id.as_deref() {
+            if !crate::state::is_arn(owner_id) {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::ARN_UNPARSEABLE,
+                ));
+            }
+        }
+
         // The page resumes strictly after the POSITION in the key order that the marker
-        // names, so a token this service's encoding cannot have produced is refused as
-        // an "invalid ... value ... supplied for an input parameter" rather than silently
-        // read as "start from the beginning". A token that decodes but names a request
-        // the account no longer holds is NOT an error: pagination resumes from the
-        // position, and that request is simply no longer in the range.
+        // names, so a token this service's encoding cannot have produced is refused rather
+        // than silently read as "start from the beginning". This family states that refusal
+        // itself — the pagination layer's own sentence
+        // (`crate::state::INVALID_PAGINATION_MARKER`), under the code a refused input value
+        // carries, where IAM's long-standing listings answer their modelled "invalid ...
+        // value ... supplied for an input parameter" with the other sentence. A token that
+        // decodes but names a request the account no longer holds is NOT an error:
+        // pagination resumes from the position, and that request is simply no longer in the
+        // range.
         let resume_after = match &input.marker {
             Some(marker) => match crate::state::decode_marker(
                 crate::state::MARKER_SCOPE_DELEGATION_REQUESTS,
@@ -207,12 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(ListDelegationRequestsErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(crate::state::INVALID_MARKER.to_string()),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_PAGINATION_MARKER,
+                    ))
                 }
             },
             None => None,
@@ -241,6 +269,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::authorization::LIST_DELEGATION_REQUESTS,
             &crate::state::delegation_request_arn(""),
         )?;
+
+        // The one owner a caller may ask about is one of its OWN account's: `OwnerId` filters
+        // the listing, and a request naming an owner this account does not speak for is
+        // refused rather than answered with the requests that owner holds
+        // (`crate::state::OWNER_ID_NOT_THE_CALLER`). The ARN frame was read above, so what is
+        // taken here is the account field — an owner of another account, and an ARN naming no
+        // account at all, is not the caller.
+        if let Some(owner_id) = input.owner_id.as_deref() {
+            if !crate::state::names_the_served_account(owner_id) {
+                return Err(ListDelegationRequestsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::OWNER_ID_NOT_THE_CALLER.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
 
         let tail = store.delegation_requests.range::<str, _>((
             match &resume_after {

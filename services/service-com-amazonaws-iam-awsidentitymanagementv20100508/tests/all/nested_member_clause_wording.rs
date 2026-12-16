@@ -3,28 +3,30 @@
 //! How IAM states a refusal of a value that arrived INSIDE one of an operation's
 //! collections, end to end over the awsQuery wire.
 //!
-//! The rule under test, per constraint class, as `src/service/refusal_clauses.rs` states it:
+//! The rule under test, per constraint class, as `src/service/refusal_clauses.rs` and
+//! `src/service/element_clauses.rs` state it:
 //!
-//! 1. a value outside a declared `@length` is stated with the member and the requirement and
-//!    NOTHING the request carried, wherever the value arrived — that restating reads the
-//!    member out of the clause's path and never asks how deep it sat;
-//! 2. a value outside a `@pattern` is restated only for a member of the input ITSELF (the
-//!    value dropped, the expression quoted without the pair of anchors the model writes
-//!    around a whole-value one); a value reached inside one of the input's collections keeps
-//!    the framework's own clause instead — the value it carried and the expression as the
-//!    model writes it;
-//! 3. either way the member path is the framework's, naming the position the value arrived
-//!    at (`tagKeys.1.member` is one key of a list, `tags.2.member.value` one value of a list
-//!    of structures), and the refusal is HTTP 400 under the one code this service answers a
-//!    request value it cannot accept with.
+//! 1. a constraint broken by a SCALAR ELEMENT of a list is stated once at the LIST member —
+//!    no position, no `member` step and no value — with the element shape's WHOLE declared
+//!    constraint set nested inside `Member must satisfy constraint: [ … ]`, whichever of
+//!    those constraints the element broke and however many elements broke one;
+//! 2. a value reached inside a STRUCTURE element keeps a clause about itself, at the member
+//!    path the framework reports it on (`tags.2.member.value` is one value of a list of
+//!    structures): outside a declared `@length` it is stated with the member and the
+//!    requirement and NOTHING the request carried, and outside a `@pattern` with the value
+//!    it carried and the expression as the model writes it — the value-free restating of an
+//!    expression is for a member of the input ITSELF;
+//! 3. either way the refusal is HTTP 400 under the one code this service answers a request
+//!    value it cannot accept with.
 //!
 //! `tests/all/validation_error_clauses.rs` with `tests/all/range_refusal_wording.rs` owns
 //! those rules for the members of an input itself, and
-//! `tests/all/server_certificate_untag_input_bounds.rs` pins one key of one list; this suite
-//! is the NESTED axis across the whole class, and its second test is the CONTRAST the two
-//! halves of rule 2 turn on: a character-class violation stated one way where the value was
-//! supplied for a member of the input itself and another where it was reached inside a
-//! collection. The envelope, the code and the non-echo are asserted with the `RefusalCase`
+//! `tests/all/collection_element_constraint_sets.rs` is the table for rule 1 across the
+//! members, operations, positions and constraint classes it holds over; this suite is the
+//! NESTED axis across the whole class, and its second test is the CONTRAST the two halves of
+//! rule 2 turn on: a character-class violation stated one way where the value was supplied
+//! for a member of the input itself and another where it was reached inside a structure
+//! element. The envelope, the code and the non-echo are asserted with the `RefusalCase`
 //! table `tests/all/validation_error_clauses.rs` owns, so an input refusal is read exactly
 //! one way across this crate.
 //!
@@ -44,6 +46,10 @@
 //! HTTP behaviour (status, awsQuery code, `Message`) rather than a handler called directly.
 //! The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns.
 
+use crate::collection_element_constraint_sets::{
+    element_set_message, ACTION_NAME_ELEMENT_SET, SERVICE_NAMESPACE_ELEMENT_SET,
+    TAG_KEY_ELEMENT_SET, THUMBPRINT_ELEMENT_SET,
+};
 use crate::role_lifecycle::{borrowed, param};
 use crate::user_lifecycle::{account_id, call, element, router};
 use crate::validation_error_clauses::{assert_refused, one_error, outside_pattern, RefusalCase};
@@ -53,11 +59,8 @@ const POLICY_DOCUMENT: &str =
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"#;
 
 /// `tagKeyType`'s `@pattern`, as the model writes it — the form a clause about a value
-/// reached inside a collection quotes.
+/// reached inside a structure element quotes.
 const MODELLED_TAG_KEY_CLASS: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]+$";
-
-/// `serviceNamespaceType`'s `@pattern`, as the model writes it.
-const MODELLED_NAMESPACE_CLASS: &str = r"^[\w-]*$";
 
 /// The expression a clause about a member of the input ITSELF quotes for `accessKeyIdType` —
 /// the model's `^[\w]+$` without the pair of anchors it writes around a whole-value one.
@@ -78,14 +81,6 @@ fn above_length(member: &str, max: usize) -> String {
     one_error(&format!(
         "Value at '{member}' failed to satisfy constraint: Member must have length less \
          than or equal to {max}"
-    ))
-}
-
-/// The clause for a value under a declared `@length` minimum.
-fn below_length(member: &str, min: usize) -> String {
-    one_error(&format!(
-        "Value at '{member}' failed to satisfy constraint: Member must have length greater \
-         than or equal to {min}"
     ))
 }
 
@@ -143,15 +138,12 @@ fn rows() -> Vec<NestedRow> {
             case: "a role untag key outside the published alphabet",
             action: "UntagRole",
             params: key_params(vec![param("RoleName", "a-role")], &["beta?build"]),
-            expected: nested_outside_pattern(
-                "tagKeys.1.member",
-                "beta?build",
-                MODELLED_TAG_KEY_CLASS,
-            ),
-            unechoed: None,
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
+            unechoed: Some("beta?build".to_string()),
         },
         // The same class on a different operation, and at a LATER position, with every
-        // earlier key inside the published form.
+        // earlier key inside the published form: the clause names the list member either
+        // way, so the position the offending key arrived at does not reach it.
         NestedRow {
             case: "a user untag key outside the published alphabet, second in the list",
             action: "UntagUser",
@@ -159,15 +151,12 @@ fn rows() -> Vec<NestedRow> {
                 vec![param("UserName", "a-user")],
                 &["Cost Center", "ops|team"],
             ),
-            expected: nested_outside_pattern(
-                "tagKeys.2.member",
-                "ops|team",
-                MODELLED_TAG_KEY_CLASS,
-            ),
-            unechoed: None,
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
+            unechoed: Some("ops|team".to_string()),
         },
-        // The other constraint class on the same member, at a third position: a bound, whose
-        // clause states no value however deep the value sat.
+        // The other constraint class on the same member, at a third position: the set states
+        // what every key has to satisfy, so one broken bound is stated exactly as one broken
+        // expression is.
         NestedRow {
             case: "an untag key past the published length, third in the list",
             action: "UntagInstanceProfile",
@@ -175,7 +164,7 @@ fn rows() -> Vec<NestedRow> {
                 vec![param("InstanceProfileName", "a-profile")],
                 &["key-00", "key-01", over_long_key.as_str()],
             ),
-            expected: above_length("tagKeys.3.member", 128),
+            expected: element_set_message("tagKeys", &TAG_KEY_ELEMENT_SET),
             unechoed: Some(over_long_key.clone()),
         },
         // A list of STRUCTURES: the key of one tag of a tagging write.
@@ -231,15 +220,12 @@ fn rows() -> Vec<NestedRow> {
                 param("Arn", &role_arn),
                 param("ServiceNamespaces.member.1", "not a namespace"),
             ],
-            expected: nested_outside_pattern(
-                "serviceNamespaces.1.member",
-                "not a namespace",
-                MODELLED_NAMESPACE_CLASS,
-            ),
-            unechoed: None,
+            expected: element_set_message("serviceNamespaces", &SERVICE_NAMESPACE_ELEMENT_SET),
+            unechoed: Some("not a namespace".to_string()),
         },
         // Both ends of a fixed-width bound, on a list whose member declares the same number
-        // as its minimum and its maximum.
+        // as its minimum and its maximum — and whose element shape declares no `@pattern`, so
+        // the set it nests is the two bounds and the presence requirement alone.
         NestedRow {
             case: "a thumbprint under the published length",
             action: "UpdateOpenIDConnectProviderThumbprint",
@@ -247,7 +233,7 @@ fn rows() -> Vec<NestedRow> {
                 param("OpenIDConnectProviderArn", &provider_arn),
                 param("ThumbprintList.member.1", &short_thumbprint),
             ],
-            expected: below_length("thumbprintList.1.member", 40),
+            expected: element_set_message("thumbprintList", &THUMBPRINT_ELEMENT_SET),
             unechoed: Some(short_thumbprint),
         },
         NestedRow {
@@ -258,7 +244,7 @@ fn rows() -> Vec<NestedRow> {
                 param("ThumbprintList.member.1", &"b".repeat(40)),
                 param("ThumbprintList.member.2", &long_thumbprint),
             ],
-            expected: above_length("thumbprintList.2.member", 40),
+            expected: element_set_message("thumbprintList", &THUMBPRINT_ELEMENT_SET),
             unechoed: Some(long_thumbprint),
         },
         // A list of strings on a simulation, under its member's published minimum. The
@@ -271,16 +257,17 @@ fn rows() -> Vec<NestedRow> {
                 param("PolicyInputList.member.1", POLICY_DOCUMENT),
                 param("ActionNames.member.1", "qz"),
             ],
-            expected: below_length("actionNames.1.member", 3),
+            expected: element_set_message("actionNames", &ACTION_NAME_ELEMENT_SET),
             unechoed: Some("qz".to_string()),
         },
     ]
 }
 
 /// RULE: a value reached inside one of an input's collections is refused under the one input
-/// code with the clause its constraint class states — a bound's clause naming the member and
-/// the requirement alone, an expression's clause naming the value it carried and the model's
-/// expression — with the member path naming the position the value arrived at.
+/// code with the clause its position in the input states — a scalar ELEMENT of a list at the
+/// list member, over the element shape's whole declared set, and a value inside a STRUCTURE
+/// element at its own member path, with the value for an expression and without it for a
+/// bound.
 #[tokio::test]
 async fn a_nested_value_is_refused_with_the_clause_its_class_states() {
     let router = router();
@@ -309,15 +296,18 @@ async fn a_nested_value_is_refused_with_the_clause_its_class_states() {
 /// RULE (the contrast): the restating of a `@pattern` clause is for a member of the input
 /// ITSELF, so a character-class violation is stated two ways — without the value and without
 /// the model's whole-value anchors where the value was supplied for a member of the input,
-/// and as the framework states it where the value was reached inside a collection.
+/// and as the framework states it where the value was reached inside a structure element.
 #[tokio::test]
 async fn the_restating_separates_an_inputs_own_member_from_a_nested_value() {
     let router = router();
 
-    // Reached INSIDE a collection: the value it carried, and the model's expression as
+    // Reached INSIDE a structure element: the value it carried, and the model's expression as
     // written.
-    let nested = key_params(vec![param("RoleName", "a-role")], &["beta?build"]);
-    let (status, body) = call(&router, "UntagRole", &borrowed(&nested)).await;
+    let nested = tag_params(
+        vec![param("RoleName", "a-role")],
+        &[("beta?build", "a-value")],
+    );
+    let (status, body) = call(&router, "TagRole", &borrowed(&nested)).await;
     assert_eq!(
         status, 400,
         "a key outside the published alphabet must be refused, got {status}: {body}"
@@ -325,7 +315,7 @@ async fn the_restating_separates_an_inputs_own_member_from_a_nested_value() {
     let message = element(&body, "Message");
     assert_eq!(
         message,
-        nested_outside_pattern("tagKeys.1.member", "beta?build", MODELLED_TAG_KEY_CLASS),
+        nested_outside_pattern("tags.1.member.key", "beta?build", MODELLED_TAG_KEY_CLASS),
         "expected a nested clause to name the value at its position and quote the model's \
          expression, got {message:?}"
     );

@@ -2652,6 +2652,29 @@ pub fn delegation_request_write_not_found_message(delegation_request_id: &str) -
     format!("Delegation request not found: {delegation_request_id}")
 }
 
+/// The fixed sentence the delegation-request LISTING refuses a request whose `OwnerId`
+/// names an owner the calling account does not speak for with.
+///
+/// Measured wording, entirely fixed: it states that the owner asked about is not the caller
+/// and nothing of either handle. `ListDelegationRequests$OwnerId` is "the owner ID to filter
+/// delegation requests by" and carries an owner's ARN, and the owners a caller may ask about
+/// are its own account's — a principal does not read the requests of another account's owner
+/// through a filter — so the listing takes the ARN's ACCOUNT against the account it serves
+/// ([`names_the_served_account`]) before any request is reported.
+pub const OWNER_ID_NOT_THE_CALLER: &str = "Owner ID does not match the caller";
+
+/// Whether the ARN `value` names a resource of the account this emulator serves.
+///
+/// The account field of an ARN is the account that owns the named resource, so an ARN
+/// carrying another account's number — or none at all — names a resource this account does
+/// not speak for. Read through this crate's one ARN parse, so the field is taken the same way
+/// every other reading of an ARN takes it, and against the ONE account every ARN this
+/// emulator mints carries.
+pub fn names_the_served_account(value: &str) -> bool {
+    ::service_common::arn::parse(value)
+        .is_some_and(|parsed| parsed.account == ::engine::emulator_account_id())
+}
+
 /// The number of colon-separated fields every ARN carries: `arn`, the partition, the
 /// service, the region, the account and the resource
 /// (`arn:<partition>:<service>:<region>:<account>:<resource>`).
@@ -3626,12 +3649,25 @@ pub fn decode_marker(scope: &str, marker: &str) -> Option<String> {
 /// sentence, carrying nothing of the token the request supplied and nothing of the
 /// collection being paged.
 ///
-/// ONE wording, shared by every operation that takes a `Marker`, so a caller matching IAM's
-/// text sees the same sentence whichever listing it was paging and whether that operation's
-/// model gives it a client-input error of its own to answer under: what the refusal states
-/// is that the token names no page of this service, which is the same fact in every one of
-/// them.
+/// ONE wording, shared by every operation that takes a `Marker` and answers it under its own
+/// modelled client-input error, so a caller matching IAM's text sees the same sentence
+/// whichever of those listings it was paging: what the refusal states is that the token names
+/// no page of this service, which is the same fact in every one of them. The
+/// DELEGATION-REQUEST listing is the one that states it otherwise
+/// ([`INVALID_PAGINATION_MARKER`]).
 pub const INVALID_MARKER: &str = "Invalid Marker.";
+
+/// The message the DELEGATION-REQUEST listing refuses a `Marker` it did not issue with, and
+/// which carries the code a refused input value carries rather than that operation's modelled
+/// invalid-input error.
+///
+/// Measured wording, entirely fixed: it states that the token is not a pagination marker of
+/// this service and nothing of the token or the collection. The delegation-request API is a
+/// later addition to this service, and its own refusal of a token names the PAGINATION it
+/// belongs to where the sentence IAM's long-standing listings answer with
+/// ([`INVALID_MARKER`]) names the parameter; a client matching either text is matching the
+/// family it called, so the two are kept apart rather than folded into one.
+pub const INVALID_PAGINATION_MARKER: &str = "Invalid pagination marker";
 
 /// One role as a resource-LISTING operation reports it: the attributes `ListRoles`
 /// documents it withholds are dropped from the report [`reported_entities`] built, every
