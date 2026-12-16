@@ -749,3 +749,112 @@ async fn the_update_reports_the_published_field_order() {
     let read = settled(&router, region, &id).await;
     assert_published_order("GetPolicyEngine after the update", &read);
 }
+
+/// The published order does not move with a third-party registry a LATER request changes, as
+/// opposed to one a create wrote: an update that registers a provider keyed either side of the
+/// built-in key, and one that removes the provider keyed before it, leave every capability's
+/// sequence where the provider publishes it — on the update's own answer, on the read after it
+/// and on the listing entry for the same engine.
+///
+/// The rows differ along the registry state the update leaves behind, since the map a read
+/// reports keys the built-in provider beside every third-party one the engine holds: a
+/// catalogue whose positions came from that container would move when an update adds to it or
+/// takes from it, even where the catalogue a create answered with was right.
+///
+/// "To register the provider or change its configuration, set the `providerConfiguration`
+/// field of this object. To remove the provider from the policy engine, send an empty object"
+/// (`smithy_query(query="shape",shape="UpdatedPolicyInformationProviderConfiguration")`), and
+/// a URL a change carries is the `UpdatedPolicyInformationProviderUrl` wrapper
+/// (`smithy_query(query="shape",shape="UpdatePolicyInformationProviderConfiguration")`).
+#[tokio::test]
+async fn the_published_field_order_does_not_vary_with_a_registry_an_update_changes() {
+    let region = "ca-central-1";
+    let router = router();
+    let (id, created) = create_engine(&router, region, "UpdatedRegistryOrderEngine").await;
+    assert_published_order("CreatePolicyEngine before any registration", &created);
+    settled(&router, region, &id).await;
+
+    // `Acme` keys BEFORE the built-in provider and `Zscaler` after it, so one row sits on each
+    // side of the key a sorted container would order the map by; `Zscaler` publishes a default
+    // URL while any other id must carry one (`smithy_query(query="doc",
+    // shape="CreatePolicyInformationProviderConfiguration",member="url")`).
+    let rows: [(&str, Value, &[&str]); 2] = [
+        (
+            "an update registering a provider either side of the built-in key",
+            json!({
+                "Acme": {"providerConfiguration": {
+                    "credentialProvider": api_key_credential_provider(region),
+                    "url": {"optionalValue": "https://guardrails.acme.example"},
+                }},
+                "Zscaler": {"providerConfiguration": {
+                    "credentialProvider": api_key_credential_provider(region),
+                }},
+            }),
+            &["Acme", "Zscaler"],
+        ),
+        (
+            "an update removing the provider keyed before the built-in one",
+            json!({ "Acme": {} }),
+            &["Zscaler"],
+        ),
+    ];
+
+    for (case, patch, others) in rows {
+        let updated = ok(
+            &router,
+            "PATCH",
+            &format!("/policy-engines/{id}"),
+            region,
+            Some(&json!({ "policyInformationProviderConfiguration": patch })),
+        )
+        .await;
+
+        // The row says nothing unless the registry really is the one it names, so the map the
+        // update answers with has to hold exactly the built-in provider and that row's own.
+        let reported: BTreeSet<String> = updated
+            .pointer("/policyInformationProviderConfiguration")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("case {case:?}: no provider map in {updated}"))
+            .keys()
+            .cloned()
+            .collect();
+        let mut expected: BTreeSet<String> =
+            others.iter().map(|provider| (*provider).to_string()).collect();
+        expected.insert(BUILT_IN_PROVIDER.to_string());
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the built-in provider beside {expected:?}, got {reported:?}"
+        );
+
+        assert_published_order(&format!("UpdatePolicyEngine, {case}"), &updated);
+
+        let read = settled(&router, region, &id).await;
+        assert_published_order(&format!("GetPolicyEngine after {case}"), &read);
+
+        let listed = ok(&router, "GET", "/policy-engines?maxResults=100", region, None).await;
+        let entry = listed
+            .pointer("/policyEngines")
+            .and_then(Value::as_array)
+            .and_then(|engines| {
+                engines
+                    .iter()
+                    .find(|entry| entry.get("policyEngineId").and_then(Value::as_str) == Some(&id))
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the page holds no such engine, got {listed}"));
+        for (capability, published) in PUBLISHED_CATALOGUE {
+            let case = format!("{case} / {capability}");
+            let in_page = reported_required(&case, &entry, capability);
+            let single = reported_required(&case, &read, capability);
+            assert_eq!(
+                in_page, single,
+                "case {case:?}: expected the listing entry and the read of the same engine to \
+                 agree, got {in_page:?} and {single:?}"
+            );
+            assert_eq!(
+                in_page, published,
+                "case {case:?}: expected the published field order {published:?}, got {in_page:?}"
+            );
+        }
+    }
+}
