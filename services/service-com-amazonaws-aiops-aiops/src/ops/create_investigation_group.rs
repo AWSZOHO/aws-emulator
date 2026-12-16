@@ -28,13 +28,15 @@
 //! A group gathers its investigation data AS the role `roleArn` names, so that role is
 //! resolved against this account's own IAM before anything is stored and a role this
 //! service could not assume is refused with the modelled `ValidationException`
-//! ([`crate::state::role_arn_rejection`]).
+//! ([`crate::state::role_arn_rejection`], applied through the chain both writes share,
+//! [`crate::state::write_resolution_rejection`]).
 //!
 //! Its investigation data is encrypted with the key `encryptionConfiguration` names, so
 //! the structure's two members have to AGREE
 //! ([`crate::state::encryption_configuration_rejection`]) and a customer managed key the
 //! request names is resolved against this emulator's own KMS before anything is stored
-//! ([`crate::state::encryption_key_rejection`]); a configuration failing either is
+//! ([`crate::state::encryption_key_rejection`], the second link of that same shared
+//! chain); a configuration failing either is
 //! refused with the modelled `ValidationException` and no group is minted.
 //!
 //! ## Shape of an operation
@@ -286,32 +288,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // An investigation group gathers its data AS the role `roleArn` names, so the
-        // role is RESOLVED — against this account's own IAM, over the emulator's
-        // in-process callback — before any group is minted: a role this service could
-        // not assume backs no investigation at all, so the create is refused with this
-        // operation's modelled `ValidationException` and nothing is persisted. The whole
-        // rule, and which answers ground a refusal, live in
-        // `crate::state::role_arn_rejection`, which the update path applies to a
-        // replacement role too. Awaited before the store is locked.
+        // An investigation group gathers its data AS the role `roleArn` names and its
+        // investigation data is encrypted WITH the key `encryptionConfiguration` names,
+        // so both are RESOLVED — against this emulator's own IAM and KMS, over its
+        // in-process callback — before any group is minted: neither a role this service
+        // could not assume nor a key KMS reports it cannot encrypt with backs an
+        // investigation group at all, so the create is refused with this operation's
+        // modelled `ValidationException` and nothing is persisted. The chain, the order
+        // the two resolutions are applied in and which answers ground a refusal live in
+        // `crate::state::write_resolution_rejection`, which the update path applies to a
+        // replacement role and configuration too. Awaited before the store is locked.
         let region = crate::state::request_region(ctx.parts());
-        if let Some(why) = crate::state::role_arn_rejection(ctx, &region, &input.role_arn).await {
-            return Err(CreateInvestigationGroupErrorModeled::ValidationException(
-                ValidationException { message: Some(why) },
-            )
-            .into());
-        }
-
-        // The KMS key the configuration names is RESOLVED for the same reason the role
-        // is: the group's investigation data is encrypted WITH that key, so a key KMS
-        // reports it cannot encrypt with backs no investigation group and the create is
-        // refused rather than minting a group whose configuration reports a key nothing
-        // stands behind. The whole rule — and which answers ground a refusal — lives in
-        // `crate::state::encryption_key_rejection`, which the update path applies to a
-        // replacement configuration too. Awaited before the store is locked.
-        if let Some(why) = crate::state::encryption_key_rejection(
+        if let Some(why) = crate::state::write_resolution_rejection(
             ctx,
             &region,
+            Some(&input.role_arn),
             input.encryption_configuration.as_ref(),
         )
         .await

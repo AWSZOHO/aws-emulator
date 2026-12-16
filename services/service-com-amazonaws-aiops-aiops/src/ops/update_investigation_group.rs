@@ -10,13 +10,15 @@
 //! A request that REPLACES the group's `roleArn` is held to the same role resolution the
 //! create is — the group gathers its data as that role — so a replacement this service
 //! could not assume is refused with the modelled `ValidationException` and the stored
-//! group keeps the role it had ([`crate::state::role_arn_rejection`]).
+//! group keeps the role it had ([`crate::state::role_arn_rejection`], applied through the
+//! chain both writes share, [`crate::state::write_resolution_rejection`]).
 //!
 //! A request that REPLACES the group's `encryptionConfiguration` is held to the rules of
 //! the create too: the structure's two members have to AGREE
 //! ([`crate::state::encryption_configuration_rejection`]), and a customer managed key the
 //! request names has to be one this emulator's KMS reports it could encrypt with
-//! ([`crate::state::encryption_key_rejection`]) — a configuration failing either is
+//! ([`crate::state::encryption_key_rejection`], the second link of that same shared
+//! chain) — a configuration failing either is
 //! refused with the modelled `ValidationException` and the stored configuration is left
 //! exactly as it was.
 //!
@@ -248,31 +250,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A group gathers its data AS the role `roleArn` names, so a request that
-        // REPLACES that role is held to the same resolution the create is: a role this
-        // service could not assume backs no investigation, so it is refused with the
-        // modelled `ValidationException` and nothing is written
-        // (`crate::state::role_arn_rejection`). A request naming no role keeps the stored
-        // one, which the write that stored it already resolved.
-        if let Some(role_arn) = input.role_arn.as_deref() {
-            if let Some(why) = crate::state::role_arn_rejection(ctx, &region, role_arn).await {
-                return Err(UpdateInvestigationGroupErrorModeled::ValidationException(
-                    ValidationException { message: Some(why) },
-                )
-                .into());
-            }
-        }
-
-        // A group's investigation data is encrypted WITH the key its
-        // `encryptionConfiguration` names, so a request that REPLACES that configuration
-        // is held to the same resolution the create is: a key KMS reports it cannot
-        // encrypt with encrypts nothing, so it is refused with the modelled
-        // `ValidationException` and the stored configuration is left as it was
-        // (`crate::state::encryption_key_rejection`). A request naming no key resolves
-        // nothing — the documented Amazon Web Services owned key is KMS's own.
-        if let Some(why) = crate::state::encryption_key_rejection(
+        // A group gathers its data AS the role `roleArn` names and its investigation data
+        // is encrypted WITH the key its `encryptionConfiguration` names, so a request that
+        // REPLACES either is held to the same resolutions the create is: a role this
+        // service could not assume backs no investigation and a key KMS reports it cannot
+        // encrypt with encrypts nothing, so such a request is refused with the modelled
+        // `ValidationException` and nothing is written — the stored role and configuration
+        // are left as they were. The chain and the order the two resolutions are applied
+        // in live in `crate::state::write_resolution_rejection`, the one the create path
+        // applies. A request naming no role keeps the stored one, which the write that
+        // stored it already resolved, and one naming no key resolves nothing — the
+        // documented Amazon Web Services owned key is KMS's own.
+        if let Some(why) = crate::state::write_resolution_rejection(
             ctx,
             &region,
+            input.role_arn.as_deref(),
             input.encryption_configuration.as_ref(),
         )
         .await

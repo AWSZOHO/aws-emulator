@@ -1611,9 +1611,10 @@ const SOURCE_ROLE_ARN_MEMBER: &str = "sourceRoleArn";
 /// the request with first.
 ///
 /// The rules that resolve a value against another emulated service are not part of it
-/// either — [`role_arn_rejection`] and [`encryption_key_rejection`] are awaited, and
-/// every operation applies them AFTER this chain, so a request the chain can refuse from
-/// its own contents is refused without a hop.
+/// either — [`role_arn_rejection`] and [`encryption_key_rejection`] are awaited, so they
+/// are composed in their own chain ([`write_resolution_rejection`]), which every
+/// operation applies AFTER this one, so a request this chain can refuse from its own
+/// contents is refused without a hop.
 pub fn write_configuration_rejection(
     encryption_configuration: Option<&EncryptionConfiguration>,
     cross_account_configurations: Option<&[CrossAccountConfiguration]>,
@@ -1691,6 +1692,43 @@ pub async fn role_arn_rejection(
         || ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, SERVICE_PRINCIPAL)
             .await;
     unassumable.then(|| ROLE_NOT_ASSUMABLE.to_string())
+}
+
+/// Why a value a write would store names a resource of ANOTHER emulated service this
+/// service could not use, or `None` when every such value resolves — the WHOLE awaited
+/// chain a request that stores an investigation group's role or encryption key passes, in
+/// one place.
+///
+/// The individual rules are single-homed ([`role_arn_rejection`],
+/// [`encryption_key_rejection`]); so is their composition, for the reason the synchronous
+/// chain's is ([`write_configuration_rejection`]): the chain is itself part of the
+/// contract. The `roleArn` is resolved FIRST and the `encryptionConfiguration`'s key
+/// SECOND, and the FIRST resolution with something to say is what the request is refused
+/// with, so a request whose role AND whose key are both unusable is refused identically
+/// whichever operation carried it. Every operation that stores either member applies this
+/// one chain — each rendering the returned sentence as its own modelled
+/// `ValidationException` — so a create and an update can neither disagree about which
+/// input is refused nor about which rule reports it.
+///
+/// Pass `None` for a value the request does not name: the create's `roleArn` is
+/// `@required` while the update's is not, and a request naming no key has none to resolve.
+///
+/// Both rules ask another emulated service over this emulator's own in-process callback,
+/// so the whole chain is awaited with NO store guard held, and every operation applies it
+/// AFTER [`write_configuration_rejection`]: a request that chain can refuse from its own
+/// contents is refused without a hop.
+pub async fn write_resolution_rejection(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: Option<&str>,
+    encryption_configuration: Option<&EncryptionConfiguration>,
+) -> Option<String> {
+    if let Some(role_arn) = role_arn {
+        if let Some(why) = role_arn_rejection(ctx, region, role_arn).await {
+            return Some(why);
+        }
+    }
+    encryption_key_rejection(ctx, region, encryption_configuration).await
 }
 
 /// Why a resource policy document is unacceptable, or `None` when it is one this
