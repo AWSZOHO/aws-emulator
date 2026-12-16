@@ -24,21 +24,13 @@
 
 use ::std::sync::Arc;
 
-use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use ::aws_smithy_types::body::SdkBody;
+use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
+use crate::service::presigned_downloads::{answer, presigned_download_segments, PLAIN_MEDIA_TYPE};
 use crate::state::{
     session_in_system_logs_path, session_system_log_at_address, SYSTEM_LOGS_MEDIA_TYPE,
 };
-
-/// The method such an address is followed with, which is the method it was signed for.
-const FETCH_METHOD: &str = "GET";
-
-/// The media type an answer that is not the log itself carries: the address is followed by a
-/// plain HTTP client rather than by an AWS SDK, so a miss is a line of text and no API error
-/// envelope.
-const PLAIN_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
 /// What this route answers an address that leads to no session of this emulator: the status
 /// itself with a one-line reason, for the reason [`PLAIN_MEDIA_TYPE`] gives.
@@ -62,39 +54,15 @@ impl<Eng: Send + Sync + 'static> SessionSystemLogsRoute<Eng> {
     /// The Region and session id whose system log `req` downloads, or `None` when the request
     /// is not a download this route serves.
     ///
-    /// Two things make it one: the path, read the way the signer wrote it — its segments
-    /// percent-decoded — and the SigV4 QUERY presentation of a presigned request for this
-    /// service, read through the shared reading of one
-    /// (`service_common::sigv4_presentation`). Whether the session the address names is one
-    /// this endpoint still holds is decided where the store is, so an address naming a deleted
-    /// session is answered exactly as one naming a session that never existed.
+    /// What makes a request one of this service's presigned downloads at all is read in one
+    /// place ([`presigned_download_segments`]), which hands back the path the way the signer
+    /// wrote it; what this adds is which of those addresses are a session's system log.
+    /// Whether the session the address names is one this endpoint still holds is decided where
+    /// the store is, so an address naming a deleted session is answered exactly as one naming
+    /// a session that never existed.
     pub fn claims(&self, req: &RtRequest, signing_name: &str) -> Option<(String, String)> {
-        if req.method() != FETCH_METHOD {
-            return None;
-        }
-        let uri: ::http::Uri = req.uri().parse().ok()?;
-        if !::service_common::sigv4_presentation::presigned_presentation_is_complete(
-            &uri,
-            signing_name,
-            ::std::time::SystemTime::now(),
-        ) {
-            return None;
-        }
-        session_in_system_logs_path(&decoded_segments(req.uri()))
+        session_in_system_logs_path(&presigned_download_segments(req, signing_name)?)
     }
-}
-
-/// The path segments of `uri`, percent-DECODED the way a path label is decoded (the shared
-/// reading, `service_common::percent_decode_path_label`) — the same view of a path the signer
-/// built the address from, so an id that had to be encoded names the same session here as in
-/// the record.
-fn decoded_segments(uri: &str) -> Vec<String> {
-    ::service_common::request_path(uri)
-        .strip_prefix('/')
-        .unwrap_or_default()
-        .split('/')
-        .map(::service_common::percent_decode_path_label)
-        .collect()
 }
 
 impl<Eng: Send + Sync + 'static> ErasedOperation for SessionSystemLogsRoute<Eng> {
@@ -139,23 +107,4 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for SessionSystemLogsRoute<Eng>
         // serves is SigV4 query-signed, and nothing here may weaken that.
         None
     }
-}
-
-/// One answer of this route: the bytes, their media type and their length.
-fn answer(status: u16, media_type: &str, body: Vec<u8>) -> RtResponse {
-    let length = body.len();
-    let mut response = RtResponse::new(answered_status(status), SdkBody::from(body));
-    response
-        .headers_mut()
-        .insert("content-type", media_type.to_string());
-    response
-        .headers_mut()
-        .insert("content-length", length.to_string());
-    response
-}
-
-/// A status this route answers with. Every call site passes a constant, so the conversion
-/// cannot fail.
-fn answered_status(code: u16) -> StatusCode {
-    StatusCode::try_from(code).expect("a served address answers constant statuses")
 }

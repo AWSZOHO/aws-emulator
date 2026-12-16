@@ -1,15 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSystemLogsForJobRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSystemLogsForJobRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSystemLogsForJobRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Answers the DOWNLOAD LOCATION of one job run's system log: `SystemLogsUrl` is "The URL to
+//! download the system logs for the job run", so what this call hands out is an address rather
+//! than the log itself.
+//!
+//! The run is resolved by the whole of its address — the (`JobName`, `RunId`) PAIR the request
+//! names, in the Region the call is served in — through the RUN path
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::job_runs_mut`]), so a run OUTLIVES the
+//! definition it was started of exactly as it does for `GetJobRun`. A pair this endpoint holds
+//! no run under is refused with the modelled `EntityNotFoundException` in the one sentence
+//! every job-run lookup words that miss with ([`crate::state::messages::JOB_RUN_NOT_FOUND`]),
+//! rather than handed the address of a log of a run that is not there.
+//!
+//! The address itself is presigned against this emulator's own signer
+//! ([`crate::state::job_run_system_logs_url`]), so a caller that follows it reaches the
+//! emulator that answered — the route serving it is [`crate::service::job_run_system_logs`] —
+//! and it stops working once the validity it was signed for has passed. What a download then
+//! answers is this run's own record rendered as a log ([`crate::state::JobRunEntry::system_log`]).
+//!
+//! REPORTING: the only state it writes is the state changes the CLOCK already owed this job's
+//! runs ([`crate::state::JobEntry::settle_due_runs`]) and the ONE execution of its script a run
+//! has owed since it began ([`crate::state::perform_owed_job_runs`]) — the same writes the run
+//! read makes, owed at their stored instants whether or not anybody called — so the log reports
+//! what the clock had reached and two reads of a settled run hand out the same address.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +165,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSystemLogsForJobRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSystemLogsForJobRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSystemLogsForJobRun"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(GetSystemLogsForJobRunErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue job store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // A job, and so every run of it, belongs to the Region it was created in, so the
+        // Region and the (job name, run id) pair together are the whole address this read
+        // resolves.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        // A firing of a SCHEDULED trigger the clock has already made due BEGINS a run of the
+        // job its actions name, and was owed at the instant its schedule named whether or not
+        // anybody called — so it is materialised here, before the run this call addresses is
+        // resolved, exactly as the run read materialises it.
+        state
+            .lock()
+            .settle_due_scheduled_trigger_firings(&region, now);
+        // A run of this job still owed its script's ONE execution is performed here, with no
+        // store guard held, before the address is handed out: the execution was owed the
+        // instant the run began, so the log this address serves reports what that execution
+        // came to rather than a run nothing is running. The run read performs it the same way
+        // and under the same bounds, so a download of the log and a read of the run cannot
+        // disagree about the run.
+        crate::state::perform_owed_job_runs(
+            &*self.engine,
+            ctx,
+            &region,
+            ::std::slice::from_ref(&input.job_name),
+        )
+        .await;
+        {
+            let mut store = state.lock();
+            // `JobName` and `RunId` are both `@required` with `length 1..255`, so an absent or
+            // over-long one is refused at the boundary: reaching here, the only question is
+            // whether THIS Region holds a run under that pair. The pair is resolved through
+            // the RUN path, so a run whose job definition a delete removed is still the run
+            // this address is of.
+            let Some(job) = store.job_runs_mut(&region, &input.job_name) else {
+                return Err(not_found());
+            };
+            // The only write a read makes: the state changes the clock had already made due,
+            // so the log the download serves reports the states the clock had reached.
+            job.settle_due_runs(now);
+            if job.run(&input.run_id).is_none() {
+                return Err(not_found());
+            }
+        }
+
+        // "The URL to download the system logs for the job run": the presigned address of THIS
+        // run's log on this emulator, which the route beside it serves.
+        let Some(system_logs_url) =
+            crate::state::job_run_system_logs_url(ctx, &region, &input.job_name, &input.run_id)
+        else {
+            return Err(GetSystemLogsForJobRunErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some(
+                        "the system logs download URL for this job run could not be signed"
+                            .into(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetSystemLogsForJobRunOutput {
+            system_logs_url: Some(system_logs_url),
+        })
     }
+}
+
+/// This operation's modelled miss: "A specified entity does not exist", in the sentence every
+/// job-run lookup words an unresolved (job name, run id) pair with
+/// ([`crate::state::messages::JOB_RUN_NOT_FOUND`]) — fixed text stating the pair it could not
+/// resolve a run for and echoing back neither half of it.
+fn not_found() -> GetSystemLogsForJobRunError {
+    GetSystemLogsForJobRunErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::messages::JOB_RUN_NOT_FOUND.to_string()),
+        from_federation_source: None,
+    })
+    .into()
 }

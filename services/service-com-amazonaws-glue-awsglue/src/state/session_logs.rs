@@ -42,11 +42,12 @@ use super::*;
 /// served under.
 pub const SESSION_LOGS_PATH_PREFIX: &str = "sessions";
 
-/// The path segment the LOGS of one session are served under, below the Region and the id
-/// that address that session.
-pub const SESSION_LOGS_PATH_SEGMENT: &str = "logs";
+/// The path segment the LOGS of one resource are served under, below the address of the
+/// resource itself — a session's Region and id here, and a job run's Region, job name and run
+/// id for the log of a run ([`super::job_run_logs`]).
+pub const LOGS_PATH_SEGMENT: &str = "logs";
 
-/// The path segment the SYSTEM log of one session is served at: Glue publishes a session's
+/// The path segment the SYSTEM log of one resource is served at: Glue publishes a session's
 /// logs in two kinds — the system logs this operation answers for, and the output a statement
 /// itself wrote, which the statement reports — so the kind is part of the address.
 pub const SYSTEM_LOG_PATH_SEGMENT: &str = "system";
@@ -73,7 +74,7 @@ pub const SESSION_LOGS_URL_VALIDITY: Duration = Duration::from_secs(60 * 60);
 #[must_use]
 pub fn session_system_logs_path(region: &str, session_id: &str) -> String {
     format!(
-        "/{SESSION_LOGS_PATH_PREFIX}/{region}/{session_id}/{SESSION_LOGS_PATH_SEGMENT}/\
+        "/{SESSION_LOGS_PATH_PREFIX}/{region}/{session_id}/{LOGS_PATH_SEGMENT}/\
          {SYSTEM_LOG_PATH_SEGMENT}"
     )
 }
@@ -88,7 +89,7 @@ pub fn session_in_system_logs_path(segments: &[String]) -> Option<(String, Strin
     match segments {
         [prefix, region, session_id, logs, kind]
             if prefix == SESSION_LOGS_PATH_PREFIX
-                && logs == SESSION_LOGS_PATH_SEGMENT
+                && logs == LOGS_PATH_SEGMENT
                 && kind == SYSTEM_LOG_PATH_SEGMENT
                 && !region.is_empty()
                 && !session_id.is_empty() =>
@@ -158,10 +159,12 @@ pub fn session_system_log_at_address<Eng: ::std::marker::Send + ::std::marker::S
 }
 
 /// The severity a log line carries, as a Spark runtime's own logs write it: what a line
-/// reports happened, and what reports a failure.
-const LOG_LEVEL_INFO: &str = "INFO";
+/// reports happened, and what reports a failure. Shared with the other system log this
+/// service serves ([`super::job_run_logs`]), so every log it hands out an address for is
+/// written the same way.
+pub(super) const LOG_LEVEL_INFO: &str = "INFO";
 /// See [`LOG_LEVEL_INFO`].
-const LOG_LEVEL_ERROR: &str = "ERROR";
+pub(super) const LOG_LEVEL_ERROR: &str = "ERROR";
 
 /// The component a log line comes from: the part of the session's runtime that brings the
 /// environment up and down, and the part that actions the statements submitted to it.
@@ -170,8 +173,8 @@ const SESSION_LOG_SOURCE: &str = "SessionManager";
 const STATEMENT_LOG_SOURCE: &str = "StatementRunner";
 
 /// One line of a system log: the instant it reports, its severity, the component it came from
-/// and what it says.
-fn log_line(at: SystemTime, level: &str, source: &str, message: &str) -> String {
+/// and what it says. The one rendering of a line, for every system log this service serves.
+pub(super) fn log_line(at: SystemTime, level: &str, source: &str, message: &str) -> String {
     format!("{} {level} {source}: {message}", log_instant(at))
 }
 
@@ -179,8 +182,9 @@ fn log_line(at: SystemTime, level: &str, source: &str, message: &str) -> String 
 /// an instant to ([`to_date_time`], whole milliseconds), so a line's time and the same instant
 /// reported by `GetSession` name one moment.
 ///
-/// Shared with the other document this service renders off a session's record
-/// ([`super::session_dashboard`]), so the two state one instant the same way.
+/// Shared with the other documents this service renders off a stored record
+/// ([`super::session_dashboard`], [`super::job_run_logs`]), so they all state one instant the
+/// same way.
 pub(super) fn log_instant(at: SystemTime) -> String {
     to_date_time(at)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)

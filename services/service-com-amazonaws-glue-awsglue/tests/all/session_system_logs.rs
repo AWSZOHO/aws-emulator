@@ -48,7 +48,7 @@ const OPERATION: &str = "GetSystemLogsForSession";
 /// long it verifies for.
 ///
 /// One copy, shared with every suite that reads an address this service presigned
-/// ([`crate::dashboard_url`]).
+/// ([`crate::dashboard_url`], [`crate::job_run_system_logs`]).
 pub(crate) const SIGNATURE_FIELDS: [&str; 6] = [
     "X-Amz-Algorithm",
     "X-Amz-Credential",
@@ -92,7 +92,7 @@ fn emulator_and_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
 /// type it was served under, and its bytes as text.
 ///
 /// One copy, shared with every suite that follows an address this service handed out
-/// ([`crate::dashboard_url`]).
+/// ([`crate::dashboard_url`], [`crate::job_run_system_logs`]).
 pub(crate) struct Downloaded {
     pub(crate) status: u16,
     pub(crate) content_type: Option<String>,
@@ -208,7 +208,10 @@ fn assert_presigned_for_this_session(case: &str, url: &str, id: &str) {
 
 /// Assert that every line of a served log is one log line: an instant this API's own timestamp
 /// form can read, a severity, the component it came from, and what it says.
-fn assert_log_lines(case: &str, log: &str) {
+///
+/// Every system log this service serves is written the same way, so the job-run log suite
+/// asserts its lines through this too ([`crate::job_run_system_logs`]).
+pub(crate) fn assert_log_lines(case: &str, log: &str) {
     assert!(
         log.ends_with('\n'),
         "case {case}: every log line is terminated, got {log:?}"

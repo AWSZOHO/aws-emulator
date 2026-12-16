@@ -112,10 +112,19 @@ pub mod integration_properties;
 /// what it answers is a property of the protocol rather than of any one operation.
 pub mod unreadable_values;
 
+/// What every presigned DOWNLOAD this service hands an address out for has in common: how a
+/// request is read as one of those addresses, and how the bytes at one are answered. Shared by
+/// the routes below, which are claimed in [`Service::override_operation`].
+pub mod presigned_downloads;
+
 /// Serves the presigned address `GetSystemLogsForSession` hands out for a session's SYSTEM
 /// LOG: the model binds no operation to that path, so the route is claimed in
 /// [`Service::override_operation`] below rather than through the generated routing table.
 pub mod session_system_logs;
+
+/// Serves the presigned address `GetSystemLogsForJobRun` hands out for a job run's SYSTEM LOG,
+/// claimed the same way and for the same reason as [`session_system_logs`].
+pub mod job_run_system_logs;
 
 /// Serves the presigned address `GetDashboardUrl` hands out for a session's Spark monitoring
 /// DASHBOARD: the model binds no operation to that path either, so the route is claimed in
@@ -177,6 +186,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// system log. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`session_system_logs`]).
     session_system_logs: session_system_logs::SessionSystemLogsRoute<Eng>,
+    /// Serves a download of the presigned address this service hands out for a job run's
+    /// system log, claimed the same way (see [`job_run_system_logs`]).
+    job_run_system_logs: job_run_system_logs::JobRunSystemLogsRoute<Eng>,
     /// Serves a fetch of the presigned address this service hands out for a session's Spark
     /// monitoring dashboard. Claimed the same way, and for the same reason, as
     /// [`Self::session_system_logs`] (see [`session_dashboard`]).
@@ -202,6 +214,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             request_id: RequestIdHeaderOperation,
             rest_json_media_type: RequestIdReportedOperation::new(with_rest_json_media_type),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
+                &engine,
+            )),
+            job_run_system_logs: job_run_system_logs::JobRunSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
             session_dashboard: session_dashboard::SessionDashboardRoute::new(engine),
@@ -254,6 +269,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .is_some()
         {
             return Some(&self.session_system_logs as &dyn ErasedOperation);
+        }
+        // The DOWNLOAD of a job run's system log, which the generated table cannot serve for
+        // the same reason (see [`job_run_system_logs`]).
+        if self
+            .job_run_system_logs
+            .claims(req, self.entry.identity().signing_name())
+            .is_some()
+        {
+            return Some(&self.job_run_system_logs as &dyn ErasedOperation);
         }
         // The FETCH of a session's Spark monitoring dashboard, which the generated table cannot
         // serve either: the dashboard is the artifact a `GetDashboardUrlResponse` member points
