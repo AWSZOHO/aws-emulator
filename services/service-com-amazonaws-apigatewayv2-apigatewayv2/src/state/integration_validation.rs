@@ -208,3 +208,118 @@ pub fn validate_integration(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row of the branch table: the integration the version is asked for on, the value the
+    /// request sent, and the whole sentence that pair earns — `None` for a pair the service
+    /// stores.
+    ///
+    /// The sentences are spelled out here rather than built with the functions above, so what is
+    /// asserted is the WORDING a caller reads and not that one builder agrees with itself.
+    struct Row {
+        case: &'static str,
+        integration_type: &'static str,
+        integration_subtype: Option<&'static str>,
+        version: Option<&'static str>,
+        refused_with: Option<&'static str>,
+    }
+
+    /// The rows are what the end-to-end suites of this crate cannot reach
+    /// (`tests/all/payload_format_version_refusal_names_the_type.rs` drives the (type, version)
+    /// matrix over HTTP): what an integration naming an AWS service action earns, what a request
+    /// stating no version earns, and the ONE pair that tells the two apart — the same type and
+    /// the same version, with and without a subtype.
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                case: "a Lambda proxy integration at the version only it supports",
+                integration_type: AWS_PROXY_INTEGRATION_TYPE,
+                integration_subtype: None,
+                version: Some("2.0"),
+                refused_with: None,
+            },
+            Row {
+                case: "an integration naming the AWS service action it invokes, at that same \
+                       version: it invokes an OPERATION rather than a function, and no such \
+                       operation has behaviour for a payload other than 1.0",
+                integration_type: AWS_PROXY_INTEGRATION_TYPE,
+                integration_subtype: Some("SQS-SendMessage"),
+                version: Some("2.0"),
+                refused_with: Some("Operation: SQS-SendMessage is not supported."),
+            },
+            Row {
+                case: "an integration naming another service action, at the version every \
+                       integration supports",
+                integration_type: AWS_PROXY_INTEGRATION_TYPE,
+                integration_subtype: Some("EventBridge-PutEvents"),
+                version: Some(ONLY_PAYLOAD_FORMAT_VERSION),
+                refused_with: None,
+            },
+            Row {
+                case: "a request that states no version at all",
+                integration_type: "HTTP_PROXY",
+                integration_subtype: None,
+                version: None,
+                refused_with: None,
+            },
+            Row {
+                case: "an integration naming a service action and stating no version",
+                integration_type: AWS_PROXY_INTEGRATION_TYPE,
+                integration_subtype: Some("SQS-SendMessage"),
+                version: None,
+                refused_with: None,
+            },
+        ]
+    }
+
+    /// RULE: which refusal a `PayloadFormatVersion` earns turns on WHAT the request got wrong, so
+    /// an integration naming the AWS service action it invokes is refused for that OPERATION
+    /// rather than for the version or the type, while the same type and version WITHOUT a subtype
+    /// is stored — and a request stating no version is refused nothing at all.
+    #[test]
+    fn the_refusal_follows_what_the_request_named_rather_than_the_operation_it_reached() {
+        for row in rows() {
+            let case = row.case;
+            let validated = validate_payload_format_version(
+                row.integration_type,
+                row.integration_subtype,
+                row.version,
+            );
+            let expected = match row.refused_with {
+                Some(message) => Err(message.to_string()),
+                None => Ok(()),
+            };
+            assert_eq!(
+                validated, expected,
+                "case {case:?}: expected {expected:?}, got {validated:?}"
+            );
+        }
+    }
+
+    /// RULE over the whole set of types rather than the rows above, which the end-to-end suites
+    /// reach one type at a time: the unknown-value sentence carries the value the request sent
+    /// and nothing else, so one value earns one sentence whatever type asked for it — the type
+    /// it was asked for on changes nothing about it.
+    #[test]
+    fn the_unknown_value_sentence_names_no_integration_type() {
+        // Values differing in FORM, none of them one of the two the member documents: a known
+        // version with its minor dropped, one with a third component, one carrying a prefix, a
+        // higher major, a lower minor, and a value that is no number at all.
+        for version in ["2", "1.0.0", "v2.0", "10.0", "0.9", "latest"] {
+            let expected = format!("Unsupported PayloadFormatVersion: {version}");
+            for integration_type in wire::INTEGRATION_TYPE_VALUES {
+                let case = format!("a {integration_type} integration asking for {version:?}");
+                let refusal =
+                    validate_payload_format_version(integration_type, None, Some(version))
+                        .expect_err("expected the value to be refused");
+                assert_eq!(
+                    refusal, expected,
+                    "case {case:?}: expected the unknown-value sentence, got {refusal:?}"
+                );
+            }
+        }
+    }
+}
