@@ -21,11 +21,10 @@
 //!
 //! A replay of the same `clientRequestToken` answers with the router that token already
 //! minted (`@idempotencyToken`), and a name another router already holds in the same
-//! region is refused with the modelled 400 `ConflictException`, naming the name asked for
-//! and the ID of the router already holding it
+//! region is refused with the modelled 400 `ValidationException`, naming the name asked for
 //! ([`crate::state::duplicate_prompt_router_message`]): the name "must be unique within your
-//! Amazon Web Services account in the current region", so a create for a name that is taken
-//! conflicts with the router that holds it.
+//! Amazon Web Services account in the current region", so a name that is taken is a value of
+//! this request the service cannot accept.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -231,23 +230,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if let Some(held) = store.prompt_router_names.get(&name_key) {
+        if store.prompt_router_names.contains_key(&name_key) {
             // The name a create submits "must be unique within your Amazon Web Services
-            // account in the current region", so a name another router already holds puts
-            // this request in CONFLICT with that router — the modelled `ConflictException`
-            // — and the refusal names both the name asked for and the router holding it,
-            // read out of the store ([`crate::state::duplicate_prompt_router_message`]), so
-            // a caller can address the router it collided with.
-            let message = crate::state::duplicate_prompt_router_message(
+            // account in the current region", so a name another router already holds is a
+            // value of this request the service cannot accept: it is reported through the
+            // operation's `ValidationException`, in the sentence Amazon Bedrock answers for
+            // it ([`crate::state::duplicate_prompt_router_message`]), which names the name
+            // the request asked for and nothing else.
+            return Err(validation(crate::state::duplicate_prompt_router_message(
                 &input.prompt_router_name,
-                crate::state::prompt_router_id_of(held),
-            );
-            return Err(CreatePromptRouterErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(message),
-                },
-            )
-            .into());
+            )));
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this

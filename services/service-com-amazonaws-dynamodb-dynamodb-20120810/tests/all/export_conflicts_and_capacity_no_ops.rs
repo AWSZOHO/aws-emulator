@@ -409,11 +409,11 @@ async fn a_conditional_operator_with_no_map_to_combine_states_one_sentence() {
 
     let key = json!({"Part": {"S": "one"}});
     // Rows differ in the operation, and so in WHICH legacy map the member would have
-    // combined; the sentence states the rule, so it is the same for all of them — and it is
-    // stated the same way on every surface, a read and a write alike, because what a legacy
-    // condition map earns is this service's own refusal of a parameter rather than a finding
-    // of the request validator the count envelope reports. Both values the enum declares are
-    // sent, because the rule is about the member being there at all.
+    // combined; the sentence states the rule, so the CLAUSE is the same for all of them. The
+    // `<N> validation error(s) detected: ` envelope around it follows the MEMBER: a write
+    // states its condition through `Expected` and is counted in it, a read narrows its result
+    // and is not. Both values the enum declares are sent, because the rule is about the
+    // member being there at all.
     let calls: [(&str, Value); 5] = [
         (
             "Query",
@@ -448,17 +448,19 @@ async fn a_conditional_operator_with_no_map_to_combine_states_one_sentence() {
         ),
     ];
 
+    const CLAUSE: &str = "ConditionalOperator cannot be used without Filter or Expected";
     for (operation, body) in calls {
+        let expected = match operation {
+            "PutItem" | "UpdateItem" | "DeleteItem" => {
+                format!("1 validation error detected: {CLAUSE}")
+            }
+            _ => CLAUSE.to_string(),
+        };
         let (status, answered) = call(&router, operation, body).await;
         assert_eq!(
             (status, error_code(&answered).as_str(), message(&answered)),
-            (
-                400,
-                "ValidationException",
-                "ConditionalOperator cannot be used without Filter or Expected".to_string()
-            ),
-            "case {operation:?}: expected the one sentence the rule states, got {status} with \
-             {answered}"
+            (400, "ValidationException", expected.clone()),
+            "case {operation:?}: expected {expected:?}, got {status} with {answered}"
         );
     }
 }

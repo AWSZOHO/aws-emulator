@@ -31,11 +31,11 @@
 //! over — the member the condition arrived in (`Expected`, `ScanFilter`, `QueryFilter`,
 //! `KeyConditions`), the operation carrying it (all three single-item writes and both table
 //! walks), the comparison (`IN`, `BETWEEN`, `EQ`), the operand types (`S`, `N`, `B`, `SS`)
-//! and the list's length — and every row states the whole message it must earn, which is the
-//! clause ALONE whichever member the condition arrived in: the
-//! `<N> validation error(s) detected: ` envelope counts what the request VALIDATOR found about
-//! the members the model constrains, and a legacy condition entry breaks no modelled
-//! constraint ([`crate::legacy_expected_shape_envelope`] owns that rule).
+//! and the list's length — and every row states the CLAUSE it must earn, which is one sentence
+//! whichever member the condition arrived in; the `<N> validation error(s) detected: ` envelope
+//! around it follows the MEMBER, carried by the `Expected` map a write states its condition
+//! through and by neither legacy filter of a read ([`crate::legacy_expected_shape_envelope`]
+//! owns that rule).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -47,8 +47,8 @@ use crate::table_items::create_active_table;
 /// a key condition on.
 const TABLE: &str = "LegacyOperandLists";
 
-/// The envelope a refusal about an EXPRESSION member a write states its intent through
-/// carries, which a refusal about a legacy condition map does not.
+/// The envelope a refusal about a member a write states its intent through carries — its two
+/// expression members, and the legacy `Expected` map beside them.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The message a conditional write's refusal carries, which is what a control row asserts
@@ -118,12 +118,25 @@ fn legacy_update() -> Value {
 }
 
 /// One row of the refusal tables: the case, the operation, the request beside `TableName`,
-/// and the whole message it must earn.
+/// and the CLAUSE it must earn — the envelope around it follows the operation
+/// ([`stated_by`]).
 struct Row {
     case: &'static str,
     operation: &'static str,
     request: Value,
     expected: String,
+}
+
+/// The whole message a row earns: its clause, inside the `<N> validation error(s) detected: `
+/// envelope on the three single-item WRITES — whose legacy condition arrives in `Expected`, a
+/// member a write states its intent through, exactly as its `ConditionExpression` is — and
+/// bare on the two table walks, whose legacy condition narrows a result
+/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
+fn stated_by(operation: &str, clause: &str) -> String {
+    match operation {
+        "PutItem" | "UpdateItem" | "DeleteItem" => format!("{ENVELOPE}{clause}"),
+        _ => clause.to_string(),
+    }
 }
 
 /// Drive every row through the suite's shared refusal driver — which owes the 400 and the
@@ -135,11 +148,12 @@ async fn refused(router: &MultiServiceRouter, rows: Vec<Row>) {
     for row in rows {
         let mut request = row.request.clone();
         request["TableName"] = json!(TABLE);
+        let expected = stated_by(row.operation, &row.expected);
         let stated = crate::probe::refusal(router, row.case, row.operation, request).await;
         assert_eq!(
-            stated, row.expected,
-            "case {:?} ({}): expected {:?}, got {stated:?}",
-            row.case, row.operation, row.expected
+            stated, expected,
+            "case {:?} ({}): expected {expected:?}, got {stated:?}",
+            row.case, row.operation
         );
     }
     let after = stored(router).await;

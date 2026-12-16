@@ -14,11 +14,11 @@
 //!    the same URI spells appears in it. The rows span WHY the result cannot be resolved (a
 //!    test this policy never minted, a test another policy holds, a test this policy holds
 //!    that no test workflow has run) and the FORM of the id refused, over two policies.
-//! 2. **A create refused for a name another router holds names that router**: the refusal is
-//!    `400` `ConflictException` carrying
-//!    `A router named <promptRouterName> already exists: <id of the router holding it>.` —
-//!    the name comes from the request and the id is read out of the store, which is what lets
-//!    a caller address the router it collided with, and that router still reads back `200`.
+//! 2. **A create refused for a name another router holds names that name**: the refusal is
+//!    `400` `ValidationException` carrying
+//!    `Failed to create the resource because the prompt router with name <promptRouterName>
+//!    already exists.` — the name comes from the request and is the sentence's one variable
+//!    part, and the router holding it still reads back `200`.
 //!    The rows span the name's form and length, including the modelled maximum.
 //! 3. **A delete refused for a stale `lastUpdatedAt` states the concurrency fault alone**:
 //!    the refusal is `400` `ConflictException` carrying one FIXED sentence about the
@@ -255,16 +255,8 @@ async fn create_router(emu: &Emulator, name: &str) -> Reply {
         .await
 }
 
-/// The id inside a `PromptRouterArn`: the segment after its last `/`, which is what the
-/// conflict hands back.
-fn router_id_of(arn: &str) -> String {
-    arn.rsplit_once('/')
-        .map(|(_, id)| id.to_string())
-        .unwrap_or_default()
-}
-
 #[tokio::test]
-async fn a_duplicate_router_name_names_the_router_that_already_holds_it() {
+async fn a_duplicate_router_name_names_the_name_that_is_already_taken() {
     let emu = emulator();
     // The rows differ along the name's FORM and LENGTH: the separators the pattern admits,
     // a single character at the modelled minimum, and a name at the modelled maximum.
@@ -292,21 +284,24 @@ async fn a_duplicate_router_name_names_the_router_that_already_holds_it() {
         let again = create_router(&emu, name).await;
         assert_eq!(
             (again.status, again.error.as_deref()),
-            (400, Some("ConflictException")),
-            "case {name:?}: a second create of one name conflicts with the router holding it, \
-             got {} {:?}",
+            (400, Some("ValidationException")),
+            "case {name:?}: a second create of one name is refused as the input it is, got {} \
+             {:?}",
             again.status,
             again.body
         );
-        let expected = format!("A router named {name} already exists: {}.", router_id_of(&arn));
+        let expected = format!(
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
+        );
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
             "case {name:?}: expected {expected:?}, got {stated:?}"
         );
         assert!(
-            stated.contains(&router_id_of(&arn)),
-            "case {name:?}: the sentence names the router holding the name, got {stated:?}"
+            stated.contains(name),
+            "case {name:?}: the sentence names the name the request asked for, got {stated:?}"
         );
 
         // The refusal changed nothing: the router holding that name still reads back.

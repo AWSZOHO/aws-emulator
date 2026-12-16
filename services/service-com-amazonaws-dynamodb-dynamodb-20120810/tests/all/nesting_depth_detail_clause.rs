@@ -11,11 +11,12 @@
 //! states it.
 //!
 //! What varies between surfaces is the ENVELOPE around that sentence: a single-item write
-//! states it as one counted member violation (`1 validation error detected: `), while the
-//! batched write, the transactional write and the transactional statement surface state it bare,
-//! as a top-level validation of the call — as does a delete's legacy condition map, whose clauses
-//! that operation states on their own ([`crate::legacy_expected_shape_envelope`] owns that rule).
-//! The PartiQL batch answers 200 instead and reports it
+//! states it as one counted member violation (`1 validation error detected: `) — for the item
+//! it stores, the value its expression binds and the legacy condition map it guards the write
+//! with alike, because all of them are members that write states its intent through — while
+//! the batched write, the transactional write and the transactional statement surface state it
+//! bare, as a top-level validation of the call. The PartiQL batch answers 200 instead and
+//! reports it
 //! per statement, as `Code: ValidationError` with that same `Message`, leaving its sibling slots
 //! served. The single-statement surface states it bare too, the way it states every refusal about
 //! a statement.
@@ -145,10 +146,10 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Item": {"pk": {"S": "deep"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            // A value a legacy condition map compares against earns the sentence on its
-            // own: the envelope counts what the request VALIDATOR found about the members
-            // the model constrains, which this entry is not.
-            expected: || NESTING_EXCEEDED.to_string(),
+            // `Expected` is the member a conditional write states its condition through, so
+            // the clause its entry earns is counted in that write's validation envelope,
+            // exactly as a clause about its `ConditionExpression` is.
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the operand a legacy Expected entry of a delete compares against",
@@ -157,7 +158,7 @@ fn surfaces() -> Vec<Surface> {
                 json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}},
                        "Expected": {"doc": {"Value": deep}}})
             },
-            expected: || NESTING_EXCEEDED.to_string(),
+            expected: || format!("{ONE_VIOLATION}{NESTING_EXCEEDED}"),
         },
         Surface {
             case: "the item of a batched write's PutRequest",

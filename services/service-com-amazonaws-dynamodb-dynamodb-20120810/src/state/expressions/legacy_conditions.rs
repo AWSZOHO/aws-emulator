@@ -92,13 +92,27 @@ pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestErro
 /// COMPARES, so the attribute names it carries — the name its entry is keyed by, and the keys
 /// of any map inside the value — are held to the bound alone.
 ///
-/// The clause is stated in the form every refusal about a legacy condition entry is stated
-/// in ([`legacy_parameter_refusal`]), whichever member the map arrived in.
+/// The clause is stated in the form the MEMBER the map arrived in states its refusals in: a
+/// READ's filter states it bare ([`legacy_parameter_refusal`]), which is this reader, and the
+/// `Expected` map of a WRITE states it inside the count envelope
+/// ([`check_expected_condition_values`]).
 pub fn check_legacy_condition_values<'v>(
     values: impl Iterator<Item = (&'v str, &'v AttributeValue)>,
 ) -> Result<(), RequestError> {
+    check_compared_values(values).map_err(without_envelope)
+}
+
+/// The same walk, with every clause left in the FORM its check stated it in — the count
+/// envelope over a clause about a value an input member carried, and the bare sentence for the
+/// refusals whose text AWS fixes.
+///
+/// The one walk both forms are rendered from, so the rules a compared value is held to cannot
+/// differ between the surfaces that state them two ways.
+fn check_compared_values<'v>(
+    values: impl Iterator<Item = (&'v str, &'v AttributeValue)>,
+) -> Result<(), RequestError> {
     for (name, value) in values {
-        check_compared_attribute_value(name, value).map_err(without_envelope)?;
+        check_compared_attribute_value(name, value)?;
     }
     Ok(())
 }
@@ -112,13 +126,19 @@ pub fn check_legacy_condition_values<'v>(
 /// one bound ([`check_attribute_value`]) before anything walks them. Stated here as the
 /// one reader of that map's values, so a handler bounding its own request's values and
 /// [`check_write_condition`] cannot read them two different ways.
+///
+/// `Expected` is a member a WRITE states its CONDITION through, so a clause about a value it
+/// carried is stated inside the `<N> validation error(s) detected: ` envelope, exactly as a
+/// clause about a value its `ConditionExpression` bound is — the envelope follows the member
+/// the request states its intent through. The same value in the legacy filter of a READ is
+/// stated bare ([`check_legacy_condition_values`]).
 pub fn check_expected_condition_values(
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
 ) -> Result<(), RequestError> {
     let Some(expected) = expected else {
         return Ok(());
     };
-    check_legacy_condition_values(expected.iter().flat_map(|(name, condition)| {
+    check_compared_values(expected.iter().flat_map(|(name, condition)| {
         condition
             .value
             .iter()
@@ -176,6 +196,12 @@ pub fn write_condition_satisfied(
 /// a missing table. [`write_condition_satisfied`] runs the same check, so the two
 /// readings of the same members cannot drift apart.
 ///
+/// Every clause about the legacy members a WRITE states its condition through — `Expected`
+/// and the `ConditionalOperator` combining its entries — is stated inside the
+/// `<N> validation error(s) detected: ` envelope ([`in_the_validation_envelope`]), the same
+/// form the `ConditionExpression` branch beside it states its clauses in: the envelope follows
+/// the MEMBER a request states its intent through, and the legacy filters of a READ, which
+/// carry the very same checks, state theirs bare.
 pub fn check_write_condition(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
@@ -198,7 +224,8 @@ pub fn check_write_condition(
         (None, Some(expected)) => {
             // The member combines the entries of `Expected`, so the map it was sent with
             // has to hold two or more of them.
-            check_conditional_operator_companion(conditional_operator, expected.len())?;
+            check_conditional_operator_companion(conditional_operator, expected.len())
+                .map_err(in_the_validation_envelope)?;
             // Every value the map compares against is held to the documented value rules,
             // before the stored item is read against any of them.
             check_expected_condition_values(Some(expected))?;
@@ -210,7 +237,8 @@ pub fn check_write_condition(
             }
             Ok(())
         }
-        (None, None) => check_conditional_operator_companion(conditional_operator, 0),
+        (None, None) => check_conditional_operator_companion(conditional_operator, 0)
+            .map_err(in_the_validation_envelope),
     }
 }
 
@@ -262,20 +290,23 @@ pub(super) fn expected_satisfied(
 /// Every refusal about one entry of this map — the COMPARISON it names (that it has operands
 /// at all, how many it takes and of which types) and the EXPECTATION it states (`Value` beside
 /// `Exists`, the two members an entry expects an attribute to exist and to hold something
-/// through) alike — is stated as its own sentence, OUTSIDE the
-/// `<N> validation error(s) detected: ` envelope, on every write that carries this map: the
-/// form follows what the refusal IS rather than the operation that carried it
-/// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
+/// through) alike — is stated INSIDE the `<N> validation error(s) detected: ` envelope, on
+/// every write that carries this map: the form follows the MEMBER the request states its
+/// condition through, and `Expected` is one a WRITE states its intent through, exactly as its
+/// `ConditionExpression` is. The same clauses, raised by the same checks about the legacy
+/// filter of a READ, are stated bare ([`legacy_parameter_refusal`]). The sentences themselves
+/// are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
 ) -> Result<bool, RequestError> {
-    // Every refusal about this entry is stated the way every other refusal about this map is,
-    // whichever check below notices: the ones the helpers of the legacy comparison raise
-    // follow the same rule as the ones stated here ([`legacy_parameter_refusal`]).
-    let as_stated = without_envelope;
-    let shape_refusal = legacy_parameter_refusal;
+    // Every refusal about this entry is stated the way every other refusal about this map is
+    // on a write, whichever check below notices: the ones the helpers of the legacy comparison
+    // raise are restated in the same envelope as the ones stated here.
+    let as_stated = in_the_validation_envelope;
+    let shape_refusal =
+        |clause: String| in_the_validation_envelope(legacy_parameter_refusal(clause));
     let comparison = condition.comparison_operator.as_deref();
     let operands = condition
         .attribute_value_list

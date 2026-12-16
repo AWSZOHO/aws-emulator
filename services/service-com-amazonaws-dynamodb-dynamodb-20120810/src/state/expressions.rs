@@ -2938,6 +2938,35 @@ fn without_envelope(error: RequestError) -> RequestError {
     }
 }
 
+/// One clause stated INSIDE the `<N> validation error(s) detected: ` envelope
+/// [`validation_message`] renders, for a surface whose refusals carry it.
+///
+/// The inverse of [`without_envelope`], and idempotent: a clause already stated inside the
+/// envelope is left as it stands, so a refusal that passes two surfaces' renderings is
+/// counted once.
+pub(super) fn in_the_validation_envelope(error: RequestError) -> RequestError {
+    match error {
+        RequestError::Validation(message) if !already_enveloped(&message) => {
+            RequestError::Validation(
+                validation_message([message.clone()]).unwrap_or_else(|| message.clone()),
+            )
+        }
+        other => other,
+    }
+}
+
+/// Whether `message` already opens with the envelope [`validation_message`] renders —
+/// `<N> validation error detected: ` or `<N> validation errors detected: `.
+fn already_enveloped(message: &str) -> bool {
+    message
+        .split_once(" validation error")
+        .is_some_and(|(count, rest)| {
+            !count.is_empty()
+                && count.bytes().all(|byte| byte.is_ascii_digit())
+                && (rest.starts_with(" detected: ") || rest.starts_with("s detected: "))
+        })
+}
+
 /// The TOTAL members every collection inside `value` carries, summed — the stricter of
 /// the two bounds a value could be held to, so neither one wide collection nor many
 /// narrow ones escapes [`MAX_COLLECTION_MEMBERS`].

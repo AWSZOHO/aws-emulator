@@ -1433,7 +1433,12 @@ async fn an_expected_entry_states_what_it_expects() {
         let stated = refusal(&router, case, "UpdateItem", request).await;
         assert_eq!(
             stated,
-            format!("One or more parameter values were invalid: {clause}"),
+            // `Expected` is the member this write states its condition through, so the clause
+            // is counted in its validation envelope
+            // ([`crate::legacy_expected_shape_envelope`] owns that rule).
+            format!(
+                "1 validation error detected: One or more parameter values were invalid: {clause}"
+            ),
             "case {case:?}: expected the clause as recorded, got {stated:?}"
         );
     }

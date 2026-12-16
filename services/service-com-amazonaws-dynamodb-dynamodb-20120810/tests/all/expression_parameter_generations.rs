@@ -567,21 +567,18 @@ const DEEP_VALUE_MESSAGE: &str = "1 validation error detected: Nesting Levels ha
                                   supported limits: Attributes in the item have nested levels \
                                   beyond supported limit";
 
-/// The same clause as a legacy condition map earns it: on its own, because what one entry of
-/// such a map earns is this service's own refusal of the parameter values it carried rather
-/// than a finding of the request validator the count envelope reports
-/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
-const LEGACY_DEEP_VALUE_MESSAGE: &str = "Nesting Levels have exceeded supported limits: \
-                                         Attributes in the item have nested levels beyond \
-                                         supported limit";
+/// The same clause as the legacy generation of a WRITE earns it: in the very same envelope,
+/// because `Expected` is a member that write states its condition through just as
+/// `ConditionExpression` is ([`crate::legacy_expected_shape_envelope`] owns that rule), so one
+/// value refused through either generation of one write reads alike.
+const LEGACY_DEEP_VALUE_MESSAGE: &str = DEEP_VALUE_MESSAGE;
 
 /// The clause an empty string set earns through an expression member.
 const EMPTY_SET_MESSAGE: &str = "1 validation error detected: One or more parameter values were \
                                  invalid: An string set  may not be empty";
 
-/// The same clause as a legacy condition map earns it, for the reason above.
-const LEGACY_EMPTY_SET_MESSAGE: &str =
-    "One or more parameter values were invalid: An string set  may not be empty";
+/// The same clause as the legacy generation earns it, for the reason above.
+const LEGACY_EMPTY_SET_MESSAGE: &str = EMPTY_SET_MESSAGE;
 
 /// An attribute value nesting `levels` containers deep, each level a one-element list.
 fn nested(levels: usize) -> Value {

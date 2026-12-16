@@ -492,20 +492,17 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ConflictException"),
-            "case {name:?}: a create for a name another router holds conflicts with that \
-             router, which is the modelled conflict, got {:?}",
+            Some("ValidationException"),
+            "case {name:?}: a create for a name another router holds is refused as the input \
+             it is, got {:?}",
             again.error
         );
-        // The refusal states the name the request asked for AND the id of the router
-        // already holding it, read out of the store, so a caller can address that router.
-        let held_by = first
-            .text("promptRouterArn")
-            .rsplit_once('/')
-            .expect("a minted router ARN carries its id")
-            .1
-            .to_string();
-        let expected = format!("A router named {name} already exists: {held_by}.");
+        // The refusal states the name the request asked for, which is the one part of it
+        // taken from the request.
+        let expected = format!(
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
+        );
         let stated = again
             .body
             .get("message")
@@ -517,9 +514,9 @@ async fn a_name_is_unique_per_region() {
             again.body
         );
         assert!(
-            stated.contains(&held_by),
-            "case {name:?}: the sentence the service answered names the router holding the \
-             name, got {stated:?}"
+            stated.contains(name),
+            "case {name:?}: the sentence the service answered names the name the request \
+             asked for, got {stated:?}"
         );
 
         let elsewhere = create_in_region(&emu, other_region, create_body(name, 5.0)).await;

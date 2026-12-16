@@ -360,6 +360,18 @@ const WITHOUT_MAP: &str = "ConditionalOperator cannot be used without Filter or 
 const NEEDS_TWO: &str =
     "ConditionalOperator can only be used when Filter or Expected has two or more elements";
 
+/// The whole message a row earns for `clause`: inside the `<N> validation error(s) detected: `
+/// envelope on the three single-item WRITES, whose legacy condition arrives in `Expected` — the
+/// member a write states its condition through, exactly as its `ConditionExpression` is — and
+/// bare on the two table walks, whose legacy condition narrows a result
+/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
+fn stated_by(operation: &str, clause: &str) -> String {
+    match operation {
+        "PutItem" | "UpdateItem" | "DeleteItem" => format!("{ENVELOPE}{clause}"),
+        _ => clause.to_string(),
+    }
+}
+
 /// One `Condition`/`ExpectedAttributeValue` entry per attribute named, as the legacy maps
 /// spell one.
 fn filter_entries(names: &[&str]) -> Value {
@@ -595,11 +607,14 @@ async fn a_conditional_operator_is_refused_by_the_count_of_the_map_it_combines()
     for (case, operation, request, refusal) in rows {
         let (status, answered) = call(&router, operation, request).await;
         match refusal {
-            Some(expected) => assert_eq!(
-                (status, error_code(&answered).as_str(), message(&answered)),
-                (400, "ValidationException", expected.clone()),
-                "case {case:?}: expected {expected:?}, got {status} with {answered}"
-            ),
+            Some(clause) => {
+                let expected = stated_by(operation, &clause);
+                assert_eq!(
+                    (status, error_code(&answered).as_str(), message(&answered)),
+                    (400, "ValidationException", expected.clone()),
+                    "case {case:?}: expected {expected:?}, got {status} with {answered}"
+                )
+            }
             None => assert_eq!(
                 status, 200,
                 "case {case:?}: a map with entries to combine is served, got {status} with \
@@ -631,9 +646,10 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
     // stores is. The rows vary the surface (both readers' filter maps and a write's
     // `Expected`), the member the value sits in (`AttributeValueList` or `Value`), the
     // rule it breaks (the documented nesting depth, and the numeric domain) and the depth
-    // itself. The clause is stated the same way wherever the condition arrived — on its own,
-    // outside the `1 validation error detected: ` envelope the request VALIDATOR's findings
-    // are counted in (see [`crate::legacy_expected_shape_envelope`], which owns that rule).
+    // itself. The CLAUSE is the same wherever the condition arrived; the
+    // `1 validation error detected: ` envelope around it follows the MEMBER, carried by the
+    // `Expected` map a write states its condition through and by neither filter of a read
+    // (see [`crate::legacy_expected_shape_envelope`], which owns that rule).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a ScanFilter operand nested 40 levels",
@@ -710,7 +726,8 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
         ),
     ];
 
-    for (case, operation, request, expected) in rows {
+    for (case, operation, request, clause) in rows {
+        let expected = stated_by(operation, &clause);
         let (status, answered) = call(&router, operation, request).await;
         assert_eq!(
             (status, error_code(&answered).as_str(), message(&answered)),

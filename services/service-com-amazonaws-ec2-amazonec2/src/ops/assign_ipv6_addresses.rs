@@ -257,15 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the network interface" (`NetworkInterfaceId`): an id the account holds
         // no interface for is a refusal — there is nothing to assign to. Worded the way this
-        // operation was recorded refusing one, which is the way the IPv4 assignment beside it
-        // words the same class: the `networkInterface ID` does not exist
-        // ([`crate::state::invalid_network_interface_id_not_found`]). Which sentence an
-        // operation words for a referenced id belongs to THAT operation, so it is independent
-        // of the one this operation words for a value it cannot read as an id at all.
+        // operation was recorded refusing one: the `interface ID` does not exist
+        // ([`crate::state::invalid_interface_id_not_found`]), the SAME noun this operation
+        // words the value it cannot read as an id at all with
+        // ([`crate::state::invalid_network_interface_id_malformed`] above), so one operation
+        // names one resource one way in both of its id refusals.
         let Some(interface) = store.network_interfaces.get(network_interface_id) else {
-            return Err(state::invalid_network_interface_id_not_found(
-                network_interface_id,
-            ));
+            return Err(state::invalid_interface_id_not_found(network_interface_id));
         };
         let subnet_id = interface.subnet_id.clone().unwrap_or_default();
         let addresses_held_here = interface.ipv6_addresses.iter().flatten().count();

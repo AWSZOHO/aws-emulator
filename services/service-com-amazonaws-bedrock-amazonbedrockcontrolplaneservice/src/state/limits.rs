@@ -177,25 +177,28 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
-/// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
+/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
 /// whose `promptRouterName` another router of this account and region already holds.
 ///
-/// A message BUILT FROM THE REQUEST AND FROM STATE: Amazon Bedrock states that a router of
-/// that NAME is already there and names the router holding it, so the fixed text is
-/// `A router named `, ` already exists: ` and the terminating period, and the variable parts
-/// are the name the request asked for and the ID of the router already holding it — the
-/// resource half of its `PromptRouterArn` ([`crate::state::prompt_router_id_of`]), which is
-/// what lets a caller address the router it collided with.
+/// A message BUILT FROM THE REQUEST: Amazon Bedrock reports that the resource could not be
+/// created because a prompt router of that NAME is already there, so the fixed text is
+/// `Failed to create the resource because the prompt router with name `, ` already exists.`
+/// and the one variable part is the name the request asked for. It names no id: the sentence
+/// reports the name the caller sent back to it, and nothing of the router holding it.
 ///
 /// The name "must be unique within your Amazon Web Services account in the current region"
 /// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// which is the rule this refusal reports. The refusal itself is the operation's modelled
-/// `ConflictException` (HTTP 400): the request conflicts with a router that already exists,
-/// which is the conflict that shape is modelled on this operation for, rather than a value
-/// the request got wrong.
+/// which is the rule this refusal reports. The refusal itself is the operation's
+/// `ValidationException` (HTTP 400): a name that is already taken is a value of the request
+/// the service cannot accept, which is what Amazon Bedrock was recorded answering for it —
+/// not the `ConflictException` the operation also models, which reports a conflicting change
+/// to a resource rather than an input this service refuses to read.
 #[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str, prompt_router_id: &str) -> String {
-    format!("A router named {prompt_router_name} already exists: {prompt_router_id}.")
+pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// What this service answers as its `ValidationException` message for a delete addressing a

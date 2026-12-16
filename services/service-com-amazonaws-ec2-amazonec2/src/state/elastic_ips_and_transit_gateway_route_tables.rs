@@ -3699,10 +3699,10 @@ pub fn invalid_network_interface_id_not_found<E>(network_interface_id: &str) -> 
 /// `InvalidNetworkInterfaceID.NotFound`, `The interface ID '<id>' does not exist`.
 ///
 /// WHICH noun a refusal uses belongs to the OPERATION, read off that operation's own recorded
-/// refusal, and the two refusals of one operation are independent: the grant over an interface
-/// was recorded naming it `interface ID` whether the id is unreadable or merely names nothing
-/// ([`invalid_network_interface_id_malformed`] beside this), while the assignments and the
-/// describes word the not-found one `networkInterface ID`
+/// refusal: the grant over an interface and the IPv6 assignment onto one were recorded naming
+/// it `interface ID` whether the id is unreadable or merely names nothing
+/// ([`invalid_network_interface_id_malformed`] beside this), while the describes and the IPv4
+/// assignment word the not-found one `networkInterface ID`
 /// ([`invalid_network_interface_id_not_found`]) over the very same malformed sentence. The id
 /// is the REQUEST's, bounded by [`echoed_resource_id`] like every caller-chosen value this
 /// crate quotes back.
