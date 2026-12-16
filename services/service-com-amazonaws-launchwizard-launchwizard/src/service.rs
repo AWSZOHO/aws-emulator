@@ -51,6 +51,10 @@ use std::sync::Arc;
 /// answers it.
 pub(crate) mod workload_icon;
 
+/// How the one operation whose model declares no `ValidationException` states a request
+/// the framework refused before its handler ran. See that module's docs.
+pub(crate) mod modelled_refusal;
+
 /// The `com-amazonaws-launchwizard-launchwizard` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -62,6 +66,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Claimed through [`Service::override_operation`], which hands it the requests it
     /// claims (see [`workload_icon`]).
     workload_icon: workload_icon::WorkloadIconRoute<Eng>,
+    /// Serves the version read behind the wrapper that states a pre-handler refusal of it
+    /// in the one client error its own model declares (see [`modelled_refusal`]). Claimed
+    /// through [`Service::override_operation`]; every request it does not refuse goes to
+    /// the generated operation in the routing table.
+    pattern_version_refusal: modelled_refusal::PatternVersionRefusal<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -72,6 +81,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             workload_icon: workload_icon::WorkloadIconRoute::new(engine),
+            pattern_version_refusal: modelled_refusal::ModelledRefusal::new(),
         }
     }
 }
@@ -109,16 +119,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if self.workload_icon.claims(req).is_some() {
             return Some(&self.workload_icon as &dyn ErasedOperation);
         }
+        // The version read, whose model declares no `ValidationException`: a request the
+        // framework refuses before its handler runs is answered under the one client
+        // error that operation DOES declare, rather than under a code it does not (see
+        // [`modelled_refusal`]). Keyed by the protocol's own routing key, so a request
+        // the model names no operation for resolves to nothing here and keeps the
+        // framework's routing failure.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        if self.pattern_version_refusal.claims(key) {
+            return Some(&self.pattern_version_refusal as &dyn ErasedOperation);
+        }
         None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) before any handler
-        // runs. This service's model declares `ValidationException` (HTTP 400) on
-        // every operation that takes constrained input, which is also the code the
-        // framework names by default — so the code is restated here deliberately,
-        // because the message is replaced and a client branches on the pair.
+        // runs. Every operation whose refusal is answered from here declares
+        // `ValidationException` (HTTP 400), which is also the code the framework names by
+        // default — so the code is restated here deliberately, because the message is
+        // replaced and a client branches on the pair. The ONE operation whose model
+        // declares no `ValidationException` is served behind [`modelled_refusal`], which
+        // states a refusal of it in the one client error its own model declares, so no
+        // refusal of that operation reaches this hook; a failure of it that is no refusal
+        // at all — a body the codec cannot read — still renders the framework's own
+        // answer, here as everywhere.
         //
         // The message is this service's validation report (see
         // `crate::state::validation_report`): how many members failed, then one clause

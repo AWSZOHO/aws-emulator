@@ -9,6 +9,13 @@
 //! implemented, so it answers no 501 — an absent workload, pattern or version is the
 //! modelled `ResourceNotFoundException` instead.
 //!
+//! So is a NAME this operation could not have found: its model declares no
+//! `ValidationException` (only `InternalServerException` and `ResourceNotFoundException`),
+//! and the catalogue holds no name outside the form the model declares for it, so a
+//! request the framework refuses before this handler runs is answered with the same
+//! modelled `ResourceNotFoundException` by [`crate::service::modelled_refusal`] — which is
+//! where that one answer lives, because a refusal is made before any handler is reached.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

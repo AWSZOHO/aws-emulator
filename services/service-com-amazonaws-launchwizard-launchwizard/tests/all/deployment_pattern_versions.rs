@@ -304,49 +304,42 @@ async fn an_absent_workload_pattern_or_version_is_a_404_that_echoes_nothing() {
 }
 
 #[tokio::test]
-async fn a_version_name_outside_the_modelled_shape_is_refused_at_the_boundary() {
+async fn a_version_name_outside_the_modelled_shape_reads_as_a_version_that_is_not_there() {
     let harness = Harness::new();
     for (workload, pattern) in one_pattern_per_workload(&harness).await {
+        // This read's model declares `InternalServerException` (500) and
+        // `ResourceNotFoundException` (404) and no `ValidationException`
+        // (smithy_query(query="operation", operation="GetDeploymentPatternVersion")), so
+        // every refusal of it is the one client error it declares — the catalogue holds no
+        // name outside the published form, so a name outside it is a version that is not
+        // there, exactly as a well-formed one the pattern does not publish is.
+        //
         // `DeploymentPatternVersionName` is @length(min: 5, max: 30) with
         // @pattern ^(([A-Za-z0-9][a-zA-Z0-9-]*)|(\d+\.\d+\.\d+))$ — from
-        // smithy_query(query="shape", shape="DeploymentPatternVersionName"). A name
-        // INSIDE the shape reaches the handler, so an absent one is a 404 and never a
-        // 400; both published length bounds are inside it.
-        for inside in ["abcde".to_string(), "v".repeat(30)] {
-            let case = format!("{workload}/{pattern}@{inside} (inside the shape)");
-            harness
-                .refused(
-                    &case,
-                    PATH,
-                    version_body(&workload, &pattern, &inside),
-                    404,
-                    "ResourceNotFoundException",
-                )
-                .await;
-        }
-        // One past each bound, and each way the pattern can be broken, is refused at the
-        // boundary instead.
-        for outside in [
-            "abcd".to_string(),
-            "v".repeat(31),
-            "has space".to_string(),
-            "-leading".to_string(),
-            "1.0".to_string(),
-            "1.0.0.0".to_string(),
+        // smithy_query(query="shape", shape="DeploymentPatternVersionName") — so the rows
+        // below span each published length bound and one past it, both forms the pattern
+        // allows, and each way that pattern can be broken.
+        let inside = refused_version(&harness, &workload, &pattern, "abcde", "inside").await;
+        for (label, name) in [
+            ("maximum length 30", "v".repeat(30)),
+            ("one below the minimum length", "abcd".to_string()),
+            ("one past the maximum length", "v".repeat(31)),
+            ("a space the pattern forbids", "has space".to_string()),
+            ("a leading hyphen", "-leading".to_string()),
+            ("a two-part dotted version", "1.0".to_string()),
+            ("a four-part dotted version", "1.0.0.0".to_string()),
         ] {
-            let case = format!("{workload}/{pattern}@{outside} (outside the shape)");
-            harness
-                .refused(
-                    &case,
-                    PATH,
-                    version_body(&workload, &pattern, &outside),
-                    400,
-                    "ValidationException",
-                )
-                .await;
+            let answered = refused_version(&harness, &workload, &pattern, &name, label).await;
+            assert_eq!(
+                answered, inside,
+                "case {workload}/{pattern}@{name} ({label}): a name the catalogue cannot \
+                 hold must read exactly as a well-formed one it does not publish, got \
+                 {answered:?} against {inside:?}"
+            );
         }
-        // Every member of the input is @required, so a request that omits one is
-        // refused the same way, whichever one it omits.
+        // Every member of the input is @required, and each one NAMES a catalogue resource,
+        // so a request that omits one names no such resource either — answered with the
+        // message of the kind of resource the omitted name identifies.
         let published = catalogue_pattern_versions(&workload)
             .last()
             .copied()
@@ -363,17 +356,55 @@ async fn a_version_name_outside_the_modelled_shape_is_refused_at_the_boundary() 
                 .clone();
             object.remove(omitted);
             let case = format!("{workload}/{pattern} without {omitted}");
-            harness
+            let body = harness
                 .refused(
                     &case,
                     PATH,
                     Value::Object(object),
-                    400,
-                    "ValidationException",
+                    404,
+                    "ResourceNotFoundException",
                 )
                 .await;
+            let message = error_message(&body);
+            assert!(
+                !message.is_empty(),
+                "case {case:?}: a refusal must carry a message, got {body}"
+            );
         }
     }
+}
+
+/// The message `PATH` refuses `version` with, requiring the modelled 404
+/// `ResourceNotFoundException` and that nothing the request named is echoed back.
+async fn refused_version(
+    harness: &Harness,
+    workload: &str,
+    pattern: &str,
+    version: &str,
+    label: &str,
+) -> String {
+    let case = format!("{workload}/{pattern}@{version} ({label})");
+    let body = harness
+        .refused(
+            &case,
+            PATH,
+            version_body(workload, pattern, version),
+            404,
+            "ResourceNotFoundException",
+        )
+        .await;
+    let message = error_message(&body);
+    assert!(
+        !message.is_empty(),
+        "case {case:?}: a refusal must carry a message, got {body}"
+    );
+    for asked in [workload, pattern, version] {
+        assert!(
+            asked.len() < 3 || !message.contains(asked),
+            "case {case:?}: the message must not echo {asked:?}, got {message:?}"
+        );
+    }
+    message
 }
 
 #[tokio::test]
