@@ -32,6 +32,22 @@ pub const CERTIFICATE_STATUS_PENDING_VALIDATION: &str = "PENDING_VALIDATION";
 /// distribution".
 pub const CERTIFICATE_STATUS_ISSUED: &str = "ISSUED";
 
+/// The `CertificateStatus` of a certificate request whose domain validation did
+/// not succeed, from the modelled enum: a TERMINAL state — nothing validates the
+/// request afterwards — whose reason `Certificate$requestFailureReason` carries.
+pub const CERTIFICATE_STATUS_FAILED: &str = "FAILED";
+
+/// The instant the validation of a certificate requested at `now_ms` settles:
+/// the one transition span every clock-owed state of this service settles after
+/// ([`STATE_TRANSITION_MILLIS`]).
+///
+/// The span is deliberately non-zero, so a caller that reads straight after
+/// `CreateCertificate` still sees the certificate being validated and an attach
+/// made straight after it is still refused.
+pub fn certificate_validation_due_ms(now_ms: i64) -> i64 {
+    now_ms.saturating_add(STATE_TRANSITION_MILLIS)
+}
+
 /// The `CertificateDomainValidationStatus` of a domain whose validation is still
 /// outstanding, from the modelled enum.
 pub const DOMAIN_VALIDATION_STATUS_PENDING: &str = "PENDING_VALIDATION";
@@ -39,6 +55,10 @@ pub const DOMAIN_VALIDATION_STATUS_PENDING: &str = "PENDING_VALIDATION";
 /// The `CertificateDomainValidationStatus` of a validated domain, from the
 /// modelled enum.
 pub const DOMAIN_VALIDATION_STATUS_SUCCESS: &str = "SUCCESS";
+
+/// The `CertificateDomainValidationStatus` of a domain whose validation did not
+/// succeed, from the modelled enum.
+pub const DOMAIN_VALIDATION_STATUS_FAILED: &str = "FAILED";
 
 /// The algorithm a Lightsail certificate's key pair is generated with, as
 /// `Certificate$keyAlgorithm` reports it.
@@ -148,14 +168,82 @@ pub fn validate_certificate_domain_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// The `requestFailureReason` a certificate whose validation has not failed
-/// reports: nothing.
+/// The `RequestFailureReason` of a certificate request Lightsail could not
+/// establish the ownership of the domains of, as
+/// `Certificate$requestFailureReason` reports it: "Lightsail requires additional
+/// information to process this certificate request. This can happen as a
+/// fraud-protection measure".
 ///
-/// `Certificate$requestFailureReason` is "the validation failure reason, if any,
-/// of the certificate" — a member every certificate reports, empty while there is
-/// no failure to report, rather than one left out of a certificate that is
-/// healthy.
-pub const CERTIFICATE_REQUEST_FAILURE_REASON_NONE: &str = "";
+/// `Certificate$requestFailureReason` is "the validation failure reason, IF ANY,
+/// of the certificate", and the member targets the `RequestFailureReason` shape
+/// whose documented values this is one of — so a certificate with no failure to
+/// report leaves the member out rather than reporting a value that names no
+/// reason ([`StoredCertificate::detail`]).
+pub const CERTIFICATE_ADDITIONAL_VERIFICATION_REQUIRED: &str = "ADDITIONAL_VERIFICATION_REQUIRED";
+
+/// The name of the Lightsail DNS zone whose recordset would hold the validation
+/// records of the covered domain `domain_name`: the REGISTERED domain that name
+/// sits under, which is the name a zone of this account is held by
+/// ([`is_zone_domain_name`]). `None` for a name no domain is registered under.
+///
+/// A leftmost `*` label covers names inside the zone of what follows it (RFC
+/// 4592 §2.1.1), so it is not part of the zone's own name; names are not case
+/// sensitive (RFC 4343), so the answer is lower case, as is every zone name it
+/// is compared against.
+///
+/// The ONE owner of that mapping, so the certificates of the account resolve a
+/// covered domain to a zone of this store exactly as a zone's own recordset
+/// addresses the names inside it.
+pub fn certificate_validation_zone_name(domain_name: &str) -> Option<String> {
+    let covered = domain_name.strip_prefix("*.").unwrap_or(domain_name);
+    let lowercased = covered.to_ascii_lowercase();
+    let registered = psl::domain(lowercased.as_bytes())?;
+    std::str::from_utf8(registered.as_bytes())
+        .ok()
+        .map(str::to_string)
+}
+
+/// Why the validation of a certificate request did not succeed, and the covered
+/// domain it stopped at.
+///
+/// Both halves are decided at once, when the validation falls due
+/// ([`StoredCertificate::settle_validation`]), so the reason the certificate
+/// reports and the validation record that carries the failure cannot name
+/// different domains.
+#[derive(Debug, Clone)]
+pub struct CertificateValidationFailure {
+    /// The `RequestFailureReason` the certificate reports, which is what
+    /// `Certificate$requestFailureReason` carries.
+    pub reason: &'static str,
+    /// The covered domain whose ownership Lightsail could not establish. Its
+    /// own validation record reports the failure; the domains validation never
+    /// reached are left outstanding.
+    pub domain_name: String,
+}
+
+/// The `CertificateDomainValidationStatus` the validation record of the covered
+/// domain at `covered_index` reports, for a certificate the authority has
+/// `issued` or whose validation stopped at `failed_index`.
+///
+/// Validation walks the domains a certificate covers in order and stops at the
+/// first one whose ownership it cannot establish: the domains before it are
+/// validated, that one failed, and the ones after it were never reached, so
+/// their validation is still outstanding.
+fn domain_validation_status(
+    covered_index: usize,
+    issued: bool,
+    failed_index: Option<usize>,
+) -> &'static str {
+    if issued {
+        return DOMAIN_VALIDATION_STATUS_SUCCESS;
+    }
+    match failed_index {
+        None => DOMAIN_VALIDATION_STATUS_PENDING,
+        Some(failed) if covered_index < failed => DOMAIN_VALIDATION_STATUS_SUCCESS,
+        Some(failed) if covered_index == failed => DOMAIN_VALIDATION_STATUS_FAILED,
+        Some(_) => DOMAIN_VALIDATION_STATUS_PENDING,
+    }
+}
 
 /// How Lightsail words the refusal of a certificate request under a name this
 /// account already holds: "The resource &lt;certificateName&gt; already exist".
@@ -460,12 +548,21 @@ pub struct StoredCertificate {
     pub serial_number: String,
     /// The current `CertificateStatus`.
     pub status: &'static str,
-    /// The status the clock owes this certificate, while one is outstanding.
-    pub due: Option<DueNamedState>,
+    /// The instant the clock settles the validation of this certificate at,
+    /// while that validation is still outstanding.
+    ///
+    /// What it settles INTO is not decided when the certificate is requested:
+    /// Lightsail has to establish the ownership of every domain the certificate
+    /// covers first, which [`Self::settle_validation`] asks of the DNS zones
+    /// this account holds at the instant the validation falls due.
+    pub validation_due_at_ms: Option<i64>,
+    /// Why the validation of this certificate did not succeed, once it has
+    /// failed, and `None` while it has not — a certificate still being
+    /// validated, and one the authority issued, both have no failure to report.
+    pub validation_failure: Option<CertificateValidationFailure>,
     /// The instant the certificate authority issues this certificate — the same
-    /// instant the clock owes it [`CERTIFICATE_STATUS_ISSUED`] — which is what
-    /// `issuedAt`, `notBefore` and `notAfter` are reported from once it is
-    /// issued.
+    /// instant the clock settles its validation — which is what `issuedAt`,
+    /// `notBefore` and `notAfter` are reported from once it is issued.
     pub issued_at_ms: i64,
 }
 
@@ -473,6 +570,52 @@ impl StoredCertificate {
     /// Whether the certificate authority has issued this certificate.
     pub fn is_issued(&self) -> bool {
         self.status == CERTIFICATE_STATUS_ISSUED
+    }
+
+    /// The first domain this certificate covers whose validation records
+    /// Lightsail cannot add to the DNS of the domain itself, given the names of
+    /// the DNS zones this account holds (lower-cased, as
+    /// [`certificate_validation_zone_name`] answers them).
+    ///
+    /// Validating a certificate means adding a set of CNAME records to the DNS
+    /// of each domain it covers, and "Lightsail can automatically add the CNAME
+    /// records to the DNS of the domain if the DNS zone for the domain exists
+    /// within your Lightsail account" (the modelled `DnsRecordCreationState`
+    /// documentation) — so a covered domain whose zone this account does not
+    /// hold is one whose ownership Lightsail cannot establish on its own, and
+    /// the walk stops at the first of them.
+    pub fn domain_without_managed_zone(&self, zone_names: &BTreeSet<String>) -> Option<String> {
+        self.domain_names().into_iter().find(|domain_name| {
+            certificate_validation_zone_name(domain_name)
+                .is_none_or(|zone_name| !zone_names.contains(&zone_name))
+        })
+    }
+
+    /// Settle the validation the clock owed this certificate, against the DNS
+    /// zones this account holds.
+    ///
+    /// Every domain the certificate covers validated means the certificate
+    /// authority issues it; a domain whose ownership Lightsail could not
+    /// establish ([`Self::domain_without_managed_zone`]) means the request
+    /// itself failed — a TERMINAL outcome, reported as
+    /// [`CERTIFICATE_STATUS_FAILED`] with the reason that says Lightsail needs
+    /// more to go on ([`CERTIFICATE_ADDITIONAL_VERIFICATION_REQUIRED`]) — so
+    /// nothing is owed afterwards either way.
+    pub fn settle_validation(&mut self, zone_names: &BTreeSet<String>) {
+        match self.domain_without_managed_zone(zone_names) {
+            None => {
+                self.status = CERTIFICATE_STATUS_ISSUED;
+                self.validation_failure = None;
+            }
+            Some(domain_name) => {
+                self.status = CERTIFICATE_STATUS_FAILED;
+                self.validation_failure = Some(CertificateValidationFailure {
+                    reason: CERTIFICATE_ADDITIONAL_VERIFICATION_REQUIRED,
+                    domain_name,
+                });
+            }
+        }
+        self.validation_due_at_ms = None;
     }
 
     /// The `EligibleToRenew` this certificate reports: whether Lightsail's
@@ -533,16 +676,16 @@ impl StoredCertificate {
     /// to, which only the whole store knows — see
     /// [`ComAmazonawsLightsailLightsail20161128State::certificate_in_use_resource_count`].
     ///
-    /// `include_details` is `GetCertificates`'s own
-    /// `includeCertificateDetails`: without it "the response will include only
-    /// the certificate Amazon Resource Name (ARN), certificate name, domain name,
-    /// and tags".
-    pub fn view(&self, in_use_resource_count: i32, include_details: bool) -> CertificateSummary {
+    /// The summary of a certificate carries the certificate's full detail: that
+    /// is what the recorded service answers for every certificate it reports,
+    /// whether or not the request that asked for it set `GetCertificates`'s
+    /// `includeCertificateDetails`.
+    pub fn view(&self, in_use_resource_count: i32) -> CertificateSummary {
         CertificateSummary {
             certificate_arn: Some(self.arn.clone()),
             certificate_name: Some(self.name.clone()),
             domain_name: Some(self.domain_name.clone()),
-            certificate_detail: include_details.then(|| self.detail(in_use_resource_count)),
+            certificate_detail: Some(self.detail(in_use_resource_count)),
             tags: Some(self.tags.clone()),
         }
     }
@@ -551,6 +694,15 @@ impl StoredCertificate {
     /// certificate.
     pub fn detail(&self, in_use_resource_count: i32) -> Certificate {
         let issued = self.is_issued();
+        // Where the validation of this certificate stopped, among the domains it
+        // covers: the record of that domain is the one that carries the failure,
+        // and the ones after it were never reached.
+        let covered = self.domain_names();
+        let failed_index = self.validation_failure.as_ref().and_then(|failure| {
+            covered
+                .iter()
+                .position(|domain_name| *domain_name == failure.domain_name)
+        });
         Certificate {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
@@ -562,29 +714,30 @@ impl StoredCertificate {
             // here, not only what the request listed beside the primary domain,
             // so a reader of this member alone learns every name the certificate
             // secures traffic for.
-            subject_alternative_names: Some(self.domain_names()),
+            subject_alternative_names: Some(covered.clone()),
             // Why the validation of this certificate failed, while it has: the
-            // member is reported, carrying nothing, for a certificate that has
-            // not failed — the same way the entries of the operation log report
-            // an empty error channel while nothing has failed — so a caller that
-            // reads the reason gets a value to compare instead of a null.
-            request_failure_reason: Some(CERTIFICATE_REQUEST_FAILURE_REASON_NONE.to_string()),
-            // One record per domain the certificate covers. This emulator owns
-            // no DNS zone to publish a validation CNAME in, so a record carries
-            // the domain it is about and the state its validation is in rather
-            // than a `resourceRecord` nobody could create.
+            // member is "the validation failure reason, if any, of the
+            // certificate", so it is reported only by a certificate that HAS a
+            // failure to report — a value the modelled `RequestFailureReason`
+            // names — and left out of one still being validated or already
+            // issued, which have none.
+            request_failure_reason: self
+                .validation_failure
+                .as_ref()
+                .map(|failure| failure.reason.to_string()),
+            // One record per domain the certificate covers, each reporting where
+            // the validation of that domain stands. This emulator publishes no
+            // validation CNAME in a zone, so a record carries the domain it is
+            // about and that status rather than a `resourceRecord` nobody could
+            // create.
             domain_validation_records: Some(
-                self.domain_names()
+                covered
                     .into_iter()
-                    .map(|domain_name| DomainValidationRecord {
+                    .enumerate()
+                    .map(|(index, domain_name)| DomainValidationRecord {
                         domain_name: Some(domain_name),
                         validation_status: Some(
-                            if issued {
-                                DOMAIN_VALIDATION_STATUS_SUCCESS
-                            } else {
-                                DOMAIN_VALIDATION_STATUS_PENDING
-                            }
-                            .to_string(),
+                            domain_validation_status(index, issued, failed_index).to_string(),
                         ),
                         dns_record_creation_state: Some(dns_record_creation_state()),
                         ..Default::default()

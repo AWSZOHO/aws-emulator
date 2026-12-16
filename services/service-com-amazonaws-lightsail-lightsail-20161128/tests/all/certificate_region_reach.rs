@@ -32,7 +32,9 @@
 use serde_json::{json, Value};
 
 use crate::disk_attachment::create_running_instance;
-use crate::distribution_certificate_attachment::wait_for_issued_certificate_in;
+use crate::distribution_certificate_attachment::{
+    hold_validation_zones, wait_for_issued_certificate_in,
+};
 use crate::instance_lifecycle::{error_code, Emulator};
 
 /// The Region a request that carries no credential scope — or one naming a
@@ -564,12 +566,17 @@ async fn only_a_certificate_of_the_distribution_region_can_be_attached_to_one() 
     // and two others.
     for region in [DEFAULT_REGION, "us-west-2", "eu-west-1"] {
         let name = format!("attach-{region}");
+        let domain = format!("{name}.example.com");
+        // The DNS zone of that domain, so the validation Lightsail owes the
+        // certificate succeeds wherever it was requested. The zone itself lives
+        // in the one Region the domain API is served from.
+        hold_validation_zones(&emulator, &[domain.as_str()]).await;
         emulator
             .ok_at(
                 None,
                 Some(region),
                 CREATE,
-                json!({"certificateName": &name, "domainName": format!("{name}.example.com")}),
+                json!({"certificateName": &name, "domainName": &domain}),
             )
             .await;
         // Nothing is attachable before the authority issues the certificate, so

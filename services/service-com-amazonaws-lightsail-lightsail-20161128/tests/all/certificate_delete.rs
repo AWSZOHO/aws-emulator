@@ -43,7 +43,8 @@ use serde_json::{json, Value};
 // standing up a second one.
 use crate::disk_attachment::create_running_instance;
 use crate::distribution_certificate_attachment::{
-    certificate, create_certificate, distribution, wait_for_issued_certificate,
+    certificate, create_certificate, distribution, hold_validation_zones,
+    wait_for_issued_certificate,
 };
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
@@ -133,6 +134,11 @@ async fn create_tagged_certificate(
     alternatives: &[&str],
     tags: &[(&str, &str)],
 ) -> Value {
+    let mut domains = vec![domain];
+    domains.extend_from_slice(alternatives);
+    // The DNS zones of those domains, so the validation Lightsail owes the
+    // certificate succeeds for the rows that wait for its issuance.
+    hold_validation_zones(emulator, &domains).await;
     let mut body = json!({"certificateName": name, "domainName": domain});
     let map = body.as_object_mut().expect("the body is a JSON object");
     if !alternatives.is_empty() {

@@ -243,14 +243,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let id = store.mint_uuid();
-            // A certificate is not usable yet: Lightsail validates the domain
+            // A certificate is not usable yet: Lightsail validates the domains
             // first — "After the certificate is valid, use the
             // AttachCertificateToDistribution action" — so the record is stored
-            // PENDING_VALIDATION and the clock owes it ISSUED, which is why a
-            // read straight after this call still reports the pending status and
-            // an attach made straight after it is refused.
-            let due =
-                crate::state::DueNamedState::after(now, crate::state::CERTIFICATE_STATUS_ISSUED);
+            // PENDING_VALIDATION and the clock owes it the OUTCOME of that
+            // validation, which is why a read straight after this call still
+            // reports the pending status and an attach made straight after it is
+            // refused. What that outcome is depends on whether Lightsail can
+            // establish the ownership of every domain the certificate covers,
+            // which is asked when the validation falls due
+            // (`crate::state::StoredCertificate::settle_validation`) rather than
+            // here.
+            let validation_due_at_ms = crate::state::certificate_validation_due_ms(now);
             store.insert_certificate(crate::state::StoredCertificate {
                 name: name.clone(),
                 arn: crate::state::certificate_arn(&region, &id),
@@ -262,8 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 subject_alternative_names,
                 serial_number: crate::state::certificate_serial_number(&id),
                 status: crate::state::CERTIFICATE_STATUS_PENDING_VALIDATION,
-                due: Some(due),
-                issued_at_ms: due.at_ms,
+                validation_due_at_ms: Some(validation_due_at_ms),
+                validation_failure: None,
+                issued_at_ms: validation_due_at_ms,
             });
             // `operations` is a list because a Lightsail call can act on several
             // resources at once; this one requests exactly one certificate, so it
@@ -281,14 +286,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     location: &location,
                 },
                 &name,
-                Some(due.at_ms),
+                Some(validation_due_at_ms),
             );
             Ok(CreateCertificateOutput {
-                // The record this call created, in full: the caller just asked
-                // for it, so the detail is answered rather than withheld the way
-                // a `GetCertificates` listing without `includeCertificateDetails`
-                // withholds it.
-                certificate: store.certificate_view(&name, true),
+                // The record this call created, in full: a reported certificate
+                // carries its own detail, whichever call reports it
+                // (`crate::state::StoredCertificate::view`).
+                certificate: store.certificate_view(&name),
                 operations: Some(vec![operation.view()]),
             })
         })

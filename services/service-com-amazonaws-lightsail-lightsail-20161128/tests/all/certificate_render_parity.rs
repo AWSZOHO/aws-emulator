@@ -37,7 +37,9 @@ use serde_json::{json, Value};
 // standing up a second one.
 use crate::container_service_public_domain_certificate::public_domain_names;
 use crate::disk_attachment::create_running_instance;
-use crate::distribution_certificate_attachment::{issue_certificate, wait_for_issued_certificate};
+use crate::distribution_certificate_attachment::{
+    hold_validation_zones, issue_certificate, wait_for_issued_certificate,
+};
 use crate::instance_lifecycle::Emulator;
 
 /// The Availability Zone the origin instance of every distribution of this suite
@@ -223,6 +225,9 @@ async fn stand_up_certificate(emulator: &Emulator, row: &Row) {
         .domains
         .split_first()
         .expect("a certificate secures at least one domain");
+    // The DNS zones of the domains the certificate covers, so the validation
+    // Lightsail owes the request succeeds and the certificate is issued.
+    hold_validation_zones(emulator, row.domains).await;
     let mut body = json!({"certificateName": row.certificate_name, "domainName": domain});
     if !alternatives.is_empty() {
         body["subjectAlternativeNames"] = json!(alternatives);
@@ -343,25 +348,18 @@ async fn a_certificate_reads_the_same_whether_it_is_named_or_listed() {
 
             // And both report the assembly's own member: the resources of the
             // account that reference the certificate, counted from their
-            // records, reported only with the full detail.
+            // records. A reported certificate carries its detail whether or not
+            // the request set `includeCertificateDetails`, so the count is read
+            // the same way on both reads.
             let want = row.in_use_resource_count();
             for (path, reported) in [("named", &named), ("listed", &from_page)] {
-                let detail = &reported["certificateDetail"];
-                if include_details {
-                    let got = detail["inUseResourceCount"].as_i64();
-                    assert_eq!(
-                        got,
-                        Some(want),
-                        "case {case} ({path} read): expected an inUseResourceCount of {want}, got \
-                         {reported:?}"
-                    );
-                } else {
-                    assert!(
-                        detail.is_null(),
-                        "case {case} ({path} read): expected no certificateDetail without \
-                         includeCertificateDetails, got {reported:?}"
-                    );
-                }
+                let got = reported["certificateDetail"]["inUseResourceCount"].as_i64();
+                assert_eq!(
+                    got,
+                    Some(want),
+                    "case {case} ({path} read): expected an inUseResourceCount of {want}, got \
+                     {reported:?}"
+                );
             }
         }
     }

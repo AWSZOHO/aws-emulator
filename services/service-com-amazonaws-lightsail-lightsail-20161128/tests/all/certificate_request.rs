@@ -31,7 +31,9 @@ use serde_json::{json, Value};
 // this test target already exposes: a sibling suite drives the service through
 // the same front door, and waits for the same clock, rather than standing up a
 // second one.
-use crate::distribution_certificate_attachment::{certificate, wait_for_issued_certificate};
+use crate::distribution_certificate_attachment::{
+    certificate, hold_validation_zones, wait_for_issued_certificate,
+};
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
@@ -375,6 +377,9 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
 
     for row in REQUESTED {
         let case = row.case;
+        // The DNS zones of the domains the certificate covers, so the validation
+        // Lightsail owes the request succeeds and the clock issues it below.
+        hold_validation_zones(&emulator, row.covered_domains).await;
         let requested_after = now_epoch_seconds();
         let answer = emulator.ok("CreateCertificate", create_body(row)).await;
         let created = answer["certificate"].clone();
@@ -593,8 +598,9 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
             );
         }
 
-        // Without `includeCertificateDetails` the same record is reported as the
-        // summary alone.
+        // Without `includeCertificateDetails` the same record is reported: the
+        // detail is part of a reported certificate rather than something the
+        // member adds to it.
         let summary = emulator
             .ok(
                 "GetCertificates",
@@ -602,9 +608,10 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
             )
             .await["certificates"][0]
             .clone();
-        assert!(
-            summary["certificateDetail"].is_null(),
-            "case {case}: expected no detail unless the read asked for it, got {summary:?}"
+        assert_eq!(
+            summary["certificateDetail"], read_detail,
+            "case {case}: expected the same detail whether or not the read set \
+             includeCertificateDetails, got {summary:?}"
         );
         assert_eq!(
             summary["certificateArn"].as_str(),

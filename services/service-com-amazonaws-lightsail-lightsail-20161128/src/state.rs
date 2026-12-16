@@ -2388,9 +2388,9 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// lives on the record of the resource that holds it — a distribution, or a
     /// container service whose public domain names it keys — so assembling the
     /// view needs the whole store, not just the certificate.
-    pub fn certificate_view(&self, name: &str, include_details: bool) -> Option<CertificateSummary> {
+    pub fn certificate_view(&self, name: &str) -> Option<CertificateSummary> {
         let certificate = self.certificates.get(name)?;
-        Some(self.certificate_record_view(name, certificate, include_details))
+        Some(self.certificate_record_view(name, certificate))
     }
 
     /// [`Self::certificate_view`] for a caller that already HOLDS the record —
@@ -2406,12 +2406,8 @@ impl ComAmazonawsLightsailLightsail20161128State {
         &self,
         name: &str,
         certificate: &StoredCertificate,
-        include_details: bool,
     ) -> CertificateSummary {
-        certificate.view(
-            self.certificate_in_use_resource_count(name),
-            include_details,
-        )
+        certificate.view(self.certificate_in_use_resource_count(name))
     }
 
     /// The distribution `name` names, for an operation the spec says mutates it
@@ -2795,7 +2791,8 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// relational database, one of its snapshots, or a load balancer
     /// settles into the state it was owed, a container service walks
     /// into the phase it was owed (activating the deployment that was waiting),
-    /// a certificate reaches the validation status it was owed,
+    /// a certificate reaches the validation outcome it was owed (issued, or
+    /// failed for a domain whose ownership Lightsail could not establish),
     /// a Region's Lightsail VPC peering walks into the phase it was owed
     /// (established, or gone), a CDN distribution settles into the status it was
     /// owed, the `AutoSnapshot` add-on of a resource takes the automatic
@@ -3059,14 +3056,26 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 reset.due = None;
             }
         }
+        // What the validation the clock owes a certificate settles INTO is
+        // decided here rather than when the certificate was requested: Lightsail
+        // establishes the ownership of a domain by adding the validation records
+        // to the DNS of that domain, which it can do itself only for a domain
+        // whose zone this account holds. The zone names are read BEFORE the walk
+        // because the certificates are borrowed mutably through it, and
+        // lower-cased because DNS names are not case sensitive.
+        let zone_names: BTreeSet<String> = self
+            .domains
+            .keys()
+            .map(|zone_name| zone_name.to_ascii_lowercase())
+            .collect();
         for certificate in self.certificates.values_mut() {
-            let Some(due) = certificate.due else { continue };
-            if due.at_ms <= now_ms {
-                certificate.status = due.state;
-                certificate.due = None;
+            if certificate
+                .validation_due_at_ms
+                .is_some_and(|at_ms| at_ms <= now_ms)
+            {
+                certificate.settle_validation(&zone_names);
             }
-        }
-        // A subdomain the service was still creating exists, and one it was
+        }        // A subdomain the service was still creating exists, and one it was
         // still associating with a resource is associated with it: each step
         // was owed at the instant it fell due whether or not anybody asked.
         for subdomain in self.subdomains.values_mut() {

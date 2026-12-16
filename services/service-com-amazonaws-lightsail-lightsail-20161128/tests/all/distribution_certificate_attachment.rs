@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 // through the same front door rather than standing up a second one.
 use crate::disk_attachment::create_running_instance;
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The `operationType` the log entry of an attach carries, from the modelled
 /// `OperationType` enum.
@@ -99,8 +100,56 @@ impl SignedCall for Emulator {
     }
 }
 
+/// Hold the Lightsail DNS zone every domain in `domains` sits under, so
+/// Lightsail can add the validation records of those domains to their DNS itself
+/// and a certificate covering them is ISSUED rather than FAILED.
+///
+/// "Lightsail can automatically add the CNAME records to the DNS of the domain
+/// if the DNS zone for the domain exists within your Lightsail account" (the
+/// modelled `DnsRecordCreationState` documentation), so standing up an issued
+/// certificate means standing up the zones of its domains first. The zone a
+/// domain sits under is read off the crate's own mapping — this is fixture
+/// set-up, not an assertion — and a zone this account already holds is left
+/// alone, because one zone covers every domain beneath it. Zones live in
+/// [`DISTRIBUTION_REGION`], the one Region the domain API is served from.
+///
+/// `pub(crate)` so every suite whose cases need an issued certificate stands the
+/// zones up through this one helper.
+pub(crate) async fn hold_validation_zones<E: SignedCall>(emulator: &E, domains: &[&str]) {
+    for domain in domains {
+        let Some(zone) = state::certificate_validation_zone_name(domain) else {
+            continue;
+        };
+        let (held, _) = emulator
+            .call_signed(
+                Some(DISTRIBUTION_REGION),
+                "GetDomain",
+                json!({"domainName": zone}),
+            )
+            .await;
+        if held == 200 {
+            continue;
+        }
+        let (status, body) = emulator
+            .call_signed(
+                Some(DISTRIBUTION_REGION),
+                "CreateDomain",
+                json!({"domainName": zone}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case holding the DNS zone {zone} of {domain}: expected HTTP 200, got {status} \
+             {body:?}"
+        );
+    }
+}
+
 /// Request the certificate `name` for `domain`, with `alternatives` as its
 /// alternate domains, answering the `certificate` the create reports.
+///
+/// The DNS zones of those domains are held first ([`hold_validation_zones`]), so
+/// the validation the clock owes the certificate succeeds.
 ///
 /// `pub(crate)` so a sibling suite that needs a certificate of the account
 /// stands one up the same way rather than re-typing the call.
@@ -110,6 +159,9 @@ pub(crate) async fn create_certificate(
     domain: &str,
     alternatives: &[&str],
 ) -> Value {
+    let mut domains = vec![domain];
+    domains.extend_from_slice(alternatives);
+    hold_validation_zones(emulator, &domains).await;
     let mut body = json!({"certificateName": name, "domainName": domain});
     if !alternatives.is_empty() {
         body["subjectAlternativeNames"] = json!(alternatives);
@@ -216,6 +268,9 @@ pub(crate) async fn issue_certificate<E: SignedCall>(emulator: &E, name: &str, d
         let (domain, alternatives) = domains
             .split_first()
             .expect("a certificate secures at least one domain");
+        // The zones of the domains the certificate covers, so the validation
+        // Lightsail owes it succeeds.
+        hold_validation_zones(emulator, domains).await;
         let mut body = json!({"certificateName": name, "domainName": domain});
         if !alternatives.is_empty() {
             body["subjectAlternativeNames"] = json!(alternatives);

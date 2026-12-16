@@ -3,7 +3,7 @@
 //! @op GetCertificates
 //! Reports the stored certificates of this account — one the request names, or a
 //! page of them — each filtered by the statuses the request asked for and
-//! rendered with or without its full detail.
+//! rendered with its full detail.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -188,12 +188,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `certificateStatuses` targets the modelled `CertificateStatus` enum, so
         // the centralized walk refused anything but its members before this body
-        // ran; `includeCertificateDetails` carries the modelled `false` default.
-        // An EMPTY status list asks for nothing and is not the same request as an
-        // absent one, which asks for every certificate "regardless of their
+        // ran. An EMPTY status list asks for nothing and is not the same request
+        // as an absent one, which asks for every certificate "regardless of their
         // current status".
+        //
+        // `includeCertificateDetails` does not narrow what a reported certificate
+        // carries: the recorded service answers the full `certificateDetail` of
+        // every certificate it reports, including for a request that leaves the
+        // member at its modelled `false` default, so the detail is part of a
+        // reported certificate rather than something this member adds to it
+        // (`crate::state::StoredCertificate::view`).
         let statuses = input.certificate_statuses;
-        let include_details = input.include_certificate_details;
         // `pageToken` NAMES the certificate a page starts at — the name the
         // previous page reported as its `nextPageToken` — so a page is this
         // account's certificates from that one onward in the store's own total
@@ -245,9 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The page renders each record through the store's ONE
                 // certificate renderer: the record is already in hand, so this is
                 // that helper without a name lookup in front of it.
-                |name, certificate| {
-                    store.certificate_record_view(name, certificate, include_details)
-                },
+                |name, certificate| store.certificate_record_view(name, certificate),
             )
             .ok_or_else(|| {
                 invalid(crate::state::invalid_page_token_message(
