@@ -62,6 +62,11 @@ pub enum RequestedMember {
     /// named resource once however the list was ordered or repeated, so the same resources
     /// named another way are the same request — the rule a `CreateSubscription` replay is
     /// weighed by too ([`super::subscription_identity`]).
+    ///
+    /// A list this form normalises is one the rules about the member have already admitted:
+    /// an operation that refuses a list naming one resource more than once states that rule
+    /// before it compares a token, so no list the rule refuses is ever compared as the set
+    /// it is not ([`super::requested_resources`]).
     ResourceSet(Vec<String>),
 }
 

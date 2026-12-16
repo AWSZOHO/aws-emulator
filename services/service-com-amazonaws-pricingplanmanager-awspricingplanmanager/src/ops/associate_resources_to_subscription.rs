@@ -11,6 +11,13 @@
 //! absent before any member of the BODY is weighed — then the request's own members, then
 //! what the subscription would be left covering.
 //!
+//! A `clientToken` this service already answered for is weighed instead of that walk, but
+//! never ahead of the rules about the request's own `resourceArns`: those are statements
+//! about the REQUEST alone ([`crate::state::requested_resources`]), so a body one of them
+//! refuses earns that rule's sentence whether or not the store holds an answer for its
+//! token — the same body `CreateSubscription` refuses, which weighs the member ahead of its
+//! own token too.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -223,7 +230,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resources that call has already taken for this very subscription. A token
             // given to a different request of this operation is the modelled conflict.
             // Neither path writes anything.
-            if let Some(answer) = replayed(&store, client_token.as_deref(), &requested) {
+            //
+            // The rules about the request's OWN `resourceArns` are weighed inside that
+            // answer, ahead of it, because they are statements about the request alone: a
+            // token answers only a request this operation would weigh at all, so a body one
+            // of those rules refuses earns that rule's sentence whether or not the store
+            // already holds an answer for its token.
+            if let Some(answer) = replayed(
+                &store,
+                client_token.as_deref(),
+                &requested,
+                &resource_arns,
+            ) {
                 return answer;
             }
             let record = resolve(&mut store, &arn, &if_match)?;
@@ -239,9 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a request no subscription would have taken. The plan whose resource kinds the
             // forms belong to is the STORED subscription's, which is the same order
             // ([`crate::state::requested_resources`]).
-            if let Some(refusal) = crate::state::duplicate_resource_refusal(&resource_arns)
-                .or_else(|| crate::state::malformed_resource_refusal(&resource_arns))
-            {
+            if let Some(refusal) = member_refusal(&resource_arns) {
                 return Err(
                     AssociateResourcesToSubscriptionErrorModeled::ValidationException(refusal)
                         .into(),
@@ -296,7 +312,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the resources that call had just taken, or add them a second time. Every write
         // happens under this guard, so resolving the token here is what makes one token one
         // change, exactly as `CreateSubscription` makes one token one subscription.
-        if let Some(answer) = replayed(&store, client_token.as_deref(), &requested) {
+        if let Some(answer) = replayed(
+            &store,
+            client_token.as_deref(),
+            &requested,
+            &resource_arns,
+        ) {
             return answer;
         }
         // The record's OWN preconditions first, in the order this operation states its
@@ -348,9 +369,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The refusal the rules about this request's own `resourceArns` state, or `None` when the
+/// member breaks none of them: the SET first, then each entry's own form, which is the order
+/// `CreateSubscription` states them in, out of the request alone
+/// ([`crate::state::requested_resources`]).
+///
+/// One function so every place this operation weighs the member — before a token the store
+/// already answers for, and on the call that makes the change — weighs the same rules in the
+/// same order.
+fn member_refusal(resource_arns: &[String]) -> Option<ValidationException> {
+    crate::state::duplicate_resource_refusal(resource_arns)
+        .or_else(|| crate::state::malformed_resource_refusal(resource_arns))
+}
+
 /// The answer a call carrying a `clientToken` this store already holds an answer under
 /// earns, or `None` when the token is new to it and this call is the one that makes the
 /// change.
+///
+/// A token stands for a request, so it is answered only for a request this operation would
+/// weigh at all: the rules about `resourceArns` are statements about the request ALONE, so
+/// they are weighed here, ahead of both arms, and a body one of them refuses earns that
+/// rule's sentence rather than the first call's answer or the conflict — exactly as the same
+/// body earns it from `CreateSubscription`, which weighs the member ahead of its own token.
+/// The request a token is compared against holds that member as the SET it is
+/// ([`crate::state::mutation_idempotency`]), which only a request the set rule has already
+/// admitted may be compared by: without this, a list naming one resource twice would compare
+/// equal to the list it repeats and be served the answer that list earned.
 ///
 /// One function so the two places this operation resolves a token — before the eligibility
 /// gate, and inside the guard it writes under — answer it the same way.
@@ -358,20 +402,25 @@ fn replayed(
     store: &crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState,
     client_token: Option<&str>,
     requested: &crate::state::MutationRequest,
+    resource_arns: &[String],
 ) -> Option<
     Result<AssociateResourcesToSubscriptionOutput, AssociateResourcesToSubscriptionError>,
 > {
-    store
-        .replayed_mutation(
-            client_token,
-            requested,
-            |subscription, e_tag| AssociateResourcesToSubscriptionOutput {
-                subscription,
-                e_tag,
-            },
-            AssociateResourcesToSubscriptionErrorModeled::ConflictException,
-        )
-        .map(|answer| answer.map_err(Into::into))
+    let answered = store.replayed_mutation(
+        client_token,
+        requested,
+        |subscription, e_tag| AssociateResourcesToSubscriptionOutput {
+            subscription,
+            e_tag,
+        },
+        AssociateResourcesToSubscriptionErrorModeled::ConflictException,
+    )?;
+    if let Some(refusal) = member_refusal(resource_arns) {
+        return Some(Err(
+            AssociateResourcesToSubscriptionErrorModeled::ValidationException(refusal).into(),
+        ));
+    }
+    Some(answered.map_err(Into::into))
 }
 
 /// The subscription `arn` names, for a caller holding `if_match`, or this operation's

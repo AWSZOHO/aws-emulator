@@ -41,6 +41,11 @@
 //! answering a mutation of an absent subscription with. Both gates still run before any
 //! WRITE, so a refused call changes nothing either way.
 //!
+//! What neither gate is ever later than is the answer a `clientToken` already stands for: a
+//! token answers a REQUEST, so a body these rules refuse is refused whether or not the store
+//! holds an answer for its token, and the two operations cannot be made to disagree about a
+//! list by replaying one.
+//!
 //! `DisassociateResourcesFromSubscription` carries the same member for the opposite purpose
 //! — the resources to take OFF a subscription — and is not gated here: a name that
 //! subscription does not cover takes nothing off it and is no refusal at all
