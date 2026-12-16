@@ -436,3 +436,193 @@ impl ConfigurationRevisionRecord {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::UNIX_EPOCH;
+
+    use ::aws_smithy_schema::codec::{Codec, FinishSerializer};
+    use ::aws_smithy_schema::serde::ShapeSerializer;
+    use ::aws_smithy_schema_server::json::JsonCodec;
+    use ::aws_smithy_types::date_time::Format;
+    use ::serde_json::Value;
+
+    use crate::ops::types::{ListConfigurationsOutput, LIST_CONFIGURATIONS_OUTPUT_SCHEMA};
+
+    /// One stored instant and the whole text a configuration listing must report it as.
+    ///
+    /// `secs`/`nanos` are the instant the registry holds; `text` is the UTC date-time the
+    /// wire carries for it — a fractional group of exactly three digits, the millisecond
+    /// the instant falls in, closed by `Z`.
+    struct Row {
+        case: &'static str,
+        secs: u64,
+        nanos: u32,
+        text: &'static str,
+    }
+
+    /// The instants the rendering is driven over: they differ in the sub-second remainder
+    /// the stored instant holds (none, a single millisecond, a round half second, a
+    /// microsecond-resolution instant, a nanosecond-resolution one, and the last nanosecond
+    /// before the next second) and in the second they fall on (the Unix epoch, midnight,
+    /// another second of the day), so no row shares a rendering with its neighbour.
+    ///
+    /// `1_704_067_200` is `2024-01-01T00:00:00Z` and `1_704_070_861` is that instant plus
+    /// one hour, one minute and one second.
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                case: "an instant on the second",
+                secs: 1_704_067_200,
+                nanos: 0,
+                text: "2024-01-01T00:00:00.000Z",
+            },
+            Row {
+                case: "a single millisecond past the second",
+                secs: 1_704_067_200,
+                nanos: 1_000_000,
+                text: "2024-01-01T00:00:00.001Z",
+            },
+            Row {
+                case: "a round half second",
+                secs: 1_704_070_861,
+                nanos: 500_000_000,
+                text: "2024-01-01T01:01:01.500Z",
+            },
+            Row {
+                case: "an instant at microsecond resolution",
+                secs: 1_704_070_861,
+                nanos: 606_749_000,
+                text: "2024-01-01T01:01:01.606Z",
+            },
+            Row {
+                case: "an instant at nanosecond resolution",
+                secs: 0,
+                nanos: 123_456_789,
+                text: "1970-01-01T00:00:00.123Z",
+            },
+            Row {
+                case: "the last nanosecond before the next second",
+                secs: 1_704_067_200,
+                nanos: 999_999_999,
+                text: "2024-01-01T00:00:00.999Z",
+            },
+        ]
+    }
+
+    /// The instant one row names.
+    fn instant(row: &Row) -> SystemTime {
+        UNIX_EPOCH + Duration::new(row.secs, row.nanos)
+    }
+
+    /// A stored configuration created at `created`'s instant whose LATEST revision was
+    /// stamped at `revised`'s — two different instants on one record, so a member rendered
+    /// from its neighbour's value rather than from its own stored one is caught.
+    fn record(index: usize, created: &Row, revised: &Row) -> ConfigurationRecord {
+        ConfigurationRecord {
+            arn: ::engine::emulator_arn(
+                "kafka",
+                "us-west-2",
+                &format!("configuration/instant-row-{index}/{index}-1"),
+            ),
+            name: format!("instant-row-{index}"),
+            region: "us-west-2".to_string(),
+            description: None,
+            kafka_versions: vec!["3.6.0".to_string()],
+            creation_time: instant(created),
+            state: CONFIGURATION_STATE_ACTIVE.to_string(),
+            removal_due: None,
+            revisions: vec![
+                ConfigurationRevisionRecord {
+                    revision: 1,
+                    creation_time: instant(created),
+                    description: None,
+                    server_properties: b"num.partitions=1\n".to_vec(),
+                },
+                ConfigurationRevisionRecord {
+                    revision: 2,
+                    creation_time: instant(revised),
+                    description: None,
+                    server_properties: b"num.partitions=2\n".to_vec(),
+                },
+            ],
+        }
+    }
+
+    /// One listing page as the restJson1 codec writes it: the same codec and the same entry
+    /// point the protocol's own response serializer uses, so these are the bytes a client
+    /// reads.
+    fn rendered(page: &ListConfigurationsOutput) -> Value {
+        let mut serializer = JsonCodec::rest_json().create_serializer();
+        serializer
+            .write_struct(LIST_CONFIGURATIONS_OUTPUT_SCHEMA, page)
+            .unwrap_or_else(|error| panic!("the codec writes the listing page ({error})"));
+        let body = serializer.finish();
+        ::serde_json::from_slice(&body).unwrap_or_else(|error| {
+            panic!(
+                "the codec writes JSON, got {:?} ({error})",
+                String::from_utf8_lossy(&body)
+            )
+        })
+    }
+
+    /// The string at `pointer`, which the member must be reported as.
+    fn text_at(case: &str, body: &Value, pointer: &str) -> String {
+        let value = body.pointer(pointer).cloned().unwrap_or(Value::Null);
+        value
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case}: expected a date-time string at {pointer}, got {value}")
+            })
+            .to_string()
+    }
+
+    /// RULE: every date-time a configuration listing reports — the element's own
+    /// `creationTime` and the one nested in its `latestRevision` — is the stored instant
+    /// rendered as a UTC RFC 3339 date-time whose fractional-second group is exactly three
+    /// digits, the millisecond the instant falls in, truncated rather than rounded.
+    #[test]
+    fn every_listed_configuration_instant_is_rendered_to_the_millisecond() {
+        let rows = rows();
+        let page: Vec<Configuration> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, created)| {
+                // The NEXT row's instant stamps the latest revision, so the two members of
+                // one element never carry the same value.
+                let revised = &rows[(index + 1) % rows.len()];
+                record(index, created, revised).to_configuration()
+            })
+            .collect();
+        let body = rendered(&ListConfigurationsOutput {
+            configurations: Some(page),
+            next_token: None,
+        });
+
+        for (index, row) in rows.iter().enumerate() {
+            let revised = &rows[(index + 1) % rows.len()];
+            for (pointer, expected) in [
+                (format!("/configurations/{index}/creationTime"), row.text),
+                (
+                    format!("/configurations/{index}/latestRevision/creationTime"),
+                    revised.text,
+                ),
+            ] {
+                let actual = text_at(row.case, &body, &pointer);
+                assert_eq!(
+                    actual, expected,
+                    "case {}: {pointer} must report the stored instant to the millisecond, \
+                     expected {expected:?}, got {actual:?}",
+                    row.case
+                );
+                assert!(
+                    ::aws_smithy_types::DateTime::from_str(&actual, Format::DateTime).is_ok(),
+                    "case {}: {pointer} must stay an RFC 3339 date-time, got {actual:?}",
+                    row.case
+                );
+            }
+        }
+    }
+}
