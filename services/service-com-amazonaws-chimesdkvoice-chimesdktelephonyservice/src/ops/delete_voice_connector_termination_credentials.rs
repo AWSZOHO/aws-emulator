@@ -6,7 +6,9 @@
 //! Answers HTTP 204 with no body, so a following
 //! `ListVoiceConnectorTerminationCredentials` is what reports the user names still stored. A
 //! user name the connector holds no credential for removes nothing — the set is already in
-//! the asked-for state — and a connector id no record holds is a `NotFoundException` (404).
+//! the asked-for state — and a connector id no record holds is a `NotFoundException` (404). A
+//! request whose `Usernames` list is present but EMPTY identifies no credential at all and is a
+//! `BadRequestException` (400) that removes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -209,6 +211,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The delete names the credentials it wants gone, so a `Usernames` list that is present
+        // but EMPTY identifies no credential: it is refused rather than served as a no-op, and
+        // nothing leaves the set. Judged after the connector the path addresses is resolved,
+        // like every other value check this service makes under a connector's own path.
+        if input.usernames.is_empty() {
+            return Err(
+                DeleteVoiceConnectorTerminationCredentialsErrorModeled::BadRequestException(
+                    crate::state::delete_voice_connector_termination_credentials_empty_list(
+                        &input.voice_connector_id,
+                    ),
+                )
+                .into(),
+            );
+        }
 
         // Only the named credentials leave the set: every other credential the connector holds
         // stays stored, and a user name the set holds no credential for removes nothing.

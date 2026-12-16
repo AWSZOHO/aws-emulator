@@ -281,6 +281,23 @@ async fn a_stored_connector_is_read_and_the_sentence_follows_its_delete() {
     }
     let (read_then_deleted, kept) = (minted[0].clone(), minted[1].clone());
 
+    // The credentials are a sub-resource of the connector's TERMINATION configuration, so that
+    // configuration is written before the credential write below is admitted.
+    let configured = call(
+        &router,
+        "PUT",
+        &format!("/voice-connectors/{read_then_deleted}/termination"),
+        Some(json!({ "Termination": { "CallingRegions": ["US"] } })),
+    )
+    .await;
+    assert_eq!(
+        configured.status,
+        200,
+        "case {case:?}: expected the termination write to answer HTTP 200, got {} with body {:?}",
+        configured.status,
+        String::from_utf8_lossy(&configured.body)
+    );
+
     let written = call(
         &router,
         "POST",

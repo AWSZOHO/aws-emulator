@@ -11,12 +11,12 @@
 //!
 //! The rules pinned here, each over a SET of inputs rather than one recorded request:
 //!
-//! 1. a write REPLACES the addressed connector's whole credential set with the credentials the
-//!    request carries — one credential per user name, in the order given — and the list
-//!    reports exactly those user names, so the table below spans the credential count (none,
-//!    one, several, many), the order they are given in, the member forms a credential takes (a
-//!    user name with and without a password, an entry naming no user name at all), a user name
-//!    repeated inside one request, and the US-ASCII user-name forms the member admits;
+//! 1. a write UPSERTS the credentials the request carries into the addressed connector's set —
+//!    one credential per user name, a repeated user name re-passworded in place, a new user name
+//!    appended, and a user name the request does not name left stored — and the list reports
+//!    those user names, so the table below spans the credential count (none, one, several,
+//!    many), the order they are given in, a user name repeated inside one request, and the
+//!    US-ASCII user-name forms the member admits;
 //! 2. a delete removes only the credentials its `Usernames` identify, leaving every other
 //!    credential of the set where it is, and a user name the set holds no credential for
 //!    removes nothing;
@@ -29,7 +29,15 @@
 //! 5. a request outside a constraint the MODEL declares is refused by the input-validation
 //!    layer and stores nothing;
 //! 6. a write stores the PASSWORD half of each credential, which no operation of this model
-//!    reports, so no answer carries it.
+//!    reports, so no answer carries it;
+//! 7. the credentials are a sub-resource of the connector's TERMINATION configuration, so a
+//!    write against a connector holding no configuration is refused and stores nothing;
+//! 8. a delete whose `Usernames` list is present but empty identifies no credential and is
+//!    refused, removing nothing;
+//! 9. a credential IS a user name together with its password, so a write naming a credential
+//!    that carries only one of the two is refused and stores nothing;
+//! 10. the credential set one connector holds is bounded, so a write that would take it past
+//!     the ceiling is refused and stores none of its credentials.
 //!
 //! The harness is the sibling suite's (`crate::voice_connector_lifecycle`): one shared engine,
 //! the service, and the router dispatching signed restJson1 requests to it.
@@ -45,6 +53,16 @@ use crate::voice_connector_lifecycle::{call, emulator, Reply, MODELLED_RULE_CLAS
 /// (`smithy_query(query="operation", operation="PutVoiceConnectorTerminationCredentials")`
 /// lists `NotFoundException`, `@httpError 404`).
 const NOT_FOUND_CLASS: &str = "NotFoundException";
+
+/// The error class a rule this SERVICE enforces is refused under: the shape the model declares
+/// for it (`smithy_query(query="operation",
+/// operation="PutVoiceConnectorTerminationCredentials")` lists `BadRequestException`,
+/// `@httpError 400`).
+const BAD_REQUEST_CLASS: &str = "BadRequestException";
+
+/// The `Code` every `BadRequestException` of this service carries: the `BadRequest` value of the
+/// model's `ErrorCode` enum (`smithy_query(query="shape", shape="ErrorCode")`).
+const BAD_REQUEST_CODE: &str = "BadRequest";
 
 /// One credential as a request names it: the `Username` and the `Password` members, each left
 /// out when `None`. Both are optional in the model
@@ -93,8 +111,15 @@ fn put_body(credentials: Option<&[RequestedCredential]>) -> Value {
     json!({ "Credentials": listed })
 }
 
-/// Create one Voice Connector and hand back its minted id.
-async fn create_connector(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+/// The connector's own TERMINATION path — the configuration the credentials are a sub-resource
+/// of (`smithy_query(query="operation", operation="PutVoiceConnectorTermination")`, `http.uri`).
+fn termination_path(id: &str) -> String {
+    format!("/voice-connectors/{id}/termination")
+}
+
+/// Create one Voice Connector and hand back its minted id. The connector carries NO termination
+/// configuration: nothing has been written under its termination path yet.
+async fn create_bare_connector(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let created = call(
         router,
         "POST",
@@ -118,6 +143,35 @@ async fn create_connector(router: &MultiServiceRouter, case: &str, name: &str) -
             )
         })
         .to_string()
+}
+
+/// Write a termination configuration onto a connector, asserting the write was admitted.
+///
+/// The credentials are a sub-resource of this configuration (RULE 7), so every case that needs
+/// an ADMITTED credential write configures termination first.
+async fn configure_termination(router: &MultiServiceRouter, case: &str, id: &str) {
+    let written = call(
+        router,
+        "PUT",
+        &termination_path(id),
+        Some(json!({ "Termination": { "CallingRegions": ["US"] } })),
+    )
+    .await;
+    assert_eq!(
+        written.status,
+        200,
+        "case {case:?}: expected the termination write to answer HTTP 200, got {} with body {:?}",
+        written.status,
+        String::from_utf8_lossy(&written.body)
+    );
+}
+
+/// Create one Voice Connector whose termination configuration is written, and hand back its
+/// minted id — the connector a credential write is admitted against.
+async fn create_connector(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let id = create_bare_connector(router, case, name).await;
+    configure_termination(router, case, &id).await;
+    id
 }
 
 /// The `Usernames` a list answered with, or a panic naming the case.
@@ -206,9 +260,9 @@ struct CredentialCase {
     expected: Vec<&'static str>,
 }
 
-/// The table: rows differ along the credential count, the order the write gives them in, the
-/// members each credential names, a user name repeated inside one request, and the user-name
-/// forms the member admits — the dimensions the write rule generalises over.
+/// The table: rows differ along the credential count, the order the write gives them in, a user
+/// name repeated inside one request, and the user-name forms the member admits — the dimensions
+/// the write rule generalises over.
 ///
 /// The user-name forms come from the member's own documentation: `Credential$Username` is "The
 /// RFC2617 compliant user name associated with the SIP credentials, in US-ASCII format"
@@ -241,16 +295,6 @@ fn credential_cases() -> Vec<CredentialCase> {
             expected: vec![],
         },
         CredentialCase {
-            label: "a user name with no password",
-            credentials: Some(vec![(Some("passwordless-user"), None)]),
-            expected: vec!["passwordless-user"],
-        },
-        CredentialCase {
-            label: "an entry naming no user name",
-            credentials: Some(vec![(None, Some("Orphan-Pass-9"))]),
-            expected: vec![],
-        },
-        CredentialCase {
             // `Credential$Username` targets `SensitiveString`, which declares no `@length` and
             // no `@pattern` (`smithy_query(query="shape", shape="SensitiveString")`), so the
             // empty user name is a value the member admits and is stored like any other.
@@ -260,14 +304,6 @@ fn credential_cases() -> Vec<CredentialCase> {
                 (Some("named-beside-the-empty"), Some("Named-Pass-9")),
             ]),
             expected: vec!["", "named-beside-the-empty"],
-        },
-        CredentialCase {
-            label: "an entry naming no user name beside one that does",
-            credentials: Some(vec![
-                (Some("named-user"), Some("Named-Pass-4")),
-                (None, Some("Orphan-Pass-5")),
-            ]),
-            expected: vec!["named-user"],
         },
         CredentialCase {
             label: "the same user name twice",
@@ -351,47 +387,57 @@ struct RewriteCase {
     expected: Vec<&'static str>,
 }
 
-/// RULE 1, the re-write half: a second write REPLACES the whole credential set rather than
-/// adding to it, so a user name the first write named and the second did not is gone.
+/// RULE 1, the re-write half: a second write MERGES into the stored set rather than replacing
+/// it, so a user name the first write named and the second did not is still there, a user name
+/// both named keeps its place, and a write naming no credential at all removes nothing.
 #[tokio::test]
-async fn a_second_write_replaces_the_whole_credential_set() {
+async fn a_second_write_merges_into_the_stored_credential_set() {
     let router = emulator();
     let rows = vec![
         RewriteCase {
-            label: "a set replaced by a disjoint one",
+            label: "a disjoint set added to the stored one",
             first: Some(vec![
                 (Some("first-a"), Some("Pass-First-A")),
                 (Some("first-b"), Some("Pass-First-B")),
             ]),
             second: Some(vec![(Some("second-a"), Some("Pass-Second-A"))]),
-            expected: vec!["second-a"],
+            expected: vec!["first-a", "first-b", "second-a"],
         },
         RewriteCase {
-            label: "a set replaced by one that keeps a user name and re-passwords it",
+            label: "two user names added after one",
+            first: Some(vec![(Some("earliest-user"), Some("Pass-Earliest"))]),
+            second: Some(vec![
+                (Some("later-user-1"), Some("Pass-Later-1")),
+                (Some("later-user-2"), Some("Pass-Later-2")),
+            ]),
+            expected: vec!["earliest-user", "later-user-1", "later-user-2"],
+        },
+        RewriteCase {
+            label: "a user name repeated by the second write keeps its place",
             first: Some(vec![
                 (Some("kept-user"), Some("Pass-Before-1")),
-                (Some("dropped-user"), Some("Pass-Before-2")),
+                (Some("other-user"), Some("Pass-Before-2")),
             ]),
             second: Some(vec![(Some("kept-user"), Some("Pass-After-3"))]),
-            expected: vec!["kept-user"],
+            expected: vec!["kept-user", "other-user"],
         },
         RewriteCase {
-            label: "a set replaced by an empty list",
-            first: Some(vec![(Some("cleared-user"), Some("Pass-Cleared-4"))]),
+            label: "an empty credential list leaves the stored set alone",
+            first: Some(vec![(Some("untouched-user"), Some("Pass-Untouched-4"))]),
             second: Some(vec![]),
-            expected: vec![],
+            expected: vec!["untouched-user"],
         },
         RewriteCase {
-            label: "a set replaced by a write naming no credential list",
+            label: "a write naming no credential list leaves the stored set alone",
             first: Some(vec![
-                (Some("cleared-a"), Some("Pass-Cleared-5")),
-                (Some("cleared-b"), Some("Pass-Cleared-6")),
+                (Some("held-a"), Some("Pass-Held-5")),
+                (Some("held-b"), Some("Pass-Held-6")),
             ]),
             second: None,
-            expected: vec![],
+            expected: vec!["held-a", "held-b"],
         },
         RewriteCase {
-            label: "an empty set replaced by a populated one",
+            label: "an empty set written into by a populated one",
             first: Some(vec![]),
             second: Some(vec![
                 (Some("late-a"), Some("Pass-Late-A")),
@@ -403,14 +449,14 @@ async fn a_second_write_replaces_the_whole_credential_set() {
 
     for row in rows {
         let case = row.label;
-        let id = create_connector(&router, case, "rewritten-credentials").await;
+        let id = create_connector(&router, case, "merged-credentials").await;
         write_credentials(&router, case, &id, row.first.as_deref()).await;
         write_credentials(&router, case, &id, row.second.as_deref()).await;
 
         let reported = listed_usernames(&router, case, &id).await;
         assert_eq!(
             reported, row.expected,
-            "case {case:?}: expected only the second write's {:?}, got {reported:?}",
+            "case {case:?}: expected the merged set {:?}, got {reported:?}",
             row.expected
         );
     }
@@ -475,12 +521,6 @@ async fn a_delete_removes_only_the_named_credentials() {
             ],
             deleted: vec!["present-a", "never-written"],
             expected: vec!["present-b"],
-        },
-        DeleteCase {
-            label: "a delete naming no user name at all",
-            written: vec![(Some("untouched-user"), Some("Pass-Untouched"))],
-            deleted: vec![],
-            expected: vec!["untouched-user"],
         },
         DeleteCase {
             label: "a delete against a connector holding no credentials",
@@ -787,12 +827,16 @@ async fn a_write_stores_the_password_and_no_answer_reports_it() {
     let rows: Vec<(&str, Option<&str>, Option<&str>)> = vec![
         ("pw-user-1", Some("Pass-Number-One"), Some("Pass-Number-One")),
         ("pw-user-2", Some("Pass-Number-Two"), Some("Pass-Number-Two")),
-        ("pw-user-3", None, None),
+        (
+            "pw-user-3",
+            Some("Pass-Number-Three"),
+            Some("Pass-Number-Three"),
+        ),
     ];
     let credentials: Vec<RequestedCredential> = vec![
         (Some("pw-user-1"), Some("Pass-Number-One")),
         (Some("pw-user-2"), Some("Pass-Number-Two")),
-        (Some("pw-user-3"), None),
+        (Some("pw-user-3"), Some("Pass-Number-Three")),
     ];
     write_credentials(&router, case, &id, Some(&credentials)).await;
 
@@ -806,7 +850,8 @@ async fn a_write_stores_the_password_and_no_answer_reports_it() {
         );
     }
 
-    // A re-write of the same user name replaces its password.
+    // A re-write of the same user name replaces its password and leaves the credentials beside
+    // it stored.
     let rewritten: Vec<RequestedCredential> = vec![(Some("pw-user-1"), Some("Pass-Replaced"))];
     write_credentials(&router, case, &id, Some(&rewritten)).await;
     let held = stored_password(&engine, case, &id, "pw-user-1");
@@ -819,7 +864,12 @@ async fn a_write_stores_the_password_and_no_answer_reports_it() {
     // No answer carries a password: the list reports user names only.
     let listed = call(&router, "GET", &credentials_path(&id), None).await;
     let body = String::from_utf8_lossy(&listed.body).to_string();
-    for password in ["Pass-Number-One", "Pass-Number-Two", "Pass-Replaced"] {
+    for password in [
+        "Pass-Number-One",
+        "Pass-Number-Two",
+        "Pass-Number-Three",
+        "Pass-Replaced",
+    ] {
         assert!(
             !body.contains(password),
             "case {case:?}: expected no answer to report the password {password:?}, got {body:?}"
@@ -828,7 +878,395 @@ async fn a_write_stores_the_password_and_no_answer_reports_it() {
     let reported = usernames_of(&listed, case);
     assert_eq!(
         reported,
-        vec!["pw-user-1"],
-        "case {case:?}: expected the last write's user name, got {reported:?}"
+        vec!["pw-user-1", "pw-user-2", "pw-user-3"],
+        "case {case:?}: expected every written user name, got {reported:?}"
     );
+}
+
+/// Assert one reply is this service's `BadRequestException`: the status, the class the model
+/// declares for it, the `Code` every such payload of this service carries, and the sentence the
+/// refusal is worded with.
+fn assert_bad_request(reply: &Reply, case: &str, expected_message: &str) {
+    assert_eq!(
+        reply.status,
+        400,
+        "case {case:?}: expected HTTP 400, got {} with body {:?}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    let class = reply.error_code(case);
+    assert_eq!(
+        class, BAD_REQUEST_CLASS,
+        "case {case:?}: expected the {BAD_REQUEST_CLASS} class, got {class:?}"
+    );
+    assert_eq!(
+        reply.error_type.as_deref(),
+        Some(BAD_REQUEST_CLASS),
+        "case {case:?}: expected x-amzn-errortype {BAD_REQUEST_CLASS}, got {:?}",
+        reply.error_type
+    );
+    let body = reply.json(case);
+    assert_eq!(
+        body["Code"],
+        json!(BAD_REQUEST_CODE),
+        "case {case:?}: expected the Code {BAD_REQUEST_CODE:?}, got {body}"
+    );
+    assert_eq!(
+        body["Message"],
+        json!(expected_message),
+        "case {case:?}: expected the sentence {expected_message:?}, got {body}"
+    );
+}
+
+/// RULE 7: the credentials are a sub-resource of the connector's TERMINATION configuration, so a
+/// write against a connector holding no configuration is refused and stores nothing — walked over
+/// the credential forms the request can carry and over both ways a connector comes to hold no
+/// configuration.
+#[tokio::test]
+async fn a_write_against_a_connector_holding_no_termination_is_refused() {
+    let router = emulator();
+
+    // The body a refused write carries does not change the refusal, as long as every credential
+    // it names is whole (RULE 9): the rule here is about the configuration the credentials hang
+    // off, not about the credentials named.
+    let bodies: Vec<(&str, Option<Vec<RequestedCredential>>)> = vec![
+        (
+            "one credential",
+            Some(vec![(Some("early-user"), Some("Pass-Early"))]),
+        ),
+        (
+            "several credentials",
+            Some(vec![
+                (Some("early-a"), Some("Pass-Early-A")),
+                (Some("early-b"), Some("Pass-Early-B")),
+                (Some("early-c"), Some("Pass-Early-C")),
+            ]),
+        ),
+        ("an empty credential list", Some(vec![])),
+        ("no credential list at all", None),
+    ];
+
+    // Both ways a stored connector comes to hold no termination configuration: one nothing ever
+    // wrote settings for, and one whose settings were written and then removed.
+    let connector_states = ["termination never written", "termination written and removed"];
+
+    for state in connector_states {
+        for (body_label, credentials) in &bodies {
+            let case = format!("{state}, {body_label}");
+            let id = create_bare_connector(&router, &case, "unconfigured-connector").await;
+            if state == "termination written and removed" {
+                configure_termination(&router, &case, &id).await;
+                let removed = call(&router, "DELETE", &termination_path(&id), None).await;
+                assert_eq!(
+                    removed.status,
+                    204,
+                    "case {case:?}: expected the termination delete to answer HTTP 204, got {}",
+                    removed.status
+                );
+            }
+
+            let reply = call(
+                &router,
+                "POST",
+                &put_path(&id),
+                Some(put_body(credentials.as_deref())),
+            )
+            .await;
+            let expected = format!(
+                "Could not put termination credentials for non-existing termination. Request \
+                 voice connector id is '{id}'"
+            );
+            assert_bad_request(&reply, &case, &expected);
+
+            // The refused write stored nothing: the connector still holds no credentials.
+            let reported = listed_usernames(&router, &case, &id).await;
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: expected the refused write to store nothing, got {reported:?}"
+            );
+
+            // And the same write is served once the configuration the credentials hang off
+            // exists, so what the refusal states is the missing configuration and nothing else.
+            configure_termination(&router, &case, &id).await;
+            write_credentials(&router, &case, &id, credentials.as_deref()).await;
+        }
+    }
+}
+
+/// RULE 8: a delete whose `Usernames` list is present but EMPTY identifies no credential and is
+/// refused, removing nothing — walked over the credential sets a connector can hold when it
+/// arrives.
+#[tokio::test]
+async fn a_delete_naming_an_empty_user_name_list_is_refused() {
+    let router = emulator();
+
+    // (case, the credentials the connector holds when the empty delete arrives)
+    let rows: Vec<(&str, Vec<RequestedCredential>)> = vec![
+        ("a connector holding no credentials", vec![]),
+        (
+            "a connector holding one credential",
+            vec![(Some("single-user"), Some("Pass-Single"))],
+        ),
+        (
+            "a connector holding several credentials",
+            vec![
+                (Some("held-1"), Some("Pass-Held-1")),
+                (Some("held-2"), Some("Pass-Held-2")),
+                (Some("held-3"), Some("Pass-Held-3")),
+            ],
+        ),
+        (
+            "a connector holding the empty user name",
+            vec![(Some(""), Some("Pass-Empty-Name"))],
+        ),
+    ];
+
+    for (case, written) in rows {
+        let id = create_connector(&router, case, "empty-delete-connector").await;
+        write_credentials(&router, case, &id, Some(&written)).await;
+        let held = listed_usernames(&router, case, &id).await;
+
+        let reply = call(
+            &router,
+            "POST",
+            &delete_path(&id),
+            Some(json!({ "Usernames": [] })),
+        )
+        .await;
+        let expected = format!("Given credential list is empty, voiceConnectorId: {id}");
+        assert_bad_request(&reply, case, &expected);
+
+        // Nothing left the set: the connector holds exactly what it held before the refusal.
+        let after = listed_usernames(&router, case, &id).await;
+        assert_eq!(
+            after, held,
+            "case {case:?}: expected the refused delete to remove nothing, so {held:?}, got \
+             {after:?}"
+        );
+
+        // A delete that DOES name a user name is served against the same connector, so what the
+        // refusal states is the empty list and nothing else.
+        delete_credentials(&router, case, &id, &["never-written"]).await;
+        let unchanged = listed_usernames(&router, case, &id).await;
+        assert_eq!(
+            unchanged, held,
+            "case {case:?}: expected a delete naming a user name the set does not hold to leave \
+             {held:?}, got {unchanged:?}"
+        );
+    }
+}
+
+/// RULE 9: a credential IS a user name together with the password that authenticates with it, so
+/// a write naming a credential that carries only one of the two is refused and stores nothing —
+/// walked over which half is missing, where in the list the half-named credential sits, and the
+/// credential set the connector already holds.
+#[tokio::test]
+async fn a_write_naming_half_a_credential_is_refused() {
+    let router = emulator();
+
+    // (case, the credentials the write names)
+    let refused: Vec<(&str, Vec<RequestedCredential>)> = vec![
+        (
+            "a user name with no password",
+            vec![(Some("passwordless-user"), None)],
+        ),
+        (
+            "a password with no user name",
+            vec![(None, Some("Orphan-Pass"))],
+        ),
+        ("a credential naming neither half", vec![(None, None)]),
+        (
+            "a half-named credential after a whole one",
+            vec![
+                (Some("whole-user"), Some("Pass-Whole")),
+                (Some("half-user"), None),
+            ],
+        ),
+        (
+            "a half-named credential before a whole one",
+            vec![
+                (None, Some("Pass-Halfway")),
+                (Some("whole-user-2"), Some("Pass-Whole-2")),
+            ],
+        ),
+        (
+            "a user name with an empty password beside a half-named one",
+            vec![
+                (Some("empty-password-user"), Some("")),
+                (Some("another-half-user"), None),
+            ],
+        ),
+    ];
+
+    // The connector already holds one credential, so a refusal can be seen to leave the stored
+    // set exactly as it was.
+    let held: Vec<RequestedCredential> = vec![(Some("already-stored"), Some("Pass-Stored"))];
+
+    for (case, credentials) in refused {
+        let id = create_connector(&router, case, "half-credential-connector").await;
+        write_credentials(&router, case, &id, Some(&held)).await;
+
+        let reply = call(
+            &router,
+            "POST",
+            &put_path(&id),
+            Some(put_body(Some(&credentials))),
+        )
+        .await;
+        let expected = format!(
+            "Credential item should have both username & password for voiceConnectorId: {id}"
+        );
+        assert_bad_request(&reply, case, &expected);
+
+        // The whole write is refused: not one credential of it reached the set, and the
+        // credential stored before it is still there.
+        let reported = listed_usernames(&router, case, &id).await;
+        assert_eq!(
+            reported,
+            vec!["already-stored"],
+            "case {case:?}: expected the refused write to store nothing, got {reported:?}"
+        );
+    }
+}
+
+/// RULE 9, the served half: a credential carrying BOTH halves is stored, including the empty
+/// string as either half, since the member's shape declares no length
+/// (`smithy_query(query="shape", shape="SensitiveString")`).
+#[tokio::test]
+async fn a_write_naming_both_halves_of_each_credential_is_served() {
+    let router = emulator();
+
+    // (case, the credentials the write names, the user names the list then reports)
+    let served: Vec<(&str, Vec<RequestedCredential>, Vec<&str>)> = vec![
+        (
+            "both halves named",
+            vec![(Some("whole-user"), Some("Pass-Whole"))],
+            vec!["whole-user"],
+        ),
+        (
+            "an empty password",
+            vec![(Some("empty-password-user"), Some(""))],
+            vec!["empty-password-user"],
+        ),
+        (
+            "an empty user name",
+            vec![(Some(""), Some("Pass-Empty-Name"))],
+            vec![""],
+        ),
+        (
+            "both halves empty",
+            vec![(Some(""), Some(""))],
+            vec![""],
+        ),
+    ];
+
+    for (case, credentials, expected) in served {
+        let id = create_connector(&router, case, "whole-credential-connector").await;
+        write_credentials(&router, case, &id, Some(&credentials)).await;
+        let reported = listed_usernames(&router, case, &id).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the list to report {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// RULE 10: the credential set one connector holds is BOUNDED, so a write that would leave it
+/// holding more than the ceiling is refused and stores none of its credentials, while a write
+/// that fills the set exactly to the ceiling is served.
+///
+/// The ceiling is this service's own
+/// (`service_…::state::MAX_TERMINATION_CREDENTIALS_PER_CONNECTOR`), read from the crate rather
+/// than written out again here, and each row is driven at the published bound and one past it.
+#[tokio::test]
+async fn a_write_past_the_per_connector_ceiling_is_refused() {
+    let router = emulator();
+    let ceiling: usize =
+        service_com_amazonaws_chimesdkvoice_chimesdktelephonyservice::state::MAX_TERMINATION_CREDENTIALS_PER_CONNECTOR;
+
+    // The user names a write of `count` credentials names, each whole.
+    let names = |first: usize, count: usize| -> Vec<(String, String)> {
+        (first..first + count)
+            .map(|at| (format!("bulk-user-{at}"), format!("Bulk-Pass-{at}")))
+            .collect()
+    };
+    let requested = |named: &[(String, String)]| -> Value {
+        let listed: Vec<Value> = named
+            .iter()
+            .map(|(username, password)| json!({ "Username": username, "Password": password }))
+            .collect();
+        json!({ "Credentials": listed })
+    };
+
+    // (case, how many credentials the first write names, how many the second names, whether the
+    // second write is served)
+    let rows: Vec<(&str, usize, usize, bool)> = vec![
+        ("one write filling the set to the ceiling", 0, ceiling, true),
+        ("one write one credential past the ceiling", 0, ceiling + 1, false),
+        (
+            "a second write reaching the ceiling exactly",
+            ceiling - 1,
+            1,
+            true,
+        ),
+        (
+            "a second write taking the set one past the ceiling",
+            ceiling,
+            1,
+            false,
+        ),
+    ];
+
+    for (case, first_count, second_count, served) in rows {
+        let id = create_connector(&router, case, "bounded-credentials").await;
+        let first = names(0, first_count);
+        if first_count > 0 {
+            let written = call(&router, "POST", &put_path(&id), Some(requested(&first))).await;
+            assert_eq!(
+                written.status,
+                204,
+                "case {case:?}: expected the first write to answer HTTP 204, got {} with body {:?}",
+                written.status,
+                String::from_utf8_lossy(&written.body)
+            );
+        }
+        let second = names(first_count, second_count);
+        let reply = call(&router, "POST", &put_path(&id), Some(requested(&second))).await;
+
+        if served {
+            assert_eq!(
+                reply.status,
+                204,
+                "case {case:?}: expected a write filling the set to the ceiling to answer HTTP \
+                 204, got {} with body {:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+            let reported = listed_usernames(&router, case, &id).await;
+            assert_eq!(
+                reported.len(),
+                first_count + second_count,
+                "case {case:?}: expected {} user names stored, got {}",
+                first_count + second_count,
+                reported.len()
+            );
+        } else {
+            let expected = format!(
+                "{} termination credentials were requested for Voice Connector '{id}', which is \
+                 more than the maximum of {ceiling} per Voice Connector",
+                first_count + second_count
+            );
+            assert_bad_request(&reply, case, &expected);
+
+            // The refused write stored none of its credentials: the set is what it was before.
+            let reported = listed_usernames(&router, case, &id).await;
+            assert_eq!(
+                reported.len(),
+                first_count,
+                "case {case:?}: expected the refused write to leave {first_count} user names \
+                 stored, got {}",
+                reported.len()
+            );
+        }
+    }
 }

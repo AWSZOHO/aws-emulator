@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutVoiceConnectorTerminationCredentials
-//! Writes the request's `Credentials` list onto the addressed Voice Connector's record as
-//! that connector's whole SIP credential set: one credential per user name, in the order the
-//! request gave them, replacing every credential the connector held before. A request naming
-//! no credentials leaves the connector with none. Answers HTTP 204 with no body, so a
-//! following `ListVoiceConnectorTerminationCredentials` is what reports the user names now
-//! stored. A connector id no record holds is a `NotFoundException` (404).
+//! Writes the request's `Credentials` list INTO the addressed Voice Connector's SIP credential
+//! set: one credential per user name, upserted by user name, so a user name the set already
+//! holds takes the request's password and keeps its place and a user name the request does not
+//! name stays stored. A request naming no credentials leaves the set as it was. Answers HTTP 204
+//! with no body, so a following `ListVoiceConnectorTerminationCredentials` is what reports the
+//! user names now stored. A connector id no record holds is a `NotFoundException` (404); a
+//! credential naming only half of itself (a user name without a password, or the reverse), a
+//! connector holding no TERMINATION configuration — the resource these credentials are a
+//! sub-resource of — and a write that would leave the connector holding more credentials than
+//! the per-connector ceiling are each a `BadRequestException` (400) that writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -186,13 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The write REPLACES the connector's whole credential set, so the set it leaves stored
-        // is built from THIS request alone — a request that names no credentials included,
-        // which leaves the connector holding none. Built BEFORE the store is locked: the
+        // The credentials the request names, taken from it BEFORE the store is locked: the
         // request chooses how many credentials it carries, and that work belongs outside the
         // critical section every other caller of this service waits on.
         let requested = input.credentials.unwrap_or_default();
-        let credentials = crate::state::TerminationCredentialSet::from_shapes(&requested);
 
         // The credentials are a sub-resource of the connector the path addresses, so the write
         // resolves that connector first: a well-formed id that names no stored connector is
@@ -208,7 +209,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        record.termination_credentials = credentials;
+
+        // A credential IS a user name together with the password that authenticates with it, and
+        // the model marks neither member required, so a request can name one without the other:
+        // such an item authenticates nobody, and the whole write is refused 400 rather than
+        // storing half a credential. Judged on the request's own members, before the state
+        // precondition below.
+        if crate::state::names_an_incomplete_credential(&requested) {
+            return Err(
+                PutVoiceConnectorTerminationCredentialsErrorModeled::BadRequestException(
+                    crate::state::put_voice_connector_termination_credentials_incomplete_credential(
+                        &input.voice_connector_id,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The credentials are a sub-resource of that connector's TERMINATION configuration, so
+        // the configuration has to exist before credentials can be written under it: a
+        // connector holding none is refused 400 and keeps whatever credential set it had.
+        if record.termination.is_none() {
+            return Err(
+                PutVoiceConnectorTerminationCredentialsErrorModeled::BadRequestException(
+                    crate::state::put_voice_connector_termination_credentials_without_termination(
+                        &input.voice_connector_id,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The write UPSERTS the credentials it names into the connector's set: a user name the
+        // set already holds takes this request's password and keeps its place, a user name new
+        // to the set is appended, and a user name this request does not name stays stored. The
+        // set a connector holds is bounded, so a write that would leave it holding more
+        // credentials than the ceiling is refused 400 and stores none of them.
+        if let Err(requested_size) = record.termination_credentials.upsert_from_shapes(&requested) {
+            return Err(
+                PutVoiceConnectorTerminationCredentialsErrorModeled::BadRequestException(
+                    crate::state::termination_credentials_limit_rejected(
+                        &input.voice_connector_id,
+                        requested_size,
+                    ),
+                )
+                .into(),
+            );
+        }
         drop(store);
 
         Ok(PutVoiceConnectorTerminationCredentialsOutput)

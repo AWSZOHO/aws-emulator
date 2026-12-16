@@ -73,10 +73,14 @@ pub use termination::{
 mod termination_credentials;
 
 pub use termination_credentials::{
+    delete_voice_connector_termination_credentials_empty_list,
     delete_voice_connector_termination_credentials_not_found,
-    list_voice_connector_termination_credentials_not_found,
-    put_voice_connector_termination_credentials_not_found, TerminationCredentialRecord,
-    TerminationCredentialSet,
+    list_voice_connector_termination_credentials_not_found, names_an_incomplete_credential,
+    put_voice_connector_termination_credentials_incomplete_credential,
+    put_voice_connector_termination_credentials_not_found,
+    put_voice_connector_termination_credentials_without_termination,
+    termination_credentials_limit_rejected, TerminationCredentialRecord, TerminationCredentialSet,
+    MAX_TERMINATION_CREDENTIALS_PER_CONNECTOR,
 };
 
 /// The VOICE TONE ANALYSIS TASK — the asynchronous request started under a connector's own

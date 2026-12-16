@@ -411,7 +411,22 @@ async fn the_sentences_follow_a_minted_resource_a_delete_removed() {
     let (removed_connector, kept_connector) = (minted[0].clone(), minted[1].clone());
 
     // The credentials of the connector that is about to go: written, read back, then taken away
-    // with the connector itself.
+    // with the connector itself. The credentials are a sub-resource of the connector's
+    // TERMINATION configuration, so that configuration is written before the credentials are.
+    let configured = call(
+        &router,
+        "PUT",
+        &format!("/voice-connectors/{removed_connector}/termination"),
+        Some(json!({ "Termination": { "CallingRegions": ["US"] } })),
+    )
+    .await;
+    assert_eq!(
+        configured.status,
+        200,
+        "case {case:?}: expected the termination write to answer HTTP 200, got {} with body {:?}",
+        configured.status,
+        String::from_utf8_lossy(&configured.body)
+    );
     let written = call(
         &router,
         "POST",
