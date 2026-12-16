@@ -11,7 +11,9 @@
 //! GROWS a stored record, so a name the group does not declare would otherwise become a
 //! column of the record that no read of the plane admits exists. The same name is posted
 //! through the two whole-record writes (`PutRecord`, `BatchWriteRecord`) in the same
-//! cases, so the three write paths are asserted to state ONE rule.
+//! cases, so the three write paths are asserted to refuse ONE rule — each in the wording
+//! its own answer carries: a write that states one record names the undeclared features,
+//! while one entry of the batch states the phrase that names none.
 //!
 //! What the rows span: which stray name is posted (a word, a near-miss of a declared
 //! name, a name only ANOTHER group declares), how many of them, which value member states
@@ -361,17 +363,26 @@ fn reported_errors(body: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The statement a write naming a feature its group's schema does not declare earns, naming
-/// the undeclared names the write posted and then the feature group it was made to.
+/// The statement a write STATING ONE RECORD — the whole-record write and the partial update
+/// — earns for naming a feature its group's schema does not declare: the undeclared names it
+/// posted, then the feature group it was made to.
 ///
 /// The wording is the data plane's one statement of this rule
-/// (`crate::state::record_schema::undefined_features`), which the whole-record writes of the
-/// crate already answer.
+/// (`crate::state::record_schema::undefined_features`).
 fn undefined_features(group: &str, names: &[&str]) -> String {
     format!(
         "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
          FeatureGroup [{group}].",
         names.join(", ")
+    )
+}
+
+/// The statement ONE ENTRY of the BATCHED write earns for the same rule: the fixed phrase
+/// that names no feature at all, then the feature group the entry was written to.
+fn undefined_features_in_a_batch(group: &str) -> String {
+    format!(
+        "Validation Error: Provided values for Feature(s) contain invalid entries which \
+         don't exist in FeatureGroup [{group}]."
     )
 }
 
@@ -530,14 +541,18 @@ async fn the_same_undeclared_name_is_refused_by_every_write_of_the_plane() {
         );
 
         // The bulk write reports it as that one entry's failure, with the rest of the batch
-        // written — the same statement, carried per entry.
+        // written — the same rule, stated per entry in the batch's own wording.
         let (status, body) = emulator.batch_write_record(group, &record).await;
         let errors = reported_errors(&body);
         assert_eq!(
             (status, errors.as_slice()),
             (
                 200,
-                [("ValidationError".to_owned(), expected.clone())].as_slice()
+                [(
+                    "ValidationError".to_owned(),
+                    undefined_features_in_a_batch(group)
+                )]
+                .as_slice()
             ),
             "case {case:?}: expected BatchWriteRecord to report the same rule for the entry, \
              got {status} with body {body:?}"
@@ -652,10 +667,14 @@ async fn the_refusal_lists_the_undeclared_names_the_write_posted() {
             (status, errors.as_slice()),
             (
                 200,
-                [("ValidationError".to_owned(), expected.clone())].as_slice()
+                [(
+                    "ValidationError".to_owned(),
+                    undefined_features_in_a_batch(group)
+                )]
+                .as_slice()
             ),
-            "case {case:?}: expected BatchWriteRecord to name the same features for the \
-             entry, got {status} with body {body:?}"
+            "case {case:?}: expected BatchWriteRecord to state the batch's own wording for \
+             the entry, got {status} with body {body:?}"
         );
 
         let (status, body) = emulator.update_record(group, &features).await;
@@ -745,6 +764,94 @@ async fn an_update_naming_only_features_the_group_holds_is_applied() {
             assert_eq!(
                 actual, want,
                 "case {case:?}: expected {name} to hold {want:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the undeclared-feature refusal's one NAME slot follows the WRITE and not the
+/// request — a write stating ONE record names the undeclared features it posted, while one
+/// entry of the batched write states the phrase that names none — so the batch's message is
+/// the same sentence however many names the entry got wrong, and the single-record message
+/// is not.
+///
+/// The rows differ along what the slot could have varied with: how many names the group does
+/// not declare, which value member states them, whether one is posted twice, and which group
+/// decides what "undeclared" means.
+#[tokio::test]
+async fn the_name_slot_of_the_refusal_follows_the_write_and_not_the_request() {
+    let rows: Vec<NamingCase> = vec![
+        (
+            "one undeclared name",
+            GROUP,
+            json!([feature("colour", "teal")]),
+            vec!["colour"],
+        ),
+        (
+            "three undeclared names, one of them stated twice",
+            GROUP,
+            json!([
+                feature("size", "XL"),
+                feature("colour", "teal"),
+                feature("colour", "blue"),
+                feature("region", "eu")
+            ]),
+            vec!["size", "colour", "region"],
+        ),
+        (
+            "an undeclared name whose value is a list",
+            GROUP,
+            json!([list_feature("sizes", &["XL"])]),
+            vec!["sizes"],
+        ),
+        (
+            "a name only the other group declares, posted to this one",
+            OTHER_GROUP,
+            json!([feature("label", "gold")]),
+            vec!["label"],
+        ),
+    ];
+
+    for (case, group, features, undeclared) in rows {
+        let emulator = Emulator::new();
+        emulator.seed().await;
+
+        let mut record = key_features(group);
+        for posted in features.as_array().expect("the posted features") {
+            record.push(posted.clone());
+        }
+        let record = Value::Array(record);
+
+        // The write that states ONE record names them, in the order the record posted them.
+        let (status, body) = emulator.put_record(group, &record).await;
+        let named = error_message(&body);
+        assert_eq!(
+            (status, named.as_str()),
+            (400, undefined_features(group, &undeclared).as_str()),
+            "case {case:?}: expected PutRecord to name the undeclared features, got {status} \
+             with message {named:?}"
+        );
+
+        // One ENTRY of the batch states the phrase that names none, so the sentence carries
+        // nothing the request chose but the group it was written to.
+        let (status, body) = emulator.batch_write_record(group, &record).await;
+        let reported = reported_errors(&body);
+        let stated = undefined_features_in_a_batch(group);
+        assert_eq!(
+            (status, reported.as_slice()),
+            (200, [("ValidationError".to_owned(), stated.clone())].as_slice()),
+            "case {case:?}: expected the batch entry to state the phrase that names no \
+             feature, got {status} with body {body:?}"
+        );
+        for name in &undeclared {
+            assert!(
+                !stated.contains(name),
+                "case {case:?}: the batch entry's message must not name {name:?}, got \
+                 {stated:?}"
+            );
+            assert!(
+                named.contains(name),
+                "case {case:?}: the single-record message must name {name:?}, got {named:?}"
             );
         }
     }

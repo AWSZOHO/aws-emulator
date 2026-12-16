@@ -255,9 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // REQUEST, so it answers the same whatever stores the caller named and whichever
         // stores the feature group has: a record this operation cannot read is a request
         // defect, not something an OfflineStore-only write excuses.
-        let prepared =
-            crate::state::prepare_record(&definition, &input.record, input.ttl_duration.as_ref())
-                .map_err(validation)?;
+        let prepared = crate::state::prepare_record(
+            &definition,
+            &input.record,
+            input.ttl_duration.as_ref(),
+            crate::state::RefusingWrite::OneRecord,
+        )
+        .map_err(validation)?;
 
         // `TargetStores` is "A list of stores to which you're adding the record. By
         // default, Feature Store adds the record to all of the stores that you're using

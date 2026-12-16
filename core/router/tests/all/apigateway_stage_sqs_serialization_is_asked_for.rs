@@ -3,11 +3,11 @@
 //! WHICH SERIALIZATION a deployed method whose integration is of type `AWS` forwards from a
 //! QUEUE action: the one the call was placed asking that api for.
 //!
-//! RULE: a non-proxy `AWS` integration request carries only the headers the configuration
-//! MAPS onto it, so it asks the api for a serialization exactly when the configuration maps
-//! one onto `integration.request.header.Accept` — and an api that serves its documents in more
-//! than one serialization answers the one that ask names, or, where the call asks for nothing
-//! in particular, its protocol's own. Amazon SQS is such an api: its request
+//! RULE: an `AWS` integration request asks the api for the serialization the configuration
+//! MAPS onto `integration.request.header.Accept`, and for `application/json` where it maps
+//! none — the media type API Gateway states that ask as itself — and an api that serves its
+//! documents in more than one serialization answers the one that ask names. Amazon SQS is such
+//! an api: its request
 //! form is the legacy AWS QUERY one (an `application/x-www-form-urlencoded` body whose
 //! `Action` field names the operation), whose own answers are the XML documents
 //! `<{Action}Response><{Action}Result>…` and
@@ -44,12 +44,12 @@ use crate::events_rest_api_stage_target::{
 use crate::sqs_query_documents::{missing_parameter_sentence, SENDER_FAULT};
 
 /// The media type the query form's own documents are carried under, which is what the stage
-/// forwards for a call that asked for no serialization in particular — every call whose
-/// configuration maps no `Accept` — and for one that asked for it.
+/// forwards for a call whose configuration asks for that serialization.
 const XML_CONTENT_TYPE: &str = "text/xml";
 
-/// The media type the same envelope is carried under for a call placed asking for it, which
-/// is only a call whose configuration maps that ask onto the integration request.
+/// The media type the same envelope is carried under for a call placed asking for it — a call
+/// whose configuration maps that ask onto the integration request, and every call whose
+/// configuration maps none.
 const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The header one row's integration reads its ask off, declared on the method as an optional
@@ -325,7 +325,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
     )
     .await;
     // The configuration that asks for the form's OWN serialization explicitly, which is the
-    // serialization a call that asks for nothing is answered in anyway.
+    // one serialization no call is answered in unless its configuration names it.
     let refused_asked_xml = queue_method(
         &router,
         &deployed,
@@ -381,7 +381,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             client_accept: None,
             body: "the first order",
             status: 400,
-            as_json: false,
+            as_json: true,
             refusal: missing_group.clone(),
         },
         Row {
@@ -391,7 +391,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             client_accept: Some(JSON_CONTENT_TYPE),
             body: "the client-asked order",
             status: 400,
-            as_json: false,
+            as_json: true,
             refusal: missing_group.clone(),
         },
         Row {
@@ -421,7 +421,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             client_accept: None,
             body: "the grouped order",
             status: 200,
-            as_json: false,
+            as_json: true,
             refusal: None,
         },
         Row {
@@ -451,7 +451,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             client_accept: None,
             body: "the unasked order",
             status: 200,
-            as_json: false,
+            as_json: true,
             refusal: None,
         },
     ];

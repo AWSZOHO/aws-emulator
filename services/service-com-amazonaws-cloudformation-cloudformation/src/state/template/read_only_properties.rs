@@ -124,7 +124,7 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     },
     ReadOnlyProperties {
         resource_type: super::APIGATEWAY_DOCUMENTATION_PART,
-        read_only: &["DocumentationPartId"],
+        read_only: &[APIGATEWAY_DOCUMENTATION_PART_ID],
     },
     // A USAGE PLAN, a USAGE PLAN KEY and the ACCOUNT's own settings each publish ONE read-only
     // property, `Id`: the id `CreateUsagePlan` answered, the id of the association
@@ -383,6 +383,11 @@ const APIGATEWAY_ID: &str = "Id";
 /// ([`REFUSED_READ_ONLY_PROPERTIES`]).
 const APPSYNC_API_KEY_ID: &str = "ApiKeyId";
 
+/// The id API Gateway mints for a documentation part, which
+/// `AWS::ApiGateway::DocumentationPart` publishes as its one read-only property and its handler
+/// refuses a declaration for ([`REFUSED_READ_ONLY_PROPERTIES`]).
+const APIGATEWAY_DOCUMENTATION_PART_ID: &str = "DocumentationPartId";
+
 /// The two values Amazon SQS computes for a queue, which `AWS::SQS::Queue` publishes as its
 /// read-only properties: the url that service serves the queue at and the ARN built from it.
 const SQS_QUEUE_URL: &str = "QueueUrl";
@@ -395,9 +400,12 @@ const SQS_QUEUE_ARN: &str = "Arn";
 /// why), so whether the handler validates the model it was handed for one is the HANDLER's
 /// own behaviour and cannot be derived from the schema: `AWS::SQS::Queue`'s handler refuses a
 /// declaration that states the queue's own `QueueUrl` — the identity of a queue its create
-/// would mint — while it ignores the `Arn` beside it, and `AWS::AppSync::ApiKey`'s refuses one
+/// would mint — while it ignores the `Arn` beside it, `AWS::AppSync::ApiKey`'s refuses one
 /// that states the `ApiKeyId` AWS AppSync mints while it ignores the key and the ARN beside it,
-/// where the read-only properties of every other `AWS::AppSync::*` type are ignored. So this is
+/// where the read-only properties of every other `AWS::AppSync::*` type are ignored, and
+/// `AWS::ApiGateway::DocumentationPart`'s refuses one that states the `DocumentationPartId`
+/// API Gateway mints — the identity its create answers with — while the identifiers the other
+/// `AWS::ApiGateway::*` types publish are ignored. So this is
 /// stated per type, the same way every other per-type fact about a provider is, and a type with
 /// no row ignores every read-only property it carries.
 ///
@@ -405,6 +413,10 @@ const SQS_QUEUE_ARN: &str = "Arn";
 /// refused second, which `a_refused_read_only_property_is_one_the_type_publishes` holds the
 /// rows to.
 pub const REFUSED_READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
+    (
+        super::APIGATEWAY_DOCUMENTATION_PART,
+        &[APIGATEWAY_DOCUMENTATION_PART_ID],
+    ),
     (super::APPSYNC_API_KEY, &[APPSYNC_API_KEY_ID]),
     (super::SQS_QUEUE, &[SQS_QUEUE_URL]),
 ];
@@ -620,13 +632,6 @@ mod tests {
                 json!({"Name": "a-link", "TargetArns": ["arn:aws:elasticloadbalancing:::nlb"]}),
             ),
             (
-                "a documentation part carrying the id its create answers",
-                super::super::APIGATEWAY_DOCUMENTATION_PART,
-                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"},
-                       "DocumentationPartId": "d12345"}),
-                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"}}),
-            ),
-            (
                 "a usage plan carrying the plain Id it publishes",
                 super::super::APIGATEWAY_USAGE_PLAN,
                 json!({"UsagePlanName": "metered", "Id": "abcde01234"}),
@@ -702,6 +707,14 @@ mod tests {
                 super::super::SQS_QUEUE,
                 json!({"QueueName": "q.fifo", "FifoQueue": true}),
                 json!({"QueueName": "q.fifo", "FifoQueue": true}),
+            ),
+            (
+                "a documentation part carrying the id API Gateway mints for it",
+                super::super::APIGATEWAY_DOCUMENTATION_PART,
+                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"},
+                       "DocumentationPartId": "d12345"}),
+                json!({"RestApiId": {"Ref": "Api"}, "Location": {"Type": "API"},
+                       "DocumentationPartId": "d12345"}),
             ),
             (
                 "an api key carrying the id AWS AppSync mints for it",

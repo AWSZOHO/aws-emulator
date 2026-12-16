@@ -308,19 +308,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The entry's record is read against the group's DEFINITION by the same
             // preparation `PutRecord` uses, so a record written in a batch is read
-            // exactly as the same record written on its own.
-            let prepared =
-                match crate::state::prepare_record(definition, &entry.record, ttl_duration) {
-                    Ok(prepared) => prepared,
-                    Err(message) => {
-                        errors.push(entry_error(
-                            entry,
-                            crate::state::VALIDATION_ERROR_CODE,
-                            message,
-                        ));
-                        continue;
-                    }
-                };
+            // exactly as the same record written on its own. What the ONE refusal whose
+            // wording follows the write states is this call's
+            // (`crate::state::RefusingWrite::BatchEntry`).
+            let prepared = match crate::state::prepare_record(
+                definition,
+                &entry.record,
+                ttl_duration,
+                crate::state::RefusingWrite::BatchEntry,
+            ) {
+                Ok(prepared) => prepared,
+                Err(message) => {
+                    errors.push(entry_error(
+                        entry,
+                        crate::state::VALIDATION_ERROR_CODE,
+                        message,
+                    ));
+                    continue;
+                }
+            };
 
             // The ONLINE side of the entry runs FIRST, because whether the entry was
             // processed at all is decided here: an entry this bounded store has no room

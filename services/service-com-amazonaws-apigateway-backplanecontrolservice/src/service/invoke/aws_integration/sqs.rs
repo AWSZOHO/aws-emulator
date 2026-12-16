@@ -44,11 +44,10 @@
 //! read once for every query api this plane calls ([`query_form::asked_serialization`]): the
 //! api serves its query envelope as that form's own XML and, for a caller that asks for
 //! `application/json`, as the same envelope in JSON — so the integration request carries the
-//! `Accept` the integration MAPS onto it, and no `Accept` at all where the configuration maps
-//! none, which is a call that asks for no serialization in particular and is answered the
-//! query form's own XML. A refusal this module words for the api itself
-//! ([`access_denied`]) is written in that same serialization, so one stage cannot be answered
-//! XML by the service and JSON by this plane.
+//! `Accept` the integration MAPS onto it, and the media type this plane states itself where
+//! the configuration maps none, which is that JSON document. A refusal this module words for
+//! the api itself ([`access_denied`]) is written in that same serialization, so one stage
+//! cannot be answered XML by the service and JSON by this plane.
 //!
 //! Which ACTIONS are performed is therefore not a list this module keeps: an action the
 //! `uri` or the integration request names is the call that is made, and an action that api
@@ -104,8 +103,7 @@ const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
 /// that asks for `application/json`. WHICH one a stage forwards is therefore decided by this
 /// header, and what it carries is the plane's one reading of that ask
 /// ([`query_form::asked_serialization`]): the value the integration MAPS onto the integration
-/// request, and nothing where it maps none — a non-proxy integration request carries no
-/// header the configuration did not map.
+/// request, and the media type that reading states itself where the configuration maps none.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
 /// The media type that asks for the JSON serialization of the envelope, and the one such an
@@ -145,8 +143,8 @@ pub(super) struct QueueCall {
     /// this call carries, whichever of the three places it came from.
     parameters: BTreeMap<String, String>,
     /// The serialization the api is asked to answer in — the value the integration maps onto
-    /// the `Accept` header of the integration request, and `None` where it maps none
-    /// ([`query_form::asked_serialization`]).
+    /// the `Accept` header of the integration request, and the one this plane states itself
+    /// where it maps none ([`query_form::asked_serialization`]).
     accept: Option<String>,
 }
 
@@ -858,8 +856,8 @@ mod tests {
 
     /// What this module adds to that reading: the ask is THREADED onto the queue call the
     /// `uri` and the integration request resolve to, so the call this plane places carries the
-    /// serialization the configuration asked for and, where it asks for none, no ask at all —
-    /// which the api answers its protocol's own serialization.
+    /// serialization the configuration asked for and, where it asks for none, the one this
+    /// plane states itself — the JSON document of that api's envelope.
     ///
     /// WHICH value the ask is for each form a configuration can state it in is the shared
     /// reading's own table ([`super::query_form`]), asserted there once; the rows here are the
@@ -869,7 +867,7 @@ mod tests {
         let uri = format!("arn:aws:apigateway:us-east-1:sqs:path/{ACCOUNT}/orders");
         let template = Some("Action=SendMessage&MessageBody=$input.body");
         for (case, mapping, asked) in [
-            ("no mapping at all", None, None),
+            ("no mapping at all", None, Some(JSON_CONTENT_TYPE)),
             (
                 "a configuration asking for the form's own XML",
                 Some(("integration.request.header.Accept", "'text/xml'")),

@@ -26,11 +26,11 @@
 //! themselves are one rule, stated here.
 //!
 //! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
-//! beside them ([`asked_serialization`]): a non-proxy integration request carries only the
-//! headers the configuration MAPS onto it, so it states an `Accept` exactly when the
-//! configuration maps one — and an api that serves its documents in more than one
-//! serialization answers the one that ask names, or, for a call that asks for nothing in
-//! particular, its protocol's own.
+//! beside them ([`asked_serialization`]): an `AWS` integration's call asks the api for
+//! `application/json` — the media type this data plane states an integration request's ask as
+//! when the configuration maps none — and for whatever the configuration MAPS onto
+//! `integration.request.header.Accept` where it maps one; an api that serves its documents in
+//! more than one serialization answers the one that ask names.
 
 use std::collections::BTreeMap;
 
@@ -48,22 +48,32 @@ use super::{mapped_header, mapped_value, unanswered};
 /// by this header.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
+/// The media type an `AWS` integration's call asks for where the configuration maps no
+/// `Accept` of its own.
+///
+/// API Gateway states the ask itself rather than leaving the integration request without one:
+/// `application/json` is the media type this data plane reads a method request's own body as
+/// when the caller names none and the one it selects a response template under by default, and
+/// it is the serialization a service-proxy stage of a query api is observed to pass through —
+/// the api's envelope as a JSON document rather than that protocol's XML. A configuration that
+/// maps an `Accept` of its own overrides it, whatever it names.
+const DEFAULT_ASKED_SERIALIZATION: &str = "application/json";
+
 /// The serialization the api is asked to answer this call in: the value the integration's
 /// `requestParameters` map onto `integration.request.header.Accept`, resolved against this
-/// call, and `None` where the configuration maps none.
-///
-/// A non-proxy integration request carries the headers the configuration maps onto it and no
-/// others — a header the METHOD request carries is not forwarded unless a mapping names it —
-/// so a configuration that states no `Accept` places a call that asks for no serialization in
-/// particular, which every api answers in its protocol's own.
+/// call, and [`DEFAULT_ASKED_SERIALIZATION`] where the configuration maps none.
 ///
 /// The reading of what an integration maps onto a header is the plane's one
-/// ([`super::mapped_header`]); what is stated here is only WHICH header that is.
+/// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what an
+/// integration that maps none asks for.
 pub(super) fn asked_serialization(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
 ) -> Option<String> {
-    mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
+    Some(
+        mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
+            .unwrap_or_else(|| DEFAULT_ASKED_SERIALIZATION.to_string()),
+    )
 }
 
 /// The most bytes of an integration request this module reads as the service's wire form.
@@ -224,26 +234,27 @@ mod tests {
 
     /// RULE: the serialization a query api is asked to answer an `AWS` integration's call in
     /// is the value the configuration MAPS onto `integration.request.header.Accept`, and
-    /// NOTHING where it maps none — a non-proxy integration request carries no header the
-    /// configuration did not map, so such a call asks for no serialization in particular and
-    /// the api answers its protocol's own.
+    /// `application/json` where it maps none — the media type API Gateway states the ask as
+    /// itself, so a service-proxy stage of a query api passes that api's envelope through as a
+    /// JSON document.
     ///
     /// The rows differ along how the configuration states the ask — not at all, as a static
     /// value of either serialization, read off a header the call carries, read off one it
     /// does not, as the empty value, and under a key spelled in another case — and along
     /// whether another integration request header is the only one mapped.
     #[test]
-    fn a_configuration_that_maps_no_accept_asks_for_no_serialization_in_particular() {
+    fn a_configuration_that_maps_no_accept_asks_for_the_plane_s_own_media_type() {
         const KEY: &str = "integration.request.header.Accept";
+        const DEFAULT: Option<&str> = Some(DEFAULT_ASKED_SERIALIZATION);
         for (case, mapping, asked) in [
-            ("no requestParameters at all", None, None),
+            ("no requestParameters at all", None, DEFAULT),
             (
                 "another header mapped, and no Accept",
                 Some((
                     "integration.request.header.Content-Type",
                     "'application/x-www-form-urlencoded'",
                 )),
-                None,
+                DEFAULT,
             ),
             ("a static JSON ask", Some((KEY, "'application/json'")), Some("application/json")),
             ("a static XML ask", Some((KEY, "'text/xml'")), Some("text/xml")),
@@ -255,9 +266,9 @@ mod tests {
             (
                 "an ask read off a header the call does not carry",
                 Some((KEY, "method.request.header.x-absent")),
-                None,
+                DEFAULT,
             ),
-            ("an ask whose value is empty", Some((KEY, "''")), None),
+            ("an ask whose value is empty", Some((KEY, "''")), DEFAULT),
             (
                 "a key spelled in another case",
                 Some(("integration.request.header.accept", "'application/xml'")),

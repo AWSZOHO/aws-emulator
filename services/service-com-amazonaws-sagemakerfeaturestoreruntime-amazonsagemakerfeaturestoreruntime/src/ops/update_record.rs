@@ -337,8 +337,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same name is refused for is not one a partial update may append, nor one the
         // reads of this plane would then serve under a name they insist does not exist
         // ([`crate::state::projection_refusal`]).
-        if let Some(message) = crate::state::undefined_feature_refusal(&definition, &input.features)
-        {
+        if let Some(message) = crate::state::undefined_feature_refusal(
+            &definition,
+            &input.features,
+            crate::state::RefusingWrite::OneRecord,
+        ) {
             return Err(validation(message));
         }
         if let Some(message) = crate::state::scalar_member_refusal(&definition, &posted_features) {

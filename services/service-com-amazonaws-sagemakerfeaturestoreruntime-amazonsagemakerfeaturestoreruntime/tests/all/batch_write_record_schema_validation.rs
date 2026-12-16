@@ -333,13 +333,14 @@ fn required_missing(feature_name: &str) -> String {
     )
 }
 
-/// The statement a record naming a feature its group's schema does not declare earns,
-/// naming the undeclared names the record posted and then the group.
-fn undefined_features(group: &str, names: &[&str]) -> String {
+/// The statement ONE ENTRY of the batched write earns for a record naming a feature its
+/// group's schema does not declare: the fixed phrase that names no feature at all, then the
+/// group the entry was written to — which is the entry's own wording for the rule the
+/// single-record writes answer by naming the posted names.
+fn undefined_features(group: &str) -> String {
     format!(
-        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
-         FeatureGroup [{group}].",
-        names.join(", ")
+        "Validation Error: Provided values for Feature(s) contain invalid entries which \
+         don't exist in FeatureGroup [{group}]."
     )
 }
 
@@ -358,10 +359,26 @@ fn unparseable(feature_name: &str, feature_type: &str, range: &str) -> String {
     )
 }
 
+/// The statement a write STATING ONE RECORD earns for the same rule: the undeclared names
+/// it posted, then the group — the wording the batch's phrase stands in place of.
+fn undefined_features_named(group: &str, names: &[&str]) -> String {
+    format!(
+        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
+         FeatureGroup [{group}].",
+        names.join(", ")
+    )
+}
+
+/// A rule whose wording does NOT follow the write: the batch entry and the single-record
+/// write state the same sentence for it.
+fn alike(message: String) -> (String, String) {
+    (message.clone(), message)
+}
+
 /// One row of the per-record table: the case, the feature group the entry names, the
-/// defective record, the identifier no store may end up holding, and the statement the
-/// refusal must make.
-type RecordCase<'a> = (&'a str, &'a str, Value, &'a str, String);
+/// defective record, the identifier no store may end up holding, and the statements the
+/// refusal must make — the batched write's, then the single-record write's.
+type RecordCase<'a> = (&'a str, &'a str, Value, &'a str, (String, String));
 
 #[tokio::test]
 async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_record() {
@@ -379,7 +396,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("label", "gold")
             ]),
             "D1",
-            required_missing(EVENT_TIME_FEATURE),
+            alike(required_missing(EVENT_TIME_FEATURE)),
         ),
         (
             "the event-time feature of the OTHER group not stated",
@@ -389,7 +406,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("weight", "1.5")
             ]),
             "D1",
-            required_missing(OTHER_EVENT_TIME_FEATURE),
+            alike(required_missing(OTHER_EVENT_TIME_FEATURE)),
         ),
         (
             "the group's record-identifier feature not stated",
@@ -399,7 +416,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("label", "gold")
             ]),
             "D1",
-            required_missing(IDENTIFIER_FEATURE),
+            alike(required_missing(IDENTIFIER_FEATURE)),
         ),
         (
             "a feature the schema does not declare, beside sound values",
@@ -410,7 +427,10 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("colour", "teal")
             ]),
             "D1",
-            undefined_features(GROUP, &["colour"]),
+            (
+                undefined_features(GROUP),
+                undefined_features_named(GROUP, &["colour"]),
+            ),
         ),
         (
             "two features the schema does not declare",
@@ -422,7 +442,10 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("size", "XL")
             ]),
             "D1",
-            undefined_features(GROUP, &["colour", "size"]),
+            (
+                undefined_features(GROUP),
+                undefined_features_named(GROUP, &["colour", "size"]),
+            ),
         ),
         (
             // The refusal names the group the record was written to, so the same stray
@@ -435,7 +458,10 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("units", "3")
             ]),
             "D1",
-            undefined_features(OTHER_GROUP, &["units"]),
+            (
+                undefined_features(OTHER_GROUP),
+                undefined_features_named(OTHER_GROUP, &["units"]),
+            ),
         ),
         (
             // A feature of the declared schema that holds one value: its value is in
@@ -448,7 +474,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 list_feature("units", &["3"])
             ]),
             "D1",
-            value_as_string_required("units"),
+            alike(value_as_string_required("units")),
         ),
         (
             "a String scalar feature given a list of three",
@@ -459,7 +485,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 list_feature("label", &["gold", "beta", "eu"])
             ]),
             "D1",
-            value_as_string_required("label"),
+            alike(value_as_string_required("label")),
         ),
         (
             "a Fractional scalar feature given neither value member",
@@ -470,7 +496,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature_without_value("ratio")
             ]),
             "D1",
-            value_as_string_required("ratio"),
+            alike(value_as_string_required("ratio")),
         ),
         (
             "the record-identifier feature given a list",
@@ -481,7 +507,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("label", "gold")
             ]),
             "D1",
-            value_as_string_required(IDENTIFIER_FEATURE),
+            alike(value_as_string_required(IDENTIFIER_FEATURE)),
         ),
         (
             "the event-time feature given a list",
@@ -492,11 +518,11 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
                 feature("label", "gold")
             ]),
             "D1",
-            value_as_string_required(EVENT_TIME_FEATURE),
+            alike(value_as_string_required(EVENT_TIME_FEATURE)),
         ),
     ];
 
-    for (case, group, defective, unstored, expected_message) in rows {
+    for (case, group, defective, unstored, (batch_message, put_message)) in rows {
         let emulator = Emulator::new();
 
         // ONE entry of a batch: the batch answers 200, reports that entry's own failure
@@ -520,7 +546,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
             errors,
             vec![(
                 "ValidationError".to_owned(),
-                expected_message.clone(),
+                batch_message.clone(),
                 defective_entry.clone()
             )],
             "case {case:?}: expected exactly one Errors row stating the rule and echoing \
@@ -551,7 +577,7 @@ async fn a_record_that_does_not_hold_against_its_groups_schema_is_refused_per_re
         let text = error_message(&body);
         assert_eq!(
             (status, code.as_str(), text.as_str()),
-            (400, "ValidationError", expected_message.as_str()),
+            (400, "ValidationError", put_message.as_str()),
             "case {case:?}: expected PutRecord to answer HTTP 400 ValidationError stating \
              the same rule, got {status} {code:?} with message {text:?}"
         );
@@ -725,7 +751,7 @@ async fn a_batch_whose_every_entry_is_refused_answers_errors_and_no_unprocessed_
     assert_eq!(
         messages[1..],
         [
-            undefined_features(GROUP, &["colour"]),
+            undefined_features(GROUP),
             required_missing(EVENT_TIME_FEATURE),
             value_as_string_required("weight"),
         ],

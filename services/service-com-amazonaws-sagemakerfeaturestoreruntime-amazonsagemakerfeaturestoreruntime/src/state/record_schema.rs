@@ -45,22 +45,45 @@ pub fn required_feature_missing(feature_name: &str) -> String {
     )
 }
 
+/// Which write of this data plane is refusing the record, because the two state the
+/// undefined-feature refusal's one variable slot differently ([`undefined_features`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusingWrite {
+    /// A write that states ONE record and answers the refusal as its own modelled
+    /// `ValidationError`: the whole-record write and the partial update.
+    OneRecord,
+    /// One ENTRY of the batched write, whose refusal is reported in that call's `Errors`
+    /// beside the entries that were written.
+    BatchEntry,
+}
+
+/// What the batched write states where a single-record write names the undeclared features:
+/// one phrase that names no feature at all.
+const INVALID_ENTRIES: &str = "contain invalid entries";
+
 /// The refusal a write answers for a record naming a feature the group's schema does not
-/// declare: the names the record posted that the group declares no feature under, then the
-/// group they were written to.
+/// declare: what the write states about the posted names, then the group they were written
+/// to.
 ///
-/// The VARIABLE parts are the undeclared names, in the order the record posted them, and
-/// the feature group the write was made to; everything else is fixed text. A name the
-/// record states more than once is named ONCE — a record holds one value per feature name
-/// ([`crate::state::held_feature_values`]), so a repeated name is one name the group does
-/// not declare — and the naming is the write-side counterpart of the read-side wording
-/// ([`crate::state::undefined_feature_names`]), so neither plane leaves a caller guessing
-/// which of the names it stated the group has no column for.
-pub fn undefined_features(group: &str, names: &[&str]) -> String {
+/// The FEATURE-NAME slot is the one part that follows the write: a write stating ONE record
+/// names the undeclared names it posted, in the order the record posted them, while one
+/// ENTRY of the batched write states the fixed phrase that names no feature
+/// ([`INVALID_ENTRIES`]). The other variable part — the feature group the write was made to —
+/// and all the fixed text are the same for both.
+///
+/// A name the record states more than once is named ONCE — a record holds one value per
+/// feature name ([`crate::state::held_feature_values`]), so a repeated name is one name the
+/// group does not declare — and the naming is the write-side counterpart of the read-side
+/// wording ([`crate::state::undefined_feature_names`]), so a single-record write leaves no
+/// caller guessing which of the names it stated the group has no column for.
+pub fn undefined_features(group: &str, names: &[&str], by: RefusingWrite) -> String {
+    let posted = match by {
+        RefusingWrite::OneRecord => format!("[{}]", names.join(", ")),
+        RefusingWrite::BatchEntry => INVALID_ENTRIES.to_owned(),
+    };
     format!(
-        "Validation Error: Provided values for Feature(s) [{}] which don't exist in \
-         FeatureGroup [{group}].",
-        names.join(", ")
+        "Validation Error: Provided values for Feature(s) {posted} which don't exist in \
+         FeatureGroup [{group}]."
     )
 }
 
@@ -81,8 +104,9 @@ pub fn undefined_features(group: &str, names: &[&str]) -> String {
 pub fn undefined_feature_refusal(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     record: &[crate::ops::types::FeatureValue],
+    by: RefusingWrite,
 ) -> Option<String> {
-    undefined_feature_refusal_declared(definition, &definition.features_by_name(), record)
+    undefined_feature_refusal_declared(definition, &definition.features_by_name(), record, by)
 }
 
 /// [`undefined_feature_refusal`] against a schema index already built, so a caller that
@@ -91,6 +115,7 @@ fn undefined_feature_refusal_declared(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     declared: &DeclaredFeatures<'_>,
     record: &[crate::ops::types::FeatureValue],
+    by: RefusingWrite,
 ) -> Option<String> {
     // A group whose schema was recorded declares every feature a record of it may name: a
     // record naming any other belongs to no such group. Where NO schema was recorded there
@@ -111,7 +136,7 @@ fn undefined_feature_refusal_declared(
             undefined.push(name);
         }
     }
-    (!undefined.is_empty()).then(|| undefined_features(&definition.name, &undefined))
+    (!undefined.is_empty()).then(|| undefined_features(&definition.name, &undefined, by))
 }
 
 /// The refusal a write answers for a feature whose value is NOT in `ValueAsString` while
@@ -254,12 +279,13 @@ pub fn whole_record_refusal(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     record: &[crate::ops::types::FeatureValue],
     held: &[&crate::ops::types::FeatureValue],
+    by: RefusingWrite,
 ) -> Option<String> {
     // A group whose schema was recorded declares every feature a record of it may name: the
     // rule every write of this plane reads a posted record's names by
     // ([`undefined_feature_refusal`]), read here against the index this caller builds once.
     let declared = definition.features_by_name();
-    if let Some(message) = undefined_feature_refusal_declared(definition, &declared, record) {
+    if let Some(message) = undefined_feature_refusal_declared(definition, &declared, record, by) {
         return Some(message);
     }
 

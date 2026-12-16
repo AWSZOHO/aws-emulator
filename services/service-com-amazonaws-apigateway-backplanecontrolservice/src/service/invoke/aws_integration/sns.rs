@@ -87,8 +87,8 @@ const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
 
 /// The header an integration request ASKS to be answered in one serialization or another,
 /// which is the plane's one reading of that ask ([`query_form::asked_serialization`]): the
-/// value the integration MAPS onto the integration request, and nothing where it maps none —
-/// a non-proxy integration request carries no header the configuration did not map.
+/// value the integration MAPS onto the integration request, and the media type that reading
+/// states itself where the configuration maps none.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
 /// The field that names the action, which is how a query api carries one.

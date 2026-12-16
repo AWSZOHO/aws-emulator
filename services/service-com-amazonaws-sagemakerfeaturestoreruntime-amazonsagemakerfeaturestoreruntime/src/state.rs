@@ -49,7 +49,7 @@ pub mod record_schema;
 
 pub use record_schema::{
     required_feature_missing, scalar_member_refusal, undefined_feature_refusal, unparseable_value,
-    value_as_string_required,
+    value_as_string_required, RefusingWrite,
 };
 
 /// The most feature groups one emulator keeps an OnlineStore for.
@@ -616,10 +616,14 @@ pub fn at_capacity_message(group: &str) -> String {
 ///
 /// A value no declared `FeatureType` can hold is NOT read here: it fails the whole request
 /// ([`unparseable_value`]), which is the caller's to answer before it prepares any record.
+///
+/// `by` is the write this preparation is made for, which the one refusal whose wording
+/// follows it reads ([`record_schema::undefined_features`]).
 pub fn prepare_record(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     record: &[crate::ops::types::FeatureValue],
     ttl_duration: Option<&crate::ops::types::TtlDuration>,
+    by: RefusingWrite,
 ) -> Result<PreparedRecord, String> {
     // `Record` is modelled `len 1..` and refused at the boundary; read it fallibly all
     // the same, so a caller reached with an empty list refuses it instead of storing a
@@ -648,7 +652,7 @@ pub fn prepare_record(
     // both stated, and each value is in the member its feature holds its value in
     // ([`record_schema::whole_record_refusal`]). A record that fails any of the three is no
     // record of this feature group, so it is refused before anything is read off it.
-    if let Some(message) = record_schema::whole_record_refusal(definition, record, &held) {
+    if let Some(message) = record_schema::whole_record_refusal(definition, record, &held, by) {
         return Err(message);
     }
 
