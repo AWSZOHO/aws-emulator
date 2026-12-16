@@ -557,6 +557,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &marker.format_version,
                 &crate::state::new_table_uuid(),
                 &stored_columns,
+                // "Key-value pairs of additional table properties and configuration settings
+                // for the Iceberg table" (`CreateIcebergTableInput$Properties`), which the
+                // document states over the properties a created table starts with.
+                iceberg_create.and_then(|create| create.properties.as_ref()),
                 created_at,
             );
             if let Err(error) = crate::state::write_table_metadata(

@@ -97,6 +97,9 @@ pub fn minted(
         &marker.format_version,
         &glue_state::new_table_uuid(),
         columns,
+        // The statement states no table property of its own, so the table carries the ones
+        // every created Iceberg table starts with.
+        None,
         now,
     );
     let object = json_object(&marker.metadata_location, &document)?;

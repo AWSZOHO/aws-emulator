@@ -771,38 +771,22 @@ pub fn split_s3_location(location: &str) -> Option<(String, String)> {
 /// An Amazon S3 client over the in-process callback into this same emulator.
 ///
 /// Shared with the CRAWL that walks a crawler's Amazon S3 targets
-/// ([`super::crawl_source`]), so every read this service makes of the emulator's own object
-/// store goes over ONE client configuration.
+/// ([`super::crawl_source`]) and with the WRITE of a table's Iceberg metadata object
+/// ([`super::iceberg_metadata::write_table_metadata`]), so every read and every write this
+/// service makes of the emulator's own object store goes over ONE client configuration.
 ///
-/// The callback is the framework's documented seam for calling another emulated service:
-/// it routes IN PROCESS, so no network client is configured here and the `endpoint_url`
-/// below is an address the in-process router reads rather than a host any resolver looks
-/// up. `region` is the request's own signing region, so a run reads where the caller's own
-/// S3 requests go; it is narrowed before it gets here ([`request_region`] admits only a
-/// value shaped like a Region identifier).
-///
-/// There is nothing to retry, time out or watch for a stalled stream, each of which would
-/// need a sleep implementation this client is not given. The same goes for caching the
-/// identity: the credentials the callback hands over are used directly, and they only sign
-/// this operation's in-process calls.
+/// That configuration is the workspace's single one
+/// ([`::service_common::s3_client::s3_client`]): the callback is the framework's documented
+/// seam for calling another emulated service and routes IN PROCESS, so no network client is
+/// configured, and the object a write of this hop stores carries the properties the SERVICE
+/// set and no others — the transport neither names a checksum algorithm of its own nor
+/// invents a media type for a write that declared none. `region` is the request's own
+/// signing region, so a run reads where the caller's own S3 requests go; it is narrowed
+/// before it gets here ([`request_region`] admits only a value shaped like a Region
+/// identifier).
 pub(super) fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
-        // The in-process transport routes on the request's own path, and a virtual-host
-        // bucket name is not a host this emulator resolves, so the request addresses its
-        // bucket in the path.
-        .force_path_style(true)
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_s3::Client::from_conf(config)
+    ::service_common::s3_client::s3_client(ctx.callback(), region)
 }

@@ -827,6 +827,9 @@ fn committed_metadata(
             ::service_com_amazonaws_glue_awsglue::state::DEFAULT_ICEBERG_FORMAT_VERSION,
             &::service_com_amazonaws_glue_awsglue::state::new_table_uuid(),
             &columns,
+            // A delivery states no table property of its own, so the table carries the ones
+            // every created Iceberg table starts with.
+            None,
             now,
         )
     });

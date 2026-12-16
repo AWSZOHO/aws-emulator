@@ -14,8 +14,8 @@
 //! metadata file out: the `format-version` the create asked for, a `table-uuid` identifying
 //! this table (a new one per create, so a delete followed by a re-create of the same name is a
 //! NEW table), the table's own `location`, one schema whose fields are numbered from 1 in the
-//! order the columns are declared, and an EMPTY snapshot list — a table nothing has committed
-//! to yet holds no snapshot.
+//! order the columns are declared, the table's properties, and EMPTY snapshot and statistics
+//! lists — a table nothing has committed to yet holds no snapshot and no statistics file.
 //!
 //! The catalog keeps the GLUE type names on `StorageDescriptor$Columns`: the Iceberg spelling
 //! lives only in this document, which is what a reader of the metadata file sees.
@@ -130,19 +130,50 @@ pub fn table_schema(columns: &[(String, String)]) -> ::serde_json::Value {
     })
 }
 
+/// The `properties` of a created table's metadata document: the properties every created
+/// Iceberg table starts with, with the ones the create stated applied OVER them.
+///
+/// The properties a created table starts with are the codec a writer compresses the table's
+/// Parquet data files with, which AWS settles on an Iceberg table it creates rather than
+/// leaving it to the engine that writes the table. They are read from the S3 Tables crate
+/// rather than stated a second time here: that service records the same default for the
+/// Iceberg tables IT creates, so this workspace keeps ONE statement of what an Iceberg table
+/// AWS created starts with, whichever API created it.
+///
+/// `declared` is `CreateIcebergTableInput$Properties` — "key-value pairs of ADDITIONAL table
+/// properties and configuration settings for the Iceberg table" — so a create that states a
+/// property keeps it, and one that states the same key as a default overrides that default.
+fn table_properties(
+    declared: Option<&HashMap<String, String>>,
+) -> ::serde_json::Map<String, ::serde_json::Value> {
+    let mut properties = ::serde_json::Map::new();
+    for (key, value) in
+        ::service_com_amazonaws_s3tables_s3tablebuckets::state::CREATED_TABLE_PROPERTIES
+    {
+        properties.insert((*key).to_string(), ::serde_json::Value::from(*value));
+    }
+    for (key, value) in declared.into_iter().flatten() {
+        properties.insert(key.clone(), ::serde_json::Value::from(value.clone()));
+    }
+    properties
+}
+
 /// The METADATA DOCUMENT of a freshly created Iceberg table: the table at the instant its
 /// create minted it, before anything has been committed to it.
 ///
 /// `location` is the table's own location, `format_version` the version the create asked for
 /// (`IcebergInput$Version`, which defaults to 2) and `columns` the columns the stored
 /// definition declares. `uuid` is the table's identity ([`new_table_uuid`]), passed in so the
-/// caller can record the same value elsewhere.
+/// caller can record the same value elsewhere. `declared_properties` is
+/// `CreateIcebergTableInput$Properties`, the table properties the create stated
+/// ([`table_properties`]).
 #[must_use]
 pub fn initial_table_metadata(
     location: &str,
     format_version: &str,
     uuid: &str,
     columns: &[(String, String)],
+    declared_properties: Option<&HashMap<String, String>>,
     created_at: SystemTime,
 ) -> ::serde_json::Value {
     let schema = table_schema(columns);
@@ -162,7 +193,7 @@ pub fn initial_table_metadata(
         "last-partition-id": LAST_PARTITION_ID,
         "default-sort-order-id": FIRST_SCHEMA_ID,
         "sort-orders": [sort_order],
-        "properties": ::serde_json::Map::new(),
+        "properties": table_properties(declared_properties),
         "current-snapshot-id": NO_CURRENT_SNAPSHOT,
         "refs": ::serde_json::Map::new(),
         // A table nothing has committed to holds no snapshot, and so no history of one
@@ -170,6 +201,11 @@ pub fn initial_table_metadata(
         "snapshots": [],
         "snapshot-log": [],
         "metadata-log": [],
+        // The files holding the table's statistics, and the files holding its per-partition
+        // statistics: a metadata document states both lists, and a table nothing has
+        // computed statistics for states each of them empty.
+        "statistics": [],
+        "partition-statistics": [],
     });
     // Version 1 of the format states the current schema and partition spec in two singular
     // fields beside the lists, so a version-1 document carries them as well.
@@ -418,6 +454,7 @@ mod tests {
             "2",
             "0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f",
             &columns,
+            None,
             SystemTime::UNIX_EPOCH,
         );
         assert_eq!(
@@ -444,5 +481,95 @@ mod tests {
             ::serde_json::json!({ "id": 2, "name": "count", "required": false, "type": "long" }),
             "case the second field: got {document}"
         );
+    }
+
+    /// One properties case: what the create stated, and the properties the document must then
+    /// carry.
+    struct PropertiesCase {
+        case: &'static str,
+        declared: Option<HashMap<String, String>>,
+        expected: Vec<(String, String)>,
+    }
+
+    /// A created table's document states the properties the table STARTS with, the properties
+    /// the create stated applied over them, and the two statistics lists a table nothing has
+    /// computed statistics for holds empty.
+    ///
+    /// The rows differ along what the rule generalises over: a create that states no property
+    /// at all, one that states a property beside the defaults, and one that states the same
+    /// key as a default.
+    #[test]
+    fn a_created_table_states_its_properties_over_the_ones_it_starts_with() {
+        let columns = vec![("id".to_string(), "string".to_string())];
+        let started_with =
+            ::service_com_amazonaws_s3tables_s3tablebuckets::state::CREATED_TABLE_PROPERTIES;
+        let (default_key, default_value) = started_with[0];
+        let stated_key = "write.metadata.metrics.default";
+        let cases = vec![
+            PropertiesCase {
+                case: "a create that states no property",
+                declared: None,
+                expected: vec![(default_key.to_string(), default_value.to_string())],
+            },
+            PropertiesCase {
+                case: "a create that states one beside the defaults",
+                declared: Some(HashMap::from([(
+                    stated_key.to_string(),
+                    "full".to_string(),
+                )])),
+                expected: vec![
+                    (default_key.to_string(), default_value.to_string()),
+                    (stated_key.to_string(), "full".to_string()),
+                ],
+            },
+            PropertiesCase {
+                case: "a create that states the same key as a default",
+                declared: Some(HashMap::from([(
+                    default_key.to_string(),
+                    "snappy".to_string(),
+                )])),
+                expected: vec![(default_key.to_string(), "snappy".to_string())],
+            },
+        ];
+        for PropertiesCase {
+            case,
+            declared,
+            expected,
+        } in cases
+        {
+            let document = initial_table_metadata(
+                "s3://lake/events/",
+                "2",
+                "0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f",
+                &columns,
+                declared.as_ref(),
+                SystemTime::UNIX_EPOCH,
+            );
+            let properties = document["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: the document states properties"))
+                .clone();
+            assert_eq!(
+                properties.len(),
+                expected.len(),
+                "case {case:?}: expected {} properties, got {properties:?}",
+                expected.len()
+            );
+            for (key, value) in &expected {
+                assert_eq!(
+                    properties.get(key).and_then(::serde_json::Value::as_str),
+                    Some(value.as_str()),
+                    "case {case:?}: expected {key} to be {value}, got {properties:?}"
+                );
+            }
+            for list in ["statistics", "partition-statistics"] {
+                assert_eq!(
+                    document[list],
+                    ::serde_json::json!([]),
+                    "case {case:?}: a table nothing computed statistics for states an empty \
+                     {list}, got {document}"
+                );
+            }
+        }
     }
 }

@@ -15,11 +15,18 @@
 //! `table_type` parameter with no `OpenTableFormatInput`) labels the row alone and writes
 //! nothing.
 //!
+//! Beside what the document SAYS, this suite covers what the object store RECORDS about the
+//! object the service wrote: the write names no checksum algorithm, so the object is stored
+//! under the store's own default full-object algorithm and a listing reports that algorithm
+//! and the object's exact byte length — while an upload that NAMES an algorithm keeps the one
+//! it named.
+//!
 //! The rows differ along what the rule generalises over: the format version asked for, the
 //! column types declared, the form of the table's location and the route the create takes.
 
 use std::sync::Arc;
 
+use aws_sdk_s3::types::ChecksumAlgorithm;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     ICEBERG_METADATA_LOCATION_PARAMETER, ICEBERG_TABLE_TYPE, ICEBERG_TABLE_TYPE_PARAMETER,
@@ -221,6 +228,53 @@ async fn create_bucket(router: &MultiServiceRouter) {
         .unwrap_or_else(|error| panic!("the bucket {BUCKET} must be created: {error:?}"));
 }
 
+/// The checksum algorithm Amazon S3 applies to an object whose upload named none: the object
+/// "was uploaded without a checksum (and Amazon S3 added the default checksum, `CRC64NVME`,
+/// to the uploaded object)" (`PutObjectOutput$ChecksumCRC64NVME`), which is the algorithm a
+/// listing then reports for it (`Object$ChecksumAlgorithm`, "the algorithm that was used to
+/// create a checksum of the object").
+const DEFAULT_CHECKSUM_ALGORITHM: &str = "CRC64NVME";
+
+/// The table property an Iceberg table AWS creates starts with: the codec a writer
+/// compresses the table's Parquet data files with, which the service settles rather than
+/// leaving to the engine that writes the table.
+const STARTING_PROPERTY: (&str, &str) = ("write.parquet.compression-codec", "zstd");
+
+/// The entry a listing of the bucket reports for `key`.
+async fn listed_object(
+    router: &MultiServiceRouter,
+    case: &str,
+    key: &str,
+) -> aws_sdk_s3::types::Object {
+    let listed = s3_client(router)
+        .list_objects_v2()
+        .bucket(BUCKET)
+        .prefix(key)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: the listing must succeed: {error:?}"));
+    listed
+        .contents()
+        .iter()
+        .find(|object| object.key() == Some(key))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the listing must report {key}, got {:?}",
+                listed.contents()
+            )
+        })
+}
+
+/// The checksum algorithms a listed entry reports, as their wire spellings.
+fn reported_algorithms(object: &aws_sdk_s3::types::Object) -> Vec<String> {
+    object
+        .checksum_algorithm()
+        .iter()
+        .map(|algorithm| algorithm.as_str().to_string())
+        .collect()
+}
+
 /// The suite's one test, which drives the three rules in turn.
 ///
 /// One test rather than three: each rule stands up its own emulator, and the suite's work is
@@ -231,6 +285,7 @@ async fn the_iceberg_metadata_object_follows_its_catalog_pointer() {
     an_iceberg_create_writes_the_metadata_object_its_pointer_names().await;
     a_deleted_iceberg_table_keeps_its_metadata_and_a_recreate_mints_a_new_one().await;
     the_table_type_parameter_alone_materialises_no_metadata().await;
+    the_written_object_is_listed_at_its_length_under_the_stores_default_checksum().await;
 }
 
 /// RULE: an Iceberg create writes the metadata document at exactly the key the catalog row
@@ -283,6 +338,22 @@ async fn an_iceberg_create_writes_the_metadata_object_its_pointer_names() {
             document["snapshots"],
             json!([]),
             "case {case:?}: a created table has committed nothing, got {document}"
+        );
+        // A table nothing has computed statistics for states both statistics lists empty,
+        // and every created table starts with the property the service settles on it.
+        for list in ["statistics", "partition-statistics"] {
+            assert_eq!(
+                document[list],
+                json!([]),
+                "case {case:?}: expected an empty {list}, got {document}"
+            );
+        }
+        assert_eq!(
+            document["properties"][STARTING_PROPERTY.0].as_str(),
+            Some(STARTING_PROPERTY.1),
+            "case {case:?}: expected the table to start with {}={}, got {document}",
+            STARTING_PROPERTY.0,
+            STARTING_PROPERTY.1
         );
         assert_eq!(
             document["location"].as_str(),
@@ -492,4 +563,139 @@ async fn the_table_type_parameter_alone_materialises_no_metadata() {
         objects.is_empty(),
         "the parameter-only route writes no object at all, got {objects:?}"
     );
+}
+
+/// RULE: the object a service write stores carries the properties the SERVICE set and none the
+/// transport chose — the metadata write names no checksum algorithm, so the object store
+/// applies its own default full-object algorithm — and a listing reports the object at exactly
+/// the byte length it holds. An upload that NAMES an algorithm keeps the one it named.
+async fn the_written_object_is_listed_at_its_length_under_the_stores_default_checksum() {
+    let router = emulator_with_s3();
+    create_bucket(&router).await;
+    ok(
+        &router,
+        "CreateDatabase",
+        &json!({ "DatabaseInput": { "Name": DATABASE } }),
+    )
+    .await;
+
+    // Every create case: a document of a different length, written by the service itself.
+    for (ordinal, row) in rows().iter().enumerate() {
+        let case = row.case;
+        let table = format!("listed_{ordinal}");
+        ok(
+            &router,
+            "CreateTable",
+            &json!({
+                "DatabaseName": DATABASE,
+                "TableInput": table_input(&table, row),
+                "OpenTableFormatInput": open_table_format(row),
+            }),
+        )
+        .await;
+        let location = metadata_location(&router, &table)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: the create must mint a metadata location"));
+        let (_, key) = split(&location);
+        let stored = stored_bytes(&router, case, &location).await;
+        let listed = listed_object(&router, case, &key).await;
+        assert_eq!(
+            listed.size(),
+            Some(i64::try_from(stored.len()).unwrap_or_default()),
+            "case {case:?}: expected the listing to report the object's {} stored bytes, got \
+             {listed:?}",
+            stored.len()
+        );
+        assert_eq!(
+            reported_algorithms(&listed),
+            vec![DEFAULT_CHECKSUM_ALGORITHM.to_string()],
+            "case {case:?}: a write that named no algorithm is stored under the store's \
+             default {DEFAULT_CHECKSUM_ALGORITHM}, got {listed:?}"
+        );
+    }
+
+    // A create that states table properties of its own: the document carries them over the
+    // ones the table starts with, and the object is listed the same way.
+    let declared = "write.metadata.metrics.default";
+    ok(
+        &router,
+        "CreateTable",
+        &json!({
+            "DatabaseName": DATABASE,
+            "Name": "declared_properties",
+            "OpenTableFormatInput": {
+                "IcebergInput": {
+                    "MetadataOperation": "CREATE",
+                    "CreateIcebergTableInput": {
+                        "Location": format!("s3://{BUCKET}/iceberg/declared/"),
+                        "Schema": {
+                            "Fields": [
+                                { "Id": 1, "Name": "id", "Type": "long", "Required": true }
+                            ]
+                        },
+                        "Properties": { declared: "full" }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+    let case = "a create stating its own properties";
+    let location = metadata_location(&router, "declared_properties")
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: the create must mint a metadata location"));
+    let document = stored_document(&router, case, &location).await;
+    assert_eq!(
+        document["properties"][declared].as_str(),
+        Some("full"),
+        "case {case:?}: the stated property must be in the document, got {document}"
+    );
+    assert_eq!(
+        document["properties"][STARTING_PROPERTY.0].as_str(),
+        Some(STARTING_PROPERTY.1),
+        "case {case:?}: the stated property is additional, so the one the table starts with \
+         stays, got {document}"
+    );
+    let (_, declared_key) = split(&location);
+    let stored = stored_bytes(&router, case, &location).await;
+    let listed = listed_object(&router, case, &declared_key).await;
+    assert_eq!(
+        listed.size(),
+        Some(i64::try_from(stored.len()).unwrap_or_default()),
+        "case {case:?}: expected the listing to report the object's {} stored bytes, got \
+         {listed:?}",
+        stored.len()
+    );
+
+    // And an upload that NAMES an algorithm keeps the one it named: the default applies to a
+    // write that named none, it is not what every object is listed under.
+    for (case, algorithm) in [
+        ("an upload naming SHA256", ChecksumAlgorithm::Sha256),
+        ("an upload naming CRC32C", ChecksumAlgorithm::Crc32C),
+        ("an upload naming CRC64NVME", ChecksumAlgorithm::Crc64Nvme),
+    ] {
+        let key = format!("uploaded/{}", algorithm.as_str().to_ascii_lowercase());
+        let body = format!("payload for {}", algorithm.as_str()).into_bytes();
+        s3_client(&router)
+            .put_object()
+            .bucket(BUCKET)
+            .key(&key)
+            .checksum_algorithm(algorithm.clone())
+            .body(aws_sdk_s3::primitives::ByteStream::from(body.clone()))
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: the upload must succeed: {error:?}"));
+        let listed = listed_object(&router, case, &key).await;
+        assert_eq!(
+            reported_algorithms(&listed),
+            vec![algorithm.as_str().to_string()],
+            "case {case:?}: an upload that named an algorithm keeps it, got {listed:?}"
+        );
+        assert_eq!(
+            listed.size(),
+            Some(i64::try_from(body.len()).unwrap_or_default()),
+            "case {case:?}: expected the listing to report the uploaded {} bytes, got {listed:?}",
+            body.len()
+        );
+    }
 }
