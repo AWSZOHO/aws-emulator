@@ -688,6 +688,28 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "AmazonCloudWatch",
         SdkDiagnostic::Proxied,
     ),
+    // Amazon MQ's SDK names it `Mq` — that model's own `sdkId` (`mq`,
+    // `smithy_query(query="service_info")` on that service's model) written as the client name
+    // its SDK carries, with only its initial capitalised, exactly as Amplify UI Builder's above
+    // is; the name is therefore neither the signing name as it is signed (`mq`) nor the
+    // `cloudFormationName` the type names of its resources carry (`AmazonMQ`). The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an `AWS::AmazonMQ::Broker`
+    // and of an `AWS::AmazonMQ::Configuration` declaring an engine version that service does not
+    // offer for the declared engine carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, checks `cloudformation__mq.deploy-amazonmq-broker-engine-\
+    // version-rejected-then-config-association-verified` and
+    // `cloudformation__mq.deploy-amazonmq-configuration-invalid-engine-version-rejected`, whose
+    // reasons read `Resource handler returned message: "<the service's sentence> (Service: Mq,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: …)`). The two resource types this emulator provisions over this signing
+    // name are both that service's — the broker
+    // ([`crate::state::provisioner::create_mq_broker`]) and the configuration
+    // ([`crate::state::provisioner::create_mq_configuration`]).
+    (
+        crate::state::provisioner::MQ_SIGNING_NAME,
+        "Mq",
+        SdkDiagnostic::Attempts,
+    ),
     // Neptune Analytics' SDK names it `NeptuneGraph` — that model's own `sdkId`
     // (`Neptune Graph`) written as one word, exactly as Application Auto Scaling's above is —
     // and words the ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an
