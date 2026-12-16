@@ -19,7 +19,7 @@ use smithy_server_runtime::MultiServiceRouter;
 /// A SigV4 credential scope naming this service's signing name (`chime`), which is what
 /// the framework's route-key resolution reads to pick the claiming service. No
 /// authenticator is registered on the test router, so the signature is never verified.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/chime/aws4_request, SignedHeaders=host, Signature=0000";
+pub(crate) const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/chime/aws4_request, SignedHeaders=host, Signature=0000";
 
 /// A router carrying only this service, over one fresh shared engine.
 ///
@@ -679,8 +679,11 @@ async fn duplicate_user_email_conflicts_within_one_account() {
     );
 }
 
-/// A value outside what the model declares is refused with HTTP 400
-/// `BadRequestException`, at every published bound and one past it.
+/// A value outside what the model declares is refused with HTTP 400, at every published bound
+/// and one past it — by the validation layer in FRONT of this service, which checks the
+/// published contract and answers under its own shape, except where only a narrower declaration
+/// of this service's own refuses the value (`crate::error_envelope` pins which layer answers
+/// what, and why).
 #[tokio::test]
 async fn values_outside_the_model_are_refused_as_bad_requests() {
     let router = router();
@@ -709,30 +712,59 @@ async fn values_outside_the_model_are_refused_as_bad_requests() {
         );
     }
 
-    let refused: [(&str, String, Option<Value>); 7] = [
+    // (method, path, body, the shape the refusal is answered under)
+    let refused: [(&str, String, Option<Value>, &str); 7] = [
         // `Name` is @required.
-        ("POST", "/accounts".to_string(), Some(json!({}))),
+        (
+            "POST",
+            "/accounts".to_string(),
+            Some(json!({})),
+            "ValidationException",
+        ),
         // @length(min:1).
-        ("POST", "/accounts".to_string(), Some(json!({ "Name": "" }))),
+        (
+            "POST",
+            "/accounts".to_string(),
+            Some(json!({ "Name": "" })),
+            "ValidationException",
+        ),
         // @pattern(\S): a blank name carries no non-whitespace character.
-        ("POST", "/accounts".to_string(), Some(json!({ "Name": "   " }))),
+        (
+            "POST",
+            "/accounts".to_string(),
+            Some(json!({ "Name": "   " })),
+            "ValidationException",
+        ),
         // One past @length(max:100).
         (
             "POST",
             "/accounts".to_string(),
             Some(json!({ "Name": past_max })),
+            "ValidationException",
         ),
-        // One below and one above `MaxResults`'s @range(1..200).
-        ("GET", "/accounts?max-results=0".to_string(), None),
-        ("GET", "/accounts?max-results=201".to_string(), None),
+        // One below and one above `MaxResults`'s @range(1..200): a page size the PUBLISHED
+        // range does not admit never reaches this service, so the layer in front answers it.
+        (
+            "GET",
+            "/accounts?max-results=0".to_string(),
+            None,
+            "ValidationException",
+        ),
+        (
+            "GET",
+            "/accounts?max-results=201".to_string(),
+            None,
+            "ValidationException",
+        ),
         // `Email` is @pattern(^.+@.+\..+$).
         (
             "POST",
             format!("/accounts/{account}/users?operation=create"),
             Some(json!({ "Username": "alice", "Email": "not-an-email" })),
+            "ValidationException",
         ),
     ];
-    for (method, path, body) in refused {
+    for (method, path, body, shape) in refused {
         let (status, response) = call(&router, method, &path, body).await;
         assert_eq!(
             status, 400,
@@ -740,7 +772,7 @@ async fn values_outside_the_model_are_refused_as_bad_requests() {
         );
         assert_eq!(
             error_type(&response),
-            "BadRequestException",
+            shape,
             "case {method} {path}: wrong error shape: {response}"
         );
     }

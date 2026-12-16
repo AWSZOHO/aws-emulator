@@ -56,9 +56,10 @@
 //! One thing more is answered ahead of the modelled walk, for the reason its own module
 //! gives: the Voice Connectors a group's routing references ([`referenced_connectors`]).
 //!
-//! And one half of one answer is restored where the request that produced it still is, for
-//! the reason its own module gives: the value a constraint refusal's clause quotes
-//! ([`quoted_values`]).
+//! And two halves of one answer are stated where the request that produced it still is, for
+//! the reason their own modules give: the value a constraint refusal's clause quotes, and the
+//! member a clause about a collection's elements is stated at ([`quoted_values`],
+//! [`stated_refusals`]).
 //!
 //! And one request the model's routing key cannot name is named here instead, for the reason
 //! its own module gives: the one that omits a member an operation requires in the query
@@ -87,6 +88,22 @@ mod absent_required_binding;
 /// Every operation of this service, served so that a constraint refusal's clause quotes the
 /// value the caller submitted rather than the framework's elision of it.
 pub mod quoted_values;
+
+/// The clause a constraint broken by a collection's ELEMENTS is stated at, and the value it
+/// quotes.
+mod stated_refusals;
+
+/// The `@pattern` expression this API publishes for a member's shape, which a constraint
+/// refusal quotes — one rendering, read by both layers that can word such a refusal.
+///
+/// `pub(crate)` rather than inlined at each call site, so the layer around the operation
+/// ([`stated_refusals`]) and the refusal seam below cannot quote one expression two ways.
+pub(crate) fn published_pattern(pattern: &str) -> String {
+    service_common::validation::unanchored_unless_published_as_declared(
+        pattern,
+        PATTERNS_PUBLISHED_AS_DECLARED,
+    )
+}
 
 /// The member this service's JSON error bodies name the request they answer in.
 ///
@@ -254,36 +271,34 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   for most shapes and the text as declared for the shapes in
         //   [`PATTERNS_PUBLISHED_AS_DECLARED`]. The shared home for that keying decides it;
         //   the CHECK is always the model's pattern as written.
-        // * an enumerated type's value set is listed in LEXICOGRAPHIC order
-        //   (`in_sorted_enum_order`, the shared home for that order), whatever order this
-        //   model declares the type's members in. Re-ordered BEFORE the clauses are
+        // * an enumerated type's value set is listed in the order the layer in FRONT of this
+        //   service walks its own table of the admissible values (`in_hashed_enum_order`, the
+        //   shared home for that order), which is neither the order this model declares the
+        //   type's members in nor a sorted one. Re-ordered BEFORE the clauses are
         //   rendered, so the clause itself still comes from the one place that writes it.
         //
         // An authentication refusal keeps the framework's wording: this service's modelled
         // `UnauthorizedClientException` is a 401 while that refusal is a 403, so renaming it
         // here would answer a 401 code with a 403 status.
         //
-        // This seam is handed the violations ALONE, so the value a clause quotes cannot be
-        // restored here: by the time a refusal reaches it the framework has already elided a
-        // long one and the request it came from is out of reach. That half is restored where
-        // the request still is, around the operation ([`quoted_values`]), which words its
-        // refusal through THIS method — so a clause states the same envelope, count, path and
-        // requirement whichever of the two found it.
+        // This seam is handed the violations ALONE, so neither the value a clause quotes nor
+        // the list a clause about a collection's elements is stated at can be recovered here:
+        // by the time a refusal reaches it the framework has already elided a long value,
+        // reported each offending element at its own position, and the request both came from
+        // is out of reach. Both halves are stated where the request still is, around the
+        // operation ([`quoted_values`], [`stated_refusals`]), which words its refusal through
+        // the SAME renderings this method passes — so a clause states the same envelope, count,
+        // path and requirement whichever of the two found it.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
         let stated: Vec<Violation> = violations
             .iter()
-            .map(service_common::validation_message::in_sorted_enum_order)
+            .map(service_common::validation_message::in_hashed_enum_order)
             .collect();
         service_common::validation_message::aws_validation_refusal_with(
             &Refusal::Invalid(stated),
-            |pattern| {
-                service_common::validation::unanchored_unless_published_as_declared(
-                    pattern,
-                    PATTERNS_PUBLISHED_AS_DECLARED,
-                )
-            },
+            published_pattern,
         )
     }
 

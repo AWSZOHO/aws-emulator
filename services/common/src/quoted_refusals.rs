@@ -297,14 +297,30 @@ fn restoring_elided_values_keeping_withheld<O: Operation>(
 ) -> Vec<Violation> {
     crate::validation::refusing_violations_with_echoes::<O>(protocol, req)
         .into_iter()
-        .map(|(violation, echo)| {
-            if violation.sensitive {
-                violation
-            } else {
-                crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
-            }
-        })
+        .map(|(violation, echo)| restored_keeping_withheld(violation, &echo))
         .collect()
+}
+
+/// ONE violation with the value half restored where the framework's walk ELIDED it, and left
+/// exactly as that walk recorded it where it WITHHELD it.
+///
+/// The rule [`QuotedRefusals::over_restoring_elided_values_keeping_withheld`] applies to a whole
+/// refusal, stated for one violation so that a service whose refusal needs the collections the
+/// request carried — which this wrapper cannot hand to the wording seam, since
+/// [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is given the
+/// violations alone — restores its clauses through the SAME step rather than through a second
+/// spelling of it. Such a service is to be migrated onto a mode of this wrapper once one exists;
+/// the restoring rule itself must not be written twice meanwhile.
+#[must_use]
+pub fn restored_keeping_withheld(
+    violation: Violation,
+    echo: &crate::validation::SubmittedEcho,
+) -> Violation {
+    if violation.sensitive {
+        violation
+    } else {
+        crate::validation_message::quoting_the_whole_submitted_value(violation, echo)
+    }
 }
 
 impl ErasedOperation for QuotedRefusals {

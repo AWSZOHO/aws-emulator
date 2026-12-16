@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The value half of a constraint refusal's clause: the bytes the caller submitted, however
-//! long they were.
+//! The value half of a constraint refusal's clause — the bytes the caller submitted, however
+//! long they were — and the member a clause about a collection's ELEMENTS is stated at.
 //!
 //! # The gap this closes
 //!
@@ -13,26 +13,27 @@
 //! that value through a ceiling of its own instead (a byte-bounded prefix followed by
 //! `... [<n> bytes]`), which is wire text AWS never emits — so every refusal of a value
 //! longer than that ceiling quoted something the caller never submitted, and the invented
-//! marker makes the message unparseable by anything matching the format.
+//! marker makes the message unparseable by anything matching the format. The same walk reports
+//! a constraint a list's ELEMENTS broke once per offending element, at a path carrying that
+//! element's position, where AWS states one clause at the member quoting the whole list
+//! ([`crate::service::stated_refusals`]).
 //!
 //! The rule is the PROTOCOL's, not this service's, and the walk it belongs in cannot be
 //! edited here (`vendor/` is read-only), so it is applied at the one seam a service owns:
-//! each operation is served behind the shared wrapper
-//! ([`service_common::quoted_refusals::QuotedRefusals`]), which re-reads the request through
-//! the framework's OWN deserializer and constraint walk (which owns every bound on what one
-//! clause may quote) and hands the violations to this service's own wording
-//! ([`crate::service::EmulatedService::override_refusal`] and the generated envelope) exactly
-//! as that walk would have. The envelope, the clause count, the member path, the requirement
-//! and the stated enum value-set order are therefore unchanged.
+//! each operation is served behind a layer ([`crate::service::stated_refusals`]) which
+//! re-reads the request through the framework's OWN deserializer and constraint walk (which
+//! owns every bound on what one clause may quote) and states the refusal through the SAME
+//! renderings this service's own refusal seam states
+//! ([`crate::service::EmulatedService::override_refusal`]). The envelope, the clause count,
+//! the member path, the requirement and the stated enum value-set order are therefore
+//! unchanged.
 //!
-//! ONE clause is touched, and only its value half: the one whose stored text IS the
-//! framework's elision of the value the request carried. A clause the framework wrote from
-//! something else keeps the framework's own text — the `<n> items` summary of a collection
-//! whose own `@length` was broken, and, because this service's refusals state no value at all
-//! for a member the model marks `@sensitive`, the clause whose value that walk WITHHELD
-//! (which is why the wrapper's
-//! [`service_common::quoted_refusals::QuotedRefusals::over_restoring_elided_values_keeping_withheld`]
-//! mode is the one this service serves).
+//! ONE clause's value half is touched, and only where the framework wrote something other than
+//! the request's own bytes: the one whose stored text IS the framework's elision of the value
+//! the request carried, and the one stated at a collection member, which the framework could
+//! only summarise. A clause the framework wrote from something else keeps the framework's own
+//! text — among them, because this service's refusals state no value at all for a member the
+//! model marks `@sensitive`, the clause whose value that walk WITHHELD.
 //!
 //! # Which operations are served through it
 //!
@@ -53,7 +54,9 @@
 //! 1. the Voice Connectors a group's routing references, resolved ahead of the modelled walk
 //!    ([`crate::service::referenced_connectors`]) — which is why that layer is OUTSIDE the
 //!    refusal below, exactly as it was outside the framework's own walk before;
-//! 2. the refusal whose clause quotes the submitted value, this module's reason to exist;
+//! 2. the refusal whose clause quotes the submitted value and states one clause per offending
+//!    collection member, this module's reason to exist
+//!    ([`crate::service::stated_refusals`]);
 //! 3. the request-id report every response of this service passes through
 //!    ([`crate::service::report_request_id`]). The refusal above passes the SAME report
 //!    through the service's own error renderer, so a response an operation produced and a
@@ -62,10 +65,10 @@
 use std::sync::Arc;
 
 use service_common::query_error_envelope::RequestIdReportingOperation;
-use service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{ErasedOperation, Operation, OperationRoutingTable};
 
 use super::referenced_connectors::ResolvedReferenceOperation;
+use super::stated_refusals::StatedRefusals;
 
 /// Serve one already-constructed operation behind the chain above, filed under the
 /// operation's own [`Operation::NAME`] — the model-derived key the generated routing table
@@ -79,9 +82,10 @@ where
         O::NAME,
         Box::new(ResolvedReferenceOperation::new(
             Arc::clone(engine),
-            QuotedRefusals::over_restoring_elided_values_keeping_withheld::<O>(Box::new(
-                RequestIdReportingOperation::reported(operation, super::report_request_id),
-            )),
+            StatedRefusals::over::<O>(Box::new(RequestIdReportingOperation::reported(
+                operation,
+                super::report_request_id,
+            ))),
         )),
     );
 }

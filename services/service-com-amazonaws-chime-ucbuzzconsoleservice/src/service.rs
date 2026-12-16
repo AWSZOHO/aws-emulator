@@ -44,11 +44,33 @@
 //! member of this model targets one timestamp shape that declares the `date-time` form, so
 //! every instant this service carries is an RFC 3339 STRING rather than the epoch-seconds
 //! number `restJson1` defaults to (see `override_protocol` below).
+//!
+//! ## What every client-error answer of this service carries
+//!
+//! Stated once here rather than per operation, because it holds for every failure this
+//! service renders — the ones its handlers raise and the ones the framework refused before
+//! any handler ran alike: the `Code` the model's error-code enum publishes for the error
+//! class, and the `RequestId` the answer is correlated by ([`error_envelope`]).
+//!
+//! One class of value is refused before a request reaches this service at all, and names the
+//! shape of the layer that refused it rather than one of this model's: a value the contract the
+//! API PUBLISHES for the request does not admit ([`published_contract`]).
 
+use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// The `Code` and the `RequestId` every client-error answer of this service carries.
+mod error_envelope;
+
+/// Which layer refuses a request this service will not serve, and what that refusal's clause
+/// states.
+mod published_contract;
+
+/// The two page-size bounds a request of this endpoint is checked against.
+mod published_page_size;
 
 /// This service's own `aws.api#service$endpointPrefix`, the name that identifies it
 /// among the six services that sign as `chime`.
@@ -68,7 +90,14 @@ const OWN_ENDPOINT_PREFIX: &str = "chime";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with its framework-level error renderers wrapped so a response no
+    /// operation produced carries this service's error envelope too ([`error_envelope`]).
+    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// Every operation of this service, served through that same envelope — and through the
+    /// scope that tells the refusal seam which operation it is wording a refusal for
+    /// ([`published_contract`]). Held here, never built per request, because
+    /// [`Service::override_operation`] hands back a borrow of it.
+    served: ::service_common::restated_refusal::RestatedRefusalOperation,
     /// This service's wire protocol: the model's own `restJson1`, with the `date-time` form
     /// every timestamp member of this model declares supplied at the codec seam. Built ONCE
     /// here, never per request, because [`Service::override_protocol`] hands back a borrow
@@ -82,7 +111,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: RequestIdEnvelopeDefinition::reporting(
+                crate::ServiceDefinition::new(engine),
+                error_envelope::report_error_envelope,
+            ),
+            served: ::service_common::restated_refusal::RestatedRefusalOperation::new(
+                error_envelope::restate,
+            ),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
@@ -135,31 +170,34 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: every request is served by the very operation this service's own
+        // generated routing table names for it, through the one layer every answer of this
+        // service passes — the error envelope stated once for the whole service
+        // ([`error_envelope`]), so no failure can leave without the `Code` a client branches
+        // on and the `RequestId` it is correlated by. A
+        // request the table does not answer declines here exactly as it would there, leaving
+        // the router's routing-error path unchanged.
+        self.entry.routes(req).then_some(&self.served as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // Amazon Chime states a request that breaks a rule its model declares as
+        // Amazon Chime states a request that breaks a rule its OWN model declares as
         // `BadRequestException` — "The input parameters don't match the service's
         // restrictions" — the HTTP 400 every operation in this service declares. The
         // framework's generic `ValidationException` is not a code a Chime client can
         // branch on, so both the code and the message are replaced here; the status
         // (400 for a refused value, 403 for an unauthenticated caller) stays with the
         // protocol, which owns it.
+        //
+        // ONE class of value is refused before the request reaches this service at all, and so
+        // is NOT stated under one of its shapes: a value the contract the API PUBLISHES for the
+        // request does not admit, which the validation layer in front refuses under its own
+        // shape and with the published bound or value set in the clause
+        // ([`published_contract`], which owns that split and what each clause states). The
+        // envelope, the clauses, the member paths and the count stay the framework's either
+        // way.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: "BadRequestException".to_string(),
-                message: aws_smithy_schema_server::constraints::envelope(violations)
-                    .unwrap_or_else(|| {
-                        "The input parameters don't match the service's restrictions."
-                            .to_string()
-                    }),
-            }),
+            Refusal::Invalid(violations) => Some(published_contract::stated_refusal(violations)),
             // 403 in this service's model is `ForbiddenException`.
             Refusal::Unauthenticated => Some(Refused {
                 code: "ForbiddenException".to_string(),

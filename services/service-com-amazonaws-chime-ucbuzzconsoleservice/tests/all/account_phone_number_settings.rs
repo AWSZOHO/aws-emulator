@@ -28,10 +28,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::account_user_lifecycle::{call, router};
 
-/// The error class a request the modelled constraints refuse is answered under: this service
-/// words a pre-handler validation refusal as its own modelled `BadRequestException`
-/// (`src/service.rs`, `override_refusal`).
-const MODELLED_RULE_CLASS: &str = "BadRequestException";
+/// The error class a request the modelled constraints refuse is answered under: the validation
+/// layer in FRONT of this service checks the contract the API publishes for the request and
+/// answers under its own shape, which is every pre-handler refusal but the one a narrower
+/// declaration of this service's own earns (`src/service/published_contract.rs`).
+const MODELLED_RULE_CLASS: &str = "ValidationException";
 
 /// Read the setting, asserting the modelled 200, and hand back the body.
 async fn read_settings(router: &MultiServiceRouter, case: &str) -> Value {
