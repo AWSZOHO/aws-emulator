@@ -27,9 +27,13 @@
 //! balancer have no registered targets", the condition its `HTTP 503` names) — plus a request
 //! whose FRAMING the load balancer refuses, which it answers itself before any rule is evaluated
 //! and with no target reached, and which is counted as "the number of HTTP 4XX client error codes
-//! that originate from the load balancer". Each row asserts the status, the load balancer's own
-//! `Server` header, and what the request moved in the metric store, so an answer produced by the
-//! wrong end — or one no series saw — would fail its row.
+//! that originate from the load balancer"; and WHICH decision of the listener chose that end —
+//! its own default action, a rule matched on the request's PATH, and a rule matched on an
+//! `http-header` field the client wrote ("the name of the HTTP header field" such a condition
+//! matches on), a condition only a request that really ARRIVED at the listener can meet. Each row
+//! asserts the status, the load balancer's own `Server` header, and what the request moved in the
+//! metric store, so an answer produced by the wrong end — or one no series saw — would fail its
+//! row.
 //!
 //! `RequestCount` is Elastic Load Balancing's count of "the number of requests processed over
 //! IPv4 and IPv6", reported for the requests a load balancer CHOSE A TARGET for, so none of these
@@ -65,6 +69,11 @@ const MARKER: &str = "answered-by-its-own-listener";
 /// v2 load balancer reports there.
 const SERVER_HEADER: &str = "server";
 const LOAD_BALANCER_SERVER: &str = "awselb/2.0";
+
+/// The header field one rule of the listener matches on, and the value it matches: a field of the
+/// CLIENT's own, carried by the row that rule routes and by no other row.
+const ROUTED_HEADER: &str = "X-Routed-By-A-Rule";
+const ROUTED_HEADER_VALUE: &str = "the-empty-group";
 
 /// The series each row moves: the count of the requests answered by a `fixed-response` action,
 /// the two the load balancer's own `503` is counted into, the two its own `400` is, and the
@@ -117,6 +126,18 @@ const ROWS: &[Row] = &[
         moved: &[(ELB_503_COUNT, 1.0), (ELB_5XX_COUNT, 1.0)],
     },
     Row {
+        // The path the first row asks for, with the header field one rule of the listener matches
+        // on: a request that really arrived at the listener carries it, so that rule — and not the
+        // default action — chooses what answers, which is the load balancer's own `503` for the
+        // empty group the rule forwards to.
+        case: "a forward an http-header rule chose, to a group holding no registered target",
+        request: "GET /warm/ok HTTP/1.1\r\nHost: {host}\r\n{routed}\r\n\
+                  Connection: close\r\n\r\n",
+        status: 503,
+        body: None,
+        moved: &[(ELB_503_COUNT, 1.0), (ELB_5XX_COUNT, 1.0)],
+    },
+    Row {
         // Two framings of one request body, which a load balancer's own
         // `routing.http.desync_mitigation_mode` refuses at its default value: the load balancer
         // answers it, so no rule of the listener runs and no target is reached. "The number of
@@ -163,6 +184,29 @@ async fn create_listener(router: &MultiServiceRouter, lb_arn: &str, empty_group:
     let mut fields = path_pattern("/empty/*");
     fields.extend(forward_to(empty_group));
     add_rule(router, "the empty group's own path", &listener, 1, &fields).await;
+    // The same `forward` behind a condition on a header FIELD the client wrote, which is the other
+    // way a listener chooses a rule: "the name of the HTTP header field" and the values it is
+    // matched against (`RuleCondition$HttpHeaderConfig`).
+    let mut headed = vec![
+        p("Conditions.member.1.Field", "http-header"),
+        p(
+            "Conditions.member.1.HttpHeaderConfig.HttpHeaderName",
+            ROUTED_HEADER,
+        ),
+        p(
+            "Conditions.member.1.HttpHeaderConfig.Values.member.1",
+            ROUTED_HEADER_VALUE,
+        ),
+    ];
+    headed.extend(forward_to(empty_group));
+    add_rule(
+        router,
+        "the empty group behind a header condition",
+        &listener,
+        2,
+        &headed,
+    )
+    .await;
 }
 
 /// The `DNSName` a later read reports for the load balancer `arn` names.
@@ -178,6 +222,17 @@ async fn described_dns_name(router: &MultiServiceRouter, arn: &str) -> String {
     reply
         .text("DNSName")
         .unwrap_or_else(|| panic!("setup DescribeLoadBalancers: no DNSName in {}", reply.body))
+}
+
+/// The request as the row's client frames it: the published value stands in for `{host}`, so the
+/// request carries that address as its own `Host` exactly as a client that was handed it sends it,
+/// and the header field one rule of the listener matches on stands in for `{routed}`, so the rule
+/// and the request name one field.
+fn framed(request: &str, published: &str) -> String {
+    request.replace("{host}", published).replace(
+        "{routed}",
+        &format!("{ROUTED_HEADER}: {ROUTED_HEADER_VALUE}"),
+    )
 }
 
 /// One response header of an answer read off the connection, lower-cased as HTTP names compare —
@@ -250,7 +305,7 @@ async fn the_published_address_serves_this_load_balancers_own_answers() {
 
     let mut expected = sums(&engine, &dimension);
     for row in ROWS {
-        let request = row.request.replace("{host}", &published);
+        let request = framed(row.request, &published);
         let (status, raw) = raw_exchange(row.case, &published, &request).await;
         assert_eq!(
             status, row.status,

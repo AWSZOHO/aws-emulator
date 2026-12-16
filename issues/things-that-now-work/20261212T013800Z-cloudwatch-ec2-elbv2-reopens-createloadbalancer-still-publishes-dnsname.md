@@ -14,6 +14,43 @@ Issue-Commit: 6c89bbfd8fa874435011185b95de2d8a5e5db661
 
 > _Note: this issue was identified against the code base at commit `6c89bbfd8fa874435011185b95de2d8a5e5db661`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+Cause 1 of 1 is SERVED in the current code base, and the published value is no longer the host
+name with a port glued on that this report was filed against.
+
+`CreateLoadBalancer` publishes, as `DNSName`, the `host:port` of the socket this emulator opened
+for that load balancer — the address the core says that socket is dialable at, or the address the
+provisioning caller reached this emulator at on that socket's own port where the bind named every
+address of the machine
+(`src/state/load_balancer_minting.rs`, `src/state/load_balancer_endpoint.rs`, over
+`service_common::data_plane_addressing::published_listener_authority_reached_at`). The NAME Elastic
+Load Balancing's own form gives the load balancer is kept BESIDE that address, where every
+resolver of this emulator answers it with the load balancer's nodes and where a request carrying it
+as its `Host` is claimed by the load balancer's listeners; it is not the value a client is handed
+to dial, because a name minted under the zone a resolver answers with the loopback interface
+resolves nowhere on the machine a client outside this process runs on.
+
+So a client that reads the member and connects to it reaches this load balancer's listener: a
+request dialled to the published value is answered by the listener's own actions, by the rule the
+request matches, and by the statuses the load balancer generates itself, each counted into the
+`AWS/ApplicationELB` series under the `app/<name>/<id>` dimension value of its ARN. A replay of
+this report's four checks gets past the `PublishedUrlRejected` step every one of its
+`Issue-Key` lines names and now ends in the data-plane `502` that
+`issues/things-that-do-not-work/20261110T192713Z-cloudwatch-ec2-elbv2-an-alb-answers-http-502.md`
+owns — that report carries those four checks' `_poll_until` keys — so the published address is not
+what stops them any more.
+
+Pinned by the crate's own suites, which this change widens with the ROUTING SHAPE three of the
+four checks use: `tests/all/published_address_serves_its_own_statuses.rs` now dials the published
+address with the header field a listener rule matches on and reads the load balancer's own `503`
+for the empty group that rule forwards to, beside the default action's answer and the framing it
+refuses. `tests/all/published_dns_name_is_a_host_name.rs` and
+`tests/all/published_dns_name_is_dialled_as_it_stands.rs` hold the published value to an address
+this emulator answers on — the name nowhere inside it — for every family, scheme and Region.
+
+The sections below are the report as it was filed, kept for the record.
+
 ## Operation
 CreateLoadBalancer
 
