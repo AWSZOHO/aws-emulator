@@ -387,6 +387,16 @@ fn volume_event_arn(region: &str, volume_id: &str) -> String {
     format!("arn:aws:ec2::{region}:volume/{volume_id}")
 }
 
+/// Whether `at` is an instant stamped with MILLISECONDS, which is the precision Amazon EBS
+/// reports the interval of a snapshot action at: `YYYY-MM-DDTHH:MM:SS.mmmZ`. Spelled out here
+/// rather than imported, so a wrong renderer in the implementation cannot make a test pass.
+fn is_instant_with_millis(at: &str) -> bool {
+    at.len() == "2026-01-01T00:00:00.000Z".len()
+        && at.ends_with('Z')
+        && at.as_bytes().get(19) == Some(&b'.')
+        && at[20..23].bytes().all(|digit| digit.is_ascii_digit())
+}
+
 /// What a row requires of the event's `cause`: a failed outcome states WHY, and one that did
 /// not fail carries the empty string.
 #[derive(Debug)]
@@ -614,7 +624,8 @@ async fn every_snapshot_action_publishes_the_outcome_of_each_snapshot_it_started
         }
 
         // The interval the action ran over: the snapshot was initiated before its outcome
-        // fell due, and both are stamped as the one kind of timestamp.
+        // fell due, and both are stamped as the one kind of timestamp — a UTC instant
+        // carrying milliseconds.
         let start = detail["startTime"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: the detail carries a startTime member, got {event}")
         });
@@ -627,8 +638,8 @@ async fn every_snapshot_action_publishes_the_outcome_of_each_snapshot_it_started
         );
         for (member, text) in [("startTime", start), ("endTime", end)] {
             assert!(
-                text.len() == "2026-01-01T00:00:00Z".len() && text.ends_with('Z'),
-                "case {case:?}: {member} is an RFC3339 instant at second precision, got {text:?}"
+                is_instant_with_millis(text),
+                "case {case:?}: {member} is a UTC instant carrying milliseconds, got {text:?}"
             );
         }
 

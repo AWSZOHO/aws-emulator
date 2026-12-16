@@ -41,7 +41,7 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
     DEFAULT_EVENT_BUS, EC2_EVENT_SOURCE, SNAPSHOT_RESULT_FAILED, SNAPSHOT_RESULT_SUCCEEDED,
-    SnapshotNotification, event_timestamp_with_millis,
+    SnapshotNotification, event_timestamp,
 };
 
 /// The `detail-type` the completion of one multi-volume snapshot set is published under —
@@ -189,8 +189,8 @@ impl MultiVolumeSnapshotsCompletion {
             // precision this class of event reports one in. The start is held to the
             // completion's instant, so a wall clock adjusted backwards between the write and
             // the publication cannot make a set end before it started.
-            "startTime": event_timestamp_with_millis(self.started_millis.min(self.at_millis)),
-            "endTime": event_timestamp_with_millis(self.at_millis),
+            "startTime": event_timestamp(self.started_millis.min(self.at_millis)),
+            "endTime": event_timestamp(self.at_millis),
             "snapshots": snapshots,
         })
     }

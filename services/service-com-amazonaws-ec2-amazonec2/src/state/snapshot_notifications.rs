@@ -38,7 +38,9 @@
 //!   `resources` carries.
 //! * `startTime` and `endTime` are when the action was initiated and when its outcome fell
 //!   due, so a consumer reads how long the snapshot took; both are read off the record, so
-//!   `startTime` never follows `endTime`.
+//!   `startTime` never follows `endTime`, and each is stamped as a UTC instant carrying
+//!   MILLISECONDS ([`event_timestamp`]) — the precision Amazon EBS reports the interval of a
+//!   snapshot action at.
 //! * the event's `time` is the instant the outcome falls DUE
 //!   ([`super::SnapshotRecord::completed_at`]), not the instant the publication was made, so
 //!   a consumer reads when the snapshot settled.
@@ -240,9 +242,10 @@ impl SnapshotNotification {
             "request-id": self.request_id,
             "snapshot_id": self.snapshot_arn,
             "source": self.source_arn,
-            // The interval the action ran over. The start is held to the outcome's instant,
-            // so a wall clock adjusted backwards between the write and the publication
-            // cannot make a snapshot end before it started.
+            // The interval the action ran over, stamped with MILLISECONDS, which is the
+            // precision this class of event reports an instant in. The start is held to the
+            // outcome's instant, so a wall clock adjusted backwards between the write and the
+            // publication cannot make a snapshot end before it started.
             "startTime": event_timestamp(self.started_millis.min(self.at_millis)),
             "endTime": event_timestamp(self.at_millis),
         })
@@ -329,30 +332,18 @@ impl SnapshotNotification {
     }
 }
 
-/// One instant as an event timestamp: RFC3339 at SECOND precision, the form AWS stamps a
-/// notification's `startTime` and `endTime` in (`2019-05-01T19:04:21Z`), so the two read as
-/// one kind of value and compare as one.
-///
-/// The completion of a multi-volume snapshot SET stamps its own interval with milliseconds
-/// instead ([`event_timestamp_with_millis`]), which is the precision that class of event is
-/// documented with.
-#[must_use]
-pub fn event_timestamp(millis: i64) -> String {
-    ::aws_smithy_types::DateTime::from_secs(millis.div_euclid(1_000))
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
-}
-
-/// One instant as an event timestamp carrying MILLISECONDS, the form AWS stamps the interval
-/// of a multi-volume snapshot set's completion in (`2019-05-01T19:04:04.843Z`), so a consumer
-/// reads a set's interval at the precision the event is documented with.
+/// One instant as an event timestamp: a UTC instant carrying MILLISECONDS
+/// (`2019-05-01T19:04:04.843Z`), the precision Amazon EBS stamps the interval of a snapshot
+/// action in — a single snapshot's outcome and the completion of a multi-volume set alike —
+/// so every instant one of these events reports reads as one kind of value and compares as
+/// one.
 ///
 /// The calendar conversion is `chrono`'s, as every other civil-calendar rendering of this
 /// crate's is, and the fraction is always three digits so two of these compare as one kind of
-/// value. An instant no calendar can hold leaves the member empty, exactly as
-/// [`event_timestamp`] does.
+/// value. An instant no calendar can hold leaves the member empty rather than being stamped
+/// with a time of this service's choosing.
 #[must_use]
-pub fn event_timestamp_with_millis(millis: i64) -> String {
+pub fn event_timestamp(millis: i64) -> String {
     ::chrono::DateTime::from_timestamp_millis(millis)
         .map(|at| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
         .unwrap_or_default()
@@ -392,7 +383,10 @@ fn outcome_millis(record: &SnapshotRecord, now: Instant) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_timestamp_with_millis, snapshot_arn, snapshot_source_volume_arn};
+    use super::{
+        CREATE_SNAPSHOT_EVENT, SNAPSHOT_RESULT_SUCCEEDED, SnapshotNotification, event_timestamp,
+        snapshot_arn, snapshot_source_volume_arn,
+    };
 
     /// THE RULE: Amazon EBS's snapshot events name a resource by an ARN of their own — the
     /// Region in the field an ARN carries the ACCOUNT in and the Region field left EMPTY —
@@ -431,15 +425,16 @@ mod tests {
         }
     }
 
-    /// THE RULE's timestamp half: a multi-volume set's completion stamps its interval as a UTC
-    /// instant carrying THREE digits of milliseconds, whatever the instant.
+    /// THE RULE's timestamp half: an Amazon EBS snapshot event stamps every instant of the
+    /// interval it reports as a UTC instant carrying THREE digits of milliseconds, whatever
+    /// the instant.
     ///
     /// The rows span the epoch itself, the first millisecond after it, an instant whose
     /// millisecond ends in a zero that has to survive the rendering, an instant before the
     /// epoch, and one no calendar can hold — which is stamped with nothing rather than with a
     /// time of this service's choosing.
     #[test]
-    fn a_set_completion_stamps_an_instant_with_three_digits_of_milliseconds() {
+    fn a_snapshot_event_stamps_an_instant_with_three_digits_of_milliseconds() {
         for (case, millis, expected) in [
             ("the epoch", 0_i64, "1970-01-01T00:00:00.000Z"),
             ("the first millisecond", 1, "1970-01-01T00:00:00.001Z"),
@@ -455,10 +450,80 @@ mod tests {
             ),
             ("an instant no calendar holds", i64::MAX, ""),
         ] {
-            let stamped = event_timestamp_with_millis(millis);
+            let stamped = event_timestamp(millis);
             assert_eq!(
                 stamped, expected,
                 "case {case:?}: expected {expected:?}, got {stamped:?}"
+            );
+        }
+    }
+
+    /// THE RULE at the `detail` a notification is published with: the `startTime` and
+    /// `endTime` one carries are the interval of the action, each stamped at MILLISECOND
+    /// precision, with the start never after the end.
+    ///
+    /// The rows span what the rule generalises over: an interval whose two instants carry a
+    /// fraction, one whose instants fall on a whole second, one that is a single millisecond
+    /// long, and one whose recorded start is AFTER its outcome (a wall clock adjusted
+    /// backwards), which is held to the outcome's own instant.
+    #[test]
+    fn a_notification_reports_its_interval_at_millisecond_precision() {
+        for (case, started_millis, at_millis, expected_start, expected_end) in [
+            (
+                "an interval with fractions",
+                1_700_000_000_120_i64,
+                1_700_000_003_456_i64,
+                "2023-11-14T22:13:20.120Z",
+                "2023-11-14T22:13:23.456Z",
+            ),
+            (
+                "an interval on whole seconds",
+                1_700_000_000_000,
+                1_700_000_003_000,
+                "2023-11-14T22:13:20.000Z",
+                "2023-11-14T22:13:23.000Z",
+            ),
+            (
+                "an interval of one millisecond",
+                1_700_000_000_000,
+                1_700_000_000_001,
+                "2023-11-14T22:13:20.000Z",
+                "2023-11-14T22:13:20.001Z",
+            ),
+            (
+                "a start later than the outcome",
+                1_700_000_009_999,
+                1_700_000_003_456,
+                "2023-11-14T22:13:23.456Z",
+                "2023-11-14T22:13:23.456Z",
+            ),
+        ] {
+            let notification = SnapshotNotification {
+                region: "us-east-1".to_string(),
+                snapshot_arn: snapshot_arn("us-east-1", "snap-0a1b2c3d4e5f60718"),
+                source_arn: snapshot_source_volume_arn("us-east-1", "vol-0a1b2c3d4e5f60718"),
+                at_millis,
+                started_millis,
+                due_in: ::std::time::Duration::ZERO,
+                event: CREATE_SNAPSHOT_EVENT,
+                state: "completed",
+                result: SNAPSHOT_RESULT_SUCCEEDED,
+                cause: String::new(),
+                request_id: "00000000-0000-0000-0000-000000000000".to_string(),
+            };
+            let detail = notification.detail();
+            for (member, expected) in [("startTime", expected_start), ("endTime", expected_end)] {
+                let actual = detail[member].as_str().unwrap_or_default();
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: {member} is {expected:?}, got {actual:?}"
+                );
+            }
+            let start = detail["startTime"].as_str().unwrap_or_default();
+            let end = detail["endTime"].as_str().unwrap_or_default();
+            assert!(
+                start <= end,
+                "case {case:?}: a snapshot cannot end before it started, got {start:?} and {end:?}"
             );
         }
     }
