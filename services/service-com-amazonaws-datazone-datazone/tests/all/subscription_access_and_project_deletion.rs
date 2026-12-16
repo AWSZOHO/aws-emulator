@@ -3,7 +3,7 @@
 //! End-to-end HTTP tests for the ACCESS a resolved subscription request holds, and for what
 //! that access stops a project delete from doing.
 //!
-//! Two rules, each asserted over a TABLE of inputs rather than one request:
+//! Three rules, each asserted over a TABLE of inputs rather than one request:
 //!
 //! 1. A subscription request recorded `ACCEPTED` materialises exactly ONE `APPROVED`
 //!    subscription for the principal and the listing revision the ask recorded — whichever
@@ -11,11 +11,15 @@
 //!    resolving itself when the asker already owns the project that published the listing.
 //!    That access is what `ListSubscriptions` reports for the request and `GetSubscription`
 //!    reads back.
-//! 2. A project an access is still held THROUGH cannot be deleted: `DeleteProject` answers
-//!    400 `ValidationException` with the recorded fixed text while a subscription that still
-//!    grants access names the project as its subscribed principal or published the listing
-//!    it is on, and 204 once that access has been given up — by the producer revoking it or
-//!    by the subscriber cancelling it — or for a project no access is held through at all.
+//! 2. A project a subscription still names cannot be deleted: `DeleteProject` answers
+//!    400 `ValidationException` with the recorded fixed text while a subscription record
+//!    names the project as its subscribed principal or published the listing it is on —
+//!    whatever status that record carries, so a producer's revocation does not clear it —
+//!    and 204 for a project no record names, for one whose records the SUBSCRIBER has
+//!    withdrawn, or when the caller asks to skip the deletion check, which takes the
+//!    records it counted with the project.
+//! 3. A subscription the subscriber withdrew leaves the domain once the removal that
+//!    withdrawal owes falls due, while one the producer revoked stays recorded.
 //!
 //! The rows differ along what the rules generalise over: which path resolved the request,
 //! which arm of the principal union the access is held by, which side of the subscription
@@ -40,6 +44,7 @@ use service_com_amazonaws_datazone_datazone::state::{
     SUBSCRIPTION_STATUS_CANCELLED, SUBSCRIPTION_STATUS_REVOKED,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// A `UserProfileId`-shaped id of some OTHER DataZone user (hex groups 8-4-4-4-12,
 /// smithy_query shape="UserProfileId"): who a producing project belongs to when the ask has
@@ -340,7 +345,7 @@ enum GiveUp {
 }
 
 #[tokio::test]
-async fn a_project_an_access_is_held_through_is_refused_until_the_access_is_given_up() {
+async fn a_project_a_subscription_names_is_refused_until_the_record_is_cleared() {
     // The rows differ along what the rule generalises over: which side of the subscription
     // the deleted project is on, how the access was given up (not at all, by the producer,
     // by the subscriber), and whether the delete asks to skip the deletion check.
@@ -360,26 +365,30 @@ async fn a_project_an_access_is_held_through_is_refused_until_the_access_is_give
             400,
         ),
         (
-            "a project the access does not name, still granted",
+            "a project the subscription does not name, still granted",
             Role::Bystander,
             GiveUp::None,
             false,
             204,
         ),
+        // A revocation is the PRODUCER taking the access away: the subscription stays
+        // recorded for both sides to read, so the record the check counts is still there.
         (
             "the project the access was held by, after the producer revoked it",
             Role::Principal,
             GiveUp::Revoke,
             false,
-            204,
+            400,
         ),
         (
             "the project that published it, after the producer revoked it",
             Role::Publisher,
             GiveUp::Revoke,
             false,
-            204,
+            400,
         ),
+        // A cancellation is the SUBSCRIBER withdrawing its own subscription: the domain
+        // already owes that record's removal, so nothing is held through either project.
         (
             "the project the access was held by, after the subscriber cancelled it",
             Role::Principal,
@@ -394,16 +403,31 @@ async fn a_project_an_access_is_held_through_is_refused_until_the_access_is_give
             false,
             204,
         ),
-        // `skipDeletionCheck` deletes "all child entities within the project" (smithy_query
-        // query="doc" shape="DeleteProjectInput" member="skipDeletionCheck"), and an access
-        // another project holds on this one's published listing is no child of it, so the
-        // refusal stands.
+        // `skipDeletionCheck` is what a caller skips that check with — the member is the
+        // model's own statement that there IS one (smithy_query operation="DeleteProject")
+        // — and it deletes "all child entities within the project" (smithy_query
+        // query="doc" shape="DeleteProjectInput" member="skipDeletionCheck"), so the
+        // records it counted go with the project rather than being left behind.
         (
             "the project the access is held by, asking to skip the deletion check",
             Role::Principal,
             GiveUp::None,
             true,
-            400,
+            204,
+        ),
+        (
+            "the project that published it, asking to skip the deletion check",
+            Role::Publisher,
+            GiveUp::None,
+            true,
+            204,
+        ),
+        (
+            "the project the access was revoked from, asking to skip the deletion check",
+            Role::Principal,
+            GiveUp::Revoke,
+            true,
+            204,
         ),
     ];
 
@@ -510,6 +534,27 @@ async fn a_project_an_access_is_held_through_is_refused_until_the_access_is_give
                 "case {label:?}: project {project} expected gone, got {} {:?}",
                 read.status, read.body
             );
+            // What the delete took with it: a subscription the removed project is named on
+            // is gone too, so nothing is left naming a project this domain no longer holds;
+            // a subscription that never named it is untouched.
+            let names_the_project = !matches!(role, Role::Bystander);
+            let subscription_read = dz
+                .call(
+                    "GET",
+                    &format!(
+                        "/v2/domains/{}/subscriptions/{subscription}",
+                        catalog.domain
+                    ),
+                    None,
+                )
+                .await;
+            let expected_read = if names_the_project { 404 } else { 200 };
+            assert_eq!(
+                subscription_read.status, expected_read,
+                "case {label:?}: reading subscription {subscription} after the delete: \
+                 expected {expected_read}, got {} {:?}",
+                subscription_read.status, subscription_read.body
+            );
         }
     }
 }
@@ -609,5 +654,146 @@ async fn a_cancelled_access_is_reported_cancelled_and_a_repeat_reports_the_same_
         "cancelling an access nothing created: expected 404, got {} {:?}",
         absent.status,
         absent.body
+    );
+}
+
+/// A GENEROUS deadline for the removal a withdrawal owes
+/// (`crate::state::SUBSCRIPTION_RETIREMENT_MS`), so a loaded host still reaches it. The
+/// wait below is for the CONDITION; this only bounds how long it is looked for.
+const RETIREMENT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long to wait between two looks at a condition the clock owes.
+const RETIREMENT_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The ids `ListSubscriptions` reports for `status` in `domain`.
+async fn listed_with_status(dz: &Emulator, domain: &str, status: &str) -> Vec<String> {
+    let listed = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/subscriptions?status={status}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "listing the {status} subscriptions: expected 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    items(&listed.body)
+        .iter()
+        .map(|item| member(item, "id"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_withdrawn_subscription_is_retired_while_a_revoked_one_stays_recorded() {
+    // Two accesses on ONE published listing, given up two different ways — which is what the
+    // rule generalises over: the SUBSCRIBER withdrawing its own subscription, and the
+    // PRODUCER revoking the access it granted.
+    let (dz, engine) = Emulator::with_engine();
+    let catalog = catalog(&dz, &engine, "retired-access", "RetiredType", false).await;
+    let (_, withdrawn) = granted(
+        &dz,
+        &catalog,
+        json!({ "project": { "identifier": catalog.consumer } }),
+        false,
+    )
+    .await;
+    let (_, revoked) = granted(
+        &dz,
+        &catalog,
+        json!({ "project": { "identifier": catalog.bystander } }),
+        false,
+    )
+    .await;
+
+    for (call, subscription, status) in [
+        ("cancel", &withdrawn, SUBSCRIPTION_STATUS_CANCELLED),
+        ("revoke", &revoked, SUBSCRIPTION_STATUS_REVOKED),
+    ] {
+        let answer = dz
+            .call(
+                "PUT",
+                &format!(
+                    "/v2/domains/{}/subscriptions/{subscription}/{call}",
+                    catalog.domain
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.s("status")),
+            (200, status.to_string()),
+            "giving the access up with {call}: expected 200 {status}, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // Look again until the withdrawal's removal has landed, never for a fixed time: the
+    // listing of withdrawn subscriptions drains, and the record's own read becomes a miss.
+    let started = Instant::now();
+    loop {
+        let cancelled = listed_with_status(&dz, &catalog.domain, SUBSCRIPTION_STATUS_CANCELLED).await;
+        let read = dz
+            .call(
+                "GET",
+                &format!("/v2/domains/{}/subscriptions/{withdrawn}", catalog.domain),
+                None,
+            )
+            .await;
+        if cancelled.is_empty() && read.status == 404 {
+            break;
+        }
+        assert!(
+            started.elapsed() < RETIREMENT_DEADLINE,
+            "the withdrawn subscription {withdrawn} was never retired: the {} listing still \
+             reports {cancelled:?} and its read answers {} {:?}",
+            SUBSCRIPTION_STATUS_CANCELLED,
+            read.status,
+            read.body
+        );
+        tokio::time::sleep(RETIREMENT_POLL_INTERVAL).await;
+    }
+
+    // The revocation left a record, so it is still reported at the very instant the
+    // withdrawal's record has gone: a producer's revocation is not a withdrawal.
+    assert_eq!(
+        listed_with_status(&dz, &catalog.domain, SUBSCRIPTION_STATUS_REVOKED).await,
+        vec![revoked.clone()],
+        "the revoked access must stay recorded once the withdrawn one has been retired"
+    );
+    let read = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{}/subscriptions/{revoked}", catalog.domain),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (read.status, read.s("status")),
+        (200, SUBSCRIPTION_STATUS_REVOKED.to_string()),
+        "reading the revoked access {revoked}: expected 200 {}, got {} {:?}",
+        SUBSCRIPTION_STATUS_REVOKED,
+        read.status,
+        read.body
+    );
+
+    // And the project the retired record named deletes without asking to skip the check,
+    // because no record names it any more.
+    let deleted = dz
+        .call(
+            "DELETE",
+            &format!(
+                "/v2/domains/{}/projects/{}",
+                catalog.domain, catalog.consumer
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        deleted.status, 204,
+        "deleting the project of the retired access: expected 204, got {} {:?}",
+        deleted.status, deleted.body
     );
 }

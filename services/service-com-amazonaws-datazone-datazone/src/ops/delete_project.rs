@@ -4,8 +4,9 @@
 //!
 //! Removes the project from its domain in [`crate::state`], so the next
 //! `GetProject`/`ListProjects` no longer sees it and a second `DeleteProject` on the
-//! same id answers `ResourceNotFoundException` — unless an access is still held through
-//! the project, which the delete is refused for before anything is removed.
+//! same id answers `ResourceNotFoundException` — unless a subscription is still held
+//! through the project and the caller did not ask to skip the deletion check, which the
+//! delete is refused for before anything is removed.
 //!
 //! The operation's output carries no status member, so there is no in-progress state
 //! to report and nothing for the clock to settle: the removal is complete when the
@@ -186,19 +187,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The pre-delete guard: a project an access is still held through cannot be
-        // removed, because the subscription would go on naming a project nothing resolves
-        // — so the delete is refused and the caller is told to give that access up first,
+        // The pre-delete guard: a project a subscription is still held THROUGH cannot be
+        // removed, because that record would go on naming a project nothing resolves — so
+        // the delete is refused and the caller is told to clear the subscriptions first,
         // by the rule `crate::state::project_holds_subscriptions` states. Asked BEFORE
         // anything is removed, so a refused delete leaves the project and its memberships
         // exactly as they were.
         //
-        // `skipDeletionCheck` does not reach it: the flag deletes "all child entities
-        // within the project" (smithy_query query="doc" shape="DeleteProjectInput"
-        // member="skipDeletionCheck"), and a subscription is no child of the project — it
-        // is the access one project holds on another's published listing, which only
-        // giving that access up removes.
-        if crate::state::project_holds_subscriptions(domain, &input.identifier) {
+        // `skipDeletionCheck` is what the caller skips it with: the member is the model's
+        // own statement that there IS a deletion check on this operation, and it "delete[s]
+        // all child entities within the project" (smithy_query query="doc"
+        // shape="DeleteProjectInput" member="skipDeletionCheck"), so the records the check
+        // counted go with the project rather than being left behind
+        // (`crate::state::remove_project_subscriptions`, below).
+        let skip_deletion_check = input.skip_deletion_check.unwrap_or(false);
+        if !skip_deletion_check && crate::state::project_holds_subscriptions(domain, &input.identifier)
+        {
             return Err(DeleteProjectErrorModeled::ValidationException(
                 ValidationException {
                     message: crate::state::PROJECT_SUBSCRIPTIONS_FOUND_MESSAGE.to_string(),
@@ -211,6 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::ResourceKind::Project.not_found_message(),
             })
         })?;
+        // The subscriptions held through the project go with it, so nothing is left naming
+        // a project this domain no longer holds. A no-op for a delete the check admitted,
+        // since the check is exactly the question whether any such record exists.
+        crate::state::remove_project_subscriptions(domain, &input.identifier);
 
         Ok(DeleteProjectOutput {})
     }

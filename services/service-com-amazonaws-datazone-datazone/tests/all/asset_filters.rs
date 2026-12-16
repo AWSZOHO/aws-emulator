@@ -36,9 +36,12 @@
 //!    all answer `ResourceNotFoundException` afterwards, and the filter beside it is
 //!    untouched.
 //! 8. A filter's NAME identifies it among the filters of the one asset it is a view of,
-//!    so a create or a rename that would give one asset two filters of a name is refused
-//!    with `ConflictException` — while the same name on another asset, and the name of a
-//!    filter a delete has removed, are free.
+//!    so a CREATE that would give one asset two filters of a name is refused with
+//!    `ConflictException` — while the same name on another asset, and the name of a filter
+//!    a delete has removed, are free.
+//! 9. That name is settled by the create: an UPDATE carrying a name that differs from the
+//!    one the filter already holds is refused with `ValidationException` and writes
+//!    nothing, while one repeating that name, or carrying none, is applied.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
@@ -998,6 +1001,11 @@ fn name_conflict_message(name: &str) -> String {
     format!("Filter: {name} already exists for this asset, please use another name.")
 }
 
+/// The stand-in a case's PATCH carries where it means "the name this filter already
+/// holds": each case creates its own filter under a name carrying the case's index, so the
+/// loop substitutes that name before the request goes out.
+const STORED_NAME: &str = "<the name the filter already holds>";
+
 /// One `UpdateAssetFilter` request over a filter created as a column filter over
 /// [`SCHEMA_COLUMNS`]`[0..2]` named `"the original view"` and described as `"the original
 /// description"`.
@@ -1037,9 +1045,11 @@ fn update_cases() -> Vec<UpdateCase> {
             expect_status: "VALID",
         },
         UpdateCase {
-            label: "a name alone",
-            patch: json!({ "name": "the renamed view" }),
-            expect_name: Some("the renamed view"),
+            label: "the name the filter already carries, alone",
+            // A name the update may carry is the one the filter holds: it asks for no
+            // change to the name, so it is applied rather than refused.
+            patch: json!({ "name": STORED_NAME }),
+            expect_name: None,
             expect_description: Some("the original description"),
             expect_columns: Some(vec!["order_id", "region"]),
             expect_row_filter: None,
@@ -1098,9 +1108,10 @@ fn update_cases() -> Vec<UpdateCase> {
             expect_status: "VALID",
         },
         UpdateCase {
-            label: "the other arm of the configuration union, with a name and description",
+            label: "the other arm of the configuration union, with the stored name and a \
+                    description",
             patch: json!({
-                "name": "rows not columns",
+                "name": STORED_NAME,
                 "description": "a row view",
                 "configuration": {
                     "rowConfiguration": {
@@ -1110,7 +1121,7 @@ fn update_cases() -> Vec<UpdateCase> {
                     },
                 },
             }),
-            expect_name: Some("rows not columns"),
+            expect_name: None,
             expect_description: Some("a row view"),
             expect_columns: None,
             expect_row_filter: Some("amount > '100'"),
@@ -1158,7 +1169,11 @@ async fn an_update_is_what_a_later_read_of_the_filter_reports() {
         let id = created.s("id");
         let uri = fx.filter_uri(&fx.with_schema, &id);
 
-        let updated = dz.call("PATCH", &uri, Some(case.patch.clone())).await;
+        let mut patch = case.patch.clone();
+        if patch.get("name").and_then(Value::as_str) == Some(STORED_NAME) {
+            patch["name"] = json!(name);
+        }
+        let updated = dz.call("PATCH", &uri, Some(patch.clone())).await;
         assert_eq!(
             updated.status, 200,
             "case {:?}: expected 200, got {} {:?}",
@@ -1705,72 +1720,159 @@ async fn a_filters_name_is_unique_among_the_filters_of_its_asset() {
         );
     }
 
-    // An UPDATE is held to the same rule: renaming a filter onto a name another filter of
-    // the asset holds collides, while a filter re-asserting its OWN name does not.
-    let held = dz
-        .call(
-            "POST",
-            &fx.filters_uri(&fx.with_schema),
-            Some(json!({ "name": "the held name", "configuration": configuration })),
-        )
-        .await;
-    assert_eq!(
-        held.status, 201,
-        "creating the filter holding the name: expected 201, got {} {:?}",
-        held.status, held.body
-    );
-    let renamed = dz
-        .call(
-            "POST",
-            &fx.filters_uri(&fx.with_schema),
-            Some(json!({ "name": "the other name", "configuration": configuration })),
-        )
-        .await;
-    assert_eq!(
-        renamed.status, 201,
-        "creating the filter to rename: expected 201, got {} {:?}",
-        renamed.status, renamed.body
-    );
-    let renamed_uri = fx.filter_uri(&fx.with_schema, &renamed.s("id"));
+    // An UPDATE cannot reach that rule at all: the filter's name is settled by the create,
+    // so a name differing from the one the filter already holds — a name another filter of
+    // the asset holds among them — is refused as a bad request and nothing is written. The
+    // table of that rule is `an_asset_filters_name_cannot_be_changed_by_an_update`.
+}
 
-    let onto_held = dz
-        .call("PATCH", &renamed_uri, Some(json!({ "name": "the held name" })))
-        .await;
-    assert_eq!(
-        (
-            onto_held.status,
-            onto_held.error_code.as_str(),
-            onto_held.s("message")
-        ),
-        (
-            409,
-            "ConflictException",
-            name_conflict_message("the held name")
-        ),
-        "renaming onto a held name must be refused, got {} {:?}",
-        onto_held.status,
-        onto_held.body
-    );
-    let own_name = dz
+/// The `ValidationException` message an update that would change a filter's name is refused
+/// with, as the service words it: fixed text with no variable part
+/// (`crate::state::ASSET_FILTER_NAME_IMMUTABLE_MESSAGE`).
+fn name_immutable_message() -> String {
+    service_com_amazonaws_datazone_datazone::state::ASSET_FILTER_NAME_IMMUTABLE_MESSAGE.to_string()
+}
+
+#[tokio::test]
+async fn an_asset_filters_name_cannot_be_changed_by_an_update() {
+    let dz = Emulator::new();
+    let fx = fixture(&dz, "filter-name-immutable-domain").await;
+    let configuration = json!({
+        "columnConfiguration": { "includedColumnNames": ["order_id"] },
+    });
+    // The name the filter under test holds, and a name ANOTHER filter of the same asset
+    // holds, so a case can ask for both a free name and a taken one.
+    let held = "the kept name";
+    let taken = "a name next door";
+    let neighbour = dz
         .call(
-            "PATCH",
-            &renamed_uri,
-            Some(json!({ "name": "the other name", "description": "still itself" })),
+            "POST",
+            &fx.filters_uri(&fx.with_schema),
+            Some(json!({ "name": taken, "configuration": configuration })),
         )
         .await;
     assert_eq!(
-        (own_name.status, own_name.s("name").as_str()),
-        (200, "the other name"),
-        "a filter re-asserting its own name is no conflict, got {} {:?}",
-        own_name.status,
-        own_name.body
+        neighbour.status, 201,
+        "creating the neighbouring filter: expected 201, got {} {:?}",
+        neighbour.status, neighbour.body
     );
-    // The refused rename wrote nothing: the filter still carries the name it had.
-    let read = dz.call("GET", &renamed_uri, None).await;
+
+    // The rows differ along what the rule generalises over: whether the request carries a
+    // name at all, and HOW the name it carries differs from the stored one — not at all,
+    // only in case, only in trailing space, wholly, or by being the name another filter of
+    // the asset already holds. Every name here satisfies `FilterName`'s modelled pattern
+    // `^[\w -]+$` and length 1..64 (smithy_query shape="FilterName"), so what is asserted
+    // is this rule and not a boundary refusal.
+    let rows: Vec<(&str, Value, u16)> = vec![
+        ("no name member at all", json!({}), 200),
+        ("the name the filter already holds", json!({ "name": held }), 200),
+        (
+            "the same name in another case",
+            json!({ "name": "The Kept Name" }),
+            400,
+        ),
+        (
+            "the same name with a trailing space",
+            json!({ "name": "the kept name " }),
+            400,
+        ),
+        ("a wholly different name", json!({ "name": "renamed" }), 400),
+        (
+            "the name another filter of the asset holds",
+            json!({ "name": taken }),
+            400,
+        ),
+        (
+            "a different name beside a configuration the update would otherwise apply",
+            json!({
+                "name": "renamed with a new view",
+                "configuration": {
+                    "columnConfiguration": { "includedColumnNames": ["region"] },
+                },
+            }),
+            400,
+        ),
+    ];
+
+    for (label, patch, expected) in rows {
+        // A filter of its own per case, so one case's write cannot stand in for another's.
+        let created = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({
+                    "name": held,
+                    "description": "as created",
+                    "configuration": configuration,
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label:?}: creating the filter: expected 201, got {} {:?}",
+            created.status, created.body
+        );
+        let id = created.s("id");
+        let uri = fx.filter_uri(&fx.with_schema, &id);
+
+        let patched = dz.call("PATCH", &uri, Some(patch.clone())).await;
+        assert_eq!(
+            patched.status, expected,
+            "case {label:?}: patching {patch:?}: expected {expected}, got {} {:?}",
+            patched.status, patched.body
+        );
+        if expected == 400 {
+            assert_eq!(
+                (patched.error_code.as_str(), patched.s("message")),
+                ("ValidationException", name_immutable_message()),
+                "case {label:?}: expected the immutable-name refusal, got {} {:?}",
+                patched.status,
+                patched.body
+            );
+        }
+        // Whatever the answer, the stored filter still carries the name the create gave it,
+        // and a refused update wrote no part of the request at all — not even the
+        // configuration it carried beside the name.
+        let read = dz.call("GET", &uri, None).await;
+        let expected_columns = if expected == 200 {
+            patch
+                .get("configuration")
+                .and_then(|c| c.get("columnConfiguration"))
+                .and_then(|c| c.get("includedColumnNames"))
+                .cloned()
+                .unwrap_or(json!(["order_id"]))
+        } else {
+            json!(["order_id"])
+        };
+        assert_eq!(
+            (
+                read.status,
+                read.s("name"),
+                read.body.get("effectiveColumnNames").cloned()
+            ),
+            (200, held.to_string(), Some(expected_columns.clone())),
+            "case {label:?}: expected the filter to read back as {held:?} over \
+             {expected_columns:?}, got {} {:?}",
+            read.status,
+            read.body
+        );
+        let deleted = dz.call("DELETE", &uri, None).await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {label:?}: clearing the filter: expected 204, got {} {:?}",
+            deleted.status, deleted.body
+        );
+    }
+
+    // And the neighbour never lost its own name to any of those refusals.
+    let neighbour_read = dz
+        .call("GET", &fx.filter_uri(&fx.with_schema, &neighbour.s("id")), None)
+        .await;
     assert_eq!(
-        (read.s("name").as_str(), read.s("description").as_str()),
-        ("the other name", "still itself"),
-        "a refused rename must store nothing, got {:?}",
-        read.body
+        (neighbour_read.status, neighbour_read.s("name").as_str()),
+        (200, taken),
+        "the neighbouring filter must keep its name, got {} {:?}",
+        neighbour_read.status,
+        neighbour_read.body
     );
 }

@@ -25,11 +25,22 @@ use crate::ops::types::{SubscribedListing, SubscribedLocation, SubscribedPrincip
 ///
 /// A subscription exists because a decision granted the access, so it is created
 /// [`SUBSCRIPTION_STATUS_APPROVED`]; `RevokeSubscription` and `CancelSubscription` are
-/// what move it to one of the other two. None of the three is in-progress, so a stored
-/// subscription owes the clock no transition.
+/// what move it to one of the other two. None of the three is in-progress, so the status a
+/// stored subscription reports owes the clock no transition — a WITHDRAWN subscription
+/// owes it a removal instead ([`Subscription::retire_at_ms`]).
 pub const SUBSCRIPTION_STATUS_APPROVED: &str = "APPROVED";
 pub const SUBSCRIPTION_STATUS_CANCELLED: &str = "CANCELLED";
 pub const SUBSCRIPTION_STATUS_REVOKED: &str = "REVOKED";
+
+/// The span between the SUBSCRIBER withdrawing its subscription and the record leaving the
+/// domain ([`settle_subscriptions`]).
+///
+/// A CHOSEN span: the service does not document how long a withdrawn subscription is still
+/// reported for. It is deliberately non-zero, because the cancellation's own answer reports
+/// the record and a caller that reads it straight back must still find it; and it is
+/// bounded, because a caller that polls the listing to see the withdrawal drain must see it
+/// drain.
+pub const SUBSCRIPTION_RETIREMENT_MS: i64 = 3_000;
 
 /// The `ConflictException` message `RevokeSubscription` refuses a subscription whose
 /// access has already been given up by a CANCEL with: the ask conflicts with the status
@@ -82,6 +93,16 @@ pub struct Subscription {
     /// Whether the permissions were retained when the access was given up — the
     /// `retainPermissions` a revoke carries. Absent while nothing has given it up.
     pub retain_permissions: Option<bool>,
+    /// When this subscription leaves the domain, once the SUBSCRIBER has withdrawn it.
+    ///
+    /// `None` for a subscription the subscriber still holds a record of — one that still
+    /// grants the access, and one the PRODUCER revoked, which leaves the subscription
+    /// recorded as revoked for both sides to read. A cancellation is the subscriber giving
+    /// its own subscription up, so nothing holds the record afterwards and the domain owes
+    /// its removal [`SUBSCRIPTION_RETIREMENT_MS`] after that call
+    /// ([`Subscription::record_cancellation`]), which [`settle_subscriptions`] materialises
+    /// whether or not anybody calls.
+    pub retire_at_ms: Option<i64>,
 }
 
 impl Subscription {
@@ -114,7 +135,8 @@ impl Subscription {
     }
 
     /// Give the access up by CANCELLING it: the terminal status the SUBSCRIBER's own
-    /// give-up leaves, and the caller and instant that took it.
+    /// give-up leaves, the caller and instant that took it, and the instant the record it
+    /// withdraws leaves the domain.
     ///
     /// The one writer of a cancellation, so a response can never report a status this
     /// store did not persist. `retain_permissions` is left as it stands: the operation
@@ -125,6 +147,16 @@ impl Subscription {
         self.status = SUBSCRIPTION_STATUS_CANCELLED.to_string();
         self.updated_by = Some(cancelled_by);
         self.updated_at_ms = now;
+        self.retire_at_ms = Some(now + SUBSCRIPTION_RETIREMENT_MS);
+    }
+
+    /// Whether the SUBSCRIBER has withdrawn this subscription, i.e. whether the domain
+    /// already owes the record's removal ([`Self::retire_at_ms`]).
+    ///
+    /// Such a record is on its way out of the domain, so nothing is held through the
+    /// projects it names any more — which is what [`project_holds_subscriptions`] asks.
+    pub fn is_withdrawn(&self) -> bool {
+        self.retire_at_ms.is_some()
     }
 
     /// This subscription's position in the one total order a listing of subscriptions
@@ -171,26 +203,77 @@ pub fn publishing_project_id<'a>(
 pub const PROJECT_SUBSCRIPTIONS_FOUND_MESSAGE: &str =
     "Project could not be deleted. Subscriptions found";
 
-/// Whether an access this domain still holds is held THROUGH the project `project_id`:
+/// Whether a subscription this domain holds is held THROUGH the project `project_id`:
 /// either it was granted TO that project ([`Subscription::principal`]), or that project
 /// published the listing it is ON ([`publishing_project_id`]).
 ///
-/// Only a subscription that still GRANTS access counts ([`Subscription::grants_access`]):
-/// one already given up — by the producer revoking it or by the subscriber cancelling it —
-/// holds nothing through the project any more, so it does not stand in the way of the
-/// project's removal, which is what makes giving the access up the way to clear a refused
-/// delete.
+/// The STATUS does not come into it: what the deletion check counts is the subscription
+/// RECORD the project is named on, whatever the access it records now says — a record the
+/// PRODUCER revoked still names the project, and removing the project would leave it naming
+/// one nothing resolves, so a revocation does not clear the check. A record the SUBSCRIBER
+/// has WITHDRAWN does not count ([`Subscription::is_withdrawn`]): the domain already owes
+/// its removal, so nothing is held through the project any more. Asking to skip the check
+/// clears it, and takes the records it counted with the project
+/// ([`remove_project_subscriptions`]).
 pub fn project_holds_subscriptions(domain: &Domain, project_id: &str) -> bool {
     domain
         .subscriptions
         .values()
-        .filter(|subscription| subscription.grants_access())
-        .any(|subscription| {
-            matches!(
-                &subscription.principal,
-                SubscribedPrincipalRef::Project(id) if id == project_id
-            ) || publishing_project_id(domain, subscription) == Some(project_id)
-        })
+        .filter(|subscription| !subscription.is_withdrawn())
+        .any(|subscription| subscription_is_held_through(domain, subscription, project_id))
+}
+
+/// Whether `subscription` names the project `project_id` on either side: as the principal
+/// the access is held by, or as the project that published the listing it is on.
+///
+/// The one reference rule, so the check that refuses a project's delete and the removal
+/// that carries the records away with it cannot disagree about which subscriptions a
+/// project is named on.
+fn subscription_is_held_through(
+    domain: &Domain,
+    subscription: &Subscription,
+    project_id: &str,
+) -> bool {
+    matches!(
+        &subscription.principal,
+        SubscribedPrincipalRef::Project(id) if id == project_id
+    ) || publishing_project_id(domain, subscription) == Some(project_id)
+}
+
+/// Remove from `domain` every subscription held through the project `project_id`, and
+/// answer how many went.
+///
+/// What a project's removal takes with it: a subscription names the project on one of its
+/// two sides ([`subscription_is_held_through`]), so once the project is gone the record
+/// would name a project nothing resolves — it is retired instead, which is what makes the
+/// listing of subscriptions drain once the projects an access ran between are torn down.
+/// Nothing to do for a project no subscription is held through, which is every project a
+/// delete the check ADMITTED removes.
+pub fn remove_project_subscriptions(domain: &mut Domain, project_id: &str) -> usize {
+    let retired: Vec<String> = domain
+        .subscriptions
+        .values()
+        .filter(|subscription| subscription_is_held_through(domain, subscription, project_id))
+        .map(|subscription| subscription.id.clone())
+        .collect();
+    for id in &retired {
+        domain.subscriptions.remove(id);
+    }
+    retired.len()
+}
+
+/// Retire from `domain` every subscription whose removal the clock already owes at `now`:
+/// one the SUBSCRIBER withdrew, [`SUBSCRIPTION_RETIREMENT_MS`] after that call
+/// ([`Subscription::retire_at_ms`]).
+///
+/// Writes exactly what was already owed at this instant whether or not anybody called,
+/// which is what lets a reporting operation reach it — so the listing of a domain's
+/// subscriptions drains once the withdrawals it reported fall due, and a read of a retired
+/// subscription is a miss like a read of one nothing created.
+pub fn settle_subscriptions(domain: &mut Domain, now: i64) {
+    domain
+        .subscriptions
+        .retain(|_, subscription| subscription.retire_at_ms.is_none_or(|due| due > now));
 }
 
 /// Materialise in `domain` the APPROVED subscription the access of its ACCEPTED
@@ -250,6 +333,8 @@ pub fn approved_subscription(
         created_at_ms: now,
         updated_at_ms: now,
         retain_permissions: None,
+        // Nothing has withdrawn the subscription the decision just materialised.
+        retire_at_ms: None,
     })
 }
 

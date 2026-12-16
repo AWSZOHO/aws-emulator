@@ -286,7 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused with the `ConflictException` the operation models — checked AFTER the
         // idempotency token, so a retry of the first create still answers with the filter
         // it made rather than colliding with itself.
-        if asset.filter_named(&input.name, None).is_some() {
+        if asset.filter_named(&input.name).is_some() {
             return Err(
                 CreateAssetFilterErrorModeled::ConflictException(ConflictException {
                     message: filter_name_conflict_message(&input.name),

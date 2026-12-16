@@ -21,10 +21,10 @@
 //! (`smithy_query(query="doc",shape="UpdateAssetFilter")`), which is this operation's own
 //! prerequisite: the create, whose documentation and output instead report that verdict
 //! through `status`/`errorMessage`, keeps creating such a filter and reporting it INVALID
-//! (see [`UpdateAssetFilter::handle`]) — and a `name` another filter of the SAME asset
-//! already holds is refused with the `ConflictException` the operation models
-//! ([`crate::state::filter_name_conflict_message`]), while the filter re-asserting its own
-//! name is no conflict at all.
+//! (see [`UpdateAssetFilter::handle`]) — and a `name` differing from the one the filter
+//! already carries is refused with the operation's `ValidationException`
+//! ([`crate::state::ASSET_FILTER_NAME_IMMUTABLE_MESSAGE`]), because a filter's name is
+//! settled by the create, while the filter re-asserting its own name asks for no change.
 //!
 //! ## Shape of an operation
 //!
@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             asset_filter_configuration_refusal, asset_schema_columns, date_time,
-            evaluate_asset_filter, filter_name_conflict_message, now_ms, ResourceKind,
+            evaluate_asset_filter, now_ms, ResourceKind, ASSET_FILTER_NAME_IMMUTABLE_MESSAGE,
         };
         let _ = ctx;
 
@@ -257,17 +257,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A filter's name identifies it among the filters of the one asset it is a view
-        // of, so ANOTHER filter of this asset already carrying the requested name
-        // conflicts, while this filter re-asserting its own name does not.
+        // A filter's NAME is settled by the create: the update's `name` targets the
+        // unconstrained `String` rather than the `FilterName` its own output reports
+        // (smithy_query operation="UpdateAssetFilter"), and a value differing from the
+        // stored one is refused rather than written — so a rename is a bad request, while
+        // a request that omits the member, or repeats the name the filter already carries,
+        // asks for no change to it and is applied. Asked before anything is written, so a
+        // refused rename leaves no part of the request in the store.
         if let Some(name) = input.name.as_deref() {
-            if asset
-                .filter_named(name, Some(input.identifier.as_str()))
-                .is_some()
-            {
+            let stored_name = asset
+                .filters
+                .get(&input.identifier)
+                .map(|filter| filter.name.as_str());
+            if stored_name != Some(name) {
                 return Err(
-                    UpdateAssetFilterErrorModeled::ConflictException(ConflictException {
-                        message: filter_name_conflict_message(name),
+                    UpdateAssetFilterErrorModeled::ValidationException(ValidationException {
+                        message: ASSET_FILTER_NAME_IMMUTABLE_MESSAGE.to_string(),
                     })
                     .into(),
                 );
@@ -330,10 +335,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member it omits leaves the stored value untouched. The filter's identity
         // (`id`), the asset and domain it belongs to, its `createdAt` and the
         // `clientToken` of the create belong to the create — this operation takes none of
-        // them, so each is reported exactly as stored.
-        if let Some(name) = input.name {
-            filter.name = name;
-        }
+        // them, so each is reported exactly as stored. Its NAME is settled by the create
+        // too: the only `name` that reaches here is the one the filter already carries
+        // (the immutability refusal above), so there is nothing to write for it.
         if let Some(description) = input.description {
             filter.description = Some(description);
         }

@@ -2232,17 +2232,17 @@ impl Asset {
             .find(|revision| revision.client_token.as_deref() == Some(token))
     }
 
-    /// The filter of THIS asset already carrying `name`, ignoring the filter `except`
-    /// (the one a rename is being applied to, which never conflicts with itself).
+    /// The filter of THIS asset already carrying `name`.
     ///
     /// A filter's name identifies it among the filters of the one asset it is a view of,
-    /// so this is the uniqueness scope `CreateAssetFilter` and `UpdateAssetFilter` refuse
-    /// a collision in; the same name on another asset is a different namespace entirely.
-    /// A linear scan over a map bounded by [`MAX_FILTERS_PER_ASSET`].
-    pub fn filter_named(&self, name: &str, except: Option<&str>) -> Option<&AssetFilter> {
-        self.filters
-            .values()
-            .find(|filter| filter.name == name && Some(filter.id.as_str()) != except)
+    /// so this is the uniqueness scope `CreateAssetFilter` refuses a collision in; the same
+    /// name on another asset is a different namespace entirely. Only the create asks it: a
+    /// filter's name is settled by the create, so an update carrying a name different from
+    /// the stored one is refused before any collision could arise
+    /// ([`ASSET_FILTER_NAME_IMMUTABLE_MESSAGE`]). A linear scan over a map bounded by
+    /// [`MAX_FILTERS_PER_ASSET`].
+    pub fn filter_named(&self, name: &str) -> Option<&AssetFilter> {
+        self.filters.values().find(|filter| filter.name == name)
     }
 }
 
@@ -2475,6 +2475,16 @@ pub fn asset_filter_configuration_refusal(
 pub fn filter_name_conflict_message(name: &str) -> String {
     format!("Filter: {name} already exists for this asset, please use another name.")
 }
+
+/// The `ValidationException` message DataZone refuses a filter update that would change
+/// the filter's NAME with.
+///
+/// A filter's name is settled by the create: `UpdateAssetFilter` takes a `name` whose
+/// target is the unconstrained `String` rather than the `FilterName` its output reports
+/// (smithy_query operation="UpdateAssetFilter"), and the service refuses a value that
+/// differs from the stored one. Entirely fixed text — recorded from the service — so it
+/// echoes nothing of the request or of the store back.
+pub const ASSET_FILTER_NAME_IMMUTABLE_MESSAGE: &str = "Asset filter name is immutable.";
 
 /// How big a row filter is: its `and`/`or` nesting depth (1 for a bare expression) and
 /// its total node count.
@@ -3555,8 +3565,9 @@ impl ComAmazonawsDatazoneDatazoneState {
 
     /// Materialise every domain lifecycle step the clock already owes at `now`: a
     /// `DELETING` domain whose span has elapsed disappears together with its projects, a
-    /// `CREATING` listing whose span has elapsed becomes `ACTIVE`, and an asset ownership
-    /// transfer whose span has elapsed lands.
+    /// `CREATING` listing whose span has elapsed becomes `ACTIVE`, an asset ownership
+    /// transfer whose span has elapsed lands, and a subscription the subscriber withdrew
+    /// whose span has elapsed leaves the domain.
     ///
     /// This is the ONLY write a reporting operation makes, and it writes exactly what
     /// was already owed at this instant whether or not anybody called.
@@ -3609,6 +3620,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             // And the run a `StartDataSourceRun` accepted has moved on: it is importing,
             // or it has finished ([`settle_data_source_runs`]).
             settle_data_source_runs(domain, now);
+            // And a subscription the subscriber withdrew has left the domain, once the
+            // removal that withdrawal owes has fallen due ([`settle_subscriptions`]).
+            settle_subscriptions(domain, now);
         }
         // The lineage graph the events whose processing has just completed contribute:
         // owed at the same instant that processing finished, and in a pass of its own
