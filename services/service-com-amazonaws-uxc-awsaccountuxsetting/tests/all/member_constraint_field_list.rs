@@ -24,7 +24,13 @@
 //! refused, which KIND of constraint it broke (`@range`, `@length`, `@pattern`),
 //! the value's size and form, and how MANY violations one request carries (one,
 //! one member breaking two constraints, and both members at once).
+//!
+//! The entries themselves are read through `crate::support`'s single statement of
+//! that reading, called rather than re-derived here, so this suite and its
+//! neighbours asserting the same structure cannot drift into different readings of
+//! it.
 
+use crate::support::{reported_fields, ReportedField};
 use crate::wire::{build_router, call, list_services_uri, update_customizations};
 use serde_json::{json, Value};
 
@@ -160,40 +166,13 @@ fn cases() -> Vec<Case> {
 }
 
 /// The `fieldList` entries of an error body, as `(path, message)` pairs — with
-/// the shape the model requires of each entry checked on the way through.
-fn field_list(case: &str, body: &Value) -> Vec<(String, String)> {
-    let entries = body
-        .get("fieldList")
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: a member-constraint refusal must carry fieldList, got {body}")
-        })
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: fieldList must be an array, got {body}"));
-    entries
-        .iter()
-        .map(|entry| {
-            let object = entry
-                .as_object()
-                .unwrap_or_else(|| panic!("case {case:?}: a fieldList entry must be an object, got {entry}"));
-            assert!(
-                object.keys().all(|key| key == "path" || key == "message"),
-                "case {case:?}: a fieldList entry carries only the modelled members, got {entry}"
-            );
-            let path = object
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: a fieldList entry requires path, got {entry}"));
-            let message = object
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("case {case:?}: a fieldList entry requires message, got {entry}"));
-            assert!(
-                !path.is_empty() && !message.is_empty(),
-                "case {case:?}: neither member of a fieldList entry may be empty, got {entry}"
-            );
-            (path.to_string(), message.to_string())
-        })
-        .collect()
+/// the shape the model requires of each entry checked on the way through, by the
+/// crate's one reading of the structure — required to be there at all, which is
+/// this suite's own rule.
+fn field_list(case: &str, body: &Value) -> Vec<ReportedField> {
+    reported_fields(case, body).unwrap_or_else(|| {
+        panic!("case {case:?}: a member-constraint refusal must carry fieldList, got {body}")
+    })
 }
 
 /// The count the envelope states it detected (`N validation error(s)

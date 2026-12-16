@@ -29,12 +29,14 @@
 //! each operation SERVES are answered exactly as before.
 //!
 //! What a `@pattern` refusal must quote — the advertised expression and the clause
-//! marker it is stated after — is `crate::support`'s single statement of that rule,
-//! called rather than re-derived here, so this suite and
-//! `pattern_refusal_rendering` cannot drift into two readings of it.
+//! marker it is stated after — and WHICH members an answer's `fieldList` names are
+//! `crate::support`'s single statements of those readings, called rather than
+//! re-derived here, so this suite and `pattern_refusal_rendering` cannot drift into
+//! two readings of them.
 
 use crate::support::{
-    advertised_pattern, answer, prime, reported_owned, Answer, BODY_MEMBERS, PATTERN_CLAUSE,
+    advertised_pattern, answer, prime, reported_fields, reported_members, reported_owned, Answer,
+    BODY_MEMBERS, PATTERN_CLAUSE,
 };
 use crate::wire::{
     build_router, call, catalog_services, encode_query_value, get_customizations, legal_region,
@@ -183,29 +185,6 @@ fn rows() -> Vec<Row> {
     });
 
     rows
-}
-
-/// The member paths an answer's `fieldList` names, sorted, or `None` when it
-/// carries none.
-fn reported_members(case: &str, body: &Value) -> Option<Vec<String>> {
-    let entries = body
-        .get("fieldList")?
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: fieldList must be an array, got {body}"));
-    let mut paths: Vec<String> = entries
-        .iter()
-        .map(|entry| {
-            entry
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: a fieldList entry requires a path, got {entry}")
-                })
-                .to_string()
-        })
-        .collect();
-    paths.sort();
-    Some(paths)
 }
 
 /// The rule: the one front door places every refusal by the model's binding, and
@@ -408,4 +387,148 @@ async fn the_requests_each_operation_serves_are_unchanged() {
         json!({"accountColor": "teal"}),
         "a nulled list setting must read back as an absent member, got {reset:?}"
     );
+}
+
+/// Which operation one row of the shared reading's table sends its request to:
+/// the two the suites reading a `fieldList` drive, one carrying its inputs in the
+/// request URI and one carrying them in the body.
+enum Sends {
+    /// A `ListServices` request carrying this raw query string.
+    ListServices(String),
+    /// An `UpdateAccountCustomizations` request carrying this body.
+    UpdateCustomizations(Value),
+}
+
+/// The crate's ONE reading of a refusal's `fieldList`
+/// (`crate::support::reported_fields` and the members `reported_members` names),
+/// driven over the wire through an operation on each side of the front door — the
+/// `ListServices` requests whose members are refused by their URI binding, and the
+/// `UpdateAccountCustomizations` bodies refused naming no member — so the reading
+/// the suites share is exercised through both.
+///
+/// The rows span which operation is called, where the refused value travelled,
+/// which KIND of constraint it broke, how many members one request breaks, how many
+/// entries ONE member earns, and the answers that name no member at all: a body
+/// refusal, and a request the operation serves.
+#[tokio::test]
+async fn one_reading_of_the_field_list_serves_both_operations() {
+    let router = build_router();
+    let past_length = "A".repeat(513);
+    let outside_pattern = "#".repeat(64);
+    let short = encode_query_value("short");
+
+    // `(case, request, expected status, the member paths the answer must name)`.
+    let rows: Vec<(String, Sends, u16, Option<Vec<&str>>)> = vec![
+        (
+            "maxResults outside its @range, in the request URI".to_string(),
+            Sends::ListServices("maxResults=0".to_string()),
+            400,
+            Some(vec!["maxResults"]),
+        ),
+        (
+            "a nextToken past its @length maximum, in the request URI".to_string(),
+            Sends::ListServices(format!("nextToken={}", encode_query_value(&past_length))),
+            400,
+            Some(vec!["nextToken"]),
+        ),
+        (
+            "a nextToken outside its @pattern, in the request URI".to_string(),
+            Sends::ListServices(format!("nextToken={}", encode_query_value(&outside_pattern))),
+            400,
+            Some(vec!["nextToken"]),
+        ),
+        (
+            "two members broken by one request URI".to_string(),
+            Sends::ListServices(format!("maxResults=1001&nextToken={short}")),
+            400,
+            Some(vec!["maxResults", "nextToken"]),
+        ),
+        (
+            "one member breaking two constraints at once".to_string(),
+            Sends::ListServices(format!("nextToken={}", encode_query_value("!"))),
+            400,
+            // One entry per violated constraint, so the member is named twice.
+            Some(vec!["nextToken", "nextToken"]),
+        ),
+        (
+            "a body outside the modelled enum".to_string(),
+            Sends::UpdateCustomizations(json!({"accountColor": "chartreuse"})),
+            400,
+            None,
+        ),
+        (
+            "a body member outside its @pattern".to_string(),
+            Sends::UpdateCustomizations(json!({"visibleServices": ["Not_A_Service!"]})),
+            400,
+            None,
+        ),
+        (
+            "a body every modelled constraint admits".to_string(),
+            Sends::UpdateCustomizations(json!({"accountColor": "teal"})),
+            200,
+            None,
+        ),
+        (
+            "a request URI the listing serves".to_string(),
+            Sends::ListServices("maxResults=1".to_string()),
+            200,
+            None,
+        ),
+    ];
+
+    for (case, sends, expected_status, expected_members) in rows {
+        let case = case.as_str();
+        let (status, _, body) = match &sends {
+            Sends::ListServices(query) => {
+                call(&router, "GET", &format!("/v1/services?{query}"), None).await
+            }
+            Sends::UpdateCustomizations(document) => {
+                update_customizations(&router, document.clone()).await
+            }
+        };
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} ({body})"
+        );
+
+        let expected_paths: Option<Vec<String>> = expected_members.map(|paths| {
+            let mut sorted: Vec<String> = paths.iter().map(|path| (*path).to_string()).collect();
+            sorted.sort();
+            sorted
+        });
+        let reported = reported_members(case, &body);
+        assert_eq!(
+            reported, expected_paths,
+            "case {case:?}: expected the members {expected_paths:?} named, got {reported:?} \
+             ({body})"
+        );
+
+        // The two halves are ONE reading: the members named are the paths of the
+        // entries read, and every entry states the clause for its own member.
+        match reported_fields(case, &body) {
+            Some(entries) => {
+                let mut paths: Vec<String> =
+                    entries.iter().map(|(path, _)| path.clone()).collect();
+                paths.sort();
+                assert_eq!(
+                    reported.as_ref(),
+                    Some(&paths),
+                    "case {case:?}: the members named must be the paths of the entries read, \
+                     got {reported:?} against {entries:?}"
+                );
+                for (path, clause) in &entries {
+                    assert!(
+                        clause.contains(&format!("at '{path}'")),
+                        "case {case:?}: an entry's message must name its own member {path:?}, \
+                         got {clause:?}"
+                    );
+                }
+            }
+            None => assert!(
+                reported.is_none(),
+                "case {case:?}: an answer carrying no fieldList names no member, got \
+                 {reported:?} ({body})"
+            ),
+        }
+    }
 }

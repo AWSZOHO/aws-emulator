@@ -2,7 +2,8 @@
 
 //! What a suite EXPECTS, in one place: how a list setting reads back, how a page
 //! token a listing issues is shaped, how a refusal quotes the `@pattern` a value
-//! failed, and how a body this service refuses at its front door is answered.
+//! failed, which members a refusal's `fieldList` names, and how a body this
+//! service refuses at its front door is answered.
 //!
 //! The harness that drives requests is `crate::wire`; this module holds only the
 //! expectation helpers the suites share, so none of them re-derives the rule it is
@@ -131,6 +132,74 @@ pub fn advertised_pattern() -> String {
         .and_then(|body| body.strip_suffix('$'))
         .expect("the modelled pattern is a whole-value pattern")
         .to_string()
+}
+
+/// One entry of a refusal's `fieldList`, as a suite reads it: the member `path`
+/// the answer named, and the `message` it stated for that member — the two members
+/// `ValidationExceptionField` declares, both `@required`
+/// (`smithy_query(query="shape", shape="ValidationExceptionField")`).
+pub type ReportedField = (String, String);
+
+/// The entries an answer's `fieldList` names, in the order the answer reported
+/// them, or `None` when it carries no such member.
+///
+/// Stated here once, beside the other shared expectations, because reading this
+/// structure is how EVERY suite asking which members a refusal named finds out:
+/// three of them were reading it in their own words, so a change to the reading
+/// had to be made three times and the suites left behind kept passing against a
+/// reading their neighbour no longer made. The reading is only how a suite reads
+/// what the service already answers, so every assertion a suite states about it is
+/// unchanged.
+pub fn reported_fields(case: &str, body: &Value) -> Option<Vec<ReportedField>> {
+    let entries = body
+        .get("fieldList")?
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: fieldList must be an array, got {body}"));
+    Some(entries.iter().map(|entry| reported_field(case, entry)).collect())
+}
+
+/// One entry read as the model declares it: an object carrying `path` and
+/// `message`, each a non-empty string, and no member the shape does not declare.
+fn reported_field(case: &str, entry: &Value) -> ReportedField {
+    let object = entry.as_object().unwrap_or_else(|| {
+        panic!("case {case:?}: a fieldList entry must be an object, got {entry}")
+    });
+    assert!(
+        object.keys().all(|key| key == "path" || key == "message"),
+        "case {case:?}: a fieldList entry carries only the modelled members, got {entry}"
+    );
+    let member = |name: &str| {
+        object
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a fieldList entry requires {name}, got {entry}")
+            })
+    };
+    let (path, message) = (member("path"), member("message"));
+    assert!(
+        !path.is_empty() && !message.is_empty(),
+        "case {case:?}: neither member of a fieldList entry may be empty, got {entry}"
+    );
+    (path.to_string(), message.to_string())
+}
+
+/// The member paths an answer's `fieldList` names, sorted, or `None` when it
+/// carries none — [`reported_fields`] read for WHICH members were refused rather
+/// than for what was said about each.
+///
+/// Sorted because the model fixes no order for `ValidationExceptionFieldList`
+/// (`smithy_query(query="shape", shape="ValidationException")`), so a suite
+/// comparing the members an answer names against the members it refused must
+/// compare them as a set. Nothing is de-duplicated: one member breaking two
+/// constraints earns one entry per clause, so its path appears once per violation.
+pub fn reported_members(case: &str, body: &Value) -> Option<Vec<String>> {
+    let mut paths: Vec<String> = reported_fields(case, body)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    paths.sort();
+    Some(paths)
 }
 
 /// The error code this service's front door names for a body it refuses. NOT a

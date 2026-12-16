@@ -20,7 +20,13 @@
 //! (`smithy_query(query="operation", operation="UpdateAccountCustomizations")`).
 //! They differ along which operation is called, where the refused value travelled,
 //! which KIND of constraint it broke, and how many violations one request carries.
+//!
+//! WHICH members an answer's `fieldList` names is read through `crate::support`'s
+//! single statement of that reading, called rather than re-derived here, so this
+//! suite and its neighbours asserting the same structure cannot drift into
+//! different readings of it.
 
+use crate::support::reported_members;
 use crate::wire::{build_router, call, encode_query_value, list_page, update_customizations};
 use serde_json::{json, Value};
 
@@ -154,27 +160,6 @@ fn message(case: &str, body: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: a refusal must carry a message, got {body}"))
         .to_string()
-}
-
-/// The member paths an answer's `fieldList` names, or `None` when it carries none.
-fn reported_members(case: &str, body: &Value) -> Option<Vec<String>> {
-    let entries = body.get("fieldList")?.as_array().unwrap_or_else(|| {
-        panic!("case {case:?}: fieldList must be an array, got {body}")
-    });
-    let mut paths: Vec<String> = entries
-        .iter()
-        .map(|entry| {
-            entry
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: a fieldList entry requires path, got {entry}")
-                })
-                .to_string()
-        })
-        .collect();
-    paths.sort();
-    Some(paths)
 }
 
 /// The rule: every modelled member constraint is refused by the one front door,
