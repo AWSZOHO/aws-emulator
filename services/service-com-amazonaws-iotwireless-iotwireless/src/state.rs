@@ -2811,12 +2811,24 @@ impl ComAmazonawsIotwirelessIotwirelessState {
                 .gateway_eui_index
                 .get(identifier)
                 .and_then(|id| self.wireless_gateways.get(id)),
-            "ThingName" => self
-                .wireless_gateways
-                .values()
-                .find(|gateway| gateway.thing_name.as_deref() == Some(identifier)),
+            "ThingName" => self.gateway_holding_thing(identifier),
             _ => None,
         }
+    }
+
+    /// The wireless gateway that currently holds the AWS IoT thing named `thing_name`, or
+    /// `None` when no gateway holds it.
+    ///
+    /// A thing is held by AT MOST ONE wireless gateway, so this answers with one record: it
+    /// is both what `GetWirelessGateway`'s `ThingName` identifier kind resolves by and what
+    /// `AssociateWirelessGatewayWithThing` consults before it binds a thing to a gateway. The
+    /// name is the identity the binding is exclusive on — it is what this service indexes a
+    /// held thing by and what the association's refusals are worded in terms of — so an ARN
+    /// spelling a name another gateway holds names a thing that is already held.
+    pub fn gateway_holding_thing(&self, thing_name: &str) -> Option<&WirelessGateway> {
+        self.wireless_gateways
+            .values()
+            .find(|gateway| gateway.thing_name.as_deref() == Some(thing_name))
     }
 
     /// Whether the account holds the resource a log-level override would apply to.

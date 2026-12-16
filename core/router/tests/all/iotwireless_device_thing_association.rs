@@ -24,6 +24,11 @@
 //! by the service's own suite
 //! (`services/service-com-amazonaws-iotwireless-iotwireless/tests/all/
 //! wireless_device_thing_association.rs`).
+//!
+//! The harness below ([`Emulator`], [`Answer`], [`thing_arn`]) is this directory's one
+//! assembly of these two services: the suites of `tests/all` are modules of ONE test target,
+//! so the gateway end of the same binding
+//! (`iotwireless_gateway_thing_exclusivity.rs`) drives it from here rather than copying it.
 
 use std::sync::Arc;
 
@@ -38,7 +43,7 @@ const REGION: &str = "us-east-1";
 
 /// The signing names this suite signs for, which is how the router picks the service that
 /// serves each request.
-const IOTWIRELESS: &str = "iotwireless";
+pub(crate) const IOTWIRELESS: &str = "iotwireless";
 const IOT: &str = "iot";
 
 /// The sentence `AssociateWirelessDeviceWithThing` answers for a thing the AWS IoT registry
@@ -58,15 +63,15 @@ type Iot = service_com_amazonaws_iot_awsiotservice::EmulatedService<engine::InMe
 
 /// One answer, reduced to what the rows assert on.
 #[derive(Debug)]
-struct Answer {
-    status: u16,
-    error_code: String,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error_code: String,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// A string member, addressed by JSON pointer so a nested member is one call.
-    fn text(&self, pointer: &str) -> String {
+    pub(crate) fn text(&self, pointer: &str) -> String {
         self.body
             .pointer(pointer)
             .and_then(Value::as_str)
@@ -75,7 +80,7 @@ impl Answer {
     }
 
     /// Whether the answer carries the member at `pointer` at all.
-    fn carries(&self, pointer: &str) -> bool {
+    pub(crate) fn carries(&self, pointer: &str) -> bool {
         self.body.pointer(pointer).is_some()
     }
 }
@@ -83,12 +88,12 @@ impl Answer {
 /// AWS IoT Wireless and the AWS IoT control plane over ONE shared engine, as
 /// `router/src/lib.rs` mounts them, so IoT Wireless's in-process callback reaches this very
 /// IoT.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These rows exercise handler behaviour, not request signing.
@@ -99,7 +104,7 @@ impl Emulator {
     }
 
     /// Dispatch one request signed for `signing_name`.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         signing_name: &str,
         method: &str,
@@ -206,20 +211,20 @@ impl Emulator {
     }
 
     /// `iot:CreateThing` — the record a `thing/` ARN names.
-    async fn create_thing(&self, name: &str) -> Answer {
+    pub(crate) async fn create_thing(&self, name: &str) -> Answer {
         self.call(IOT, "POST", &format!("/things/{name}"), Some(json!({})))
             .await
     }
 
     /// `iot:DeleteThing` — so a thing can stop existing between two associations.
-    async fn delete_thing(&self, name: &str) -> Answer {
+    pub(crate) async fn delete_thing(&self, name: &str) -> Answer {
         self.call(IOT, "DELETE", &format!("/things/{name}"), None)
             .await
     }
 }
 
 /// The ARN of an AWS IoT thing of this account and Region.
-fn thing_arn(name: &str) -> String {
+pub(crate) fn thing_arn(name: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT}:thing/{name}")
 }
 

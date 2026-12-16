@@ -5,7 +5,9 @@
 //! Associating a wireless gateway with an AWS IoT thing: the gateway is resolved against this
 //! service's own records, the thing against the plane that OWNS thing records, and the pair is
 //! stored on the gateway so its reader reports it and `GetWirelessGateway` resolves the gateway
-//! by that thing name.
+//! by that thing name. One thing is held by at most one gateway, so a thing another gateway
+//! already holds is refused; the gateway end holds at most one thing, and a new one replaces
+//! what it held.
 //!
 //! ## Shape of an operation
 //!
@@ -156,34 +158,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // id the account holds no gateway under is the modelled 404, worded with the one fixed
         // sentence every operation that addresses a gateway refuses a missing one with.
         //
-        // The thing binding is also SINGLE-VALUED — one `ThingArn`/`ThingName` per gateway —
-        // and it is released by `DisassociateWirelessGatewayFromThing` rather than overwritten:
-        // a gateway that already carries a thing is refused the modelled 409 for ANOTHER thing,
-        // so a caller cannot take a gateway from the thing that holds it without saying so, and
-        // two things cannot both believe they hold it. Asking for the thing the gateway already
-        // carries is the state the caller asks for, so it is the same success again.
-        //
-        // Both are read under the guard and the guard then dropped, because the thing question
+        // It is read under the guard and the guard then dropped, because the thing question
         // below is AWAITED: nothing of this store is held while it is in flight.
-        {
-            let store = state.lock();
-            let gateway = store
-                .wireless_gateways
-                .get(&input.id)
-                .ok_or_else(gateway_not_found)?;
-            if gateway
-                .thing_arn
-                .as_deref()
-                .is_some_and(|held| held != input.thing_arn)
-            {
-                return Err(thing_already_associated());
-            }
+        if !state.lock().wireless_gateways.contains_key(&input.id) {
+            return Err(gateway_not_found());
         }
 
         // The thing is the OTHER end of the association, and it belongs to the AWS IoT
         // control plane rather than to this service — so whether it exists is asked of that
         // plane, and an association naming one it holds nothing under is refused rather than
-        // stored against a resource this account does not hold.
+        // stored against a resource this account does not hold. That question is settled
+        // BEFORE any question about what is bound to what: a request naming a thing that does
+        // not exist is answered about the thing, whatever either end of the binding holds.
         let region = crate::state::request_region(ctx.parts());
         let thing_name = crate::state::resolve_thing_name(ctx, &region, &input.thing_arn)
             .await
@@ -195,24 +181,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The association is written onto the gateway: the thing's ARN as the request named it
-        // and the name that ARN spells, which is what `GetWirelessGateway` reports as
-        // `ThingArn`/`ThingName` and what its `ThingName` identifier kind resolves the gateway
-        // by. The gateway is resolved again, because the store was not held across the
-        // question above: one deleted meanwhile is the same 404, and one BOUND meanwhile is the
-        // same conflict, so the binding stays single-valued however the calls interleave.
+        // The binding is exclusive on the THING: a thing is held by at most one wireless
+        // gateway, so a request naming one that ANOTHER gateway holds is the modelled 409 and
+        // the thing has to be released by its holder first. The GATEWAY end carries no such
+        // precondition — a gateway holds at most one thing, and pointing it at another
+        // replaces what it held — so the only conflict is a thing already taken, and the
+        // gateway re-asserting the thing it itself holds conflicts with nothing.
+        //
+        // The gateway is resolved again, because the store was not held across the question
+        // above: one deleted meanwhile is the same 404, and a thing taken meanwhile is the
+        // same conflict, so the order the refusals are decided in — the gateway, then the
+        // thing, then its holder — is the same on every interleaving.
         let mut store = state.lock();
+        if !store.wireless_gateways.contains_key(&input.id) {
+            return Err(gateway_not_found());
+        }
+        let holder = store
+            .gateway_holding_thing(&thing_name)
+            .map(|gateway| gateway.id.clone());
+        if holder.is_some_and(|holder| holder != input.id) {
+            return Err(thing_attached_to_other_gateway());
+        }
         let gateway = store
             .wireless_gateways
             .get_mut(&input.id)
             .ok_or_else(gateway_not_found)?;
-        if gateway
-            .thing_arn
-            .as_deref()
-            .is_some_and(|held| held != input.thing_arn)
-        {
-            return Err(thing_already_associated());
-        }
+
+        // The association is written onto the gateway: the thing's ARN as the request named it
+        // and the name that ARN spells, which is what `GetWirelessGateway` reports as
+        // `ThingArn`/`ThingName` and what its `ThingName` identifier kind resolves the gateway
+        // by. Both halves are written together, so no reader reports one thing's ARN beside
+        // another's name.
         gateway.thing_arn = Some(input.thing_arn.clone());
         gateway.thing_name = Some(thing_name);
 
@@ -231,11 +230,11 @@ fn gateway_not_found() -> AssociateWirelessGatewayWithThingError {
     .into()
 }
 
-/// The modelled 409 for a gateway that already carries ANOTHER thing, worded through the one
-/// place this service words a second thing on a single-valued binding.
-fn thing_already_associated() -> AssociateWirelessGatewayWithThingError {
+/// The modelled 409 for a thing ANOTHER wireless gateway already holds, worded through the one
+/// place this service words a thing that is already taken.
+fn thing_attached_to_other_gateway() -> AssociateWirelessGatewayWithThingError {
     AssociateWirelessGatewayWithThingErrorModeled::ConflictException(
-        crate::state::wireless_gateway_thing_already_associated(),
+        crate::state::thing_attached_to_other_wireless_gateway(),
     )
     .into()
 }

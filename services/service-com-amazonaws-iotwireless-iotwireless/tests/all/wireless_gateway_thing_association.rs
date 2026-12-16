@@ -11,12 +11,13 @@
 //! service's own records and the thing against the plane that OWNS thing records, and stores
 //! the pair on the gateway — so every reader of the gateway reports the `ThingArn` the request
 //! named and the `ThingName` that ARN spells, and `GetWirelessGateway`'s `ThingName`
-//! identifier kind resolves the gateway by that name. The binding is single-valued AND
-//! EXCLUSIVE: asking for the thing the gateway already carries is the same success again, while
-//! naming another thing is refused 409 `ConflictException` until
-//! `DisassociateWirelessGatewayFromThing` releases the one it holds. A `ThingArn` that names no
-//! thing of that plane at all is refused 404 `ResourceNotFoundException`, as is an `Id` the
-//! account holds no gateway under, and a refused call persists nothing.
+//! identifier kind resolves the gateway by that name. The binding is single-valued on the
+//! GATEWAY and EXCLUSIVE on the THING: a gateway holds at most one thing, and pointing it at
+//! another replaces what it held (204), while a thing is held by at most one gateway, so a
+//! request naming a thing ANOTHER gateway holds is refused 409 `ConflictException` until that
+//! holder releases it. A `ThingArn` that names no thing of that plane at all is refused 404
+//! `ResourceNotFoundException`, as is an `Id` the account holds no gateway under, and a refused
+//! call persists nothing.
 //!
 //! THIS assembly mounts AWS IoT Wireless alone, so nothing here can ANSWER whether the
 //! registry holds a thing — and a question nothing answered refuses nothing, which is why a
@@ -45,10 +46,9 @@ const THING_NOT_FOUND: &str = "ThingName doesn't exist";
 /// for the same reason.
 const GATEWAY_NOT_FOUND: &str = "Wireless Gateway doesn't exist";
 
-/// The sentence an association naming a second thing is refused with, spelled out for the same
-/// reason.
-const THING_ALREADY_ASSOCIATED: &str = "Wireless gateway already associated with another IoT \
-     thing, please call disassociate before retrying";
+/// The sentence an association naming a thing another wireless gateway already holds is
+/// refused with, spelled out for the same reason.
+const THING_ATTACHED_TO_OTHER_GATEWAY: &str = "ThingName was attached to other WirelessGateway";
 
 /// `ThingName`'s modelled bound in the AWS IoT family (len 1..128), which is what bounds the
 /// name a `ThingArn` can spell.
@@ -288,38 +288,41 @@ async fn an_association_stores_the_thing_its_arn_names() {
     }
 }
 
-/// A gateway's thing binding is single-valued and EXCLUSIVE: asking for the one it already
-/// holds is the same success again, naming another thing is refused 409 with the binding left
-/// exactly as it stands, and only an explicit release lets the gateway be pointed at another
-/// thing.
+/// The GATEWAY end of the binding is single-valued but carries no precondition of its own: a
+/// gateway holds at most one thing, and the thing a call names REPLACES whatever it held, so
+/// every such call is served whether the gateway carries nothing, the same thing again, or
+/// another thing — and the thing it carried before is released by the replacement.
 #[tokio::test]
-async fn a_second_thing_is_refused_until_the_binding_is_released() {
+async fn a_new_thing_replaces_the_one_the_gateway_holds() {
     let router = router();
     let gateway_id = seed_gateway(&router, gateway_body("RepointGateway")).await;
 
-    // (case, the thing ARN, the name it spells, whether the call is served)
+    // The rows differ along how the thing named next relates to the one the gateway holds:
+    // none yet, the same thing again, another thing of the same Region, of another Region, of
+    // another partition, and one taken after an explicit release rather than by replacement.
+    // (case, the thing ARN, the name it spells, whether the binding is released first)
     let series = [
         (
-            "the first thing",
+            "the first thing, on a gateway carrying none",
             "arn:aws:iot:us-west-2:000000000000:thing/gw-repoint-first",
             "gw-repoint-first",
-            true,
+            false,
         ),
         (
             "the same thing again",
             "arn:aws:iot:us-west-2:000000000000:thing/gw-repoint-first",
             "gw-repoint-first",
-            true,
-        ),
-        (
-            "another thing in another Region",
-            "arn:aws:iot:ap-south-1:000000000000:thing/gw-repoint-second",
-            "gw-repoint-second",
             false,
         ),
         (
             "another thing of the same Region",
-            "arn:aws:iot:us-west-2:000000000000:thing/gw-repoint-third",
+            "arn:aws:iot:us-west-2:000000000000:thing/gw-repoint-second",
+            "gw-repoint-second",
+            false,
+        ),
+        (
+            "another thing in another Region",
+            "arn:aws:iot:ap-south-1:000000000000:thing/gw-repoint-third",
             "gw-repoint-third",
             false,
         ),
@@ -329,24 +332,114 @@ async fn a_second_thing_is_refused_until_the_binding_is_released() {
             "gw-repoint-gov",
             false,
         ),
+        (
+            "a thing taken after an explicit release",
+            "arn:aws:iot:us-west-2:000000000000:thing/gw-repoint-released",
+            "gw-repoint-released",
+            true,
+        ),
     ];
 
-    let mut held: Option<(&str, &str)> = None;
-    for (case, thing_arn, thing_name, served) in series {
-        let (status, answered) = associate(&router, &gateway_id, thing_arn).await;
-        if served {
+    let mut dropped: Option<&str> = None;
+    for (case, thing_arn, thing_name, release_first) in series {
+        if release_first {
+            let (status, answered) = disassociate(&router, &gateway_id).await;
             assert_eq!(
                 status,
                 StatusCode::NO_CONTENT,
-                "case {case:?}: expected 204, got {status} {answered}"
+                "case {case:?}: releasing the binding expected 204, got {status} {answered}"
             );
-            held = Some((thing_arn, thing_name));
-        } else {
+        }
+
+        let (status, answered) = associate(&router, &gateway_id, thing_arn).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204 for {thing_arn:?}, got {status} {answered}"
+        );
+
+        let read = gateway(&router, case, &gateway_id).await;
+        assert_eq!(
+            (&read["ThingArn"], &read["ThingName"]),
+            (&json!(thing_arn), &json!(thing_name)),
+            "case {case:?}: expected ({thing_arn:?}, {thing_name:?}), got ({:?}, {:?})",
+            read["ThingArn"],
+            read["ThingName"]
+        );
+        let (status, by_thing) = read_gateway(&router, "ThingName", thing_name).await;
+        assert_eq!(
+            (status, &by_thing["Id"]),
+            (StatusCode::OK, &json!(gateway_id)),
+            "case {case:?}: the gateway must resolve by the thing it now holds, got {status} \
+             {by_thing}"
+        );
+
+        // The thing the gateway held before is released by the replacement, so it resolves no
+        // gateway at all any more.
+        if let Some(released) = dropped.filter(|released| *released != thing_name) {
+            let (status, body) = read_gateway(&router, "ThingName", released).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "case {case:?}: the replaced thing {released:?} must resolve no gateway, got \
+                 {status} {body}"
+            );
+        }
+        dropped = Some(thing_name);
+    }
+}
+
+/// The THING end of the binding is EXCLUSIVE: a thing is held by at most one wireless
+/// gateway, so a request naming a thing another gateway holds is refused 409
+/// `ConflictException` with both bindings left exactly as they stand — and the thing becomes
+/// available to another gateway only once its holder gives it up.
+#[tokio::test]
+async fn a_thing_another_gateway_holds_is_refused() {
+    let router = router();
+    let holder = seed_gateway(&router, gateway_body("HoldingGateway")).await;
+    let taker = seed_gateway(&router, gateway_body("TakingGateway")).await;
+
+    let held_name = "gw-held-sensor";
+    let held_arn = "arn:aws:iot:us-west-2:000000000000:thing/gw-held-sensor";
+    let (status, answered) = associate(&router, &holder, held_arn).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "setup: the first gateway must take the thing, got {status} {answered}"
+    );
+
+    // The rows differ along how the ARN the second gateway names relates to the thing the
+    // first one holds: the very ARN it holds, another ARN spelling the same name, and a name
+    // no gateway holds at all. The served row comes last, so every refusal is answered with
+    // the taker carrying nothing.
+    // (case, the ARN the second gateway names, whether the call is refused)
+    let rows = [
+        ("the very ARN the other gateway holds", held_arn, true),
+        (
+            "an ARN of another Region spelling the name it holds",
+            "arn:aws:iot:eu-west-1:000000000000:thing/gw-held-sensor",
+            true,
+        ),
+        (
+            "an ARN of another partition spelling that name",
+            "arn:aws-us-gov:iot:us-gov-west-1:000000000000:thing/gw-held-sensor",
+            true,
+        ),
+        (
+            "a thing no gateway holds",
+            "arn:aws:iot:us-west-2:000000000000:thing/gw-unheld-sensor",
+            false,
+        ),
+    ];
+
+    for (case, thing_arn, refused) in rows {
+        let (status, answered) = associate(&router, &taker, thing_arn).await;
+        if refused {
             assert_eq!(
                 status,
                 StatusCode::CONFLICT,
-                "case {case:?}: expected 409 while the gateway carries another thing, got \
-                 {status} {answered}"
+                "case {case:?}: expected 409 for a thing another gateway holds, got {status} \
+                 {answered}"
             );
             assert_eq!(
                 error_code(&answered),
@@ -355,62 +448,74 @@ async fn a_second_thing_is_refused_until_the_binding_is_released() {
             );
             assert_eq!(
                 answered["Message"],
-                json!(THING_ALREADY_ASSOCIATED),
-                "case {case:?}: expected {THING_ALREADY_ASSOCIATED:?}, got {:?}",
+                json!(THING_ATTACHED_TO_OTHER_GATEWAY),
+                "case {case:?}: expected {THING_ATTACHED_TO_OTHER_GATEWAY:?}, got {:?}",
                 answered["Message"]
             );
             assert!(
                 answered.get("ResourceId").is_none() && answered.get("ResourceType").is_none(),
                 "case {case:?}: the conflict carries neither optional member, got {answered}"
             );
-            // The refused call left the binding the served one wrote, and the thing it
-            // named resolves no gateway.
-            let (status, body) = read_gateway(&router, "ThingName", thing_name).await;
+
+            // The refused call wrote nothing: the thing stays with the gateway that holds it
+            // and the refused gateway carries none.
+            let read = gateway(&router, case, &taker).await;
+            assert!(
+                read.get("ThingName").is_none() && read.get("ThingArn").is_none(),
+                "case {case:?}: a refused association must persist nothing, got {read}"
+            );
+        } else {
             assert_eq!(
                 status,
-                StatusCode::NOT_FOUND,
-                "case {case:?}: the refused thing {thing_name:?} must resolve no gateway, got \
-                 {status} {body}"
+                StatusCode::NO_CONTENT,
+                "case {case:?}: expected 204 for {thing_arn:?}, got {status} {answered}"
             );
         }
 
-        let (expected_arn, expected_name) = held.expect("a served association comes first");
-        let read = gateway(&router, case, &gateway_id).await;
+        let read = gateway(&router, case, &holder).await;
         assert_eq!(
             (&read["ThingArn"], &read["ThingName"]),
-            (&json!(expected_arn), &json!(expected_name)),
-            "case {case:?}: expected ({expected_arn:?}, {expected_name:?}), got ({:?}, {:?})",
-            read["ThingArn"],
-            read["ThingName"]
+            (&json!(held_arn), &json!(held_name)),
+            "case {case:?}: the holding gateway must keep the thing it holds, got {read}"
+        );
+        let (status, by_thing) = read_gateway(&router, "ThingName", held_name).await;
+        assert_eq!(
+            (status, &by_thing["Id"]),
+            (StatusCode::OK, &json!(holder)),
+            "case {case:?}: the held thing must resolve its holder, got {status} {by_thing}"
         );
     }
 
-    // Only an explicit release lets the gateway be pointed at another thing, and then the
-    // name it carried resolves no gateway.
-    let (status, answered) = disassociate(&router, &gateway_id).await;
+    // Once the holder gives the thing up — by releasing it, and equally by being pointed at
+    // another thing — the thing is free and the other gateway takes it.
+    let (status, answered) = disassociate(&router, &holder).await;
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
         "releasing the binding expected 204, got {status} {answered}"
     );
-    let next_arn = "arn:aws:iot:ap-south-1:000000000000:thing/gw-repoint-second";
-    let (status, answered) = associate(&router, &gateway_id, next_arn).await;
+    let (status, answered) = associate(&router, &taker, held_arn).await;
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
-        "a released gateway must take another thing, got {status} {answered}"
+        "a released thing must be takeable by another gateway, got {status} {answered}"
     );
-    let read = gateway(&router, "after the release", &gateway_id).await;
+    let (status, by_thing) = read_gateway(&router, "ThingName", held_name).await;
     assert_eq!(
-        (&read["ThingArn"], &read["ThingName"]),
-        (&json!(next_arn), &json!("gw-repoint-second")),
-        "expected the gateway to report the thing it was pointed at, got {read}"
+        (status, &by_thing["Id"]),
+        (StatusCode::OK, &json!(taker)),
+        "the thing must resolve the gateway that took it, got {status} {by_thing}"
     );
-    let (status, body) = read_gateway(&router, "ThingName", "gw-repoint-first").await;
+
+    // And the gateway that gave it up is itself refused the thing it once held.
+    let (status, answered) = associate(&router, &holder, held_arn).await;
     assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "the dropped thing must resolve no gateway, got {status} {body}"
+        (status, answered["Message"].clone()),
+        (
+            StatusCode::CONFLICT,
+            json!(THING_ATTACHED_TO_OTHER_GATEWAY)
+        ),
+        "the former holder must be refused the thing it gave up, got {status} {answered}"
     );
 }
 

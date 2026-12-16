@@ -16,9 +16,10 @@
 //! * releasing a membership the named resource does not hold is the modelled 404
 //!   ([`not_associated`]) — there is nothing to release, so a caller tearing a fleet down is
 //!   told the membership it addressed is not there rather than that it was removed;
-//! * taking a binding that is single-valued and already held is the modelled 409
-//!   ([`thing_already_associated`]) — the caller is made to release the
-//!   binding it holds before it can point the resource at another.
+//! * taking a binding the service holds only one of, where it is already held by ANOTHER
+//!   resource, is the modelled 409 ([`thing_already_associated`],
+//!   [`thing_attached_to_other_wireless_gateway`]) — the caller is made to release the
+//!   binding that is held before it can take it.
 //!
 //! Nothing here reads or writes the store: every function returns one refusal body, so a
 //! handler decides on its own state and words the refusal through this one place.
@@ -111,10 +112,6 @@ pub fn wireless_device_thing_binding_device_not_found() -> ResourceNotFoundExcep
 /// answered 409 `ConflictException` with exactly the text this spells.
 pub const WIRELESS_DEVICE_THING_HOLDER: &str = "Wireless device";
 
-/// How the sentence below names a wireless GATEWAY as the holder — the resource kind as the
-/// sentence's own prose spells it, which is the form the recorded device refusal carries.
-pub const WIRELESS_GATEWAY_THING_HOLDER: &str = "Wireless gateway";
-
 /// The `ConflictException` body for a thing-association call naming a thing other than the one
 /// the addressed resource already carries: the resource kind that already holds a thing, then
 /// one wholly fixed text naming neither the resource nor either thing, which also tells the
@@ -139,9 +136,27 @@ pub fn wireless_device_thing_already_associated() -> ConflictException {
     thing_already_associated(WIRELESS_DEVICE_THING_HOLDER)
 }
 
-/// The 409 for an `AssociateWirelessGatewayWithThing` naming a second thing — the same
-/// single-valued binding on the other resource this service holds things on, so the same
-/// sentence with the gateway named as its holder.
-pub fn wireless_gateway_thing_already_associated() -> ConflictException {
-    thing_already_associated(WIRELESS_GATEWAY_THING_HOLDER)
+/// The sentence a thing-association call is refused with when the AWS IoT thing it names is
+/// already held by a wireless GATEWAY other than the one it addresses: wholly fixed text
+/// naming the member at fault and the resource kind that holds it, with no part of it taken
+/// from the request or from the store.
+///
+/// RECORDED: associating a wireless gateway with a thing that another wireless gateway
+/// already holds is answered 409 `ConflictException` with exactly this text.
+pub const THING_ATTACHED_TO_OTHER_WIRELESS_GATEWAY_MESSAGE: &str =
+    "ThingName was attached to other WirelessGateway";
+
+/// The `ConflictException` body for an `AssociateWirelessGatewayWithThing` naming a thing
+/// another gateway holds: a gateway's thing binding is exclusive on the THING — one thing is
+/// held by at most one wireless gateway — so the thing must be released by the gateway that
+/// holds it before another can take it.
+///
+/// Both optional members carry nothing, as every sentence of this service's that spells out
+/// no `resource type`/`resource Id` pair leaves them.
+pub fn thing_attached_to_other_wireless_gateway() -> ConflictException {
+    ConflictException {
+        message: Some(THING_ATTACHED_TO_OTHER_WIRELESS_GATEWAY_MESSAGE.to_string()),
+        resource_id: None,
+        resource_type: None,
+    }
 }
